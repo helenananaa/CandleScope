@@ -21,6 +21,11 @@ _INTERRUPT_COST_SENSITIVITY = (
     "failure_message = 'the worker stopped before the cost sensitivity matrix was stored', updated_at_ms = ? "
     "WHERE run_id = ? AND state = 'COMPUTING'"
 )
+# Appended to a matrix record update: a NULL generation means any.
+_AT_GENERATION = (
+    " AND (? IS NULL OR EXISTS (SELECT 1 FROM backtest_runs AS runs"
+    " WHERE runs.run_id = backtest_cost_sensitivity.run_id AND runs.generation = ?))"
+)
 
 
 def _locked(method: F) -> F:
@@ -1848,13 +1853,22 @@ class BacktestRepository:
         matrix_hash: str | None = None,
         code: str | None = None,
         message: str | None = None,
+        generation: int | None = None,
     ) -> bool:
-        """Settle a COMPUTING matrix record. Returns False when it was already settled."""
+        """Settle a COMPUTING matrix record. Returns False when it was already settled.
+
+        A READY matrix also replaces INTERRUPTED: only the worker that published the run
+        computes it, so a worker whose lease expired while it was still alive (a laptop
+        asleep, for example) keeps the matrix it finished. With ``generation`` the write
+        applies only while the run is still at that generation, so a supervisor cleaning
+        up after a superseded worker cannot settle a newer worker's matrix.
+        """
         cursor = self.connection.execute(
             """UPDATE backtest_cost_sensitivity SET state = ?, matrix_json = ?, matrix_hash = ?,
                    failure_code = ?, failure_message = ?, updated_at_ms = ?
-               WHERE run_id = ? AND state = 'COMPUTING'""",
-            (state, matrix_json, matrix_hash, code, message, updated_at_ms, run_id),
+               WHERE run_id = ? AND (state = 'COMPUTING' OR (state = 'INTERRUPTED' AND ? = 'READY'))"""
+            + _AT_GENERATION,
+            (state, matrix_json, matrix_hash, code, message, updated_at_ms, run_id, state, generation, generation),
         )
         self.connection.commit()
         if cursor.rowcount != 1:
@@ -1863,8 +1877,9 @@ class BacktestRepository:
         return True
 
     @_locked
-    def interrupt_cost_sensitivity(self, run_id: str, *, now_ms: int) -> bool:
-        changed = self.connection.execute(_INTERRUPT_COST_SENSITIVITY, (now_ms, run_id)).rowcount
+    def interrupt_cost_sensitivity(self, run_id: str, *, now_ms: int, generation: int | None = None) -> bool:
+        changed = self.connection.execute(
+            _INTERRUPT_COST_SENSITIVITY + _AT_GENERATION, (now_ms, run_id, generation, generation)).rowcount
         self.connection.commit()
         if changed:
             self.run_updates.notify(run_id)

@@ -468,7 +468,7 @@ def execute(service, run_id, spec, events, options):
         stamp = options.get("now_ms") or int(time.time()*1000)
         if not isinstance(exc, Exception):
             # Preserve the runtime's interruption/requeue path.
-            service.repository.interrupt_cost_sensitivity(run_id, now_ms=stamp)
+            service.repository.interrupt_cost_sensitivity(run_id, now_ms=stamp, generation=generation)
             raise
         error = exc if isinstance(exc, BacktestError) else BacktestError("PROVIDER_CRASH_UNRECOVERABLE", str(exc))
         current = service.repository.get_run_by_id(run_id)
@@ -478,7 +478,7 @@ def execute(service, run_id, spec, events, options):
         service._mark_failed(run_id, stamp, error, expected_generation=generation)
         # The child may have published the run and been stopped in its matrix.
         service.repository.end_cost_sensitivity(run_id, state="FAILED", code=error.code, message=str(error),
-                                                updated_at_ms=stamp)
+                                                updated_at_ms=stamp, generation=generation)
         if error is exc:
             raise
         raise error from exc

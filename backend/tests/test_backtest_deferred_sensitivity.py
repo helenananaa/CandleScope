@@ -14,7 +14,7 @@ import app.backtest.service as service_module
 from app.backtest.errors import BacktestError
 from app.backtest.identity import canonical_json
 from app.backtest.reports import _report_digest, export_bundle, verify_report_hash
-from app.backtest.sensitivity_record import REF
+from app.backtest.sensitivity_record import REF, matrix_digest
 from app.backtest.service import BacktestService
 from app.backtest.strategy.builtin import build_builtin_provider
 from app.backtest.strategy.python_provider import PythonHostProvider
@@ -304,10 +304,13 @@ def test_interruption_and_recovery_settle_a_computing_matrix(tmp_path, monkeypat
         view = service.get_cost_sensitivity(run_id)
         assert view["state"] == "INTERRUPTED" and view["error"]["code"] == "WORKER_INTERRUPTED"
         repository = service.repository
-        # A late writer cannot overwrite a settled record.
-        assert not repository.end_cost_sensitivity(run_id, state="READY", matrix_json="{}", matrix_hash="x",
+        generation = int(service.get_run(run_id)["generation"])
+        # A late failure cannot overwrite a settled record.
+        assert not repository.end_cost_sensitivity(run_id, state="FAILED", code="X", message="late",
                                                    updated_at_ms=4)
         assert service.get_cost_sensitivity(run_id) == view
+        matrix = {"schemaVersion": "candlescope.cost-sensitivity/1", "scenarios": []}
+        matrix["matrix_hash"] = matrix_digest(matrix)
 
         def computing(lease_expires=None, owner="w1"):
             repository.connection.execute("UPDATE backtest_cost_sensitivity SET state = 'COMPUTING', "
@@ -325,6 +328,19 @@ def test_interruption_and_recovery_settle_a_computing_matrix(tmp_path, monkeypat
         service.recover_expired_leases(now_ms=500, recover_orphans=True)
         assert state() == "COMPUTING"
         service.recover_expired_leases(now_ms=2_000)   # the lease expired
+        assert state() == "INTERRUPTED"
+        # Its worker was only stalled (a laptop asleep): the matrix it then finishes is kept.
+        assert repository.end_cost_sensitivity(run_id, state="READY", matrix_json=canonical_json(matrix),
+                                               matrix_hash=matrix["matrix_hash"], updated_at_ms=2_100)
+        ready = service.get_cost_sensitivity(run_id)
+        assert ready["state"] == "READY" and ready["matrix"] == matrix and ready["error"] is None
+        computing()
+        # A supervisor cleaning up after a superseded generation leaves the matrix alone.
+        assert not repository.end_cost_sensitivity(run_id, state="FAILED", code="X", message="old",
+                                                   updated_at_ms=2_200, generation=generation - 1)
+        assert not repository.interrupt_cost_sensitivity(run_id, now_ms=2_200, generation=generation - 1)
+        assert state() == "COMPUTING"
+        assert repository.interrupt_cost_sensitivity(run_id, now_ms=2_200, generation=generation)
         assert state() == "INTERRUPTED"
         computing()                             # no lease at all, seen at startup only
         service.recover_expired_leases(now_ms=2_000)

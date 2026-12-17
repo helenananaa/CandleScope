@@ -56,7 +56,10 @@ V2 决策使用包含前序 hash 的逐事件链，报告只保留每 100 个市
   hash 逐字节不变。每次读取都重算 `matrix_hash`，并核对报告 hash，不符就是 `REPORT_CORRUPT`。
 - 完成事务里同时写入报告、`COMPLETED` 和 `COMPUTING`，所以完成的 Run 总有一个已知的矩阵状态。
   随后同一个 worker 用同一批输入（冻结的 intents、行情、主结果）算矩阵，写 `READY`，出错写
-  `FAILED`（带错误码），被中断写 `INTERRUPTED`。后写的状态都要求当前仍是 `COMPUTING`。
+  `FAILED`（带错误码），被中断写 `INTERRUPTED`。后写的状态都要求当前仍是 `COMPUTING`，只有一个
+  例外：`READY` 也可以替换 `INTERRUPTED`。矩阵只有发布结果的那个 worker 会算，租约过期时它可能只是
+  暂停了（比如笔记本睡眠），醒来算完的矩阵照样保留。独立 worker 进程的监督者清理时还要核对 Run 的
+  generation，不会改到新一代 worker 的矩阵。
   矩阵算完之前 worker 的槽位和租约一直占着，档位仍逐个计算，不并行。
 - 矩阵失败或超出 Run 的时限，不再让 Run 失败：结果已经发布，只是矩阵记为 `FAILED`。
   取消一个矩阵还在计算的已完成 Run，会把矩阵记为 `FAILED`（`CANCELLED`），Run 保持完成；
