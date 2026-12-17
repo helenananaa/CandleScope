@@ -215,7 +215,8 @@ def migrate_replay_schema(connection: sqlite3.Connection, *, now_ms: int) -> Non
             f"replay schema {current} is newer than supported {REPLAY_SCHEMA_VERSION}"
         )
     # 6 -> 7 adds no table. Checkpoint states may carry a closed-bar tail
-    # (replay-bar-builder-state.v2), which a version 6 program cannot read.
+    # (replay-bar-builder-state.v2) and SQL deltas a shift op, which a
+    # version 6 program cannot read.
     if current in (4, 5, 6):
         keep_pre_migration_copy(
             connection, schema="replay", from_version=current, to_version=REPLAY_SCHEMA_VERSION,

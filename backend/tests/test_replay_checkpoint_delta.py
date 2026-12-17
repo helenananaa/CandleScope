@@ -17,6 +17,55 @@ def test_delta_patch_round_trip(base, current):
     assert canonical_json_bytes(delta.apply(base, delta.difference(base, current))) == canonical_json_bytes(current)
 
 
+def _rows(start, stop):
+    return [{"open_time_ms": index * 60_000, "close": str(100 + index % 7)} for index in range(start, stop)]
+
+
+@pytest.mark.parametrize("base,current,shift", [
+    (_rows(0, 64), _rows(1, 65), 1),
+    (_rows(0, 64), _rows(5, 70), 5),
+    (_rows(0, 64), _rows(3, 64), 3),
+    (_rows(0, 64), _rows(80, 90), None),
+    (_rows(0, 64), [{"open_time_ms": 0, "close": "999"}, *_rows(1, 64)], None),
+    ({"bars": _rows(0, 64), "n": 1}, {"bars": _rows(2, 66), "n": 2}, 2),
+    ([[1, 2], [3, 4], [5, 6]], [[3, 4], [5, 7]], 1),
+    ([1, 2, 3], [2, 3], 1),
+])
+def test_shift_patch_round_trip(base, current, shift):
+    from app.replay.canonical import canonical_json_bytes
+
+    patch = delta.difference(base, current)
+    assert canonical_json_bytes(delta.apply(base, patch)) == canonical_json_bytes(current)
+    found = patch[2]["bars"] if isinstance(base, dict) else patch
+    assert (found[1] if found[0] == "s" else None) == shift
+
+
+def test_shift_scan_is_bounded_and_a_sliding_tail_stays_small(monkeypatch):
+    from app.replay.canonical import canonical_json_bytes
+
+    base = _rows(0, 3000)
+    current = _rows(1500, 3001)
+    # The new first row sits past the scan bound: positional diff instead.
+    assert delta.difference(base, current)[0] == "l"
+    monkeypatch.setattr(delta, "SHIFT_SCAN", 0)
+    assert delta.difference(_rows(0, 64), _rows(1, 65))[0] == "l"
+    monkeypatch.undo()
+    # A 64-row tail that slid by 16 rows keeps every unchanged row out of the patch.
+    shifted = canonical_json_bytes(delta.difference(_rows(0, 64), _rows(16, 80)))
+    assert len(shifted) < len(canonical_json_bytes(_rows(64, 80))) + 32
+    monkeypatch.setattr(delta, "SHIFT_SCAN", 0)
+    assert len(canonical_json_bytes(delta.difference(_rows(0, 64), _rows(16, 80)))) > 3 * len(shifted)
+
+
+@pytest.mark.parametrize("drop", [0, 4, -1, True, "1", 1.0])
+def test_invalid_shift_is_rejected(drop):
+    from app.replay.checkpoints import CheckpointError
+
+    with pytest.raises(CheckpointError):
+        delta.apply([1, 2, 3], ["s", drop, None])
+    assert delta.apply([1, 2, 3], ["s", 3, ["l", 0, {}, [9]]]) == [9]
+
+
 def test_phase_batch_matches_scalar_across_rotation_rollback_and_damage(monkeypatch):
     import random
     import sqlite3
@@ -376,8 +425,10 @@ async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, ver
 
     path = tmp_path / "old.db"
     with monkeypatch.context() as patch:
-        # Write what the older program wrote: whole-window v1 builder states.
+        # Write what the older program wrote: whole-window v1 builder states
+        # and no shift patches.
         patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        patch.setattr(delta, "SHIFT_SCAN", 0)
         service, run_id, session = await seed(path)
         if version >= 5:
             patch.setattr(delta, "MIN_BYTES", 0)
