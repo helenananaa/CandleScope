@@ -420,8 +420,11 @@ def verify_report_hash(report: Mapping[str, Any]) -> bool:
 
 
 def export_bundle(
-    run: Mapping[str, Any], result: Mapping[str, Any] | None = None
+    run: Mapping[str, Any], result: Mapping[str, Any] | None = None,
+    *, cost_sensitivity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The export bundle. ``cost_sensitivity`` is the matrix record of a report that holds
+    only a reference to it (#935); older reports carry their matrix and get none."""
     if result is not None and result.get("schemaVersion") in {
         REPORT_SCHEMA,
         REPORT_SCHEMA_V2,
@@ -449,6 +452,10 @@ def export_bundle(
             "json": {"reportHash": report["hashes"]["report"]},
             "csv": {"reportHash": report["hashes"]["report"]},
         }
+    if cost_sensitivity is not None:
+        bundle["manifest"]["costSensitivity"] = {
+            "state": cost_sensitivity["state"], "matrixHash": cost_sensitivity["matrixHash"]}
+        bundle["cost_sensitivity"] = copy.deepcopy(dict(cost_sensitivity))
     return bundle
 
 

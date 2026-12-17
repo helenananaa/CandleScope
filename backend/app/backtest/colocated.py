@@ -451,6 +451,9 @@ def execute(service, run_id, spec, events, options):
             current = service.repository.get_run_by_id(run_id)
             if current is None or int(current["generation"]) != generation or current["state"] in {"CANCELLED", "CANCELLING"}:
                 raise BacktestError("IDENTITY_MUTATION", "backtest run was cancelled or superseded")
+            # A completed run may still be computing its cost-sensitivity matrix (#935).
+            if current["state"] == "COMPLETED" and service.repository.cost_sensitivity_status(run_id) == ("FAILED", "CANCELLED"):
+                raise BacktestError("IDENTITY_MUTATION", "cost sensitivity was cancelled")
             now = time.monotonic()
             call_limit = deadline.value
             if call_limit and now > call_limit:
@@ -461,15 +464,20 @@ def execute(service, run_id, spec, events, options):
                 raise BacktestError("PROVIDER_CRASH_UNRECOVERABLE", "whole-run worker exited without a result")
     except BaseException as exc:
         worker.stop()
+        stamp = options.get("now_ms") or int(time.time()*1000)
         if not isinstance(exc, Exception):
             # Preserve the runtime's interruption/requeue path.
+            service.repository.interrupt_cost_sensitivity(run_id, now_ms=stamp)
             raise
         error = exc if isinstance(exc, BacktestError) else BacktestError("PROVIDER_CRASH_UNRECOVERABLE", str(exc))
         current = service.repository.get_run_by_id(run_id)
         if current is not None and current["state"] == "QUEUED":
             service.fail_queued_run(run_id, error, now_ms=options.get("now_ms"),
                                     expected_generation=generation)
-        service._mark_failed(run_id, options.get("now_ms") or int(time.time()*1000), error, expected_generation=generation)
+        service._mark_failed(run_id, stamp, error, expected_generation=generation)
+        # The child may have published the run and been stopped in its matrix.
+        service.repository.end_cost_sensitivity(run_id, state="FAILED", code=error.code, message=str(error),
+                                                updated_at_ms=stamp)
         if error is exc:
             raise
         raise error from exc
