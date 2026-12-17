@@ -322,7 +322,7 @@ class TrainingRunRepository:
                     base_interval, display_interval, initial_equity,
                     current_equity, summary_revision, revision,
                     source_sequence, virtual_time_ms, active_rule_revision,
-                    catalog_epoch, dataset_epoch, compatibility,
+                    catalog_epoch, dataset_epoch, compatibility, hedge_review_nodes,
                     created_at_ms, updated_at_ms, saved_at_ms
                 ) VALUES (
                     ?, NULL, 'replay.v3', 'replay.training.v2',
@@ -330,7 +330,7 @@ class TrainingRunRepository:
                     NULL, NULL, NULL, NULL, ?, ?,
                     'TOUCH_OR_TAPE_V2', ?, NULL, NULL, NULL, ?,
                     NULL, NULL, ?, ?, 0, 0, 0, ?, 0,
-                    NULL, NULL, 'READY', ?, ?, ?
+                    NULL, NULL, 'READY', 1, ?, ?, ?
                 )
                 """,
                 (
@@ -1575,6 +1575,7 @@ class TrainingRunRepository:
                        r.simulation_contract_hash,
                        r.simulation_model_version,
                        r.account_fidelity, r.insurance_adl_fidelity,
+                       r.hedge_review_nodes,
                        r.base_interval, r.display_interval, r.compatibility,
                        r.exchange, r.market_type, r.settlement_asset,
                        r.catalog_epoch, r.dataset_epoch, r.initial_equity,
@@ -1678,6 +1679,7 @@ class TrainingRunRepository:
             "simulation_model_version": row["simulation_model_version"],
             "account_fidelity": row["account_fidelity"],
             "insurance_adl_fidelity": row["insurance_adl_fidelity"],
+            "hedge_review_nodes": int(row["hedge_review_nodes"]),
         }
 
     async def integrity(self, run_id: str) -> dict[str, object]:

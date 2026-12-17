@@ -8,7 +8,7 @@ from app.core.pre_migration_copy import keep_pre_migration_copy
 from app.replay.canonical import canonical_sha256
 
 
-TRAINING_SCHEMA_VERSION = 32
+TRAINING_SCHEMA_VERSION = 33
 TRAINING_SCHEMA_ID = "replay.training.v2"
 TIME_COMMITMENT_SCHEMA_VERSION = "replay.time-commitment.v1"
 START_SELECTION_SCHEMA_VERSION = "replay.start-selection.v1"
@@ -2598,6 +2598,18 @@ def _ensure_hedge_admission_cursor(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE replay_hedge_track_public_binding ADD COLUMN initial_event_sequence INTEGER")
 
 
+def _ensure_hedge_review_nodes(connection: sqlite3.Connection) -> None:
+    # How many review nodes a HEDGE tape range keeps: 2 (median trade time and
+    # range end) for every run written before v33, 1 (range end) for runs
+    # created since. A run keeps its rule for life and its forks copy it.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(replay_training_run)")}
+    if "hedge_review_nodes" not in columns:
+        connection.execute(
+            "ALTER TABLE replay_training_run ADD COLUMN hedge_review_nodes INTEGER NOT NULL DEFAULT 2 "
+            "CHECK (hedge_review_nodes IN (1, 2))"
+        )
+
+
 def _ensure_training_query_indexes(connection: sqlite3.Connection) -> None:
     # Global events are read by global_sequence or (track, source_sequence).
     # Both unique constraints already cover these queries. Older databases
@@ -2738,7 +2750,7 @@ CREATE TABLE IF NOT EXISTS replay_training_global_event_block (
 """
 
 
-_UPGRADABLE_TRAINING_SCHEMA_VERSIONS = frozenset(range(19, 32))
+_UPGRADABLE_TRAINING_SCHEMA_VERSIONS = frozenset(range(19, 33))
 
 
 def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> None:
@@ -2767,11 +2779,12 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
             connection, schema="replay-training",
             from_version=current, to_version=TRAINING_SCHEMA_VERSION,
         )
+        _ensure_hedge_review_nodes(connection)
         _execute_script(connection, TRAINING_SCHEMA_V30_TRACK_ORDINAL)
         _execute_script(connection, TRAINING_SCHEMA_V32_EVENT_BLOCKS)
         if current >= 26:
             _ensure_training_query_indexes(connection)
-    if current in {28, 29, 30, 31}:
+    if current in {28, 29, 30, 31, 32}:
         _execute_script(connection, TRAINING_SCHEMA_V29_NOTE_CAPTURES)
         connection.execute("UPDATE replay_training_schema_version SET version=?,applied_at_ms=? WHERE singleton=1",
                            (TRAINING_SCHEMA_VERSION, now_ms))
@@ -2855,6 +2868,7 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
         _execute_script(connection, script)
     _ensure_interval_curve_bounds(connection)
     _ensure_hedge_admission_cursor(connection)
+    _ensure_hedge_review_nodes(connection)
     _ensure_training_query_indexes(connection)
     connection.execute(
         """
