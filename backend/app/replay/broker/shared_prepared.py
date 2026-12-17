@@ -320,6 +320,7 @@ class SharedPreparedInterval(PreparedBarInterval):
             builder._closed_prefix_hash = builder._closed_chain_hash = prefix
             builder._closed_bars = []
             builder._closed_encoding_cache = {}
+            builder._prepared_closed_hashes = None
             builder._active_bar = None
             builder._replay_events_applied += skipped
             builder._last_base_open_ms = self.market.row(skipped - 1)[0]
@@ -327,13 +328,10 @@ class SharedPreparedInterval(PreparedBarInterval):
             # A short first interval may start with a much larger warmup tail.
             # Trim that already-closed prefix before append's one-row eviction;
             # otherwise the declared compact capacity and checkpoint disagree.
-            remove = len(builder._closed_bars) - retained
-            for bar in builder._closed_bars[:remove]:
-                ordinal = builder._closed_prefix_count + 1
-                builder._closed_prefix_hash = builder._next_closed_chain_hash(
-                    builder._closed_prefix_hash, ordinal, bar)
-                builder._closed_prefix_count = ordinal
-            builder._closed_bars = builder._closed_bars[remove:]
+            # The prefix of a tail-mode origin starts at its serialized tail,
+            # not at the window, so move it by ordinal.
+            builder._advance_prefix(retained)
+            builder._closed_bars = builder._closed_bars[len(builder._closed_bars) - retained:]
             builder._closed_encoding_cache = {}
         builder.apply_bars_final_state(self.bars[skipped:end])
         return builder

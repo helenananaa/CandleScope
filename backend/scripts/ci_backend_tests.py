@@ -30,6 +30,7 @@ STAGES = {
         "test_replay_bar_dataset.py", "test_replay_bar_source.py",
         "test_replay_blind_epoch.py", "test_replay_canonical_encoder.py",
         "test_replay_catalog_shutdown.py", "test_replay_checkpoint_delta.py",
+        "test_replay_closed_bar_tail.py",
         "test_replay_checkpoints.py", "test_replay_clock.py", "test_replay_commands.py",
         "test_replay_dependency_boundaries.py", "test_replay_determinism.py",
         "test_replay_drawing_rejections.py",

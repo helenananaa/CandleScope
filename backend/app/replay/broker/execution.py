@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 
+from bisect import bisect_left
 from collections import Counter
 from copy import copy
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation, localcontext
+from operator import attrgetter
 from typing import Mapping, Sequence
 
 from ..bars.builder import ReplayBarBuilder, ReplayDisplayBar
@@ -87,6 +89,7 @@ from .risk import (
 )
 
 
+_OPEN_TIME = attrgetter("open_time_ms")
 BROKER_STATE_SCHEMA_VERSION = "replay-conservative-broker-state.v1"
 BROKER_STATE_HASH_SCHEMA_VERSION = "replay-conservative-broker-hash.v1"
 FINAL_STATE_PROJECTION_SCHEMA_VERSION = "replay-final-state-projection.v1"
@@ -420,7 +423,8 @@ class ConservativeBarBroker:
         active = self._bar_builder.active_bar
         if active is not None:
             return active.open_time_ms
-        closed = self._bar_builder.closed_bars
+        # Read the in-memory window directly: copying it is O(window).
+        closed = getattr(self._bar_builder, "bar_builder", self._bar_builder)._closed_bars
         return None if not closed else closed[-1].open_time_ms
 
     def final_state_transport_projection(
@@ -429,27 +433,38 @@ class ConservativeBarBroker:
     ) -> dict[str, object]:
         """Build an exact compact public-state replacement after a hidden scan.
 
-        Broker checkpoints retain 2,048 rich display-bar objects. Repeating
-        their JSON field names on every one-day step dominated the wire frame.
-        The stream only needs the changed retained suffix plus the complete
-        small interaction state. Decimal values stay exact; the browser
+        A one-day step reveals 1,441 rich display-bar objects. Repeating their
+        JSON field names dominated the wire frame. The stream only needs the
+        changed suffix plus the complete small interaction state. Decimal
+        values stay exact; the browser
         reconstructs and validates the final retained boundary fail-closed.
+
+        The suffix comes from the in-memory window. The retained range starts
+        at the serialized closed tail or the suffix, whichever is earlier, so
+        a client holding only the last snapshot can always rebuild it. Older
+        rows stay with the client as context.
         """
 
-        bars = [*self._bar_builder.closed_bars]
-        active = self._bar_builder.active_bar
-        if active is not None:
-            bars.append(active)
-        retained_start = None if not bars else bars[0].open_time_ms
-        retained_end = None if not bars else bars[-1].open_time_ms
-        if replace_from_open_ms is None or retained_start is None:
-            suffix = bars
-        else:
-            suffix = [
-                bar
-                for bar in bars
-                if bar.open_time_ms >= max(replace_from_open_ms, retained_start)
-            ]
+        builder = self._bar_builder
+        nested = getattr(builder, "bar_builder", builder)
+        window = nested._closed_bars
+        tail_index = len(window) - (nested._closed_count - nested._closed_prefix_count)
+        suffix_index = (
+            0 if replace_from_open_ms is None
+            else bisect_left(window, replace_from_open_ms, key=_OPEN_TIME)
+        )
+        start = min(tail_index, suffix_index)
+        suffix = window[suffix_index:]
+        active = builder.active_bar
+        if active is not None and (
+            replace_from_open_ms is None or active.open_time_ms >= replace_from_open_ms
+        ):
+            suffix.append(active)
+        first = window[start] if start < len(window) else active
+        last = active if active is not None else (window[-1] if window else None)
+        retained_start = None if first is None else first.open_time_ms
+        retained_end = None if last is None else last.open_time_ms
+        retained_count = len(window) - start + (active is not None)
         effective_replace_from = None if not suffix else suffix[0].open_time_ms
         scales, first_open_ms, default_span_ms, packed = _pack_final_state_bars(suffix)
         return {
@@ -460,7 +475,7 @@ class ConservativeBarBroker:
                 "replace_from_open_ms": effective_replace_from,
                 "retained_start_open_ms": retained_start,
                 "retained_end_open_ms": retained_end,
-                "retained_count": len(bars),
+                "retained_count": retained_count,
                 "bar_count": len(suffix),
                 "first_open_ms": first_open_ms,
                 "default_close_span_ms": default_span_ms,
@@ -2460,7 +2475,10 @@ class ConservativeBarBroker:
             return None
         frozen = copy(self)
         frozen._bar_builder = copy(self._bar_builder)
-        frozen._bar_builder._closed_bars = list(self._bar_builder._closed_bars)
+        # The frame only serializes; it needs the written closed rows.
+        frozen._bar_builder._closed_bars = list(
+            self._bar_builder.serialized_closed_bars()
+        )
         frozen._snapshot_component_versions = dict(
             getattr(self, "_snapshot_component_versions", {})
         )

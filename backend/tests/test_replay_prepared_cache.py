@@ -31,8 +31,11 @@ class Source:
         return {"source_revision": self.revision}
 
 
-def fixture():
-    broker = make_broker()
+def fixture(max_closed_bars=32, *, legacy=False):
+    broker = make_broker(max_closed_bars=max_closed_bars)
+    if legacy:
+        # As restored from a v1 state: the builder writes its whole window.
+        broker._bar_builder._legacy_window = True
     broker.place_order(request(client_order_id="open"), command_id="open")
     broker.apply_bar(bar(0, 100))
     return broker, [bar(i, str(100 + i % 7)) for i in range(1, 514)]
@@ -91,6 +94,55 @@ def test_invalid_or_mismatched_cache_rebuilds(tmp_path, mismatch):
     else:
         kwargs["chain"] = "sha256:" + "f" * 64
     assert not prepare(path, broker, bars, **kwargs).loaded_from_cache
+
+
+def test_tail_builder_reuses_its_cache_and_keeps_its_window(tmp_path, monkeypatch):
+    broker, bars = fixture(300)
+    slow, _ = fixture(300)
+    path = tmp_path / "index.zlib"
+    index = prepare(path, broker, bars)
+    index.apply(broker, 0, 131)
+    before = broker.snapshot()
+    assert before["bar_builder"]["schema_version"] == "replay-bar-builder-state.v2"
+
+    def fail(*args, **kwargs):
+        raise AssertionError("cache hit rebuilt the market index")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PreparedBarInterval, "__init__", fail)
+        loaded = prepare(path, broker, bars, 131, index.chains[131])
+    assert loaded.loaded_from_cache
+    assert broker.snapshot() == before
+    loaded.apply(broker, 131, 512)
+    for event in bars[:512]:
+        slow.apply_bar(event)
+    assert broker.snapshot() == slow.snapshot()
+    assert broker.bar_builder.closed_bars == slow.bar_builder.closed_bars
+    assert len(broker.bar_builder.closed_bars) == 300
+
+    # A file written by the previous cache version is ignored and replaced.
+    old = prepared_cache.MAGIC.replace(b".v6", b".v5")
+    path.write_bytes(old + path.read_bytes()[len(prepared_cache.MAGIC):])
+    fresh, _ = fixture(300)
+    assert not prepare(path, fresh, bars).loaded_from_cache
+    assert path.read_bytes().startswith(prepared_cache.MAGIC)
+
+
+def test_whole_window_and_tail_builders_never_share_an_index(tmp_path):
+    path = tmp_path / "index.zlib"
+    legacy, bars = fixture(300, legacy=True)
+    prepare(path, legacy, bars).apply(legacy, 0, 100)
+    assert legacy.snapshot()["bar_builder"]["schema_version"] == "replay-bar-builder-state.v1"
+    tail, _ = fixture(300)
+    index = prepare(path, tail, bars)
+    assert not index.loaded_from_cache
+    index.apply(tail, 0, 100)
+    assert tail.snapshot()["bar_builder"]["schema_version"] == "replay-bar-builder-state.v2"
+    assert tail.snapshot()["bar_builder"]["closed_chain_hash"] == (
+        legacy.snapshot()["bar_builder"]["closed_chain_hash"]
+    )
+    again, _ = fixture(300, legacy=True)
+    assert not prepare(path, again, bars).loaded_from_cache
 
 
 def test_cache_io_failure_is_optional(tmp_path, monkeypatch):

@@ -345,17 +345,45 @@ async def test_delta_transaction_rollback_and_session_delete(tmp_path, monkeypat
         await service.shutdown(step_timeout=1)
 
 
+def _checkpoint_rows(path):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        return [tuple(row) for row in c.execute(
+            "SELECT checkpoint_id,session_id,payload,payload_sha256,state_hash FROM replay_checkpoint "
+            "ORDER BY checkpoint_id")]
+
+
+def _nested_builder_versions(path, session):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        rows = c.execute("SELECT * FROM replay_checkpoint WHERE session_id=? ORDER BY checkpoint_id",
+                         (session,)).fetchall()
+        return [CheckpointCodec().decode(delta.resolve(c, row))["component_state"]["bar_builder"]["schema_version"]
+                for row in rows]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("version", [4, 5])
+@pytest.mark.parametrize("version", [4, 5, 6])
 async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, version, monkeypatch):
     import sqlite3
+    from app.replay.bars import builder as builder_module
+    from app.replay.storage.schema import REPLAY_SCHEMA_VERSION
+
     path = tmp_path / "old.db"
-    service, run_id, session = await seed(path)
-    if version == 5:
-        monkeypatch.setattr(delta, "MIN_BYTES", 0)
-        await advance(service, run_id, session, 2)
-    before = await service.get_session_state(session)
-    await service.shutdown(step_timeout=1)
+    with monkeypatch.context() as patch:
+        # Write what the older program wrote: whole-window v1 builder states.
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        service, run_id, session = await seed(path)
+        if version >= 5:
+            patch.setattr(delta, "MIN_BYTES", 0)
+            await advance(service, run_id, session, 2)
+        before = await service.get_session_state(session)
+        await service.shutdown(step_timeout=1)
     with sqlite3.connect(path) as c:
         if version == 4:
             c.execute("DROP TABLE replay_checkpoint_delta_ref")
@@ -363,10 +391,29 @@ async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, ver
         else:
             assert c.execute("SELECT COUNT(*) FROM replay_checkpoint_delta_ref").fetchone()[0] > 0
         c.execute("UPDATE replay_schema_version SET version=?", (version,))
+    stored = _checkpoint_rows(path)
+    versions = _nested_builder_versions(path, session)
+    assert set(versions) == {"replay-bar-builder-state.v1"}
+    # The upgraded program would write a tail for a new builder of this size.
+    monkeypatch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 1)
     upgraded = await _risk_service(path)
     try:
+        copy = path.with_name(f"{path.name}.pre-replay-v{version}-to-v{REPLAY_SCHEMA_VERSION}.sqlite")
+        with sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True) as c:
+            assert c.execute("SELECT version FROM replay_schema_version").fetchone() == (version,)
+        assert _checkpoint_rows(path) == stored
         after = await upgraded.get_session_state(session)
         assert after["state_hash"] == before["state_hash"]
         assert after["cursor"] == before["cursor"]
+        if version == 6:
+            await _send(upgraded, run_id=run_id, session_id=session, command_id="after-upgrade",
+                        command_type=ReplayV2CommandType.ADVANCE,
+                        payload={"basis": "BASE_BAR", "count": 1})
     finally:
         await upgraded.shutdown(step_timeout=1)
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT version FROM replay_schema_version").fetchone() == (REPLAY_SCHEMA_VERSION,)
+    if version == 6:
+        # The session restored from v1 keeps writing v1.
+        assert _checkpoint_rows(path)[:len(stored)] == stored
+        assert set(_nested_builder_versions(path, session)) == {"replay-bar-builder-state.v1"}

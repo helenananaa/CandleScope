@@ -24,7 +24,7 @@ from .prepared_display import PreparedDisplay
 from .prepared_interval import PreparedBarInterval, _BarListMarket, _PreparedChains
 from .shared_prepared import AccountRanges
 
-VERSION = "prepared-market-cache.v5"
+VERSION = "prepared-market-cache.v6"
 MAGIC = (VERSION + "\n").encode("ascii")
 STATE_FIELDS = (
     "_closed_count",
@@ -170,6 +170,7 @@ def load(path, source, builder, chain_hash, binding):
                 return None
             candidate._closed_bars = pool[first:last]
             candidate._closed_encoding_cache = {}
+            candidate._prepared_closed_hashes = None
             candidate._active_bar = (
                 None if active is None else ReplayDisplayBar(*active)
             )
