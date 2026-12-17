@@ -485,3 +485,39 @@ def test_zoned_day_chunks_follow_local_midnight(start):
     scheduler = scheduler_for(None, chunk_bars=1)
     chunks = scheduler._split_request(req)
     assert [(c.request.start_ms, c.request.end_ms) for c in chunks] == [(t, t) for t in reversed(opens)]
+
+
+def test_partial_cold_group_resumes_only_the_original_members_grid():
+    from tests.test_backfill_coordinator import _quota_deferral
+
+    async def run():
+        members = set()
+        resumed = set()
+
+        async def execute(req):
+            group = req._cold_group
+            if group is not None and not members:
+                members.update(range(group.start_ms, group.end_ms + 1, 10007 * MINUTE))
+                # The execution layer sets this on the temporary request
+                # after a partial native commit, before yielding its slot.
+                group.metadata["resume_cold_cover"] = True
+                raise _quota_deferral(.01)
+            if req.metadata.get("resume_cold_cover"):
+                assert group is None
+                resumed.add(req.start_ms)
+            return RepairOutcome(req, "completed", verified_contiguous=True)
+
+        scheduler = scheduler_for(execute)
+        try:
+            page = request(0, 15, name="page", interval="10007m", metadata={
+                "required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                "query_reason": "query_empty", "history_calendar_id": "crypto.24x7.utc",
+            })
+            page.priority, page.reason = 10, "initial_history"
+            _, done = scheduler.submit(page)
+            await asyncio.wait_for(done, 3)
+            assert len(members) == 4 and resumed == members
+        finally:
+            await scheduler.shutdown()
+
+    asyncio.run(run())

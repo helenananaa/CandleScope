@@ -1829,6 +1829,7 @@ class BackfillScheduler:
         request = chunk.request
         metadata = request.metadata
         if (not metadata.get("required_history_composition") or chunk.defer_count
+                or metadata.get("resume_cold_cover")
                 or request.start_ms != request.end_ms or metadata.get("query_reason") != "query_empty"
                 or metadata.get("history_calendar_id") != "crypto.24x7.utc"
                 or "initial_history" not in self._reasons(request)):
@@ -1863,7 +1864,8 @@ class BackfillScheduler:
             older = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
             # A startup probe briefly holds untouched siblings. An expired
             # hold is not an actual attempt or a pending provider cooldown.
-            if (older is None or older.defer_count or older.eligible_at_monotonic > now
+            if (older is None or older.defer_count or older.request.metadata.get("resume_cold_cover")
+                    or older.eligible_at_monotonic > now
                     or older.request.priority != request.priority or older.request.reason != request.reason
                     or older.request.start_ms != start - width or older.request.end_ms != start - width):
                 break
@@ -1899,6 +1901,19 @@ class BackfillScheduler:
                     chunk.request._cold_group = proposal
                     try:
                         outcome = await self._execute(chunk.request)
+                    except RateLimitDeferred:
+                        # A group is a temporary copy. If native pages were
+                        # committed before deferral, each original candle must
+                        # resume its own grid instead of treating the partial
+                        # writes as unrelated warm history.
+                        if (proposal is not None and proposal.metadata.get("resume_cold_cover")
+                                and self._chunks.get(chunk.chunk_id) is chunk):
+                            count = proposal.metadata["interval_work_plan"]["effective_target_bars"]
+                            for offset in range(count):
+                                peer = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
+                                if peer is not None:
+                                    peer.request.metadata["resume_cold_cover"] = True
+                        raise
                     finally:
                         chunk.request._cold_group = None
                     if (proposal is not None and outcome.verified_contiguous is True
