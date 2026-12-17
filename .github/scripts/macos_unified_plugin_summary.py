@@ -44,7 +44,10 @@ STEPS = (
         "Marketplace install, upgrade, migration from a Platform v2 predecessor, restart, "
         "manual and health rollback",
     ),
-    ("predecessor", "Migrated profile reopened in the preceding packaged application"),
+    (
+        "predecessor",
+        "Migrated profile's plugin data reopened in the preceding packaged application",
+    ),
 )
 
 # Fixed gaps of a GitHub macOS runner (user decision on #819, 2026-12-14).
@@ -92,6 +95,15 @@ ALWAYS_UNVERIFIED = (
     ),
 )
 
+# The preceding application cannot open databases the current one moved to a newer schema
+# (#914), so the predecessor step reuses only the migrated plugin data.
+PREDECESSOR_PLUGIN_DATA_ONLY = (
+    "The preceding application reopens only the migrated plugin data (profile/plugins); its "
+    "app data, databases, library, HOME and temp folders are new and empty. Going back "
+    "across non-plugin database versions follows the restore steps in RELEASE_NOTES.md and "
+    "is not checked."
+)
+
 RESULT = {"success": "passed", "failure": "failed", "cancelled": "cancelled"}
 
 
@@ -128,6 +140,12 @@ def build(outcomes, arch, predecessor_requested):
                     "reason": f"Step outcome: {outcome}.",
                 })
         steps.append({"id": step_id, "check": check, "outcome": outcome, "result": result})
+    if predecessor_requested:
+        unverified.append({
+            "id": "predecessor-plugin-data-only",
+            "status": "待验",
+            "reason": PREDECESSOR_PLUGIN_DATA_ONLY,
+        })
     other = "x64 (Intel)" if arch == "arm64" else "arm64 (Apple Silicon)"
     unverified.append({
         "id": "other-architecture",
