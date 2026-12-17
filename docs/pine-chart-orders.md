@@ -140,6 +140,9 @@ failure aborts publication; scenario workers close on success and failure.
 `cost_sensitivity_mode=SKIP` remains available. V1 execution has no matrix, matching
 the existing generic execution contract. The matrix changes the complete report
 seal; it leaves primary decisions, fills, ledger, orders and curves unchanged.
+Other backtests now publish their result first and store the matrix in its own
+record afterwards (#935). Host Pine runs keep it inside the sealed report, because
+the baseline reexecution has to pass before anything is published.
 
 Relative/trailing exits now enter admission using allocated entry costs, or the
 observed quote before their entry fills. The matcher subsequently binds the

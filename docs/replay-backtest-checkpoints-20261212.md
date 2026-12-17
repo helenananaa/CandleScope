@@ -29,6 +29,8 @@ python -c "import _candlescope_tape as tape; print(tape.__file__, tape.TAPE_ABI)
 
 工作进程只导入运行需要的模块。本地数据集、行情历史、交易所注册表、pydantic 请求契约和 Pine 原生会话只在父进程创建运行、或在 Pine 引擎运行时加载。结果和报告在子进程里已经落库，常驻工作线程丢弃返回值，所以它的运行只回传运行编号、代次、状态、执行通道和四个结果摘要。其他调用方仍收到完整记录。在本进程排入的运行会立即唤醒空闲的工作槽，其他进程排入的运行仍由每 0.2 秒一次的检查发现。
 
+成本敏感性矩阵在主结果之后计算（[#935](https://github.com/helenananaa/CandleScope/issues/935)）。报告在矩阵的位置写一个固定引用，和结果一起封存并标记完成，矩阵状态同时记为“计算中”。之后同一个工作进程用同样的冻结订单意图、行情和主结果算出矩阵，存进 `backtest_cost_sensitivity`，状态改为就绪、失败或中断。矩阵内容、矩阵摘要和各情景的成交与账本摘要逐字节不变；报告摘要只因矩阵移出而变化，把矩阵放回去就得到原来的摘要。矩阵算完前工作槽和租约一直占用，所以并发数和总耗时不变，只是结果早一步可读。矩阵失败或超时不再让运行失败；取消一个矩阵还在计算的运行，只结束矩阵。工作进程结束时还没算完的矩阵记为中断，重启后不重算，因为检查点已在完成时删除。Study 运行、Host Pine 运行、`SKIP` 和不适用矩阵的运行仍把矩阵写在报告里。`GET /backtests/runs/{id}/cost-sensitivity` 返回矩阵和状态，`BACKTEST_DEFERRED_SENSITIVITY_ENABLED=0` 恢复旧写法。详见 ADR-BACKTEST-009 的 2026-12-18 修订。
+
 桌面安装包把 Python 字节码编译为 `unchecked-hash`，导入时直接使用缓存，不再读取并哈希源文件。源文件和缓存总是一起更新：macOS 更新替换整个应用，Windows 安装程序先卸载旧版本，ZIP 包为每个源文件都带有新的缓存。因此直接修改安装目录里的源文件不会生效。可选的 `_native_rows` 扩展仍不随桌面运行时发布，它属于 `app` 包内的模块，需要单独的构建和验证。
 
 短 ASCII 策略输入和空决策直接计算相同的规范 JSON 摘要。策略仍然逐次观察行情、接收订单反馈。含账户视图的输入、复杂结构和无法精确编码的值走原有路径。回测结束时，成交和账本各编码一次，用同一份字节计算明细和整份报告摘要。普通金额始终以 Decimal 计算，序列化保留原有小数位和上下文。
@@ -274,6 +276,7 @@ K 线、逐笔构建器和经纪账户快照只编码一次各字段，先计算
 - `backend/tests/test_backtest_spawn_events.py` 还会用独立子进程接收跨分段的映射和尾段，验证顺序、金额文本、内容和进程隔离。
 - `backend/tests/test_replay_archive_long_paths.py` 覆盖深目录、只读索引重开、缓存损坏后重新下载及来源与缓存指向同一目录的拒绝路径。
 - `backend/tests/test_backtest_report_encoding.py` 对照规范全文、分块字节、图表摘要、响应正文、容量边界和损坏报告读取。
+- `backend/tests/test_backtest_deferred_sensitivity.py` 在 K 线、逐笔和收盘决策三种内核上对照新旧写法的矩阵字节和报告摘要，并覆盖矩阵计算中时读取结果、失败、取消、中断、租约恢复、记录损坏、旧报告与导出、独立进程的监督。
 - `backend/tests/test_run_result.py`、`test_strategy_runs.py` 复核部分平仓、反向开仓、多种运行类型、成交解释与响应格式。
 - `frontend/src/features/backtest/chart-tester/__tests__/chartStrategyResultCache.test.ts` 验证无解释、混合解释、缺失字段和缓存结果的独立性。
 - `frontend/src/features/replay/__tests__/replayUiModel.test.ts` 和 `replayTrainingWorkspace.test.tsx` 检查全局播放、推进中和失去控制权后的订单预估条件。
