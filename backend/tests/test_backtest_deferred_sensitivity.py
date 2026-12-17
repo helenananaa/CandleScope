@@ -472,3 +472,21 @@ def test_http_serves_the_record_and_exports_it_with_the_report(tmp_path, monkeyp
         assert client.get("/api/v1/backtests/runs/bt_missing/cost-sensitivity").status_code >= 400
     finally:
         service.shutdown()
+
+
+def test_a_worker_that_keeps_only_an_acknowledgement_releases_the_report_first(tmp_path, monkeypatch):
+    monkeypatch.delenv(SWITCH, raising=False)
+    body, method, tape, provider = _case("trade")
+    service = _service(tmp_path)
+    service._acknowledges_only = True
+    original = service._build_cost_sensitivity
+    held = []
+    monkeypatch.setattr(service, "_build_cost_sensitivity", lambda *a, **k: held.append(True) or original(*a, **k))
+    try:
+        run_id = service.create_run(body, idempotency_key="ack", now_ms=2)["run_id"]
+        completed = getattr(service, method)(run_id, events=tape, provider=provider(), now_ms=3)
+        assert held == [True] and "report" not in completed
+        assert completed["cost_sensitivity"]["state"] == "READY"
+        assert verify_report_hash(service.get_report(run_id))
+    finally:
+        service.shutdown()
