@@ -41,6 +41,7 @@ STAGES = {
         "test_replay_hedge_phase0_contract.py", "test_replay_hedge_phase0_inventory.py",
         "test_replay_hedge_phase1_contract.py", "test_replay_hedge_phase2_margin.py",
         "test_replay_hedge_phase3_inputs.py", "test_replay_hedge_phase4_accounting.py",
+        "test_replay_hedge_review_nodes.py",
         "test_replay_hedge_tape_cohort_batch.py", "test_replay_hedge_timeline.py",
         "test_replay_hedge_track_readmission.py", "test_replay_hedge_wave_commit.py",
         "test_replay_history_discovery.py", "test_replay_history_publish_cas.py",
