@@ -10,10 +10,12 @@ import secrets
 import sqlite3
 import time
 import uuid
+from bisect import bisect_left
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
+from operator import attrgetter
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Callable, Mapping, Sequence, TypeVar
@@ -36,7 +38,12 @@ from .actor import (
     ActorStreamSubscription,
     ReplaySessionActor,
 )
-from .bars.builder import ReplayBarBuilder, assess_bar_builder_capability
+from .bars.builder import (
+    BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION,
+    PublishedClosedRows,
+    ReplayBarBuilder,
+    assess_bar_builder_capability,
+)
 from .bars.trade_builder import TradeReplayBarBuilder
 from .broker.execution import ConservativeBarBroker
 from .broker.models import (
@@ -161,6 +168,9 @@ TRADE_SESSION_REF_SCHEMA_VERSION = "replay-trade-session-ref.v1"
 PAGED_BAR_SESSION_DATASET_SCHEMA_VERSION = "replay-paged-bar-session-dataset.v1"
 PAGED_BAR_SESSION_REF_SCHEMA_VERSION = "replay-paged-bar-session-ref.v1"
 BAR_REPLAY_RETAINED_TAIL_BARS = 2_048
+# A tape seed folds at most one trade page of minutes (TapeDisplayProjection).
+_PUBLISHED_HEAD_ROWS = 8_192
+_OPEN_TIME = attrgetter("open_time_ms")
 _TaskResult = TypeVar("_TaskResult")
 
 
@@ -1791,7 +1801,35 @@ class ReplayService:
         builder = snapshot["components"].get("bar_builder")
         if builder is None or builder.get("schema_version") != "replay-trade-bar-builder-state.v1":
             return None
-        return builder
+        return self._with_published_head(handle, epoch, builder)
+
+    @staticmethod
+    def _with_published_head(handle, epoch, builder):
+        """Put older rows from the live window before a published closed tail.
+
+        A v2 state writes only the last closed bars. A tape viewer seed may
+        need more, and the actor's in-memory window still has them. Rows
+        before the published tail's first bar are committed history, so any
+        live row before a matching first bar is the row the snapshot would
+        have carried. A worker may be moving the live builder, so copy the
+        window once and find the tail in the copy.
+        """
+        nested = builder["bar_builder"]
+        if (nested.get("schema_version") != BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+                or not nested["closed_prefix_count"] or handle.actor._data_epoch != epoch):
+            return builder
+        live = getattr(getattr(handle.actor._reducer, "_bar_builder", None), "bar_builder", None)
+        if live is None:
+            return builder
+        rows = list(live._closed_bars)
+        first = nested["closed_bars"][0]
+        index = bisect_left(rows, first["open_time_ms"], key=_OPEN_TIME)
+        if not index or index == len(rows) or rows[index].to_dict() != dict(first):
+            return builder
+        head = rows[max(0, index - _PUBLISHED_HEAD_ROWS):index]
+        return {**builder, "bar_builder": {
+            **nested, "closed_bars": PublishedClosedRows(head, nested["closed_bars"]),
+        }}
 
     def prepared_history_repository(self, session_id: str, data_epoch: str):
         from .broker.prepared_display import PreparedDisplayRepository

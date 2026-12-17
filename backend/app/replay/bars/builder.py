@@ -8,6 +8,7 @@ base-bar prefix and never fabricates missing BAR-source intervals.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence as SequenceABC
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
@@ -1635,6 +1636,33 @@ class ReplayBarBuilder:
             self._display_interval_ms,
             interval=self._display_interval,
         )
+
+
+class PublishedClosedRows(SequenceABC):
+    """A published closed tail preceded by older rows of the same window.
+
+    The older rows stay immutable ReplayDisplayBar objects and become dicts
+    only when read, so the conversion happens in the worker that folds them.
+    """
+
+    __slots__ = ("_head", "_tail")
+
+    def __init__(self, head: Sequence[ReplayDisplayBar], tail: Sequence[Mapping[str, object]]):
+        self._head = head
+        self._tail = tail
+
+    def __len__(self) -> int:
+        return len(self._head) + len(self._tail)
+
+    def __getitem__(self, index):  # type: ignore[override]
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        size = len(self._head)
+        return self._head[index].to_dict() if index < size else self._tail[index - size]
 
 
 def _disabled_capability(
