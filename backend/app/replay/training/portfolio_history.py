@@ -143,6 +143,8 @@ def export_intervals(snapshot, *, input_root):
 
     This is a complete export of the recorded portfolio-curve coverage, not a
     portable archive of an entire training run. The footer detects truncation.
+    Summaries are the committed records. A row recorded before #931 can keep
+    statistics its own inputs contradict; curve() rebuilds those, this does not.
     """
     root = Path(input_root).resolve()
     rows = snapshot["rows"]
