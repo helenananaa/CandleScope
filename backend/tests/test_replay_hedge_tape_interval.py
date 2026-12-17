@@ -22,6 +22,12 @@ from tests.test_replay_v2_training_phase6 import _send
 pytestmark = pytest.mark.anyio
 
 
+async def set_review_nodes(service, run, nodes):
+    assert await service.store.run_extension_write(lambda c: c.execute(
+        "UPDATE replay_training_run SET hedge_review_nodes=? WHERE run_id=?", (nodes, run),
+    ).rowcount) == 1
+
+
 async def make_run(
     root,
     *,
@@ -33,6 +39,7 @@ async def make_run(
     later_mark="105",
     time_policy="NONE",
     track_marks=None,
+    review_nodes=None,
 ):
     root.mkdir()
     symbols = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "DOGEUSDT",
@@ -80,6 +87,10 @@ async def make_run(
         )
     created = await service.training.create_run(request)
     run, sid = created["run"]["run_id"], created["run"]["adapter_session_id"]
+    if review_nodes is not None:
+        # New runs keep one review node per mark window. review_nodes=2 makes
+        # this a run created before training schema v33, before any advance.
+        await set_review_nodes(service, run, review_nodes)
     await fixtures._acquire(
         service, run_id=run, selected_session_id=sid, command_id="acquire"
     )
@@ -249,23 +260,26 @@ async def test_hedge_fixed_funding_withdrawal_reads_limits_without_audit_project
 
 
 @pytest.mark.parametrize(
-    "margin,sides,track_count,capital_kind",
+    "margin,sides,track_count,capital_kind,review_nodes",
     [
-        ("CROSS", ("LONG",), 1, None),
-        ("CROSS", ("SHORT",), 1, None),
-        ("CROSS", ("LONG", "SHORT"), 1, None),
-        ("ISOLATED", ("LONG", "SHORT"), 1, None),
-        ("CROSS", ("LONG", "SHORT"), 2, None),
-        ("ISOLATED", ("LONG", "SHORT"), 2, None),
-        ("CROSS", ("LONG", "SHORT"), 8, None),
-        ("CROSS", ("LONG", "SHORT"), 2, C.DEPOSIT),
-        ("CROSS", ("LONG", "SHORT"), 2, C.WITHDRAW),
+        ("CROSS", ("LONG",), 1, None, None),
+        ("CROSS", ("SHORT",), 1, None, None),
+        ("CROSS", ("LONG", "SHORT"), 1, None, None),
+        ("ISOLATED", ("LONG", "SHORT"), 1, None, None),
+        ("CROSS", ("LONG", "SHORT"), 2, None, None),
+        # Runs created before training schema v33 keep two nodes per window.
+        ("CROSS", ("LONG", "SHORT"), 2, None, 2),
+        ("ISOLATED", ("LONG", "SHORT"), 2, None, None),
+        ("CROSS", ("LONG", "SHORT"), 8, None, None),
+        ("CROSS", ("LONG", "SHORT"), 2, C.DEPOSIT, None),
+        ("CROSS", ("LONG", "SHORT"), 2, C.WITHDRAW, None),
     ],
     ids=["cross-long", "cross-short", "cross-both", "isolated-both",
-         "cross-two", "isolated-two", "cross-eight", "capital-deposit", "capital-withdraw"],
+         "cross-two", "cross-two-two-nodes", "isolated-two", "cross-eight",
+         "capital-deposit", "capital-withdraw"],
 )
 async def test_hedge_tape_intervals_match_scalar_across_mark_and_funding(
-    tmp_path, monkeypatch, margin, sides, track_count, capital_kind
+    tmp_path, monkeypatch, margin, sides, track_count, capital_kind, review_nodes
 ):
     source = fixtures._multi_trade_sources
     monkeypatch.setattr(
@@ -281,6 +295,7 @@ async def test_hedge_tape_intervals_match_scalar_across_mark_and_funding(
             margin=margin,
             sides=sides,
             track_count=track_count,
+            review_nodes=review_nodes,
         )
         try:
             if capital_kind is not None:
@@ -635,8 +650,9 @@ async def test_exact_source_count_keeps_partial_final_cohort(
     assert outcomes[0] == outcomes[1]
 
 
+@pytest.mark.parametrize("nodes", [1, 2])
 @pytest.mark.parametrize("policy", ["NONE", "HIDE_ALL"])
-async def test_adjacent_mark_windows_match_separate_commits_after_late_rollback(tmp_path, monkeypatch, policy):
+async def test_adjacent_mark_windows_match_separate_commits_after_late_rollback(tmp_path, monkeypatch, policy, nodes):
     from app.replay.training import hedge_tape_interval
     from app.replay.training.control_rules import virtual_event_time_ms
 
@@ -651,6 +667,7 @@ async def test_adjacent_mark_windows_match_separate_commits_after_late_rollback(
         service, run, sid, req, send = await make_run(
             tmp_path / str(limit), enabled=True, track_count=2, time_policy=policy,
             track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+            review_nodes=nodes,
         )
         try:
             store = service.training.store
@@ -685,7 +702,8 @@ async def test_adjacent_mark_windows_match_separate_commits_after_late_rollback(
                 cursors = await service.training.hedge_inputs._projection_cursors(run)
                 prior = await store.global_events(run)
                 async def fail_late(phases):
-                    assert len(phases) == 6
+                    # Three mark windows, one or two phases each.
+                    assert len(phases) == 3 * nodes
                     rows, pre, post = phases[-1]
                     def fail(connection):
                         post(connection)
@@ -727,7 +745,8 @@ async def test_adjacent_mark_windows_match_separate_commits_after_late_rollback(
     assert outcomes[0] == outcomes[1]
 
 
-async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nodes", [1, 2])
+async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_path, monkeypatch, nodes):
     import threading
     from app.replay import multi_actor_batch
     from app.replay.checkpoints import CheckpointCodec
@@ -741,6 +760,7 @@ async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_pat
     service, run, sid, req, send = await make_run(
         root, enabled=True, track_count=2,
         track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+        review_nodes=nodes,
     )
     try:
         await send("past-funding", C.ADVANCE_TO, dict(
@@ -763,7 +783,8 @@ async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_pat
             before = service.store._metrics["transactions"]
             events, committed = await tape_phases.try_advance(service.training, **kwargs)
             assert service.store._metrics["transactions"] == before + 1
-            assert len(workers) == 8 and main not in workers
+            # Two tracks, two windows, one checkpoint per phase.
+            assert len(workers) == 4 * nodes and main not in workers
             assert len({event.actual_event_time_ms for event in events if event.event_phase == 30}) == 2
         assert committed < kwargs["target"]
         prior = await service.training.store.global_events(run)
@@ -784,8 +805,9 @@ async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_pat
         await service.shutdown(step_timeout=5)
 
 
+@pytest.mark.parametrize("nodes", [1, 2])
 @pytest.mark.parametrize("policy", ["NONE", "HIDE_ALL"])
-async def test_mark_prefix_commits_once_or_rolls_back_with_the_market(tmp_path, monkeypatch, policy):
+async def test_mark_prefix_commits_once_or_rolls_back_with_the_market(tmp_path, monkeypatch, policy, nodes):
     from app.replay.training import hedge_tape_interval
     from app.replay.training.control_rules import virtual_event_time_ms
 
@@ -799,6 +821,7 @@ async def test_mark_prefix_commits_once_or_rolls_back_with_the_market(tmp_path, 
         service, run, sid, req, send = await make_run(
             tmp_path / mode, enabled=True, track_count=2, sides=("LONG",), time_policy=policy,
             track_marks=["200", "200", "200", "206", "208", "209", "210"],
+            review_nodes=nodes,
         )
         try:
             store = service.training.store
@@ -880,7 +903,7 @@ async def test_mark_prefix_commits_once_or_rolls_back_with_the_market(tmp_path, 
                     "WHERE run_id=? AND start_time_ms>=? ORDER BY end_time_ms", (run, start)
                 )
             ])
-            assert len(intervals) == 2
+            assert len(intervals) == nodes
             assert Decimal(intervals[0][0]["initial_prices"]["track-2"]) == 206
             timeline = await service.store.run_extension_read(lambda c: [
                 tuple(row) for row in c.execute(
@@ -1140,9 +1163,10 @@ async def test_hedge_tape_review_fork_keeps_pinned_marks_and_export_semantics(
         await service.shutdown(step_timeout=5)
 
 
+@pytest.mark.parametrize("nodes", [1, 2])
 @pytest.mark.parametrize("failure", [False, "write", "risk", "inputs"])
 async def test_hedge_tape_atomic_failure_or_restart_resumes_parent(
-    tmp_path, monkeypatch, failure
+    tmp_path, monkeypatch, failure, nodes
 ):
     source = fixtures._multi_trade_sources
     monkeypatch.setattr(
@@ -1151,7 +1175,7 @@ async def test_hedge_tape_atomic_failure_or_restart_resumes_parent(
         lambda *a, **kw: source(*a, trades_per_minute=60, **kw),
     )
     root = tmp_path / "run"
-    service, run, sid, _request, _send_command = await make_run(root, enabled=True)
+    service, run, sid, _request, _send_command = await make_run(root, enabled=True, review_nodes=nodes)
     try:
         kwargs = await arguments(service, run, sid)
         kwargs[
@@ -1262,8 +1286,9 @@ async def test_staggered_prints_use_pinned_marks_even_without_batching(tmp_path,
     assert ledgers[0] == ledgers[1]
 
 
+@pytest.mark.parametrize("nodes", [1, 2])
 @pytest.mark.parametrize("time_policy", ["NONE", "HIDE_ALL"])
-async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, time_policy):
+async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, time_policy, nodes):
     from app.replay.storage import checkpoint_delta
     from app.replay.training.anchor_codec import PreparedAnchor, decode_anchor_payload, resolve_anchor
     from app.replay.training.control_rules import virtual_event_time_ms
@@ -1336,8 +1361,10 @@ async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, ti
         result = await original(*args, **kwargs)
         if result:
             assert len(valuations) == prior
-            assert len(anchors) == start + 2
-            assert anchors[start] is anchors[start + 1]
+            # One review node per phase; both nodes of a window share one
+            # account summary.
+            assert len(anchors) == start + nodes
+            assert all(anchor is anchors[start] for anchor in anchors[start:])
         if result and kwargs.get("settled_marks"):
             joined.append((kwargs["settled_marks"], result[0]))
         return result
@@ -1348,6 +1375,7 @@ async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, ti
         service, run, sid, req, send = await make_run(
             tmp_path / str(enabled), enabled=enabled, sides=("LONG",), track_count=2,
             time_policy=time_policy, track_marks=["200", "201", "202", "206", "208"],
+            review_nodes=nodes,
         )
         try:
             binding = await service.training.store.run_binding(run)
@@ -1373,7 +1401,8 @@ async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, ti
     assert outcomes[0] == outcomes[1]
 
 
-async def test_hedge_tape_plans_hash_in_the_candidate_worker_with_the_eager_digests(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nodes", [1, 2])
+async def test_hedge_tape_plans_hash_in_the_candidate_worker_with_the_eager_digests(tmp_path, monkeypatch, nodes):
     import sys
     import threading
     from app.replay import checkpoints, multi_actor_batch
@@ -1416,9 +1445,15 @@ async def test_hedge_tape_plans_hash_in_the_candidate_worker_with_the_eager_dige
     service, run, sid, req, send = await make_run(
         tmp_path / "run", enabled=True, track_count=2,
         track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+        review_nodes=nodes,
     )
     try:
         service.store._max_recent_checkpoints = 10_000
+        # Keep no in-memory recovery checkpoint, so window-end phases are
+        # planned too. A one-node run has no other phases.
+        for session in service._sessions.values():
+            session.actor._checkpoint_event_interval = 10**9
+            session.actor._checkpoint_virtual_ms = 10**12
         binding = await service.training.store.run_binding(run)
         start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
         await send("past-funding", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))

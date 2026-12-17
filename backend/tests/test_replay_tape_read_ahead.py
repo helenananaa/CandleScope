@@ -385,7 +385,8 @@ async def test_batch_limit_does_not_add_a_review_point_inside_the_last_minute(tm
     assert await run_to_limit(6) == reference
 
 
-async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nodes", [1, 2])
+async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(tmp_path, monkeypatch, nodes):
     from app.replay.canonical import canonical_json_bytes
     from app.replay.training.review import ReviewRecorder
     from app.replay.sources import prepared_tape
@@ -398,7 +399,7 @@ async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(
     for enabled in (False, True):
         service, run, sid, req, send = await make_run(
             tmp_path / str(enabled), enabled=True, track_count=2, sides=("LONG",),
-            track_marks=[str(200 + i % 4) for i in range(23)],
+            track_marks=[str(200 + i % 4) for i in range(23)], review_nodes=nodes,
         )
         entered, release = threading.Event(), threading.Event()
         groups, reused = [], []
@@ -451,10 +452,11 @@ async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(
                 reply = await asyncio.wait_for(send("long", C.ADVANCE_TO, dict(
                     virtual_time_ms=target, stop_on_event=True,
                 )), 30)
+            # Eight or three mark windows, one or two phases each.
             if enabled:
-                assert reused and 16 in groups
+                assert reused and 8 * nodes in groups
             else:
-                assert max(groups) == 6
+                assert max(groups) == 3 * nodes
             writes.append(len(groups))
             assert (await service.training.audit_account(run))["status"] == "PASS"
             # Batch boundaries determine which full frames own the shared
