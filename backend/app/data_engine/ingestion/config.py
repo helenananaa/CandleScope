@@ -241,6 +241,10 @@ class IngestionConfig:
             "INGESTION_ALPACA_DATA_WS_URL", "wss://stream.data.alpaca.markets/v2/iex",
         ),
     )
+    # Physical CCXT admission and history planning share this override.
+    fetch_binance_futures_kline_concurrency: int = field(
+        default_factory=lambda: _env_int("BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY", 2),
+    )
     # Premium Index history is split into independent fixed 1m ranges. Keep a
     # dedicated, bounded gate so those pages can overlap without widening all
     # futures REST traffic.

@@ -119,6 +119,28 @@ class BinanceHistoricalPaginationPolicy(ReverseTimePaginationPolicy):
     policy would see the first bar at ``task.start_ms`` and stop after one page.
     """
 
+    @staticmethod
+    def _page_limit(task, start_ms, end_ms, batch_size):
+        # USD-M charges by requested limit, even when the window is tiny.
+        # An inclusive fixed-width span cannot contain more opens than this,
+        # including when the forward cursor is one ms after the previous open.
+        if task.market_type != "futures" or start_ms is None or end_ms is None:
+            return batch_size
+        from app.data_engine.interval_policy import (
+            IntervalAlignment,
+            parse_interval_spec,
+        )
+
+        spec = parse_interval_spec(task.interval)
+        if spec is None or spec.timezone or spec.alignment is IntervalAlignment.CALENDAR_MONTH:
+            return batch_size
+        return min(batch_size, max(1, (end_ms - start_ms) // spec.nominal_ms + 1))
+
+    def first_request(self, task, *, batch_size: int, now_ms: int) -> TransportRequest:
+        request = super().first_request(task, batch_size=batch_size, now_ms=now_ms)
+        request.limit = self._page_limit(task, request.start_ms, request.end_ms, batch_size)
+        return request
+
     def next_request(
         self,
         task,
@@ -148,7 +170,7 @@ class BinanceHistoricalPaginationPolicy(ReverseTimePaginationPolicy):
 
         return TransportRequest(
             descriptor=previous_request.descriptor,
-            limit=batch_size,
+            limit=self._page_limit(task, next_start_ms, end_ms, batch_size),
             start_ms=next_start_ms,
             end_ms=end_ms,
         )

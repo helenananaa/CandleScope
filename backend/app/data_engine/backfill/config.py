@@ -143,11 +143,9 @@ class BackfillConfig:
     fetch_binance_spot_concurrency: int | None = field(
         default_factory=lambda: _env_optional_int("BACKFILL_FETCH_BINANCE_SPOT_CONCURRENCY"),
     )
-    # Binance Futures applies strict IP-level request limits. Serialize
-    # futures backfills by default so a multi-interval repair cannot fan out
-    # into a burst of REST calls.
-    fetch_binance_futures_concurrency: int = field(
-        default_factory=lambda: _env_int("BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY", 1),
+    # Unset lets the Binance policy distinguish klines from other endpoints.
+    fetch_binance_futures_concurrency: int | None = field(
+        default_factory=lambda: _env_optional_int("BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY"),
     )
     # Exchange-specific concurrency override for OKX.
     # OKX public market endpoints are easy to hit with 429s during
@@ -313,6 +311,11 @@ class BackfillConfig:
     mixed_custom_history: bool = field(
         default_factory=lambda: _env_bool("BACKFILL_MIXED_CUSTOM_HISTORY", True),
     )
+
+    @property
+    def fetch_binance_futures_kline_concurrency(self) -> int:
+        override = self.fetch_binance_futures_concurrency
+        return 2 if override is None else max(1, int(override))
 
     # ── Methods ──────────────────────────────────────────────
 

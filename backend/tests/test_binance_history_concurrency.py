@@ -1,0 +1,123 @@
+"""Binance USD-M history sizing, shared exits and bounded physical requests."""
+
+import asyncio
+from collections import Counter
+from types import SimpleNamespace
+
+import pytest
+from app.core.proxy_pool import ProxyPool
+from app.data_engine.backfill.config import BackfillConfig
+from app.data_engine.backfill.fetcher import HistoricalFetcher
+from app.data_engine.backfill.models import BackfillTask
+from app.data_engine.ingestion.config import IngestionConfig
+from app.data_engine.ingestion.transport import TransportLayer
+from app.exchanges.pagination import BinanceHistoricalPaginationPolicy
+from app.exchanges.plugins.binance.plugin import BinancePlugin
+from app.exchanges.rate_limits import HistoricalRequest, RateLimitManager
+
+
+def task(start=0, count=83, *, interval="1m", market="futures"):
+    return BackfillTask(
+        "BTCUSDT", interval, start, start + (count - 1) * 60_000, exchange="binance", market_type=market
+    )
+
+
+@pytest.mark.parametrize("count,weight", [(1, 1), (99, 1), (100, 2), (499, 2), (500, 5), (1100, 5)])
+def test_requested_limit_tracks_inclusive_span_and_weight(count, weight):
+    page = BinanceHistoricalPaginationPolicy().first_request(
+        task(count=count), batch_size=1000, now_ms=10**12
+    )
+    assert page.limit == min(count, 1000)
+    request = HistoricalRequest("binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=page.limit)
+    assert BinancePlugin._rate_limit_policy().rule_for(request).request_cost(request) == weight
+
+
+def test_forward_cursor_sizes_partial_tail_without_changing_boundaries():
+    policy = BinanceHistoricalPaginationPolicy()
+    work = task(count=1083)
+    first = policy.first_request(work, batch_size=1000, now_ms=10**12)
+    tail = policy.next_request(work, first, [SimpleNamespace(open_time=999 * 60_000)], batch_size=1000)
+    assert (tail.start_ms, tail.end_ms, tail.limit) == (999 * 60_000 + 1, work.end_ms, 83)
+    assert policy.next_request(work, tail, [SimpleNamespace(open_time=work.end_ms)], batch_size=1000) is None
+    for unchanged in (task(interval="1M"), task(market="spot")):
+        assert policy.first_request(unchanged, batch_size=1000, now_ms=10**12).limit == 1000
+
+
+@pytest.mark.parametrize("override,expected", [(None, 2), ("1", 1), ("3", 3), ("0", 1)])
+def test_physical_and_backfill_limits_agree(monkeypatch, override, expected):
+    name = "BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY"
+    if override is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, override)
+    request = HistoricalRequest("binance", "futures", "/fapi/v1/klines", "BTCUSDT")
+    for config in (BackfillConfig(), IngestionConfig()):
+        rule = BinancePlugin._rate_limit_policy(config).rule_for(request)
+        assert rule.max_concurrency == expected
+
+
+@pytest.mark.parametrize(
+    "groups,global_limit,expected",
+    [
+        (["a", "a"], 4, 2),
+        (["a", "b"], 4, 4),
+        (["a", "b"], 2, 2),
+        ([], 4, 2),
+    ],
+)
+def test_history_uses_distinct_egress_slots_and_releases_on_cancel(
+    monkeypatch, groups, global_limit, expected
+):
+    async def run():
+        routes = [
+            {"id": f"r{i}", "url": f"http://127.0.0.1:{31310 + i}", "egress_group": g}
+            for i, g in enumerate(groups)
+        ]
+        cfg = IngestionConfig(
+            proxy_mode="pool" if routes else "none", proxy_strategy="balanced", proxy_routes=routes
+        )
+        pool = ProxyPool()
+        monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+        if routes:
+            # Simulate a slow first TLS handshake on the second route.
+            pool.health(pool.routes(cfg, "binance")[1], "binance").latency_ms = 5500
+        transport = TransportLayer(cfg)
+        fetcher = HistoricalFetcher(
+            BackfillConfig(fetch_global_concurrency=global_limit, history_archive_enabled=False),
+            transport,
+            cfg,
+        )
+        fetcher._rate_limit_manager = RateLimitManager()
+        active = Counter()
+        reached = asyncio.Event()
+        release = asyncio.Event()
+
+        async def physical(req):
+            group = req.proxy_route.egress_group if req.proxy_route else "system"
+            active[group] += 1
+            try:
+                if sum(active.values()) >= expected:
+                    reached.set()
+                await release.wait()
+                return []
+            finally:
+                active[group] -= 1
+
+        monkeypatch.setattr(transport, "_http_fetch", physical)
+        work = [task(i * 6000000) for i in range(6)]
+        pending = asyncio.create_task(fetcher.fetch(work))
+        try:
+            await asyncio.wait_for(reached.wait(), 3)
+            await asyncio.sleep(0)
+            assert sum(active.values()) == expected
+            assert max(active.values()) <= 2
+            assert len(active) == max(1, len(set(groups)))
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            release.set()
+        assert not sum(active.values()) and not any(pool._active.values())
+        results = await asyncio.wait_for(fetcher.fetch(work), 3)
+        assert all(not result.errors for result in results)
+
+    asyncio.run(run())

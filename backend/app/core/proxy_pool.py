@@ -456,7 +456,9 @@ class ProxyPool:
     def health(self, route: ProxyRoute, exchange: str, kind: str = "rest") -> _Health:
         return self._health.setdefault((route.url, exchange, kind), _Health())
 
-    async def select_rest(self, config: Any, request: Any, rule: Any, manager: Any) -> ProxyRoute | None:
+    async def select_rest(
+        self, config: Any, request: Any, rule: Any, manager: Any, *, spread_egress: bool = False,
+    ) -> ProxyRoute | None:
         from app.exchanges.rate_limits import scope_rate_limit_rule
 
         routes = self.routes(config, request.exchange)
@@ -464,6 +466,13 @@ class ProxyPool:
             return None
         now = time.monotonic()
         choices = []
+        # A cold route's first latency includes DNS, TLS and metadata. Avoid
+        # permanently starving it behind a warm route's second in-flight page.
+        group_load: dict[str, int] = {}
+        if spread_egress:
+            for route in routes:
+                group = route.egress_group
+                group_load[group] = group_load.get(group, 0) + self._active.get(route.url, 0)
         for index, route in enumerate(routes):
             scoped = scope_rate_limit_rule(rule, route.egress_group)
             admission = await manager.inspect(scoped, request)
@@ -482,7 +491,8 @@ class ProxyPool:
                 available = manager.available_capacity(scoped)
                 refill = scoped.capacity / max(scoped.refill_interval_seconds, 0.001)
                 scarcity = scoped.request_cost(request) / max(available + refill, 1.0)
-                score = (wait > 0, wait + delay + scarcity, index)
+                load = group_load.get(route.egress_group, 0) if not wait else 0
+                score = (wait > 0, load, wait + delay + scarcity, index)
             choices.append((score, route))
         return min(choices, key=lambda item: item[0])[1]
 

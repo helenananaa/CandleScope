@@ -164,7 +164,7 @@ class HistoricalFetcher:
                 "fetch_binance_spot_concurrency",
                 None,
             ),
-            "binance_futures_concurrency": self._cfg.fetch_binance_futures_concurrency,
+            "binance_futures_concurrency": self._cfg.fetch_binance_futures_kline_concurrency,
             "okx_concurrency": self._cfg.fetch_okx_concurrency,
             "batch_size": self._cfg.fetch_batch_size,
             "rate_limit_delay": self._cfg.fetch_rate_limit_delay,
@@ -413,7 +413,10 @@ class HistoricalFetcher:
 
     async def _fetch_rest_task(self, task: BackfillTask, *, consume=None) -> FetchResult | FetchReceipt:
         """Fetch all REST pages for a single task."""
-        async with self._sibling_gate(task), self._semaphore:
+        # Balanced pools select a route for each page, including retries.
+        # Queue those siblings by the selected IP budget below, not here.
+        gate = nullcontext() if self._route_before_gate(task) else self._sibling_gate(task)
+        async with gate, self._semaphore:
             if consume is None:
                 return await self._fetch_rest_task_inner(task)
             width, slots = stream_grid(task, self._cfg.fetch_batch_size)
@@ -511,7 +514,8 @@ class HistoricalFetcher:
                     physical = (callable(getattr(self._transport, "manages_physical_admission", None))
                                 and self._transport.manages_physical_admission(req))
                     exchange_semaphore = nullcontext() if physical else self._get_exchange_semaphore(task, req)
-                    async with exchange_semaphore:
+                    gate = self._sibling_gate(task, req) if self._route_before_gate(task) else nullcontext()
+                    async with gate, exchange_semaphore:
                         quota_reservation: RateLimitReservation | None = None
                         if self._custom_rate_limiter is None and not physical:
                             quota_reservation = await self._rate_limit(task, req)
@@ -1210,6 +1214,7 @@ class HistoricalFetcher:
             from app.exchanges.rate_limits import scope_rate_limit_rule
             request.proxy_route = await get_proxy_pool().select_rest(
                 config, historical_request, rule, self._rate_limit_manager,
+                spread_egress=self._route_before_gate(task),
             )
             historical_request.egress_group = request.proxy_route.egress_group
             rule = scope_rate_limit_rule(rule, historical_request.egress_group)
@@ -1229,20 +1234,28 @@ class HistoricalFetcher:
         )
         return get_shared_rate_limit_semaphore(rule, fallback=max(1, int(limit)))
 
-    def _sibling_gate(self, task: BackfillTask):
+    def _route_before_gate(self, task: BackfillTask) -> bool:
+        config = getattr(self._transport, "config", None)
+        return (
+            task.exchange == "binance" and task.market_type == "futures"
+            and getattr(config, "proxy_mode", None) == "pool"
+            and getattr(config, "proxy_strategy", "failover") == "balanced"
+        )
+
+    def _sibling_gate(self, task: BackfillTask, request: TransportRequest | None = None):
         """Queue one fetch's REST work behind its own siblings on an endpoint.
 
         Physical (CCXT) admission defers a chunk's request when the endpoint
         slot is busy. When the holder is the same chunk, deferring cannot help:
-        the chunk reruns and races itself again. A waiting sibling holds no
-        extra worker, global REST slot or quota, and a slot held by any other
-        owner still defers the chunk through public admission as before.
+        the chunk reruns and races itself again. Balanced routes take the
+        global slot first so selection can see active transfers. A waiting
+        sibling never reserves quota. Other owners still defer as before.
         """
         gates = _SIBLING_GATES.get()
         if gates is None:
             return nullcontext()
         try:
-            rule = self._rate_limit_rule(task, self._historical_request(task))
+            rule = self._rate_limit_rule(task, self._historical_request(task, request))
             limit = rule.max_concurrency or self._rate_limit_policy(task).concurrency_for(task.market_type)
         except Exception:
             return nullcontext()  # No known endpoint limit: keep the old behaviour.
