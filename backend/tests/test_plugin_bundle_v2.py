@@ -11,7 +11,7 @@ import pytest
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, loads_strict
 
-from app.plugin_installer_v2.bundle import (
+from app.plugins.legacy_v2.bundle import (
     BUNDLE_DESCRIPTOR_PATH,
     PlatformBundleError,
     inspect_platform_bundle,

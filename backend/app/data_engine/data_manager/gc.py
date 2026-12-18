@@ -8,6 +8,8 @@ from typing import Any
 
 from app.data_engine.interval_policy import is_one_second_interval
 
+from app.data_engine.series_identity import identity_from_mapping
+
 from .models import BarData, SeriesKey, StreamStatus
 
 # Conservative per-record allocation estimate including scalar referents and
@@ -319,6 +321,7 @@ def _cache_entries(
             "owner": "data-manager-memory",
             "key": str(key),
             "exchange": key.exchange,
+            **key.identity.to_dict(),
             "market_type": key.market_type,
             "symbol": key.symbol,
             "interval": key.interval,
@@ -542,9 +545,11 @@ def _leased_consumers(data_manager: Any) -> dict[SeriesKey, list[str]]:
 
 
 def _series_key_from_victim(victim: dict[str, Any]) -> SeriesKey:
-    return SeriesKey(
+    exchange = str(victim.get("exchange") or "binance")
+    return SeriesKey.create(
         str(victim["symbol"]),
         str(victim["interval"]),
-        exchange=str(victim.get("exchange") or "binance"),
+        exchange=exchange,
+        identity=identity_from_mapping(exchange, victim),
         market_type=str(victim.get("market_type") or "spot"),
     )

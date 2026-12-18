@@ -300,3 +300,46 @@ test("a deferred overlay is rebuilt for the chart's price precision once its bar
   assert.equal(source.markers.getSnapshot().markers[0]?.text, "open long 1,698.27");
   source.dispose();
 });
+
+test("decimal closes stay flat and a genuine sub-cent reversal stays a reversal", () => {
+  assert.deepEqual(fillActions([fill("BUY", "0.3"), fill("SELL", "0.2"), fill("SELL", "0.1"), fill("SELL", "1")]),
+    ["OPEN_LONG", "REDUCE_LONG", "CLOSE_LONG", "OPEN_SHORT"]);
+  assert.deepEqual(fillActions([fill("SELL", "0.1"), fill("SELL", "0.2"), fill("BUY", "0.3")]),
+    ["OPEN_SHORT", "ADD_SHORT", "CLOSE_SHORT"]);
+  assert.deepEqual(fillActions([fill("BUY", "1"), fill("SELL", "1.000000000000000001")]),
+    ["OPEN_LONG", "REVERSE_TO_SHORT"]);
+});
+
+test("an early stream EOF reconnects and draws the next committed forward result", async () => {
+  const { followForwardRun } = await import("../useStrategyRunOverlay.js");
+  const { StrategyRunStreamError } = await import("../../backtestRunStream.js");
+  let watches = 0;
+  let drawn = 0;
+  const manager = {
+    async watchRun() {
+      if (++watches === 1) throw new StrategyRunStreamError("STRATEGY_STREAM_INCOMPLETE", "EOF");
+      return { terminal: true, result_available: true } as never;
+    },
+    async loadRunResult() { return {} as RunResult; },
+  };
+  await followForwardRun(manager, "cs_1", new AbortController().signal, () => drawn++, () => undefined);
+  assert.equal(watches, 2);
+  assert.equal(drawn, 1);
+  const abort = new AbortController();
+  await assert.rejects(followForwardRun({ ...manager, async watchRun() {
+    throw new StrategyRunStreamError("STRATEGY_STREAM_INVALID", "invalid");
+  } }, "cs_1", abort.signal, () => undefined, () => undefined), /invalid/);
+});
+
+test("aborting a disconnected forward overlay cancels the reconnect timer", async () => {
+  const { followForwardRun } = await import("../useStrategyRunOverlay.js");
+  const { StrategyRunStreamError } = await import("../../backtestRunStream.js");
+  const abort = new AbortController();
+  let attempts = 0;
+  const task = followForwardRun({
+    async watchRun() { attempts++; throw new StrategyRunStreamError("STRATEGY_STREAM_INCOMPLETE", "EOF"); },
+    async loadRunResult() { throw new Error("unexpected read"); },
+  }, "cs_1", abort.signal, () => undefined, () => queueMicrotask(() => abort.abort()));
+  await assert.rejects(task, { name: "AbortError" });
+  assert.equal(attempts, 1);
+});

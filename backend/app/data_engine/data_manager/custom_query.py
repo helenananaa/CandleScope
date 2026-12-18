@@ -2025,6 +2025,10 @@ class CustomIntervalQueryService:
             if end_ms is not None:
                 derived_bars = [bar for bar in derived_bars if bar.time_ms <= end_ms]
         derived_total = len(derived_bars)
+        # The base read overfetches for alignment. Its listing boundary is
+        # terminal only once the caller has received the oldest target bar.
+        oldest_derived = derived_bars[0].time_ms if derived_bars else None
+        hidden_prefix = base_result.history_state == "exhausted" and derived_total > effective_limit
         if derived_total > effective_limit:
             derived_bars = derived_bars[-effective_limit:]
 
@@ -2077,12 +2081,12 @@ class CustomIntervalQueryService:
                 "target_materialized_written": target_materialized_written,
                 "target_materialization_role": target_materialization_role,
             },
-            history_state=base_result.history_state,
+            history_state="ready" if hidden_prefix else base_result.history_state,
             complete=base_result.complete,
             retryable=base_result.retryable,
-            terminal_reason=base_result.terminal_reason,
+            terminal_reason=None if hidden_prefix else base_result.terminal_reason,
             earliest_available_ms=(
-                derived_bars[0].time_ms
+                oldest_derived
                 if base_result.history_state == "exhausted" and derived_bars
                 else base_result.earliest_available_ms
             ),
@@ -2349,6 +2353,10 @@ class CustomIntervalQueryService:
                 key=lambda bar: bar.time,
             )
         derived_total = len(derived_bars)
+        # The base read overfetches for alignment. Its listing boundary is
+        # terminal only once the caller has received the oldest target bar.
+        oldest_derived = derived_bars[0].time_ms if derived_bars else None
+        hidden_prefix = base_result.history_state == "exhausted" and derived_total > effective_limit
         if derived_total > effective_limit:
             derived_bars = derived_bars[-effective_limit:]
 
@@ -2400,12 +2408,12 @@ class CustomIntervalQueryService:
                 "target_materialized_written": target_materialized_written,
                 "target_materialization_role": target_materialization_role,
             },
-            history_state=base_result.history_state,
+            history_state="ready" if hidden_prefix else base_result.history_state,
             complete=base_result.complete,
             retryable=base_result.retryable,
-            terminal_reason=base_result.terminal_reason,
+            terminal_reason=None if hidden_prefix else base_result.terminal_reason,
             earliest_available_ms=(
-                derived_bars[0].time_ms
+                oldest_derived
                 if base_result.history_state == "exhausted" and derived_bars
                 else base_result.earliest_available_ms
             ),

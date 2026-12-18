@@ -93,9 +93,7 @@ Full discovery follows the existing host patterns: backend `tests/**/test_*.py`,
 frontend `scripts/*.test.mjs` and `src/**/*.test.{ts,tsx}`, desktop
 `desktop/*.test.mjs`. New files matching these patterns enter full runs
 automatically. Fast backend and integration files form a disjoint partition of
-the full backend file set, checked by runner tests. Installation identity's static
-test moved from `test_plugin_installer_v2.py` to `test_plugin_activation_static.py`;
-its identity assertions remain, with an additional missing-launcher assertion.
+the full backend file set, checked by runner tests.
 The million-bar case moved from `test_python_million_bar.py` to
 `test_python_million_bar_reference.py`; only its scheduling changed.
 The symbol-catalog startup-order test now restores its application state and

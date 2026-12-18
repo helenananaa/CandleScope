@@ -12,7 +12,7 @@ import StrategyResearchApp from "../StrategyResearchApp.js";
 import { StrategyResearchScriptPanel } from "../StrategyResearchScriptPanel.js";
 import { StrategyResearchResultPanel } from "../StrategyResearchResultPanel.js";
 import { parseStrategyResearchLaunch } from "../strategyResearchLaunch.js";
-import { researchResultMatchesSource, sessionFromResearchSource } from "../useStrategyResearchRun.js";
+import { researchNativeOverlayRun, researchResultMatchesSource, sessionFromResearchSource } from "../useStrategyResearchRun.js";
 
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -152,4 +152,19 @@ test("a frozen research result remains bound to its market or imported data vers
   assert.equal(researchResultMatchesSource(localResult, imported, importedSession), true);
   assert.equal(researchResultMatchesSource(localResult, { ...imported, dataEpoch: "new" }, importedSession), false);
   assert.equal(researchResultMatchesSource(localResult, { ...imported, datasetId: "local-2" }, importedSession), false);
+});
+
+test("native trades never cross imports with the same symbol and interval", () => {
+  const source = { schemaVersion: "candlescope.research-source/1", kind: "IMPORTED_DATASET",
+    datasetId: "local-a", dataEpoch: "v1", interval: "1m" } as const;
+  const session = { exchange: "local", marketType: "spot", symbol: "BTC", interval: "1m" };
+  for (const execution_mode of ["NATIVE", "CANDLESCOPE"] as const) {
+    const run = { run_id: "pine", state: "COMPLETED", execution_mode, result: {},
+      config: { dataset_id: "local-a", data_epoch: "v1", interval: "1m", exchange: "local" },
+    } as import("../../backtest/native/nativeBacktestApi.js").NativeRun;
+    assert.equal(researchNativeOverlayRun(run, source, session)?.runId, "pine");
+    assert.equal(researchNativeOverlayRun(run, { ...source, datasetId: "local-b" }, session), null);
+    assert.equal(researchNativeOverlayRun(run, { ...source, dataEpoch: "v2" }, session), null);
+    assert.equal(researchNativeOverlayRun(run, source, null), null);
+  }
 });

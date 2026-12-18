@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 sys.path.insert(0, str(ROOT / "packages" / "candlescope-plugin-sdk" / "src"))
-from app.trusted_extensions.store import unpack
+from app.plugins.trusted_extensions.store import unpack
 
 
 def build(source: Path, destination: Path) -> Path:

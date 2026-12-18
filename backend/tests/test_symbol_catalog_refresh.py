@@ -908,7 +908,7 @@ def test_startup_initializes_data_manager_before_catalog_schedule(monkeypatch, t
 
     from app import main as main_module
     from app.core import config
-    from app.plugin_core_v2 import DisabledCorePluginPlatform
+    from app.plugins.center import DisabledCorePluginPlatform
 
     # Startup writes app.state directly. Keep its test owners out of later
     # tests and avoid starting the user's installed sidecars for an order check.

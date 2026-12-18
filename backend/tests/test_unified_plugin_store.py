@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 from candlescope_plugin_sdk.unified import PlanError
 
-from app.plugin_lifecycle import (
+from app.plugins.lifecycle import (
     LifecycleError,
     PackageError,
     PackageStore,
@@ -25,9 +25,9 @@ from app.plugin_lifecycle import (
     build_package,
     verify_package,
 )
-from app.plugin_lifecycle import bundle as bundle_module
-from app.plugin_lifecycle import store as store_module
-from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA
+from app.plugins.lifecycle import bundle as bundle_module
+from app.plugins.lifecycle import store as store_module
+from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA
 
 
 def raw_package(
@@ -578,8 +578,8 @@ def test_actual_process_exit_releases_lock_and_recovers_commit(
     script = """
 import os, sys
 from pathlib import Path
-from app.plugin_lifecycle import PackageStore
-from app.plugin_lifecycle import store as module
+from app.plugins.lifecycle import PackageStore
+from app.plugins.lifecycle import store as module
 owner = PackageStore(Path(sys.argv[1]))
 original = module.atomic_write_json
 def crash(path, value):

@@ -27,8 +27,8 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeService,
     build_indicator_runtime_service_from_environment,
 )
-from app.plugin_host.errors import PlatformHostTransportError
-from app.plugin_lifecycle.store import LifecycleError
+from app.plugins.host.errors import PlatformHostTransportError
+from app.plugins.lifecycle.store import LifecycleError
 
 
 def _descriptor(

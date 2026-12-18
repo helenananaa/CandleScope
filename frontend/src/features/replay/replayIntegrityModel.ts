@@ -1362,7 +1362,10 @@ export function parseReplayTrainingReportResponse(value: unknown): ReplayTrainin
     exact.public_time_index,
     { maxItems: 20_000, allowEmpty: true },
   );
-  if (integrity.run_id !== runId || integrity.revealed !== parsed.revealed) {
+  // Only the selected adapter receives reveal_history. A different
+  // adapter can supply the final report without its own actual_history.
+  // Never accept an adapter disclosing more than the run allows.
+  if (integrity.run_id !== runId || (parsed.revealed && !integrity.revealed)) {
     throw new TypeError("training report integrity does not reconcile");
   }
   if (publicTimeIndex.run_id !== runId

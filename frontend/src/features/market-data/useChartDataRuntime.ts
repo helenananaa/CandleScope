@@ -1518,7 +1518,9 @@ export function useChartDataRuntime({
 
     if (store.isEmpty()) return;
 
-    if (ticks.length > 1) {
+    // Shared HTTP readback can fill a single hole inside the window.
+    // A tick can replace an existing row or append, but cannot insert it.
+    if (ticks.length > 1 || source === "shared-market-range") {
       const delta = windowRegistry.apply(key, { type: "range", rows: ticks, source, ...(quality ? { quality } : {}) });
       if (delta.type === WINDOW_DELTA_TYPES.NOOP) {
         const next = store.snapshot();

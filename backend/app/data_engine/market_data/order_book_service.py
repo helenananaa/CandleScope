@@ -187,15 +187,14 @@ class OrderBookService:
                 self._ensure_open()
                 existing = self._physical.get(validated)
                 if existing is not None and existing.stop_task is not None:
-                    if existing.stop_task.done() and self._reconcile_completed_stop_locked(
-                        validated,
-                        existing,
-                    ):
-                        existing = None
-                    elif not existing.stop_task.done():
+                    if not existing.stop_task.done():
                         raise RuntimeError(
                             "order-book physical stream stop is still in progress",
                         )
+                    # Reconciliation clears stop_task even when a cancelled or
+                    # failed stop leaves the old handle to be retried below.
+                    if self._reconcile_completed_stop_locked(validated, existing):
+                        existing = None
                 if existing is not None and existing.stop_state == "active":
                     if consumer in existing.consumers:
                         return False
@@ -920,7 +919,8 @@ class OrderBookService:
             0,
         )
         return (
-            record.event.received_at_ms >= activation_started_at_ms
+            self.hub.is_current(record)
+            and record.event.received_at_ms >= activation_started_at_ms
             and int(time.time() * 1000) - record.event.received_at_ms <= age_limit
         )
 

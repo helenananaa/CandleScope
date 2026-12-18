@@ -10,10 +10,10 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.plugin_lifecycle import PackageStore, build_package
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.bootstrap import prepare_unified
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.lifecycle import PackageStore, build_package
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.bootstrap import prepare_unified
+from app.plugins.security.management import LocalManagementGuard
 
 PREFIX = "/api/v2/plugins/manage/unified"
 DOCUMENT = "chart-window-a"

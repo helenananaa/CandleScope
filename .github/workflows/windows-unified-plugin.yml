@@ -5,12 +5,12 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/windows-unified-plugin.yml'
-      - 'backend/app/plugin_lifecycle/**'
-      - 'backend/app/plugin_security_v2/**'
-      - 'backend/app/plugin_host/**'
-      - 'backend/app/plugin_core_v2/**'
-      - 'backend/app/plugin_provider_v2/**'
-      - 'backend/app/plugin_marketplace_v2/**'
+      - 'backend/app/plugins/lifecycle/**'
+      - 'backend/app/plugins/security/**'
+      - 'backend/app/plugins/host/**'
+      - 'backend/app/plugins/center/**'
+      - 'backend/app/plugins/capabilities/provider/**'
+      - 'backend/app/plugins/marketplace/**'
       - 'docs/qa/unified-installed-processes.cjs'
       - 'docs/qa/unified-installed-processes.test.cjs'
       - 'docs/qa/unified-marketplace-migration-351-20261118/*.cjs'
@@ -19,6 +19,9 @@ on:
       - 'docs/qa/unified-pine-351-20261118/build_upgrade.py'
       - 'docs/qa/unified-plugin-takeover-350-20261118/accept_installed.mjs'
       - 'examples/unified-plugins/aho-corasick/**'
+      # Frozen inputs the aho-corasick build compiles (ADR-PLUGIN-002).
+      - 'examples/plugins/aho-corasick-adapter/**'
+      - 'packages/candlescope-plugin-sdk-rust-wasm/**'
   workflow_dispatch:
     inputs:
       verify_predecessor:
@@ -140,7 +143,9 @@ jobs:
           # Its installer's probe runs with -I and finds Host dependencies beside its
           # backend, as in the package: give the checkout the packaged python-runtime.
           New-Item -ItemType Junction -Path "$seed/python-runtime" -Target "$package/resources/python-runtime" | Out-Null
-          $env:PYTHONPATH = "$seed/backend;$package/resources/python-runtime/site-packages;$seed/packages/candlescope-plugin-sdk/src"
+          # The predecessor's own SDK comes before the packaged site-packages: the packaged
+          # SDK is the one under test and need not keep what the predecessor imports.
+          $env:PYTHONPATH = "$seed/backend;$seed/packages/candlescope-plugin-sdk/src;$package/resources/python-runtime/site-packages"
           & "$package/resources/python-runtime/python/python.exe" "$seed/$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CANDLESCOPE_QA_PLAYWRIGHT = "$env:RUNNER_TEMP/driver/node_modules/playwright-core"

@@ -345,8 +345,13 @@ class ChartCalculation:
         if self._writer == writer_id:
             self._writer = self._dispose_writer = None
 
-    async def live(self, *, writer_id, client_id, through=0, input_bar=None, shown=None):
+    async def live(self, *, writer_id, client_id, through=0, input_bar=None, shown=None,
+                   follow_revision=False):
         """``shown`` is the (generation, sequence) of the last frame the writer sent."""
+        # A recovery wakeup with an empty queue may use the current frontier.
+        # Freeze it before yielding to the owner lock or the next callback.
+        frontier = int(self._revision().get('closedThrough') or 0) if follow_revision else 0
+
         async def update(*, reset_reason='sourceRebuild'):
             if self._writer != writer_id:
                 raise CalculationOwnerError('INDICATOR_CALCULATION_WRITER_CHANGED')
@@ -364,8 +369,7 @@ class ChartCalculation:
                 reset_reason = 'runtimeRebuild'
             # An ordered observation must not jump ahead to a close whose
             # callback has already arrived but is still queued behind it.
-            end = max(cursor.observed_through, int(through),
-                int(revision.get('closedThrough') or 0) if rebuild or input_bar is None else 0)
+            end = max(cursor.observed_through, int(through), frontier)
             captured_open_ms = None
             if input_bar is not None and not rebuild:
                 if int(input_bar.time) != int(through) or int(through) < cursor.observed_through:

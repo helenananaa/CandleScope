@@ -1527,6 +1527,7 @@ export const he = {
   "settings.diag.deletedRows": "נמחקו {count} שורות",
   "settings.diag.affectedSeries": "הושפעו {count} סדרות",
   "settings.diag.elapsed": "חלפו {count} מ״ש",
+  "settings.diag.risk.outsideRefetchWindow": "לאחר המחיקה לא יהיה אפשר להוריד שוב חלק מהנרות הישנים.",
   "settings.diag.checkpointDone": "נקודת ביקורת בוצעה",
   "settings.diag.checkpointSkip": "נקודת ביקורת דולגה",
   "settings.diag.vacuumResult": "תוצאת הדחיסה",

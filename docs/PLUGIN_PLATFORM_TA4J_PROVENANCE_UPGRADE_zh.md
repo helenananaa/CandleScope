@@ -2,6 +2,10 @@
 
 > 本文规定 `candlescope.ta4j-elliott` 如何冻结上游、如何验证当前版本，以及将来如何升级。
 > 升级 ta4j、JDK/JRE、任一 Maven 依赖或 Adapter 都必须是独立、可回滚的变更。
+>
+> **2026-12-14 起冻结（ADR-PLUGIN-002）。** Java SDK 和 Phase 11 的 ta4j 编排脚本已退役，统一宿主不运行
+> `candlescope.plugin/2` 的 Java 适配器，所以不会再有升级。§3 的证据原地保留；要重放构建或对照，
+> 在提交 `46fd07262`（两者退役前的 main）上运行。
 
 ## 1. 当前冻结基线
 

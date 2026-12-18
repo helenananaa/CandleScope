@@ -1,5 +1,11 @@
 import type { JournalEntry } from "./tradingTypes.js";
 
+// A validation rejection did not commit. Timeouts and conflicts still need
+// the original payload and idempotency key until their outcome is known.
+function rejectedInput(error: unknown): boolean {
+  return error instanceof Error && "status" in error && error.status === 422;
+}
+
 type Fields = Record<string, string>;
 type StoragePort = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 interface JournalSubmission {
@@ -176,6 +182,11 @@ export class JournalEditor<T extends EditableJournalNote = JournalEntry> {
       this.publish({ status: "saved", error: null });
       return !this.disposed;
     } catch (error) {
+      if (this.draft && !this.disposed && rejectedInput(error)) {
+        delete this.draft.pendingSave;
+        this.dirty = !equal(this.draft.fields, this.savedFields);
+        if (!this.persist()) return false;
+      }
       this.publish({ status: "failed", error });
       return false;
     }
@@ -193,7 +204,14 @@ export class JournalEditor<T extends EditableJournalNote = JournalEntry> {
       delete this.draft.quickPending;
       this.publish({ quickText, error: null });
       return this.persist();
-    }).catch((error: unknown) => { this.publish({ error, status: "failed" }); return false; })
+    }).catch((error: unknown) => {
+      if (this.draft && !this.disposed && rejectedInput(error)) {
+        delete this.draft.quickPending;
+        if (!this.persist()) return false;
+      }
+      this.publish({ error, status: "failed" });
+      return false;
+    })
       .finally(() => { this.quickSaving = null; });
     return this.quickSaving;
   };

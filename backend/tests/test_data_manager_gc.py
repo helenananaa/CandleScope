@@ -1325,3 +1325,15 @@ async def test_ensure_stream_rolls_back_when_coordinator_returns_error_status() 
     assert dm.storage_intents.snapshot()["intent_count"] == 0
     assert dm.bar_aggregator.get_targets() == []
     assert coordinator.stopped
+
+
+def test_memory_gc_reclaims_only_the_planned_series_identity():
+    dm = DataManager()
+    held = SeriesKey("AAPL", "1m", exchange="twelvedata", venue="xnys", asset_class="stock")
+    cold = SeriesKey("AAPL", "1m", exchange="twelvedata", venue="xnas", asset_class="stock")
+    dm.cache.bulk_load(held, _bars(3))
+    dm.cache.bulk_load(cold, _bars(5))
+    dm._register_stream_leases((held,), consumer_id="chart")
+    report = dm.run_memory_gc({"cold_idle_seconds": 0})
+    assert report["removed_bars"] == 5 and not dm.cache.has_series(cold)
+    assert dm.cache.series_count(held) == 3

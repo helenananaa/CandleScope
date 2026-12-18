@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { act, createElement, useLayoutEffect } from "react";
+import { hookRoot } from "../../../test/hookRoot.js";
 
 import {
   createIndicatorCatalogStore,
+  useIndicatorCatalogRuntime,
   shouldLoadIndicatorCatalog,
   shouldShowIndicatorCatalogLoading,
 } from "../useIndicatorCatalogRuntime.js";
@@ -126,4 +129,30 @@ test("catalog loading UI is suppressed once either catalog section is already av
   assert.equal(shouldShowIndicatorCatalogLoading(true, loadedCatalog.presets, []), false);
   assert.equal(shouldShowIndicatorCatalogLoading(true, [], loadedCatalog.customIndicators), false);
   assert.equal(shouldShowIndicatorCatalogLoading(false, [], []), false);
+});
+
+test("reopening the indicator panel retries a transient custom library failure", async t => {
+  const root = hookRoot(t);
+  let reads = 0;
+  t.mock.method(console, "error", () => {});
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (String(url).endsWith("/presets")) return Response.json([]);
+    assert.ok(String(url).endsWith("/custom"));
+    if (++reads === 1) return Response.json({}, { status: 503 });
+    return Response.json([{ id: "saved", name: "Saved", language: "pine", kind: "script",
+      script: "plot(close)", params: {}, paramSchema: [], renderHints: {} }]);
+  });
+  let ids: string[] = [];
+  function Panel({ isOpen }: { isOpen: boolean }) {
+    const { customIndicators } = useIndicatorCatalogRuntime({ isOpen });
+    useLayoutEffect(() => { ids = customIndicators.map(item => item.id); });
+    return null;
+  }
+  const open = (isOpen: boolean) => act(async () => root.render(createElement(Panel, { isOpen })));
+  await open(true);
+  assert.deepEqual(ids, []);
+  await open(false);
+  await open(true);
+  assert.deepEqual(ids, ["saved"]);
+  assert.equal(reads, 2);
 });

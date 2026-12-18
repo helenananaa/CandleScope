@@ -42,9 +42,11 @@ def strategy_warmup(runtime, revision_id, parameters):
 
 
 def warmup_start(interval, start_ms, bars):
-    if interval.alignment == IntervalAlignment.CALENDAR_MONTH:
+    if interval.alignment in (IntervalAlignment.CALENDAR_MONTH, IntervalAlignment.ZONED_CALENDAR):
         for _ in range(bars):
             start_ms = interval.previous_ms(start_ms)
+            if start_ms < 0:
+                break
     else:
         start_ms -= bars * interval.nominal_ms
     if start_ms < 0:

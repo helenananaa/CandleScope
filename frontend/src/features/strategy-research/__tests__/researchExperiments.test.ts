@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { structuralMock } from "../../../test/testHelpers.js";
 import { buildResearchExperimentMembers } from "../../backtest/chart-tester/chartStrategyRunRequest.js";
 import type { ChartStrategyRunRequest } from "../../backtest/chart-tester/chartStrategyTesterUiModel.js";
 import type { StrategyRevisionRecord } from "../../backtest/backtestApi.js";
@@ -90,6 +91,7 @@ test("the page lists experiments, follows the running ones, and builds inputs fr
   const robust: Array<{ request: ChartStrategyRunRequest; dataset: Record<string, unknown>; fields: Record<string, unknown> }> = [];
   const owner = new ResearchExperiments({
     async listExperiments() { return [experiment("ex_done", true, 2), experiment("ex_running", false, 1)]; },
+    async loadExperiment(id) { return experiment(id, false); },
     watchExperiment(id) { watched.push(id); return new Promise(() => undefined); },
     async createResearchExperiment(input) { created.push(input); return experiment("ex_new", false, 3); },
     async cancelExperiment(id) { return { ...experiment(id, true), state: "CANCELLED" }; },
@@ -124,4 +126,53 @@ test("the page lists experiments, follows the running ones, and builds inputs fr
   await assert.rejects(owner.submit({ ...draft, pythonTrustedConfirmed: false }, [], [{ session: { exchange: "binance", marketType: "spot",
     symbol: "BTCUSDT", interval: "1m" }, startMs: START, endMs: START + HOUR }]), /RESEARCH_BATCH_UNSUPPORTED/);
   owner.dispose();
+});
+
+test("disconnected experiments refresh progress and resume only until terminal or disposed", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const running = experiment("running", false);
+  const done = experiment("running", true);
+  let attempts = 0, reads = 0;
+  const owner = new ResearchExperiments(structuralMock<ConstructorParameters<typeof ResearchExperiments>[0]>({
+    async listExperiments() { return [running]; },
+    async loadExperiment() {
+      reads++;
+      return { ...running, name: "Updated during disconnect" };
+    },
+    async watchExperiment(_id: string, publish: (value: StrategyExperiment) => void) {
+      if (++attempts <= 2) throw new Error("connection lost");
+      publish(done);
+      return done;
+    },
+  }));
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  owner.start();
+  await advance(0);
+  assert.equal(attempts, 1);
+  await advance(1000);
+  assert.equal(owner.snapshot().experiments[0]?.name, "Updated during disconnect");
+  await advance(2000);
+  assert.equal(owner.snapshot().experiments[0]?.terminal, true);
+  await advance(60_000);
+  assert.deepEqual([attempts, reads], [3, 2]);
+  owner.dispose();
+});
+
+test("leaving the workspace cancels a pending experiment reconnect", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const owner = new ResearchExperiments(structuralMock<ConstructorParameters<typeof ResearchExperiments>[0]>({
+    async listExperiments() { return [experiment("ex", false)]; },
+    async watchExperiment() { calls++; throw new Error("offline"); },
+    async loadExperiment() { calls++; return experiment("ex", false); },
+  }));
+  owner.start();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  owner.dispose();
+  t.mock.timers.tick(60_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(calls, 1);
 });

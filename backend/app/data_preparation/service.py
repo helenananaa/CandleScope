@@ -161,7 +161,7 @@ class PreparationService:
             total = len(plan(request)[1])
         if total > 4096:
             raise PreparationError("PLAN_TOO_LARGE", "Preparation exceeds 4096 data fragments")
-        if request.consumer == "PREFETCH" and request.intent == {"purpose": "replay_display_history"}:
+        if request.replay_context:
             cached = await self.storage(self.repository.cached_replay_context, request)
             if cached is not None:
                 return cached
@@ -390,8 +390,6 @@ class PreparationService:
             state = "CANCELLED" if exc.code == "CANCELLED" else "BLOCKED_STORAGE" if exc.code == "STORAGE_BUDGET" else "FAILED"
             await self._storage(self.repository.update, job_id, state=state, stage=state,
                                    error=error, inventory_dirty=needs_inventory and self._inventory_enabled)
-            if state == "CANCELLED":
-                await self._storage(self.repository.release, job_id)
         except Exception:
             logger.exception("Preparation failed: %s", job_id)
             await self._storage(self.repository.update, job_id, state="FAILED", stage="FAILED",
@@ -445,7 +443,10 @@ class PreparationService:
         if ready["state"] != "READY":
             return
         if request.consumer == "PREFETCH":
-            await self._storage(self.repository.release, job_id)
+            # Visible history owns the same pins as a cache-hit selection,
+            # including the interval between READY and its first reader.
+            if not request.replay_context:
+                await self._storage(self.repository.release, job_id)
         elif (await self._storage(self.repository.settings))["prefetch_enabled"] and not self._closing:
             from .prefetch import next_prefetch
             planned = next_prefetch(await self._storage(self.repository.list), now_ms=self.repository.now())

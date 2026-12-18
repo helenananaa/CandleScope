@@ -1289,7 +1289,7 @@ async def close_chart_calculation(domain_id: str, request: Request):
 
 @router.post("/range/batch")
 async def compute_range_batch(req: IndicatorRangeBatchRequest, request: Request):
-    """Compute up to 32 same-series indicators with one shared K-line query."""
+    """Compute up to 32 same-series indicators with bounded shared K-line reads."""
     if not req.requests or len(req.requests) > 32:
         return build_error_payload(
             "INVALID_INDICATOR_RANGE_BATCH",

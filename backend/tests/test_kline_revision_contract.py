@@ -637,3 +637,27 @@ def test_durable_inflight_memory_is_counted_and_released_on_cancel(storage, monk
             await asyncio.gather(task, return_exceptions=True)
         assert delivery.memory_usage()["estimated_bytes"] == 0
     asyncio.run(scenario())
+
+
+def test_revision_preserves_other_native_forming_tail_only(storage):
+    dm = DataManager()
+    dm.set_storage(storage)
+    dm.cache.revision_consumer.sync(force=True)
+    native = SeriesKey("BTCUSDT", "5m")
+    derived = SeriesKey("BTCUSDT", "7m")
+    opened = START - START % (5 * STEP)
+    forming = BarData(time=opened // 1000, open=1, high=2, low=1, close=2, volume=1, is_closed=False)
+    for key in (native, derived):
+        dm.cache.append(key, BarData(time=forming.time - 300, open=1, high=1, low=1, close=1, volume=1))
+        dm.cache.append(key, forming)
+    with dm.cache.read_token(derived) as token:
+        write()
+        dm.cache.revision_consumer.sync(force=True)
+        assert token.invalidated
+    assert dm.cache.get_latest(derived, 1) == []
+    assert dm.cache.get_latest(native, 2) == [forming]
+    klines_repo.upsert_klines(
+        "BTCUSDT", "5m", [{**_row(opened), "close_time": opened + 5 * STEP - 1}], source=SOURCE,
+    )
+    dm.cache.revision_consumer.sync(force=True)
+    assert dm.cache.get_latest(native, 1) == []

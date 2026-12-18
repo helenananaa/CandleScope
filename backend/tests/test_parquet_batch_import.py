@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from threading import Event
 from zoneinfo import ZoneInfo
 
 import pyarrow as pa
@@ -428,6 +430,88 @@ def test_a_time_beyond_any_date_fails_only_its_symbol(tmp_path: Path) -> None:
     assert (summary["created"], summary["failed"]) == (1, 1)
     assert summary["failures"][0]["symbol"] == "SH600519"
     assert summary["failures"][0]["code"] == "calendar_range_unavailable"
+
+
+@pytest.mark.parametrize("pause_at", ["import_csv", "_publish"])
+def test_trash_after_batch_selected_a_revision_never_recreates_its_id(tmp_path, monkeypatch, pause_at):
+    root = tmp_path / "local"
+    service = LocalDatasetService(root)
+    names, paths = _write_years(tmp_path / "files", ("sh600519",))
+    import_parquet_batch(service, names, paths, _options())
+    original, = service.list_datasets()
+    dataset_id = original["dataset_id"]
+    before = service.query(dataset_id, interval="1d", limit=500)
+    names, paths = _write_years(tmp_path / "next", ("sh600519",), bump=1.0)
+    reached, resume = Event(), Event()
+    operation = getattr(service, pause_at)
+
+    def pause(*args, **kwargs):
+        reached.set()
+        assert resume.wait(10)
+        return operation(*args, **kwargs)
+
+    monkeypatch.setattr(service, pause_at, pause)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        job = worker.submit(import_parquet_batch, service, names, paths, _options())
+        try:
+            assert reached.wait(10)
+            entry = service.trash_dataset(dataset_id)
+        finally:
+            resume.set()
+        summary = job.result(timeout=10)
+
+    reopened = LocalDatasetService(root)
+    assert reopened.list_datasets() == []
+    assert summary["failed"] == 1 and summary["revised"] == 0
+    assert summary["failures"][0]["code"] == "dataset_not_found"
+    assert reopened.restore_trash(entry["trash_id"])["data_epoch"] == original["data_epoch"]
+    assert LocalDatasetService(root).query(dataset_id, interval="1d", limit=500) == before
+
+
+def _fail_library_write(service, monkeypatch, symbol):
+    write = service._write_json
+
+    def fail_library(path, payload, **kwargs):
+        if path.name == "library.json" and payload["name"] == symbol:
+            raise OSError("simulated library write failure")
+        write(path, payload, **kwargs)
+
+    monkeypatch.setattr(service, "_write_json", fail_library)
+
+
+def test_library_write_failure_does_not_publish_failed_symbol(tmp_path, monkeypatch):
+    root = tmp_path / "local"
+    service = LocalDatasetService(root)
+    names, paths = _write_years(tmp_path / "files", ("sh600519", "sz000858"))
+    _fail_library_write(service, monkeypatch, "SH600519")
+    summary = import_parquet_batch(service, names, paths, _options())
+    assert (summary["created"], summary["failed"]) == (1, 1)
+    assert summary["failures"][0]["symbol"] == "SH600519"
+    reopened = LocalDatasetService(root)
+    assert [item["symbol"] for item in reopened.list_datasets()] == ["SZ000858"]
+    assert len(list(root.glob("local-*"))) == 1
+    retry = import_parquet_batch(reopened, names, paths, _options())
+    assert (retry["created"], retry["unchanged"], retry["failed"]) == (1, 1, 0)
+    assert len(LocalDatasetService(root).list_datasets()) == 2
+
+
+def test_missing_library_write_failure_preserves_existing_revision(tmp_path, monkeypatch):
+    root = tmp_path / "local"
+    service = LocalDatasetService(root)
+    names, paths = _write_years(tmp_path / "files", ("sh600519",))
+    import_parquet_batch(service, names, paths, _options())
+    original, = service.list_datasets()
+    dataset_id = original["dataset_id"]
+    library = root / dataset_id / "library.json"
+    library.unlink()  # Older datasets can use the manifest defaults.
+    _fail_library_write(service, monkeypatch, "SH600519")
+    names, paths = _write_years(tmp_path / "next", ("sh600519",), bump=1.0)
+    summary = import_parquet_batch(service, names, paths, _options())
+    assert (summary["failed"], summary["revised"]) == (1, 0)
+    reopened = LocalDatasetService(root)
+    assert reopened.get_manifest(dataset_id)["data_epoch"] == original["data_epoch"]
+    assert len(reopened.list_revisions(dataset_id)) == 1
+    assert import_parquet_batch(reopened, names, paths, _options())["revised"] == 1
 
 
 def test_a_dataset_trashed_during_a_batch_stays_restorable(tmp_path: Path) -> None:

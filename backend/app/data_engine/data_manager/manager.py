@@ -314,6 +314,7 @@ class DataManager(DataManagerCore):
         self._numeric_indicator_service = None
         self._storage_gc_guard = threading.RLock()
         self._storage_gc_protection_epoch = 0
+        self._storage_gc_binding = object()
         self.interval_resolver = IntervalResolver()
 
         # ── Core components ──────────────────────────────────
@@ -552,6 +553,7 @@ class DataManager(DataManagerCore):
             from app.data_engine.storage.klines_repo import KlinesRepoAdapter
             dm.set_storage(KlinesRepoAdapter())
         """
+        self._storage_gc_binding = object()
         self.query_engine.set_storage(storage)
         source_reader = getattr(self.bar_aggregator, 'source_recovery_reader', None)
         if source_reader is not None:
@@ -3073,6 +3075,11 @@ class DataManager(DataManagerCore):
             },
         }
 
+    @property
+    def storage_gc_binding(self) -> object:
+        """Opaque token invalidating cleanup previews on every storage rebind."""
+        return self._storage_gc_binding
+
     def plan_storage_gc(
         self,
         *,
@@ -3513,9 +3520,10 @@ class DataManager(DataManagerCore):
         storage_row_limits_enabled: bool | None = None,
         file_snapshot: dict[str, Any] | None = None,
         batch_size: int = 10_000,
+        confirmed_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Execute SQLite retention cleanup using a fresh dry-run plan."""
-        plan = await self.plan_storage_gc_async(
+        """Use the confirmed preview for manual GC. Startup has no user preview."""
+        plan = confirmed_plan if confirmed_plan is not None else await self.plan_storage_gc_async(
             db_limits=db_limits,
             sqlite_budget_bytes=sqlite_budget_bytes,
             storage_row_limits_enabled=storage_row_limits_enabled,
@@ -4233,6 +4241,8 @@ class DataManager(DataManagerCore):
                 param.kind == inspect.Parameter.VAR_KEYWORD
                 for param in accepted.values()
             ):
+                if "series_identity" in execute_kwargs and "series_identity" not in accepted:
+                    raise ValueError("storage cannot delete an identity-qualified series")
                 execute_kwargs = {
                     key_name: value
                     for key_name, value in execute_kwargs.items()

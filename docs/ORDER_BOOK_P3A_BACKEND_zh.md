@@ -131,6 +131,8 @@ ws://localhost:8000/api/v1/stream/order-book
 3. `snapshot`：订阅建立时的当前快照集合
 4. `order_book.snapshot`：后续最新替换快照
 
+部分盘口轮询返回空结果或请求失败时，服务端会发送 `order_book.status`，其中 `state="stale"`，`data.key` 标明受影响的订阅，`data.data.stale_reason` 记录原因。客户端立即清除该盘口，沿用原订阅等待下一份有效快照。缺口期间，HTTP 查询和新订阅的初始快照也不会复用旧盘口。
+
 订阅建立后不可变；改变交易对、档位或频率需要重连。客户端看到 revision 跳号不表示订单簿损坏，因为这里只传 replaceable snapshot。接口同时声明 `sequence_continuity=false`，防止前端误当成 Full Depth delta。
 
 ## 配置

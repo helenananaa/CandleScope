@@ -1526,6 +1526,7 @@ export const de = {
   "settings.diag.deletedRows": "{count} Zeilen gelöscht",
   "settings.diag.affectedSeries": "{count} Serien betroffen",
   "settings.diag.elapsed": "Dauer {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Einige ältere Kerzen können nach dem Löschen nicht erneut heruntergeladen werden.",
   "settings.diag.checkpointDone": "Checkpoint ausgeführt",
   "settings.diag.checkpointSkip": "Checkpoint übersprungen",
   "settings.diag.vacuumResult": "Ergebnis der Komprimierung",

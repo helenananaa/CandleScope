@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 BACKEND_ROOT = Path(__file__).parents[1]
-HOST_ROOT = BACKEND_ROOT / "app" / "plugin_host"
+HOST_ROOT = BACKEND_ROOT / "app" / "plugins" / "host"
 
 
 def _imports(path: Path) -> set[str]:

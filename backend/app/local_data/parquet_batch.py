@@ -791,7 +791,7 @@ def import_parquet_batch(
                         dataset_id=previous["dataset_id"] if previous else None,
                         base_asset=name if quote else None, quote_asset=quote,
                         calendar_id=options.calendar_id,
-                    ), cancelled=cancelled)
+                    ), cancelled=cancelled, require_existing=previous is not None)
                 except LocalDatasetError as exc:
                     if exc.code == "job_cancelled":
                         # Stopped inside this symbol; the ones already published stay.

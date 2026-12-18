@@ -422,18 +422,26 @@ export function useExchangeCatalog(enabled = true): ExchangeCatalogRuntime {
   useEffect(() => {
     if (!enabled) return undefined;
     let cancelled = false;
-    fetchExchanges()
-      .then((payload) => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 1_000;
+    async function load() {
+      try {
+        const payload = await fetchExchanges();
         if (cancelled) return;
-        setExchangeCatalog(buildExchangeCatalog(payload?.exchanges || []));
+        setExchangeCatalog(buildExchangeCatalog(payload.exchanges));
         setExchangeCatalogStatus("ready");
-      })
-      .catch((err) => {
-        console.warn("Failed to load exchange capabilities:", err);
-        if (!cancelled) setExchangeCatalogStatus("fallback");
-      });
+      } catch (error) {
+        if (cancelled) return;
+        if (delay === 1_000) console.warn("Failed to load exchange capabilities:", error);
+        setExchangeCatalogStatus("fallback");
+        retry = setTimeout(load, delay);
+        delay = Math.min(30_000, delay * 2);
+      }
+    }
+    void load();
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [enabled]);
 

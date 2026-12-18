@@ -1225,13 +1225,24 @@ export function useReplayViewerRuntime(
     viewerCommandRef.current = command.command_id;
     setViewerPending(true);
     setError(null);
+    let committed: ReplayV2CommandResult | undefined;
     try {
-      const result = await api.commandRun(command.run_id, command);
-      publishViewerState(result.viewer_state);
+      committed = await api.commandRun(command.run_id, command);
+      publishViewerState(committed.viewer_state);
       await refreshMarketTracks(command.run_id);
-      return result;
+      return committed;
     } catch (cause) {
-      await failClosedAndRefreshMarketTracks(command.run_id);
+      const recovered = await failClosedAndRefreshMarketTracks(command.run_id);
+      const result = committed;
+      if (type === "select_track" && result && recovered?.run_id === command.run_id
+        && recovered.viewer_state.selected_track_id === payload.track_id
+        && recovered.viewer_state.semantic_view_revision >= result.viewer_state.semantic_view_revision
+        && recovered.tracks.some(track => track.track_id === payload.track_id
+          && track.adapter_session_id === result.session_id)) {
+        // Complete the adapter handoff without sending a second command.
+        setError(null);
+        return result;
+      }
       setError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.trackOp"));
       throw cause;
     } finally {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
 import {
   initialCursor,
   journalAtCursor,
@@ -9,6 +10,7 @@ import {
   protectionOrdersAt,
   quickReplayCursorAt,
   replayEvents,
+  shiftReplayTime,
   visibleBars,
   type ReplayBar,
 } from "./quickReplayModel.js";
@@ -210,4 +212,35 @@ test("go to date reveals the step containing the time and stays inside the repla
   // An hourly step reveals the whole hour that contains the time.
   assert.deepEqual(quickReplayCursorAt((10 * HOUR + 1_800) * 1000, { stepSec: HOUR, minCursor: 0, maxCursor: 100 * HOUR }),
     { cursor: 11 * HOUR, lastStepSec: 10 * HOUR, clamped: false });
+});
+
+test("switching from a fine step to months moves to the next or previous calendar boundary", () => {
+  const month = createIntervalTimeline("1M")!;
+  const jan = Date.UTC(2024, 0, 1) / 1000;
+  const lateJan = Date.UTC(2024, 0, 31, 16) / 1000;
+  const feb = Date.UTC(2024, 1, 1) / 1000;
+  const mar = Date.UTC(2024, 2, 1) / 1000;
+  assert.equal(shiftReplayTime(lateJan, month), feb);
+  assert.equal(shiftReplayTime(lateJan, month, -1), jan);
+  assert.equal(shiftReplayTime(feb, month, -1), jan);
+  assert.equal(shiftReplayTime(lateJan, month, 2), mar);
+  assert.equal(shiftReplayTime(lateJan, month, -2), Date.UTC(2023, 11, 1) / 1000);
+  assert.equal(shiftReplayTime(lateJan, month, 0), lateJan);
+  assert.equal(shiftReplayTime(lateJan, createIntervalTimeline("3M")!), Date.UTC(2024, 3, 1) / 1000);
+});
+
+test("monthly replay reveals only closed candles across January and leap February", () => {
+  const month = createIntervalTimeline("1M")!;
+  const jan = Date.UTC(2024, 0, 1) / 1000;
+  const feb = Date.UTC(2024, 1, 1) / 1000;
+  const mar = Date.UTC(2024, 2, 1) / 1000;
+  const bars = [bar(jan, 10, 90, 1, 80), bar(feb, 80, 98, 2, 90)];
+  const day = 24 * HOUR;
+  const fine = [bar(jan, 10, 12, 9, 11), bar(feb - day, 11, 90, 1, 80)];
+  assert.equal(visibleBars(bars, fine, feb - day, month, day).at(-1)?.high, 12);
+  assert.deepEqual(visibleBars(bars, null, feb, month, day), bars.slice(0, 1));
+  assert.deepEqual(visibleBars(bars, null, mar, month, day), bars);
+  assert.equal(initialCursor({ openedAtMs: (feb - 1) * 1000 }, month), jan);
+  assert.deepEqual(quickReplayCursorAt((mar - 1) * 1000, { stepSec: month, minCursor: jan, maxCursor: mar }),
+    { cursor: mar, lastStepSec: feb, clamped: false });
 });

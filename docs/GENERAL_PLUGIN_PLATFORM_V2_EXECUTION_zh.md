@@ -1,5 +1,7 @@
 # CandleScope 通用插件平台 v2 执行方案
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 > 状态：Phase 0～13 已完成实现与技术验收；Phase 0 已完成（`381dd02`），Phase 1 已完成（`d29ad4d`），Phase 2
 > 已完成（`d755f27`），Phase 3 已完成（`eb7316b`），Phase 4 已完成（`e20d7c4`），
 > Phase 5 已完成（`b77444a`），Phase 6 已完成（`8f18080`），Phase 7 已完成（`151b93a`），

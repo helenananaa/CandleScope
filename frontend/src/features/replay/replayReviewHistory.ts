@@ -44,23 +44,32 @@ export class ReplayReviewHistory {
       && !intervalsSemanticallyEquivalent(provider.identity.base_interval, provider.identity.display_interval)) {
       throw new TypeError("coarse tape review requires a sequence-bound tail projection");
     }
-    const prefix = await (async () => {
-      if (!(provider instanceof ReplayTapeHistoryProvider)) return loadReplayReviewPrefix(provider, dataEpoch, revealedBoundaryMs, this.abort.signal);
-      const page = await provider.loadWindow({ dataEpoch, revealedBoundaryMs, limit: REVIEW_INITIAL_BARS });
-      const source = new SeriesWindowStore({ maxBars: REVIEW_PREFIX_MAX_BARS });
-      applyReplayTapeWindow(source, page, true);
-      return { source, nextBeforeMs: page.next_before_ms!, hasMore: page.has_more!, bounded: false };
-    })();
     const identity = provider.identity;
-    if (replayUsesAuthoritativeSourceBucketProjection(identity.source_kind.toLowerCase(), identity.base_interval, identity.display_interval)) {
+    const prefix = await (async () => {
+      if (provider instanceof ReplayTapeHistoryProvider) {
+        const page = await provider.loadWindow({ dataEpoch, revealedBoundaryMs, limit: REVIEW_INITIAL_BARS });
+        const source = new SeriesWindowStore({ maxBars: REVIEW_PREFIX_MAX_BARS });
+        applyReplayTapeWindow(source, page, true);
+        return { source, nextBeforeMs: page.next_before_ms!, hasMore: page.has_more!, bounded: false };
+      }
+      if (!replayUsesAuthoritativeSourceBucketProjection(identity.source_kind.toLowerCase(), identity.base_interval, identity.display_interval)) {
+        return loadReplayReviewPrefix(provider, dataEpoch, revealedBoundaryMs, this.abort.signal);
+      }
+      // The selected event can be inside a display candle. Only the server
+      // knows the historical seam of the pinned source grid (including DST).
       const tail = await this.projection(provider.sessionId, { trackId: provider.trackId, dataEpoch,
         displayInterval: identity.display_interval, revealedBoundaryMs, limit: 1 }, this.abort.signal);
       if (tail.session_id !== provider.sessionId || tail.track_id !== provider.trackId || tail.data_epoch !== dataEpoch
         || tail.display_interval !== identity.display_interval || tail.revealed_boundary_ms !== revealedBoundaryMs) {
         throw new TypeError("review projection source changed");
       }
-      prefix.source.applyRange(tail.bars.map(replayDisplayBarToKline));
-    }
+      const before = tail.history_before_ms ?? tail.bars[0]?.open_time_ms;
+      if (before === undefined) throw new TypeError("review projection has no history cursor");
+      const closed = await loadReplayReviewPrefix(provider, dataEpoch, revealedBoundaryMs, this.abort.signal,
+        REVIEW_INITIAL_BARS, before);
+      closed.source.applyRange(tail.bars.map(replayDisplayBarToKline));
+      return closed;
+    })();
     this.abort.signal.throwIfAborted();
     commitReplayReviewPrefix(this.target, prefix.source, identity.display_interval, datasetKey);
     this.nextBeforeMs = prefix.nextBeforeMs;

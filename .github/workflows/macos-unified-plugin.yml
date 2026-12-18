@@ -1,0 +1,248 @@
+name: macOS unified plugin
+
+# The macOS half of the installed-app plugin acceptance (ADR-PLUGIN-001 P6, #819).
+# It runs the same acceptance scripts as windows-unified-plugin.yml on a packaged
+# .app. What CI cannot verify on a GitHub macOS runner is written to
+# unverified.json and the step summary as 待验, never as a pass.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/macos-unified-plugin.yml'
+      - '.github/scripts/macos_unified_plugin_summary.py'
+      # The Windows filter, plus direct inputs of these checks: the plugin center that must
+      # show the isolation message, the desktop host that launches and stops the bundled
+      # Python, the startup that builds the plugin center, the packaging scripts and pins,
+      # the fixtures the drivers build and the bundled Pine and Python plugins.
+      - 'backend/app/main.py'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'frontend/src/features/extensions/**'
+      - 'frontend/src/features/plugins/**'
+      - 'frontend/desktop/**'
+      - 'frontend/scripts/package-desktop.mjs'
+      - 'frontend/scripts/desktop-package-options.mjs'
+      - 'frontend/scripts/prepare-desktop-runtime.mjs'
+      - 'frontend/scripts/compile-desktop-python.cjs'
+      - 'frontend/scripts/prepare-desktop-plugins.py'
+      - 'frontend/scripts/desktop-plugin-sources.json'
+      - 'examples/unified-plugins/hello-command/**'
+      - 'examples/unified-plugins/startup-takeover/**'
+      - 'packages/candlescope-plugin-sdk/**'
+      - 'packages/candlescope-plugin-pine-compat/**'
+      - 'packages/candlescope-plugin-python-indicator/**'
+      # The Windows filter names these plugin subpackages; this one takes the whole
+      # plugin layer, since the migration checks also read legacy_v2 and the rest.
+      - 'backend/app/plugins/**'
+      - 'backend/scripts/unified_plugin.py'
+      - 'backend/ccxt-fork.lock.json'
+      - 'docs/qa/unified-installed-processes.cjs'
+      - 'docs/qa/unified-installed-processes.test.cjs'
+      - 'docs/qa/unified-marketplace-migration-351-20261118/*.cjs'
+      - 'docs/qa/unified-marketplace-migration-351-20261118/*.py'
+      - 'docs/qa/unified-pine-351-20261118/accept_installed.cjs'
+      - 'docs/qa/unified-pine-351-20261118/build_upgrade.py'
+      - 'docs/qa/unified-plugin-takeover-350-20261118/accept_installed.mjs'
+      - 'examples/unified-plugins/aho-corasick/**'
+      # Frozen inputs the aho-corasick build compiles (ADR-PLUGIN-002).
+      - 'examples/plugins/aho-corasick-adapter/**'
+      - 'packages/candlescope-plugin-sdk-rust-wasm/**'
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Native runner architecture (x64 runs on macos-15-intel)
+        type: choice
+        options: [arm64, x64]
+        default: arm64
+      verify_predecessor:
+        description: Reopen the migrated profile in the preceding packaged application
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-unified-plugin-${{ github.ref }}-${{ inputs.arch || 'arm64' }}
+  cancel-in-progress: true
+
+jobs:
+  installed:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: installed (${{ inputs.arch || 'arm64' }})
+    runs-on: ${{ inputs.arch == 'x64' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 75
+    env:
+      ARCH: ${{ inputs.arch || 'arm64' }}
+      PYTHONUTF8: '1'
+      PYTHONPATH: 'backend:packages/candlescope-plugin-sdk/src'
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify native architecture and prepare the receipt directory
+        run: |
+          node -e 'if (process.platform !== "darwin" || process.arch !== process.env.ARCH) throw Error("Wrong native runner architecture")'
+          echo "OUT=$RUNNER_TEMP/macos-unified-plugin" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/macos-unified-plugin"
+      - name: Check the installed process tracker
+        id: tracker
+        run: node --test docs/qa/unified-installed-processes.test.cjs
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.12.23'
+      - name: Install contract dependencies
+        run: python -m pip install fastapi==0.115.6 jsonschema==4.25.1
+      - name: Build the pinned Rust packages
+        id: rust
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup override set 1.97.1
+          legacy=examples/plugins/aho-corasick-adapter/Cargo.toml
+          cargo fetch --locked --manifest-path "$legacy"
+          cargo build --release --locked --offline --manifest-path "$legacy" --target-dir "$RUNNER_TEMP/legacy"
+          python examples/unified-plugins/aho-corasick/build_candidate.py "$RUNNER_TEMP/aho-corasick.cspkg"
+      - name: Build the self-contained Hello Command candidate
+        run: python backend/scripts/unified_plugin.py build examples/unified-plugins/hello-command "$RUNNER_TEMP/hello-command.cspkg"
+      - name: Verify the candidate; the source marketplace policy refuses it without isolation
+        id: candidate
+        run: |
+          python examples/unified-plugins/aho-corasick/verify_candidate.py \
+            "$RUNNER_TEMP/aho-corasick.cspkg" \
+            "$RUNNER_TEMP/legacy/release/candlescope-aho-corasick-adapter" | tee "$OUT/candidate.json"
+          node -e 'const r = require(process.argv[1]); if (r.marketplaceWithoutIsolation !== "rejected") throw Error(JSON.stringify(r))' "$OUT/candidate.json"
+      - name: Package the macOS desktop with locked inputs
+        id: package
+        env:
+          # Only the configured ad-hoc identity is used; no certificate secrets.
+          CSC_FOR_PULL_REQUEST: 'true'
+        run: |
+          npm --prefix frontend ci --ignore-scripts
+          wheel_url=$(node -p 'require("./backend/ccxt-fork.lock.json").wheel_url')
+          wheel="$RUNNER_TEMP/$(basename "$wheel_url")"
+          curl -fsSL --retry 2 --retry-delay 4 -o "$wheel" "$wheel_url"
+          CANDLESCOPE_CCXT_WHEEL="$wheel" npm --prefix frontend run desktop:package:dir -- --mac "--$ARCH" --publish never "--config.directories.output=$RUNNER_TEMP/desktop-build"
+          apps=("$RUNNER_TEMP"/desktop-build/mac*/CandleScope.app)
+          test "${#apps[@]}" -eq 1 && test -d "${apps[0]}"
+          echo "APP=${apps[0]}" >> "$GITHUB_ENV"
+          codesign --verify --deep --strict "${apps[0]}"
+      - name: Install the browser driver
+        run: npm install --prefix "$RUNNER_TEMP/driver" --ignore-scripts --no-package-lock playwright-core@1.56.1
+      - name: Install, invoke and restart in the packaged application; restricted sidecar refused
+        id: installed
+        run: |
+          node examples/unified-plugins/aho-corasick/verify_installed.mjs \
+            "$APP/Contents/MacOS/CandleScope" \
+            "$RUNNER_TEMP/aho-corasick.cspkg" \
+            "$RUNNER_TEMP/driver/node_modules/playwright-core" \
+            "$OUT" \
+            "$RUNNER_TEMP/hello-command.cspkg"
+      - name: Verify startup takeover and independent recovery in the installed app
+        id: takeover
+        run: |
+          qa=docs/qa/unified-plugin-takeover-350-20261118
+          node "$qa/accept_installed.mjs" "$GITHUB_WORKSPACE" "$APP/Contents/MacOS/CandleScope" python "$OUT/takeover.json"
+      - name: Verify the bundled Pine lifecycle and saved strategy in the installed app
+        id: pine
+        env:
+          CANDLESCOPE_QA_PLAYWRIGHT: ${{ runner.temp }}/driver/node_modules/playwright-core
+        run: |
+          qa=docs/qa/unified-pine-351-20261118
+          python "$qa/build_upgrade.py" "$APP/Contents/Resources/python-runtime/plugins/unified-pine.json" "$RUNNER_TEMP/pine-upgrade.cspkg"
+          node "$qa/accept_installed.cjs" "$APP" "$OUT/pine.json" "$RUNNER_TEMP/pine-upgrade.cspkg"
+      - name: Check out the Platform v2 predecessor that seeds the migration profile
+        uses: actions/checkout@v4
+        with:
+          # The product no longer writes Platform v2 installs (ADR-PLUGIN-001 P4), so the
+          # profile an upgrading user brings comes from the last main that did: P4a's merge.
+          ref: de62845ef0e721b9975856fe0a051f41f4db6f13
+          path: plugin-seed-predecessor
+          persist-credentials: false
+      - name: Verify installed marketplace migration and rollback
+        id: marketplace
+        env:
+          UV_OFFLINE: '1'
+          CANDLESCOPE_QA_LEGACY_EXECUTION_RETIRED: '1'
+          CANDLESCOPE_QA_PLAYWRIGHT: ${{ runner.temp }}/driver/node_modules/playwright-core
+        run: |
+          qa=docs/qa/unified-marketplace-migration-351-20261118
+          runtime="$APP/Contents/Resources/python-runtime"
+          # The predecessor's own seed and backend write the v2 install; the packaged app
+          # under test only reads it (accept_installed.cjs drops PYTHONPATH for the app).
+          seed="$GITHUB_WORKSPACE/plugin-seed-predecessor"
+          # Its installer's probe runs with -I and finds Host dependencies beside its
+          # backend, as in the package: give the checkout the packaged python-runtime.
+          ln -s "$runtime" "$seed/python-runtime"
+          # The predecessor's own SDK comes before the packaged site-packages: the packaged
+          # SDK is the one under test and need not keep what the predecessor imports.
+          PYTHONPATH="$seed/backend:$seed/packages/candlescope-plugin-sdk/src:$runtime/site-packages" \
+            "$runtime/python/bin/python3" "$seed/$qa/seed_marketplace.py" "$RUNNER_TEMP/marketplace"
+          node "$qa/accept_installed.cjs" "$APP" "$RUNNER_TEMP/marketplace" "$OUT/marketplace.json"
+      - name: Check out the qualified predecessor application
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_predecessor
+        uses: actions/checkout@v4
+        with:
+          ref: 6f054d9d322594ed8f02828b803f6a70d93f092a
+          path: plugin-rollback-predecessor
+          persist-credentials: false
+      - name: Check retained rollback data in the previous packaged application
+        id: predecessor
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_predecessor
+        # Packaging the previous application took 17 min on macos-15-intel (run 49206977720).
+        # A hang here ends this step, not the job, so the summary and receipts still upload.
+        timeout-minutes: 30
+        working-directory: plugin-rollback-predecessor
+        env:
+          CSC_FOR_PULL_REQUEST: 'true'
+          CANDLESCOPE_QA_PLAYWRIGHT: ${{ runner.temp }}/driver/node_modules/playwright-core
+        run: |
+          npm --prefix frontend ci --ignore-scripts
+          # Its own lock's wheel: a fork update can keep the file name but change the bytes.
+          wheel_url=$(node -p 'require("./backend/ccxt-fork.lock.json").wheel_url')
+          mkdir -p "$RUNNER_TEMP/predecessor-wheel"
+          wheel="$RUNNER_TEMP/predecessor-wheel/$(basename "$wheel_url")"
+          curl -fsSL --retry 2 --retry-delay 4 -o "$wheel" "$wheel_url"
+          previous="$RUNNER_TEMP/rollback-app"
+          CANDLESCOPE_CCXT_WHEEL="$wheel" npm --prefix frontend run desktop:package:dir -- --mac "--$ARCH" --publish never "--config.directories.output=$previous"
+          apps=("$previous"/mac*/CandleScope.app)
+          test "${#apps[@]}" -eq 1 && test -d "${apps[0]}"
+          qa="$GITHUB_WORKSPACE/docs/qa/unified-marketplace-migration-351-20261118"
+          node "$qa/accept_installed.cjs" "${apps[0]}" "$RUNNER_TEMP/marketplace" "$OUT/previous-app.json" --verify-restored-predecessor
+      - name: Record what this run did not verify
+        if: always()
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+          PREDECESSOR_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_predecessor }}
+          OUTCOMES: >-
+            tracker=${{ steps.tracker.outcome }}
+            rust=${{ steps.rust.outcome }}
+            candidate=${{ steps.candidate.outcome }}
+            package=${{ steps.package.outcome }}
+            installed=${{ steps.installed.outcome }}
+            takeover=${{ steps.takeover.outcome }}
+            pine=${{ steps.pine.outcome }}
+            marketplace=${{ steps.marketplace.outcome }}
+            predecessor=${{ steps.predecessor.outcome }}
+        run: python .github/scripts/macos_unified_plugin_summary.py "${OUT:-$RUNNER_TEMP/macos-unified-plugin}/unverified.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-unified-plugin-${{ env.ARCH }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/macos-unified-plugin/*.json
+            ${{ runner.temp }}/macos-unified-plugin/*.png
+          if-no-files-found: ignore
+          retention-days: 14

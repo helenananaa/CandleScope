@@ -55,6 +55,14 @@ export async function checkQuickReplayStep() {
     read: () => partialMock<ReturnType<MarketDataManager["read"]>>({ complete: false }),
     fetchKlinesRange: async (_symbol, interval, start, end, _market, _exchange, options) => {
       readIdentities.push({ interval, provider: options.seriesIdentity?.providerId, venue: options.seriesIdentity?.venue });
+      if (interval === "1M") {
+        const january = Date.UTC(2024, 0, 1) / 1000;
+        const rows = response(3600, january, january);
+        return { ...rows, data: [
+          { ...rows.data![0]!, time: epochSeconds(Date.UTC(2023, 11, 1) / 1000) },
+          { ...rows.data![0]!, high: 999 },
+        ] };
+      }
       if (interval === "1m") { minuteRange = [start, end]; return new Promise<KlineFetchResult>((resolve) => { resolveMinute = resolve; }); }
       return response(interval === "5m" ? 300 : 3600, start, end);
     },
@@ -77,9 +85,10 @@ export async function checkQuickReplayStep() {
     snapshots: [{ id: "image", createdAtMs: (entry + 90) * 1000, hasImage: true, state: {} }],
     revisions: [{ revision: 1, savedAtMs: (entry + 1) * 1000, fields: {}, body: "original", historyComplete: true }] };
   const review = { ...original, id: "review", reviewNote: true, marketTimeMs: (entry + 1) * 1000 };
+  let finishNote!: () => void;
   const request = { accountId: "qa", trade, interval: "1h", api: {
     trade: async () => ({ ...trade, entries: [original, review, { ...original, id: "foreign", accountId: "wrong" }], linkSuggestions: [] }),
-    createEntry: async () => { throw new Error("No note writes expected"); },
+    createEntry: () => new Promise<JournalEntry>(resolve => { finishNote = () => resolve(review); }),
   } };
   // Read the actual rendered surface's input, without changing component state.
   function renderedSurface() {
@@ -194,12 +203,31 @@ export async function checkQuickReplayStep() {
     render("original", true, saved, true); await settle();
     assert(markerIds().length === 0 && cursorActions.length === 0, "linked rewind left a future marker or echoed");
     assert(markerIds("fill").length === 0 && positionPrices().length === 0, "linked rewind retained a future fill or position");
+    const input = host.querySelector<HTMLInputElement>(".quick-replay input[placeholder]")!;
+    const typeNote = (text: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    typeNote("first"); await settle();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    typeNote("next"); await settle();
+    finishNote(); await settle();
+    assert(input.value === "next", "previous review save cleared the next draft");
     const unavailable = entry + 1_000_000;
     render("original", true, { ...saved, cursorSec: unavailable }, true); await settle();
     const effective = Number(host.querySelector("[data-replay-cursor-sec]")?.getAttribute("data-replay-cursor-sec"));
     assert(effective < unavailable && cursorActions.length === 0, "out-of-range linked cursor crossed the available frontier");
     await move("ArrowLeft");
     assert(cursorActions.join() === String(effective - 60), "local action did not publish from the effective cut");
+    request.interval = "1M";
+    const february = Date.UTC(2024, 1, 1) / 1000;
+    render("original", true, { cursorSec: february - 86400, step: "1M" }, true);
+    await settle();
+    assert(renderedBars().length === 1 && renderedBars().at(-1)?.high !== 999, "January leaked a day early");
+    render("original", true, { cursorSec: february, step: "1M" }, true);
+    await settle();
+    assert(renderedBars().length === 2 && renderedBars().at(-1)?.high === 999, "January missing at February open");
     return { passed: true, restored: saved, linkedCursor: { unavailable, effective, cursorActions }, noteFilters: "original screenshot cutoff, review supplement, trade account, rewind", accountOverlays: "independent fills and position display, close and linked rewind", scope: "Actual QuickReplayOverlay and chart input with deferred controlled history transport; not installed native acceptance", pendingLast: pending.at(-1), resolvedLast: resolved.at(-1), unifiedChart: { pendingPrefix: true, partialFromFineRows: true, rejectedAfterRewind: true } };
   } finally { window.fetch = originalFetch; flushSync(() => root.unmount()); host.remove(); }
 }

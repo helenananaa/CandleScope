@@ -1531,6 +1531,7 @@ export const zhHK = {
   "settings.diag.deletedRows": "刪除 {count} 行",
   "settings.diag.affectedSeries": "影響 {count} 個序列",
   "settings.diag.elapsed": "耗時 {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "部分較早的 K 線刪除後將無法重新下載。",
   "settings.diag.checkpointDone": "日誌已寫回資料庫",
   "settings.diag.checkpointSkip": "日誌未寫回資料庫",
   "settings.diag.vacuumResult": "壓縮結果",

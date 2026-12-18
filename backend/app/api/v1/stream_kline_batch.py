@@ -203,6 +203,7 @@ class KlineBatchConnection:
         self.closed = False
         self._recovering = False
         self._recovery_keys: set = set()
+        self._recovery_removed = asyncio.Event()
         self._stopping = asyncio.Event()
         self.commands = 0
         self.item_acks = 0
@@ -335,7 +336,10 @@ class KlineBatchConnection:
         while not self.closed:
             message = await self.outbox.get()
             if self._recovering:
-                continue
+                subscription = self.subscriptions.get(message.get("client_id"))
+                handle = subscription.handles.get(message.get("interval")) if subscription else None
+                if handle is None or getattr(handle, "key", None) in self._recovery_keys:
+                    continue
             if not await self._safe_send_json(message):
                 return
 
@@ -674,10 +678,23 @@ class KlineBatchConnection:
         subscription: _BatchSubscription,
         intervals: list[str] | set[str],
     ) -> list[dict[str, str]]:
+        previous = subscription.intervals
+        try:
+            return await self._admit_intervals(subscription, intervals)
+        except BaseException:
+            # Capacity and cancellation abort the whole item. Ordinary interval
+            # failures below still return an explicit partial acknowledgement.
+            await self._remove_intervals(subscription, subscription.intervals - previous)
+            raise
+
+    async def _admit_intervals(
+        self, subscription: _BatchSubscription, intervals: list[str] | set[str],
+    ) -> list[dict[str, str]]:
         failures: list[dict[str, str]] = []
         for interval in intervals:
             if interval in subscription.handles:
                 continue
+            claimed = False
             try:
                 info = await self.dm.ensure_stream(
                     subscription.symbol,
@@ -689,6 +706,7 @@ class KlineBatchConnection:
                     consumer_id=subscription.consumer_id,
                     **subscription.identity_kwargs,
                 )
+                claimed = True
                 _require_active_stream_info(info, interval)
                 callback = self._event_callback(subscription)
                 handle = await self.dm.subscribe_async(
@@ -707,6 +725,8 @@ class KlineBatchConnection:
                 await finish_cleanup(self._release_stream(subscription, interval))
                 raise
             except StreamCapacityError:
+                if claimed:
+                    await finish_cleanup(self._release_stream(subscription, interval))
                 raise
             except Exception as exc:
                 failures.append(_subscription_failure(interval, exc))
@@ -725,16 +745,21 @@ class KlineBatchConnection:
                     if getattr(handle, 'id', None) == getattr(error, 'subscription_id', None)), None)
         wait_source = getattr(self.dm, 'wait_for_source_continuity', None)
         if source_timeout and key is not None and callable(wait_source):
-            self._recovery_keys.add(key)
-            if self._recovering:
+            if key in self._recovery_keys:
                 return
-            # The strict consumer has already failed. Keep its existing source
-            # leases alive while repair proceeds, but deliver no further bars.
-            # Closing now would stop a final lease and create another source gap
-            # before the fresh-snapshot client can reconnect.
+            self._recovery_keys.add(key)
+            leader = not self._recovering
             self._recovering = True
-            for subscription in self.subscriptions.values():
-                for interval in subscription.intervals:
+            try:
+                # Sending yields to unsubscribe/update. Notify only affected
+                # charts and never iterate a live mapping across that await.
+                targets = [
+                    (sub, interval, handle) for sub in self.subscriptions.values()
+                    for interval, handle in sub.handles.items() if getattr(handle, "key", None) == key
+                ]
+                for subscription, interval, handle in targets:
+                    if subscription.handles.get(interval) is not handle:
+                        continue
                     if not await self._safe_send_json({
                         'type': 'stream_status', 'protocol': KLINE_BATCH_PROTOCOL,
                         'client_id': subscription.client_id, 'exchange': subscription.exchange,
@@ -743,44 +768,46 @@ class KlineBatchConnection:
                         'reason': 'source_gap_repair_pending',
                     }):
                         return
-            async def wait_sources():
-                # More registered handles can time out while this connection
-                # waits. Join their bounded source set before releasing any
-                # of the connection's existing ingestion claims.
-                while True:
-                    keys = frozenset(self._recovery_keys)
-                    await wait_source(keys, fail_on_error=True)
-                    if keys == self._recovery_keys:
-                        return
-            source = asyncio.create_task(wait_sources())
-            stopped = asyncio.create_task(self._stopping.wait())
-            try:
-                await asyncio.wait({source, stopped}, return_when=asyncio.FIRST_COMPLETED)
-                if self._stopping.is_set():
+                if not leader:
                     return
-                try:
-                    await source
-                except ConsumerRecoveryRequired:
-                    # Failed/retired source requires a new transport as well.
-                    pass
-                except Exception as exc:
-                    self._record_interval_failures('recovery', '', [{
-                        'interval': key.interval, 'code': 'source_continuity_wait_failed',
-                        'message': type(exc).__name__,
-                    }])
+                while self._recovery_keys:
+                    keys = frozenset(self._recovery_keys)
+                    self._recovery_removed.clear()
+                    source = asyncio.create_task(wait_source(keys, fail_on_error=True))
+                    stopped = asyncio.create_task(self._stopping.wait())
+                    removed = asyncio.create_task(self._recovery_removed.wait())
+                    tasks = (source, stopped, removed)
+                    try:
+                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                        if self._stopping.is_set():
+                            return
+                        if self._recovery_removed.is_set():
+                            continue
+                        await source
+                        if keys == self._recovery_keys:
+                            break
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                if not self._recovery_keys:
+                    return
+            except ConsumerRecoveryRequired:
+                pass  # A terminal source failure needs a fresh snapshot.
             except asyncio.CancelledError:
-                # Removing the failed handle can cancel its notification task
-                # while other logical subscriptions remain on this socket.
-                # They must not be left on a permanently suspended connection.
-                if not self._stopping.is_set() and not self.closed:
+                if leader and self._recovery_keys and not self._stopping.is_set() and not self.closed:
                     self.closed = True
                     self._stopping.set()
                     await finish_cleanup(close_for_resync(self.websocket))
                 raise
+            except Exception as exc:
+                self._record_interval_failures('recovery', '', [{
+                    'interval': key.interval, 'code': 'source_continuity_wait_failed',
+                    'message': type(exc).__name__,
+                }])
             finally:
-                for task in (source, stopped):
-                    task.cancel()
-                await asyncio.gather(source, stopped, return_exceptions=True)
+                if leader:
+                    self._recovering = False
         if self.closed or self._stopping.is_set():
             return
         self.closed = True
@@ -792,7 +819,7 @@ class KlineBatchConnection:
         wire_identity = subscription.identity.to_dict() if subscription.identity else {}
 
         async def callback(event: Any) -> None:
-            if self.closed or self._recovering or not should_forward_browser_event(event):
+            if self.closed or event.key in self._recovery_keys or not should_forward_browser_event(event):
                 return
             if subscription.identity is not None and event.key.identity != subscription.identity:
                 return
@@ -843,6 +870,13 @@ class KlineBatchConnection:
         for interval in sorted(intervals):
             handle = subscription.handles.pop(interval, None)
             if handle is not None:
+                key = getattr(handle, "key", None)
+                if key in self._recovery_keys and not any(
+                    getattr(other, "key", None) == key
+                    for sub in self.subscriptions.values() for other in sub.handles.values()
+                ):
+                    self._recovery_keys.discard(key)
+                    self._recovery_removed.set()
                 try:
                     await self.dm.unsubscribe_async(handle)
                 except Exception:

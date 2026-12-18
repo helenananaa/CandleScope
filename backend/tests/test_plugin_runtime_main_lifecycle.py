@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from app import main as main_module
-from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
+from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost
 
 
 def test_lifecycle_print_literals_are_windows_console_safe() -> None:
@@ -95,7 +95,7 @@ def _patch_startup_dependencies(
 ) -> _RoutingService:
     import app.indicator.runtime_service as runtime_service_module
     from app.core import config
-    from app.plugin_lifecycle import pine
+    from app.plugins.lifecycle import pine
     from starlette.datastructures import State
 
     if not hasattr(main_module, "initialize_market_storage"):
@@ -129,7 +129,7 @@ def _patch_startup_dependencies(
     monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT", str(platform_root))
     # No inherited bundled script package or previous Pine journal: a test that
     # wants a bundled runtime sets its own descriptor after this.
-    from app.plugin_lifecycle.script_bundle import SCRIPT_BUNDLES
+    from app.plugins.lifecycle.script_bundle import SCRIPT_BUNDLES
 
     for spec in SCRIPT_BUNDLES.values():
         monkeypatch.delenv(spec.environment, raising=False)
@@ -469,8 +469,8 @@ async def test_startup_builds_the_plugin_center_and_a_guard_of_its_own(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from app.plugin_core_v2 import DisabledCorePluginPlatform, PluginCenter
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.center import DisabledCorePluginPlatform, PluginCenter
+    from app.plugins.security.management import LocalManagementGuard
 
     _patch_startup_dependencies(monkeypatch, tmp_path / "plugins")
     await main_module.startup_event()
@@ -503,8 +503,8 @@ async def test_a_plugin_center_that_cannot_be_built_keeps_the_notice_and_the_gua
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from app.plugin_lifecycle.retired_trading import RETIRED_TRADING_CODE
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.lifecycle.retired_trading import RETIRED_TRADING_CODE
+    from app.plugins.security.management import LocalManagementGuard
 
     platform_root = tmp_path / "plugins"
     _patch_startup_dependencies(monkeypatch, platform_root)
@@ -528,7 +528,7 @@ async def test_a_plugin_center_that_cannot_be_built_keeps_the_notice_and_the_gua
 async def test_the_retired_trading_look_never_stops_startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.plugin_core_v2 import bootstrap
+    from app.plugins.center import bootstrap
 
     monkeypatch.setenv("CANDLESCOPE_PLUGIN_PLATFORM_V2_PAPER_TRADING_ENABLED", "1")
     assert [item["switches"] for item in await main_module._retired_trading_notices()] == [
@@ -547,7 +547,7 @@ async def test_an_unreadable_predecessor_degrades_the_plugin_plane_not_the_cente
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    from app.plugin_core_v2 import PluginCenter
+    from app.plugins.center import PluginCenter
 
     platform_root = tmp_path / "plugins"
     _patch_startup_dependencies(monkeypatch, platform_root)
@@ -579,7 +579,7 @@ def test_offline_mode_logs_the_notice_without_waiting_for_the_old_folder(
 ) -> None:
     import threading
 
-    from app.plugin_core_v2 import bootstrap
+    from app.plugins.center import bootstrap
 
     release = threading.Event()
     seen: list[str] = []

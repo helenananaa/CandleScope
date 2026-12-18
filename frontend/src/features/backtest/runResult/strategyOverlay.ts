@@ -65,20 +65,28 @@ export const STRATEGY_OVERLAY_COLORS = {
 
 /** What each fill did to the position, from the running signed size. */
 export function fillActions(fills: readonly RunResultFill[]): FillAction[] {
-  let position = 0;
+  // RunResult supplies canonical decimal strings. Keep a common integer
+  // scale so both exact closes and arbitrarily small reversals survive.
+  let position = 0n;
+  let scale = 0;
   return fills.map((fill) => {
-    const qty = Number(fill.qty);
+    const [whole, fraction = ""] = fill.qty.split(".");
+    if (fraction.length > scale) {
+      position *= 10n ** BigInt(fraction.length - scale);
+      scale = fraction.length;
+    }
+    const qty = BigInt(whole + fraction.padEnd(scale, "0"));
     const before = position;
     position += fill.side === "BUY" ? qty : -qty;
     const after = position;
     if (fill.side === "BUY") {
-      if (before >= 0) return before === 0 ? "OPEN_LONG" : "ADD_LONG";
-      if (after < 0) return "REDUCE_SHORT";
-      return after === 0 ? "CLOSE_SHORT" : "REVERSE_TO_LONG";
+      if (before >= 0n) return before === 0n ? "OPEN_LONG" : "ADD_LONG";
+      if (after < 0n) return "REDUCE_SHORT";
+      return after === 0n ? "CLOSE_SHORT" : "REVERSE_TO_LONG";
     }
-    if (before <= 0) return before === 0 ? "OPEN_SHORT" : "ADD_SHORT";
-    if (after > 0) return "REDUCE_LONG";
-    return after === 0 ? "CLOSE_LONG" : "REVERSE_TO_SHORT";
+    if (before <= 0n) return before === 0n ? "OPEN_SHORT" : "ADD_SHORT";
+    if (after > 0n) return "REDUCE_LONG";
+    return after === 0n ? "CLOSE_LONG" : "REVERSE_TO_SHORT";
   });
 }
 

@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from app.data_engine.history.us_equity_calendar import UsEquityCalendar
 from app.data_engine.interval_policy import interval_tiles, parse_interval_spec
 from app.trading_accounts.models import TradingAccountError, normalize_fields
 
@@ -103,7 +104,7 @@ class HistoryStudyRepository:
         if type(cursor) is not int or not rows[0]["time"] * 1000 <= cursor <= rows[-1]["closeTimeMs"]:
             raise ValueError("Cursor is outside the saved study input")
 
-    def capture(self, owner, study_id, series, rows, *, cursor_ms, expected_revision, source_series=None):
+    def capture(self, owner, study_id, series, rows, *, cursor_ms, expected_revision, source_series=None, end_ms=None):
         source = source_series or series
         spec = parse_interval_spec(source["interval"])
         target = parse_interval_spec(series["interval"])
@@ -112,17 +113,35 @@ class HistoryStudyRepository:
                 != {k: v for k, v in series.items() if k != "interval"}
                 or not 1 <= len(rows) <= 5000):
             raise ValueError("Unsupported study interval or input size")
+        # Twelve Data regular US equity hours start on the half hour and
+        # the final bucket ends at the session close, including half days.
+        calendar = None
+        if (source.get("providerId") == "twelvedata" and source.get("assetClass") in {"stock", "etf"}
+                and spec.canonical == "1h"):
+            if source["interval"] != series["interval"]:
+                raise ValueError("Native session hours cannot be projected onto a different study interval")
+            calendar = UsEquityCalendar(calendar_id="study.us-equity")
         now, previous, captured = self.clock(), -1, []
         for bar in rows:
             opened = bar["time"] * 1000
-            closed = spec.next_ms(opened)
-            if (opened <= previous or spec.floor_ms(opened) != opened or closed > now
+            if calendar:
+                aligned = calendar.first_expected_open(opened, opened, spec.canonical) == opened
+                closed = calendar.bucket_end_ms(opened, spec.canonical)
+            else:
+                aligned = spec.floor_ms(opened) == opened
+                closed = spec.next_ms(opened)
+            if (opened <= previous or not aligned or closed > now
                     or not bar["low"] <= min(bar["open"], bar["close"])
                     or not bar["high"] >= max(bar["open"], bar["close"])
                     or bar["low"] > bar["high"] or bar["volume"] < 0):
                 raise ValueError("Study input must be ordered, valid closed candles")
             previous = opened
-            captured.append({**bar, "closeTimeMs": closed, "is_closed": True})
+            if end_ms is None or closed <= end_ms:
+                captured.append({**bar, "closeTimeMs": closed, "is_closed": True})
+        if not captured:
+            raise ValueError("Study range contains no closed candles")
+        if calendar and end_ms is not None:
+            cursor_ms = min(cursor_ms, captured[-1]["closeTimeMs"])
         data = {"series": series, "rows": captured, "inputKind": "captured-market-history"}
         if source_series is not None:
             data["sourceSeries"] = source_series

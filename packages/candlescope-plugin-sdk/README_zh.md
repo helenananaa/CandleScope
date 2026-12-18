@@ -4,7 +4,7 @@
 
 统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器；
 `candlescope_plugin_sdk.unified` 仍只提供不执行代码的元数据与依赖契约。
-使用方法和本批限制见 [运行指南](../../backend/app/plugin_lifecycle/README_zh.md)。
+使用方法和本批限制见 [运行指南](../../backend/app/plugins/lifecycle/README_zh.md)。
 以下旧 API 的消费者由 #351 迁移，构建前接管与原生恢复由 #350 交付。
 
 `candlescope-plugin-sdk` 是社区开发 CandleScope sidecar 插件时使用的零运行时依赖
@@ -29,9 +29,8 @@ v1 SDK 和 `.cspkg` 模板，Host 只把已校验 route 暴露成只读
 [`docs/v1-compatibility-adapter_zh.md`](docs/v1-compatibility-adapter_zh.md)。
 
 通用平台协议为 `candlescope.plugin/2` 与 `candlescope.host-api/1`。完整契约见
-[`docs/protocol-v2.md`](docs/protocol-v2.md)；自动数浪、趋势通道、目标区等 live
-分析图层另见
-[`图表分析插件 SDK 指南`](docs/chart-analysis-v2_zh.md)。可运行参考见
+[`docs/protocol-v2.md`](docs/protocol-v2.md)。图表图层、行情读取和 Paper 的模型已从 SDK 删除
+（ADR-PLUGIN-002），[`图表分析插件 SDK 指南`](docs/chart-analysis-v2_zh.md) 只作历史记录保留。可运行参考见
 [`Hello Command`](examples/platform-v2/hello-command.manifest.json) 和行情 provider 示例。
 Platform v2 的 Host、安装器和只服务 v2 的参考插件（Scheduled Notification、Market Scanner、
 Sandbox View、Integration Gateway、Paper Broker）已退役（ADR-PLUGIN-001 P4）；基于这些模型的

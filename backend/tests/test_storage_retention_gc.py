@@ -793,3 +793,36 @@ async def test_storage_vacuum_uses_maintenance_entrypoint() -> None:
     assert report["mode"] == "vacuum"
     assert report["status"] == "ok"
     assert storage.vacuum_called
+
+
+def test_upbit_budget_plan_flags_unrecoverable_prefix_without_extending_retention():
+    from tests.test_manual_history_gc_protection import FILE_SNAPSHOT
+
+    class Seconds(_MutableStorage):
+        def list_series(self):
+            return [dict(exchange="upbit", market_type="spot", symbol="KRW-BTC", interval="1s",
+                         earliest_open_time=1000, latest_open_time=100_000, total_count=100)]
+
+    dm = DataManager()
+    dm.set_storage(Seconds())
+    plan = dm.plan_storage_gc(file_snapshot=FILE_SNAPSHOT, sqlite_budget_bytes=5_000_000,
+                              storage_row_limits_enabled=False)
+    victim, = plan["series"]
+    assert 0 < victim["would_delete_rows"] < 100
+    assert "outside-refetch-window" in victim["risk_flags"]
+
+
+@pytest.mark.anyio
+async def test_storage_gc_never_drops_identity_for_legacy_delete_backend():
+    class Legacy(_MutableStorage):
+        def list_series(self):
+            return [{**row, "venue": "other"} for row in super().list_series()]
+
+    storage = Legacy()
+    dm = DataManager()
+    dm.set_storage(storage)
+    plan = dm.plan_storage_gc(db_limits={"minutes": 3}, storage_row_limits_enabled=True)
+    assert plan["would_delete_rows"] > 0
+    result = await dm.maintenance.run_storage_gc(plan=plan)
+    assert result["deleted_rows"] == 0
+    assert result["errors"] and not storage.batches

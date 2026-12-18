@@ -9,9 +9,9 @@ from dataclasses import replace
 import pytest
 from candlescope_plugin_sdk import Bar, ExecuteBatchRequest, MarketContext
 
-from app.plugin_lifecycle.pine import PINE_ID
-from app.plugin_lifecycle.script_runtime import MAX_OUTPUT_STREAMS
-from app.plugin_lifecycle.store import LifecycleError
+from app.plugins.lifecycle.pine import PINE_ID
+from app.plugins.lifecycle.script_runtime import MAX_OUTPUT_STREAMS
+from app.plugins.lifecycle.store import LifecycleError
 from tests.unified_pine_owner import UnifiedPine
 
 SOURCE = '''//@version=6

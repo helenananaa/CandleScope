@@ -785,3 +785,31 @@ def test_custom_interval_planner_keeps_source_tasks_page_bounded() -> None:
     assert all(task.interval == "1m" for task in plan.tasks)
     assert [task.estimated_bars for task in plan.tasks] == [1_000, 365]
     assert all(task.estimated_bars <= 1_000 for task in plan.tasks)
+
+
+def test_custom_before_exhaustion_waits_for_last_derived_bucket():
+    width = 7 * 60_000
+    start = width * 100
+
+    def read(symbol, interval, before_ms, limit, **kwargs):
+        assert interval == "1m"
+        bars = [BarData.from_storage_row(_row(t)) for t in range(start, min(before_ms, start + 3 * width), 60_000)]
+        return QueryResult(
+            bars=bars, symbol=symbol, interval=interval, source=QuerySource.STORAGE,
+            total=len(bars), has_more=False, complete=True, history_state="exhausted",
+            terminal_reason="listing", earliest_available_ms=start, metadata={"all_rows_final": True},
+        )
+
+    service = CustomIntervalQueryService(cache=BarCache(), config=QueryConfig(),
+                                         base_query=read, base_query_before=read)
+    def page(before):
+        return service.query_before("BTCUSDT", "7m", before_ms=before, limit=2, auto_backfill=False)
+
+    first = page(start + 3 * width)
+    assert [bar.time_ms for bar in first.bars] == [start + width, start + 2 * width]
+    assert first.has_more and first.history_state == "ready"
+    assert first.terminal_reason is None and first.earliest_available_ms == start
+    last = page(first.next_before_ms)
+    assert [bar.time_ms for bar in last.bars] == [start]
+    assert last.history_state == "exhausted" and not last.has_more
+    assert last.earliest_available_ms == start

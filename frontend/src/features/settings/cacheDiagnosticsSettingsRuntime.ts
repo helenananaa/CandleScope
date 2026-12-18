@@ -106,7 +106,8 @@ export interface BackendDiagnosticsResult extends Record<string, unknown> {
   deleted_rows?: number;
   affected_series?: number;
   elapsed_ms?: number;
-  checkpoint_result?: unknown;
+  plan_id?: string;
+  checkpoint_result?: { busy?: number; status?: string; error?: string; result?: number[] };
   status?: string;
   storage_files_after?: StorageFilesSummary;
 }
@@ -251,6 +252,7 @@ export function useCacheDiagnosticsRuntime({
   }, []);
 
   const planStorageGcDryRun = useCallback(async () => {
+    setStorageGcPlan(null);
     setLoading(true);
     setError("");
     try {
@@ -277,10 +279,12 @@ export function useCacheDiagnosticsRuntime({
   }, [settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled]);
 
   const runStorageGcNow = useCallback(async () => {
+    if (!storageGcPlan?.plan_id || storageGcResult) return null;
     setLoading(true);
     setError("");
     try {
       const rawResult = await runStorageGc({
+        planId: storageGcPlan.plan_id,
         policy: {
           ...(settings.cacheLimits === undefined ? {} : { dbLimits: settings.cacheLimits }),
           ...(settings.sqliteStorageBudgetBytes === undefined
@@ -297,12 +301,13 @@ export function useCacheDiagnosticsRuntime({
       setBackendDiagnostics(isRecord(backend) ? backend : {});
       return result;
     } catch (err: unknown) {
+      setStorageGcPlan(null);
       setError(errorMessage(err, t("core.error.storageGcRun")));
       return null;
     } finally {
       setLoading(false);
     }
-  }, [settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled]);
+  }, [settings.cacheLimits, settings.sqliteStorageBudgetBytes, settings.storageRowLimitsEnabled, storageGcPlan, storageGcResult]);
 
   const vacuumStorageNow = useCallback(async () => {
     setLoading(true);

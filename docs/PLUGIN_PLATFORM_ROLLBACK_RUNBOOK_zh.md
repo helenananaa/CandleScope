@@ -1,5 +1,7 @@
 # CandleScope 多运行时插件回滚 Runbook
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。统一包的回滚经统一生命周期，用新的激活代次。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 > 回滚目标是先停止新增风险，再恢复已验证能力，同时保留安装、签名链、receipt、审计和用户数据。
 > 本手册不授权删除整个插件目录、数据库、cache、Grant Store 或用户行情。
 

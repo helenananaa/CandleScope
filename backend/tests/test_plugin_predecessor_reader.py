@@ -17,15 +17,15 @@ from typing import Any
 
 import pytest
 
-from app.plugin_installer_v2.registry import ActivationRegistry, load_activation_registry
-from app.plugin_lifecycle.predecessor import (
+from app.plugins.legacy_v2.registry import ActivationRegistry, load_activation_registry
+from app.plugins.lifecycle.predecessor import (
     ALL_PLUGINS,
     PredecessorError,
     PredecessorReader,
     grant_record_sha256,
 )
-from app.plugin_security_v2.grants import GrantDocument
-from app.plugin_security_v2.storage import atomic_write_json, read_json
+from app.plugins.security.grants import GrantDocument
+from app.plugins.security.storage import atomic_write_json, read_json
 from tests.plugin_platform_bundle_testkit import build_hello_platform_bundle
 from tests.plugin_predecessor_testkit import (
     V2_HOST_VERSION,
@@ -232,7 +232,7 @@ def test_a_listing_without_a_pending_journal_reads_only_the_registry(tmp_path: P
 def test_a_journal_pending_at_startup_is_shown_not_replayed(
     tmp_path: Path, operation: str
 ) -> None:
-    from app.plugin_core_v2 import PluginCenter
+    from app.plugins.center import PluginCenter
 
     initial = build_hello_platform_bundle(tmp_path / "initial", version="0.1.0")
     update = build_hello_platform_bundle(tmp_path / "update", version="0.2.0")
@@ -274,7 +274,7 @@ def test_a_journal_pending_at_startup_is_shown_not_replayed(
 def test_a_transaction_finishing_mid_read_is_read_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import app.plugin_lifecycle.predecessor as predecessor_module
+    import app.plugins.lifecycle.predecessor as predecessor_module
 
     first = build_hello_platform_bundle(tmp_path / "first", version="0.1.0")
     second = build_hello_platform_bundle(tmp_path / "second", version="0.2.0")

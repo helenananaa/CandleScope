@@ -1,5 +1,5 @@
 import { MAIN_CHART_TYPES, type MainChartType } from "../../shared/mainChartTypes.js";
-import { parseIntervalParts } from "../../utils/intervals.js";
+import { intervalsSemanticallyEquivalent, parseIntervalParts } from "../../utils/intervals.js";
 import type { ChartWorkspaceRuntime } from "../chart-workspace/useChartWorkspaceRuntime.js";
 import type { AiControlBridge, AiControlRequest, AiControlView } from "./aiControlTypes.js";
 
@@ -12,7 +12,7 @@ export interface ReplayControlAdapter {
   execute(viewId: string, action: "pause" | "next_bar"): Promise<void>;
 }
 const failure = (code: string) => Object.assign(new Error(code), { code });
-type Pending = { request: AiControlRequest; done: boolean; test: () => boolean; resolve(): void; reject(error: Error): void };
+type Pending = { viewId: string; done: boolean; test: () => boolean; resolve(): void; reject(error: Error): void };
 
 /** Receipts are generated after React commits the requested chart configuration. */
 export class ChartControlAdapter {
@@ -37,7 +37,9 @@ export class ChartControlAdapter {
       void this.bridge.aiControlPublish(this.views()).catch(() => {});
     }
     for (const pending of this.pending.values()) {
-      if (pending.done && pending.test()) pending.resolve();
+      if (!this.findCell(pending.viewId)) {
+        pending.reject(failure("CONTROL_VIEW_NOT_FOUND"));
+      } else if (pending.done && pending.test()) pending.resolve();
     }
   }
   private revision() { return `${this.generation}:${this.version}`; }
@@ -45,9 +47,12 @@ export class ChartControlAdapter {
     if (!this.workspace?.view.ready) return [];
     return this.workspace.view.layoutCellIds.map((viewId) => ({ viewId, revision: this.revision(), kind: this.kind }));
   }
+  private findCell(viewId: string) {
+    const view = this.workspace?.view;
+    return view?.ready && view.layoutCellIds.includes(viewId) ? view.document.cells[viewId] : undefined;
+  }
   private cell(viewId: string) {
-    if (!this.workspace?.view.ready || !this.workspace.view.layoutCellIds.includes(viewId)) throw failure("CONTROL_VIEW_NOT_FOUND");
-    const cell = this.workspace.view.document.cells[viewId];
+    const cell = this.findCell(viewId);
     if (!cell) throw failure("CONTROL_VIEW_NOT_FOUND");
     return cell;
   }
@@ -86,7 +91,7 @@ export class ChartControlAdapter {
           if (args.interval !== undefined) workspace.actions.updateCellSession(cell.id, { ...cell.session, interval: args.interval });
           if (args.chartType !== undefined) workspace.actions.updateCellChartSettings(cell.id, { ...cell.chartSettings, chartType: args.chartType as MainChartType });
         };
-        observed = () => { const next = this.cell(args.viewId); return (args.interval === undefined || next.session.interval === args.interval)
+        observed = () => { const next = this.cell(args.viewId); return (args.interval === undefined || intervalsSemanticallyEquivalent(next.session.interval, args.interval))
           && (args.chartType === undefined || next.chartSettings.chartType === args.chartType); };
       } else if (request.name === "candlescope_replay_control") {
         if (!this.replay) throw failure("NOT_A_REPLAY_VIEW");
@@ -98,7 +103,7 @@ export class ChartControlAdapter {
           && (args.action === "pause" ? this.replay.state === "PAUSED" : this.replay.revision > replay.revision
             && ["PAUSED", "ENDED"].includes(this.replay.state)));
       } else throw failure("UNKNOWN_CONTROL_TOOL");
-      const committed = new Promise<void>((resolve, reject) => { pending = { request, done: false, test: observed, resolve, reject }; });
+      const committed = new Promise<void>((resolve, reject) => { pending = { viewId: args.viewId, done: false, test: observed, resolve, reject }; });
       // Attach a rejection handler before dispatch; cancellation can arrive during execute().
       void committed.catch(() => {});
       this.pending.set(request.requestId, pending!);

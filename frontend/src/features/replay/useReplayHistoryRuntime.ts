@@ -596,27 +596,43 @@ export function useReplayHistoryRuntime(
       return viewer.actions.restoreLatestProjection();
     }
     if (usesSourceBucketProjection
-      && runtime.store.sessionId !== null
-      && runtime.store.dataEpoch !== null
+      && sessionId !== null
+      && dataEpoch !== null
       && runtime.store.virtualTimeMs !== null
       && viewer.viewerState?.selected_track_id !== null
       && viewer.viewerState?.selected_track_id !== undefined) {
-      const response = await api.displayProjectionBySession(
-        runtime.store.sessionId,
-        {
-          trackId: viewer.viewerState.selected_track_id,
-          displayInterval,
-          revealedBoundaryMs: runtime.store.virtualTimeMs,
-          dataEpoch: runtime.store.dataEpoch,
-        },
-      );
-      replaceReplayViewerSeriesFromServer(
-        viewer.seriesStore,
-        runtime.replayStore.seriesStore,
-        displayInterval,
-        response.bars,
-        response.revealed_boundary_ms,
-      );
+      const ticket = ++navigationSequence.current;
+      const trackId = viewer.viewerState.selected_track_id;
+      const generation = runtime.store.generation;
+      // A step can commit while the user is returning from a historical
+      // window. Re-read the new edge before clearing rightTruncated.
+      for (let attempt = 0; ; attempt++) {
+        const current = runtime.replayStore.getAuthoritySnapshot();
+        const boundary = current.virtualTimeMs;
+        if (boundary === null || current.sessionId !== sessionId || current.generation !== generation
+          || storeRef.current.dataEpoch !== dataEpoch) return false;
+        const response = await api.displayProjectionBySession(sessionId, {
+          trackId, displayInterval, revealedBoundaryMs: boundary, dataEpoch,
+        });
+        const latest = runtime.replayStore.getAuthoritySnapshot();
+        if (ticket !== navigationSequence.current || currentHistoryRef.current.key !== historyKey
+          || latest.sessionId !== sessionId || storeRef.current.dataEpoch !== dataEpoch
+          || latest.generation !== generation || !viewer.seriesStore.rightTruncated) return false;
+        if (response.session_id !== sessionId || response.track_id !== trackId
+          || response.data_epoch !== dataEpoch || response.display_interval !== displayInterval
+          || response.revealed_boundary_ms !== boundary || response.identity.symbol !== config.symbol
+          || response.identity.exchange !== config.exchange || response.identity.market_type !== config.market_type) {
+          throw new Error("Replay latest projection identity changed");
+        }
+        if (latest.virtualTimeMs !== boundary) {
+          if (attempt >= 2) return false;
+          continue;
+        }
+        replaceReplayViewerSeriesFromServer(
+          viewer.seriesStore, runtime.replayStore.seriesStore, displayInterval, response.bars, boundary,
+        );
+        break;
+      }
     } else {
       rebuildReplayViewerSeries(
         viewer.seriesStore,
@@ -628,7 +644,7 @@ export function useReplayHistoryRuntime(
     loadingRef.current = { key: historyKey, loading: false };
     setHistoryState(initialReplayHistoryState(historyKey));
     return true;
-  }, [historyKey, config, displayInterval, viewer.seriesStore, viewer.actions, viewer.viewerState?.selected_track_id, provider, sourceKind, usesSourceBucketProjection, runtime.store.sessionId, runtime.store.dataEpoch, runtime.store.virtualTimeMs, runtime.replayStore.seriesStore, api]);
+  }, [historyKey, config, displayInterval, viewer.seriesStore, viewer.actions, viewer.viewerState?.selected_track_id, provider, sourceKind, usesSourceBucketProjection, sessionId, dataEpoch, runtime.store.generation, runtime.store.virtualTimeMs, runtime.replayStore, api]);
 
   useEffect(() => {
     if (!viewportNeedsLatestRestore) return;

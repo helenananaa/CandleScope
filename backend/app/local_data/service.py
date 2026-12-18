@@ -17,6 +17,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.data_engine.bar_basis import BarBasis
@@ -200,6 +202,11 @@ class PinnedBarWindow:
         self.close()
 
 
+# Serialize only the final filesystem handoff with moves to Trash. Imports
+# can parse and stage concurrently, including through other service instances.
+_PUBLICATION_LOCK = Lock()
+
+
 class LocalDatasetService:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
@@ -223,6 +230,7 @@ class LocalDatasetService:
         *,
         progress: ProgressCallback | None = None,
         cancelled: CancellationCheck | None = None,
+        require_existing: bool = False,
     ) -> dict[str, Any]:
         self.start()
         self._raise_if_cancelled(cancelled)
@@ -241,7 +249,8 @@ class LocalDatasetService:
             raise LocalDatasetError("Symbol is required")
         instrument = self._import_instrument(options)
         calendar_id = (options.calendar_id or "").strip() or None
-        if options.dataset_id is not None and (self.root / dataset_id).exists():
+        revising = require_existing or (options.dataset_id is not None and (self.root / dataset_id).exists())
+        if revising:
             current = self.get_manifest(dataset_id)
             if current.get("market_trade_input") is not None:
                 raise LocalDatasetError("Use the market-trade importer to revise this dataset", code="dataset_identity_mismatch")
@@ -307,7 +316,7 @@ class LocalDatasetService:
                 manifest_metadata=metadata,
             )
             self._raise_if_cancelled(cancelled)
-            published = self._publish(staging, dataset_id, epoch_hex, manifest)
+            published = self._publish(staging, dataset_id, epoch_hex, manifest, require_existing=revising)
             staging = None
             self._report_progress(progress, "completed", len(bars), len(bars))
             return published
@@ -1149,7 +1158,12 @@ class LocalDatasetService:
             ):
                 parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
                 if parsed.tzinfo is None:
-                    parsed = parsed.replace(tzinfo=timezone_info)
+                    local = parsed.replace(tzinfo=timezone_info)
+                    # ZoneInfo attaches an offset even inside a spring-forward gap.
+                    parsed_utc = local.astimezone(timezone.utc)
+                    if parsed_utc.astimezone(timezone_info).replace(tzinfo=None) != parsed:
+                        raise ValueError
+                    parsed = parsed_utc
                 # Whole-number arithmetic: a float timestamp can land just below an exact millisecond. A finer
                 # time is refused, as a finer number is below, rather than cut to a different time.
                 milliseconds, finer = divmod(parsed - _EPOCH, timedelta(milliseconds=1))
@@ -1456,9 +1470,39 @@ class LocalDatasetService:
         dataset_id: str,
         epoch_hex: str,
         manifest: dict[str, Any],
+        *,
+        require_existing: bool = False,
     ) -> dict[str, Any]:
         dataset_root = self.root / dataset_id
-        dataset_root.mkdir(exist_ok=True)
+        with _PUBLICATION_LOCK:
+            if dataset_root.is_dir():
+                self._install_revision(dataset_root, staging, epoch_hex, manifest)
+            elif require_existing:
+                raise LocalDatasetError("Dataset moved to Trash during import", code="dataset_not_found")
+            else:
+                # A first publication becomes visible only as a complete dataset.
+                with TemporaryDirectory(dir=self.root / ".staging") as directory:
+                    self._install_revision(Path(directory), staging, epoch_hex, manifest)
+                    os.rename(directory, dataset_root)
+            return self.get_manifest(dataset_id)
+
+    def _install_revision(
+        self,
+        dataset_root: Path,
+        staging: Path,
+        epoch_hex: str,
+        manifest: dict[str, Any],
+    ) -> None:
+        metadata_path = dataset_root / "library.json"
+        if not metadata_path.exists():
+            self._write_json(
+                metadata_path,
+                {
+                    "name": manifest["name"],
+                    "archived": False,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                },
+            )
         target = dataset_root / epoch_hex
         try:
             os.rename(staging, target)
@@ -1471,17 +1515,6 @@ class LocalDatasetService:
             dataset_root / "current.json",
             {"data_epoch": manifest["data_epoch"], "revision": epoch_hex},
         )
-        metadata_path = dataset_root / "library.json"
-        if not metadata_path.exists():
-            self._write_json(
-                metadata_path,
-                {
-                    "name": manifest["name"],
-                    "archived": False,
-                    "updated_at": datetime.now(timezone.utc).isoformat(),
-                },
-            )
-        return self.get_manifest(dataset_id)
 
     @staticmethod
     def _write_json(path: Path, payload: dict[str, Any], *, compact: bool = False) -> None:
@@ -1694,6 +1727,10 @@ class LocalDatasetService:
         return self.get_manifest(dataset_id)
 
     def trash_dataset(self, dataset_id: str) -> dict[str, Any]:
+        with _PUBLICATION_LOCK:
+            return self._trash_dataset(dataset_id)
+
+    def _trash_dataset(self, dataset_id: str) -> dict[str, Any]:
         manifest = self.get_manifest(dataset_id)
         trash_id = f"trash-{uuid.uuid4().hex}"
         trash_root = self.root / ".trash" / trash_id
@@ -2024,7 +2061,7 @@ class LocalDatasetService:
         max_rows: int = 200_000,
         pinned_revision: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, str | int | None]]]:
-        """Load one revision as Decimal-safe strings for immutable snapshots."""
+        """Load only closed bars as Decimal-safe strings for immutable snapshots."""
         if max_rows < 1:
             raise ValueError("max_rows must be positive")
         resolver = self._validated_pinned_revision_dir if pinned_revision else self._validated_revision_dir
@@ -2037,9 +2074,11 @@ class LocalDatasetService:
             selected = self._read_derived_rows(
                 revision_dir,
                 plan=plan,
-                fetch_limit=max_rows + 1,
+                # The newest bucket may include the unconfirmed last source
+                # row. Keep one extra to detect a real closed-row budget excess.
+                fetch_limit=max_rows + (1 if manifest["all_rows_final"] else 2),
             )
-            selected.reverse()
+            selected = [row for row in reversed(selected) if row["is_closed"]]
         else:
             db_path = revision_dir / "bars.sqlite"
             uri = f"file:{db_path.as_posix()}?mode=ro"
@@ -2047,7 +2086,7 @@ class LocalDatasetService:
             try:
                 connection.row_factory = sqlite3.Row
                 selected = connection.execute(
-                    "SELECT * FROM bars ORDER BY open_time_ms ASC LIMIT ?",
+                    "SELECT * FROM bars WHERE is_closed = 1 ORDER BY open_time_ms ASC LIMIT ?",
                     (max_rows + 1,),
                 ).fetchall()
             except sqlite3.DatabaseError as exc:

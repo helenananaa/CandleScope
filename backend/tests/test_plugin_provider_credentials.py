@@ -44,27 +44,27 @@ from app.data_sources.credentials import DataSourceCredentialError, DataSourceCr
 from app.data_sources.registry import plugin_sources, provider_sources
 from app.exchanges import get_exchange_registry
 from app.host_credentials import CredentialVaultError
-from app.plugin_core_v2 import CorePluginError
-from app.plugin_core_v2.errors import core_error
-from app.plugin_gateway_v2.credentials import ProviderCredentialInjector
-from app.plugin_gateway_v2.network import (
+from app.plugins.center import CorePluginError
+from app.plugins.center.errors import core_error
+from app.plugins.capabilities.gateway.credentials import ProviderCredentialInjector
+from app.plugins.capabilities.gateway.network import (
     ConnectionControl,
     HostHttpGateway,
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_host.errors import (
+from app.plugins.host.errors import (
     PlatformHostRemoteError,
     PlatformHostRequestError,
     PlatformHostStateError,
 )
-from app.plugin_provider_v2 import PluginProviderRuntime
-from app.plugin_provider_v2.runtime import _InvocationGate, _Pace
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import CapabilityHandleAuthority, CapabilityLease
-from app.plugin_security_v2.errors import PlatformSecurityError
-from app.plugin_security_v2.grants import GRANT_STORE_FILE_NAME, GrantStore
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.capabilities.provider import PluginProviderRuntime
+from app.plugins.capabilities.provider.runtime import _InvocationGate, _Pace
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import CapabilityHandleAuthority, CapabilityLease
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.security.grants import GRANT_STORE_FILE_NAME, GrantStore
+from app.plugins.security.management import LocalManagementGuard
 from tests.provider_contribution_testkit import provider_contributions
 
 
@@ -666,7 +666,7 @@ async def test_a_cancelled_caller_leaves_the_teardown_running() -> None:
 
 @_async_test
 async def test_cancelled_teardown_keeps_keys_until_running_closes_finish(monkeypatch) -> None:
-    import app.plugin_provider_v2.runtime as provider_runtime
+    import app.plugins.capabilities.provider.runtime as provider_runtime
 
     sidecar = _FxSidecar()
     closing, release = asyncio.Event(), asyncio.Event()
@@ -939,7 +939,7 @@ async def test_saving_a_plugin_key_through_the_settings_route_succeeds(tmp_path,
     from fastapi import FastAPI
 
     from app.data_sources.api import router
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
 
     vault = _Vault()
     # The real environment reader: plugin keys have no environment variable to read.
@@ -1250,7 +1250,7 @@ async def test_a_stall_between_turn_and_start_keeps_the_quota_spacing() -> None:
 async def test_a_coarse_clock_delays_starts_instead_of_bunching_them(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from app.plugin_provider_v2 import runtime as provider_runtime
+    from app.plugins.capabilities.provider import runtime as provider_runtime
 
     tick = 0.015625  # a Windows-like monotonic clock
 
@@ -1289,7 +1289,7 @@ async def test_a_coarse_clock_delays_starts_instead_of_bunching_them(monkeypatch
 async def test_an_early_timer_admits_nothing_until_the_clock_moves(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from app.plugin_provider_v2 import runtime as provider_runtime
+    from app.plugins.capabilities.provider import runtime as provider_runtime
 
     clock = [100.0]
     monkeypatch.setattr(provider_runtime, "time",

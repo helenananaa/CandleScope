@@ -28,7 +28,7 @@ from candlescope_plugin_sdk import (
 )
 
 from app.core.executors import run_indicator
-from app.plugin_host.errors import PlatformHostError
+from app.plugins.host.errors import PlatformHostError
 
 from .calculation_owner import CalculationOwnerError
 from .runtime_routes import (

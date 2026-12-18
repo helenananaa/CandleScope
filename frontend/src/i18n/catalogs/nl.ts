@@ -1527,6 +1527,7 @@ export const nl = {
   "settings.diag.deletedRows": "{count} rijen verwijderd",
   "settings.diag.affectedSeries": "{count} reeksen getroffen",
   "settings.diag.elapsed": "Verstreken {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Sommige oudere candles kunnen na verwijdering niet opnieuw worden gedownload.",
   "settings.diag.checkpointDone": "Checkpoint uitgevoerd",
   "settings.diag.checkpointSkip": "Checkpoint overgeslagen",
   "settings.diag.vacuumResult": "Resultaat van comprimeren",

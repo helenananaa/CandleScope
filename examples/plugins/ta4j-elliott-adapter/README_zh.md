@@ -1,5 +1,11 @@
 # ta4j Elliott Wave 参考 Adapter
 
+> **冻结，只作历史证据（ADR-PLUGIN-002）。** 它说 `candlescope.plugin/2`，统一宿主上起不来。
+> 构建会把 `packages/candlescope-plugin-sdk-java` 的源码编进 jar，那个 SDK 已经退役，所以下面的构建、
+> 自测和 `scripts/compare_python_plugin.py` 要在提交 `46fd07262`（Java SDK 退役前的 main）上运行。
+> 供应链锁、SBOM、构建回执、语料和对比结果按
+> [`PLUGIN_PLATFORM_TA4J_PROVENANCE_UPGRADE_zh.md`](../../../docs/PLUGIN_PLATFORM_TA4J_PROVENANCE_UPGRADE_zh.md) §3 原地保留。
+
 这是 CandleScope `java-jar` Provider 的首个参考插件。它把 Host 提供的逐时点
 OHLCV 转成 ta4j `BarSeries`，调用固定在 ta4j 0.23.0 Release 的公开
 `ElliottWaveAnalysisRunner`，再映射为 CandleScope 分析结果和 Host-owned

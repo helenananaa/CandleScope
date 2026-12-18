@@ -48,6 +48,19 @@ def filter_payload_to_range(
         _filter_points_to_range, start_s=start_s, end_s=end_s, ordered_times=ordered_times,
     )
     next_payload = dict(payload)
+    # A warmup bar with no value is absent from every serialized line.
+    # Use the input axis and keep it private to the range cache.
+    target_times = next_payload.pop("_targetTimes", None)
+    seed = payload.get("seed")
+    if target_times and isinstance(seed, dict):
+        first = bisect_left(target_times, start_s)
+        stop = bisect_right(target_times, end_s, lo=first)
+        count = int(seed["seedBars"]) + first
+        next_payload["targetBars"] = stop - first
+        next_payload["seed"] = {
+            **seed, "seedBars": count,
+            "state": "converged" if count >= seed["warmupBars"] else "partial",
+        }
 
     if isinstance(next_payload.get("lines"), list):
         next_payload["lines"] = [
@@ -227,6 +240,7 @@ def compute_builtin_range_patch_from_bars(
     patch["warmupBars"] = warmup
     patch["targetBars"] = target_bars
     patch["seed"] = builtin_seed_state(bars, range_start_s, warmup)
+    patch["_targetTimes"] = [int(bar.time) for bar in bars if range_start_s <= int(bar.time) <= range_end_s]
     return patch
 
 

@@ -1527,6 +1527,7 @@ export const ro = {
   "settings.diag.deletedRows": "Șterse {count} rânduri",
   "settings.diag.affectedSeries": "Afectate {count} serii",
   "settings.diag.elapsed": "Trecut {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Unele lumânări mai vechi nu vor mai putea fi descărcate după ștergere.",
   "settings.diag.checkpointDone": "Checkpoint executat",
   "settings.diag.checkpointSkip": "Checkpoint omis",
   "settings.diag.vacuumResult": "Rezultatul compactării",

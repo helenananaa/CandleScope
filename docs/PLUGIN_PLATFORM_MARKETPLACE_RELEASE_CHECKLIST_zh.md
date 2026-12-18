@@ -1,5 +1,7 @@
 # CandleScope Marketplace 多运行时发布清单
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。市场现在只接受统一包，契约见实施记录的“统一市场包”一节；manifest probe 等条目不适用于统一包。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 > 本清单用于把一个已经通过本地 Adapter 验证的插件推进到 Marketplace。它不是“从 GitHub
 > 仓库直接安装”的快捷方式；Marketplace 只分发已经审核、预构建、签名且可追溯的 `.cspkg`。
 

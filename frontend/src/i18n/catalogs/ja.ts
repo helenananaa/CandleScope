@@ -1852,6 +1852,7 @@ export const ja = {
   "settings.diag.deletedRows": "{count} 行を削除",
   "settings.diag.affectedSeries": "{count} 個の series に影響",
   "settings.diag.elapsed": "所要時間 {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "古いローソク足の一部は削除後に再ダウンロードできません。",
   "settings.diag.checkpointDone": "Checkpoint を実行済み",
   "settings.diag.checkpointSkip": "Checkpoint は未実行",
   "settings.diag.vacuumResult": "最適化の結果",

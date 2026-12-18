@@ -61,11 +61,18 @@ Windows x64 也重跑了同一组场景，按进程启动身份核对三个会�
 Windows 工作流可通过 `verify_predecessor` 复验同一配置，启动历史应用并调用旧命令，
 将结果写入 `previous-app.json`。
 
+自 #914 起，历史应用只沿用迁移配置里的插件数据（`profile/plugins`）：保留的主题选择、旧
+制品记录和逐字节核对的旧文件都在这里。应用数据、`data`、`library` 以及 macOS 上的 HOME
+和临时目录，改用 QA 目录下每次新建的 `old-app-*/` 里的空目录，回执的 `previousAppFolders`
+记录这些目录。当前应用会把
+其他数据库升到新版本（例如 replay 训练库 schema 30），历史应用打不开；跨这些数据库版本
+回退按 `RELEASE_NOTES.md` 的恢复步骤，不在本检查范围内。
+
 ## 重跑
 
 将签名后的 macOS 应用复制到测试目录。当前代码已删除 v2 安装器，旧安装只能由历史版本
 生成：与 Windows 工作流相同，生成器从 P4a 合并点 `de62845ef` 的检出运行，用能运行该版本
-后端测试的 Python 环境。再用 Playwright Core 启动复制的应用，旧命令按退役行为核对。
+后端测试的 Python 环境，并且用该检出自己的 SDK（当前 SDK 已删掉它要 import 的模型）。再用 Playwright Core 启动复制的应用，旧命令按退役行为核对。
 从仓库根目录执行以下命令。
 
 ```sh
@@ -73,7 +80,7 @@ qa_root="$(mktemp -d)"
 qa_scripts=docs/qa/unified-marketplace-migration-351-20261118
 seed="$(mktemp -d)/predecessor"
 git worktree add --detach "$seed" de62845ef0e721b9975856fe0a051f41f4db6f13
-PYTHONPATH="$seed/backend" UV_OFFLINE=1 python "$seed/$qa_scripts/seed_marketplace.py" "$qa_root"
+PYTHONPATH="$seed/backend:$seed/packages/candlescope-plugin-sdk/src" UV_OFFLINE=1 python "$seed/$qa_scripts/seed_marketplace.py" "$qa_root"
 git worktree remove "$seed"
 ditto "$CANDLESCOPE_APP" "$qa_root/CandleScope.app"
 CANDLESCOPE_QA_LEGACY_EXECUTION_RETIRED=1 CANDLESCOPE_QA_PLAYWRIGHT="$PLAYWRIGHT_CORE" \

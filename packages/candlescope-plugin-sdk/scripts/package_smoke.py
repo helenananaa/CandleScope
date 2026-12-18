@@ -81,11 +81,11 @@ def run_smoke(*, dist_dir: Path, python: str) -> None:
                 (
                     "import candlescope_plugin_sdk as sdk; "
                     "from candlescope_plugin_sdk.platform_v2 import "
-                    "HOST_API_V1, PAPER_PROTOCOL_V1, PLUGIN_PROTOCOL_V2, manifest_schema; "
+                    "HOST_API_V1, PLUGIN_PROTOCOL_V2, manifest_schema; "
                     "from candlescope_plugin_sdk.platform_v2.examples.mock_exchange_provider "
                     "import mock_exchange_provider_manifest; "
                     "print(sdk.__version__, sdk.PROTOCOL_V1, PLUGIN_PROTOCOL_V2, "
-                    "HOST_API_V1, PAPER_PROTOCOL_V1, "
+                    "HOST_API_V1, "
                     "manifest_schema()['properties']['schemaVersion']['const'], "
                     "mock_exchange_provider_manifest().plugin.id)"
                 ),
@@ -96,7 +96,7 @@ def run_smoke(*, dist_dir: Path, python: str) -> None:
         )
         if imported.stdout.strip() != (
             "0.2.1 candlescope.script-runtime/1 candlescope.plugin/2 "
-            "candlescope.host-api/1 candlescope.paper/1 2 "
+            "candlescope.host-api/1 2 "
             "candlescope.mock-exchange-provider"
         ):
             raise RuntimeError(f"unexpected installed import output: {imported.stdout!r}")

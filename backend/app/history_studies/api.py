@@ -71,6 +71,7 @@ class Capture(Model):
     series: Series
     sourceSeries: Series | None = None
     rows: list[Bar] = Field(min_length=1, max_length=5000)
+    endMs: int | None = Field(default=None, ge=0)
     cursorMs: int = Field(ge=0)
     expectedRevision: int = Field(ge=0)
 
@@ -129,7 +130,7 @@ async def capture(request: Request, owner: Owner):
     value = await body(request, Capture)
     return await invoke(request, "capture", owner, value.id, value.series.model_dump(),
                         [bar.model_dump(exclude_unset=True) for bar in value.rows], cursor_ms=value.cursorMs,
-                        expected_revision=value.expectedRevision,
+                        expected_revision=value.expectedRevision, end_ms=value.endMs,
                         source_series=value.sourceSeries.model_dump() if value.sourceSeries else None)
 
 

@@ -174,14 +174,15 @@ export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () 
       // excluded; renderer management uses trusted Electron IPC instead.
       if (request.headers.origin !== undefined) return finish(response, 403);
       if (!authorized(request, secret)) return finish(response, 401, undefined, { "WWW-Authenticate": 'Bearer realm="CandleScope local MCP"' });
-      if (Date.now() - rateStart >= 60_000) { rateStart = Date.now(); rateCount = 0; }
-      if (++rateCount > 240) return finish(response, 429);
-      if (request.method === "GET") return finish(response, 405, undefined, { Allow: "POST, DELETE" });
+      // Authenticated cleanup must still release sessions and pending calls at the rate limit.
       if (request.method === "DELETE") {
         if (!sessions.has(request.headers["mcp-session-id"])) return finish(response, 404);
         dropSession(request.headers["mcp-session-id"]);
         return finish(response, 204);
       }
+      if (Date.now() - rateStart >= 60_000) { rateStart = Date.now(); rateCount = 0; }
+      if (++rateCount > 240) return finish(response, 429);
+      if (request.method === "GET") return finish(response, 405, undefined, { Allow: "POST, DELETE" });
       if (request.method !== "POST") return finish(response, 405, undefined, { Allow: "POST, DELETE" });
       const accept = request.headers.accept ?? "";
       if (!accept.includes("application/json") || !accept.includes("text/event-stream")) return finish(response, 406);

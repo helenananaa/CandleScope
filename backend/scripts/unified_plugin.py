@@ -11,16 +11,16 @@ from plugin_sdk_isolation import pin_in_repo_plugin_sdk
 
 pin_in_repo_plugin_sdk(Path(__file__).resolve().parents[1])
 
-from app.plugin_lifecycle import (
+from app.plugins.lifecycle import (
     LifecycleError,
     PackageError,
     PackageStore,
     build_package,
     verify_package,
 )
-from app.plugin_lifecycle import grants
-from app.plugin_lifecycle.store import ACTIVATED_API_VERSIONS
-from app.plugin_security_v2.errors import PlatformSecurityError
+from app.plugins.lifecycle import grants
+from app.plugins.lifecycle.store import ACTIVATED_API_VERSIONS
+from app.plugins.security.errors import PlatformSecurityError
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
 from candlescope_plugin_sdk.unified import Manifest, ManifestError, PlanError
 

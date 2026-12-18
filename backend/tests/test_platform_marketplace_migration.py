@@ -6,17 +6,17 @@ from pathlib import Path
 
 import httpx
 import pytest
-from app.plugin_core_v2.api import create_core_plugin_router
-from app.plugin_core_v2.center import PluginCenter
-from app.plugin_core_v2.private_storage import StorageNamespace
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
-from app.plugin_lifecycle.predecessor import PredecessorReader
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.store import LifecycleError, PackageStore
-from app.plugin_marketplace_v2 import MarketplaceError
-from app.plugin_marketplace_v2.supply_chain import MultiRuntimeReleaseRecord
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.center.api import create_core_plugin_router
+from app.plugins.center.center import PluginCenter
+from app.plugins.center.private_storage import StorageNamespace
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA, build_package
+from app.plugins.lifecycle.predecessor import PredecessorReader
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.store import LifecycleError, PackageStore
+from app.plugins.marketplace import MarketplaceError
+from app.plugins.marketplace.supply_chain import MultiRuntimeReleaseRecord
+from app.plugins.security.management import LocalManagementGuard
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from fastapi import FastAPI
 

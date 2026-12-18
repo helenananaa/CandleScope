@@ -1,5 +1,7 @@
 # CandleScope 多运行时与 GitHub 项目接入升级执行文档
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。Java、TypeScript SDK 和一致性套件已按 ADR-PLUGIN-002 退役，Java/Node/WASM 运行时供应在 #894 删除。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 > 状态：`COMPLETE`（Phase 0～11 已完成，2026-08-04）
 > 基线：CandleScope `main`，2026-08-03 本地工作树
 > 适用范围：Plugin Platform v2 后端、SDK、安装器、Supervisor、Plugin Manager 与 Marketplace

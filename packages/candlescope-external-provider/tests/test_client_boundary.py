@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import http.client
+import io
+import threading
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -150,3 +153,76 @@ def test_host_retirement_closes_only_the_retired_model_between_calls(tmp_path):
     assert client._reconcile_sessions([{"run_id": "active", "host_generation": 2}]) == {("active", 2)}
     assert cancelled.closed and not active.closed
     assert set(client._models) == {"active"}
+
+
+@pytest.mark.parametrize("valid_prefix", [True, False])
+def test_truncated_receipt_reconnects_and_retries_same_result_once(tmp_path, monkeypatch, valid_prefix):
+    parsed = manifest()
+    client = ExternalClient(document(tmp_path, parsed), parsed, RollingMeanModel)
+    stopped = threading.Event()
+    replies, connections = [], []
+
+    class Transport:
+        def __init__(self, *args, **kwargs):
+            connections.append(self)
+            assert len(connections) <= 2
+            self.closed = False
+
+        def request(self, method, path, body=None, headers=None):
+            action = path.rsplit("/", 1)[1]
+            if action == "endpoint":
+                self.data = {"schema_version": ENDPOINT_SCHEMA, "instance_id": "host_one"}
+            elif action == "connect":
+                self.data = {"scope": client._document["scope"], "client_id": client.client_id,
+                             "client_generation": 1}
+            elif action == "poll":
+                assert not replies, "a pending reply must be retried before polling again"
+                self.data = {"active_sessions": [{"run_id": "run_one", "host_generation": 1}],
+                             "call": packet(client, "prepare", 1)}
+            else:
+                assert action == "reply"
+                replies.append(body)
+                sent = decode(body)
+                recorded = {"decision": None, "model_state_hash": digest(sent["result"]["model_state"])}
+                self.data = {"call_id": sent["call_id"], "reply_hash": digest(recorded), "committed": True}
+                if len(replies) == 2:
+                    stopped.set()
+
+        def getresponse(self):
+            raw = encode(self.data).encode()
+            length = len(raw)
+            if len(replies) == 1 and self.data.get("committed"):
+                if valid_prefix:
+                    length += 5  # Losing trailing whitespace still breaks framing.
+                else:
+                    raw = raw[:-5]
+            headers = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode()
+            stream = io.BytesIO(headers + raw)
+            response = http.client.HTTPResponse(type("Socket", (), {"makefile": lambda *_: stream})())
+            response.begin()
+            return response
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(http.client, "HTTPConnection", Transport)
+    client.run(stopped)
+    assert len(replies) == 2 and replies[0] == replies[1]
+    assert len(connections) == 2 and all(connection.closed for connection in connections)
+
+
+def test_model_snapshot_must_fit_poll_bootstrap(tmp_path):
+    class DeepModel(RollingMeanModel):
+        def snapshot(self):
+            state = {}
+            for _ in range(29):
+                state = {"nested": state}
+            return state
+
+    parsed = manifest()
+    client = ExternalClient(document(tmp_path, parsed), parsed, DeepModel)
+    client._load_document()
+    client._generation = 1
+    result = client._dispatch(packet(client, "prepare", 1))
+    assert result["error"]["code"] == "BUDGET_EXCEEDED"
+    assert "model_state" not in result

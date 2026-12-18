@@ -22,7 +22,7 @@ from app.exchanges.plugins.twelvedata.adapter import (
 from app.exchanges.plugins.twelvedata.credential_check import TwelveDataCheckError, usage_summary
 from app.exchanges.plugins.twelvedata.plugin import TwelveDataPlugin
 from app.host_credentials import CredentialVaultError
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 
 KEY = "0123456789abcdef0123456789abWXYZ"
 NEW_KEY = "fedcba9876543210fedcba98765NEW1"

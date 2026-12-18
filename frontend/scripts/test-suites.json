@@ -38,7 +38,7 @@
     "plugins": {
       "backend": ["test_plugin_", "test_first_party_plugin_"],
       "frontend": ["src/features/plugins/"],
-      "sources": ["backend/app/plugin_", "frontend/src/features/plugins/"]
+      "sources": ["backend/app/plugin_", "backend/app/plugins/", "frontend/src/features/plugins/"]
     },
     "alerts": {
       "backend": ["test_alerts_"],
@@ -90,6 +90,7 @@
   },
   "integrationSources": [
     "backend/app/plugin_",
+    "backend/app/plugins/",
     "backend/app/research_data/",
     "backend/scripts/plugin_",
     "backend/tests/plugin_",
@@ -99,6 +100,7 @@
   ],
   "fullSources": [
     "packages/", "examples/", "backend/app/core/", "backend/app/main.py",
+    "backend/app/plugins/trusted_extensions/",
     "backend/requirements", "backend/pytest.ini", "backend/tests/conftest.py",
     "frontend/package", "frontend/tsconfig", "frontend/vite.config", "frontend/eslint.config",
     "frontend/scripts/run-tests", "frontend/scripts/test-suites.json"

@@ -16,11 +16,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.plugin_core_v2 import PluginCenter, create_core_plugin_router
-from app.plugin_core_v2.private_storage import StorageNamespace
-from app.plugin_lifecycle.store import PackageStore
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.center import PluginCenter, create_core_plugin_router
+from app.plugins.center.bootstrap import marketplace_roots_from_environment
+from app.plugins.center.private_storage import StorageNamespace
+from app.plugins.lifecycle.store import PackageStore
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.security.management import LocalManagementGuard
 from tests.plugin_marketplace_testkit import (
     MARKETPLACE_TEST_NOW,
     SignedMarketplaceBuilder,
@@ -300,3 +301,9 @@ def test_the_published_schema_declares_every_path_parameter() -> None:
     assert undeclared == []
     # The retired management routes still answer, just unpublished.
     assert not any("/invoke" in path or path.endswith("/enable") for path in schema["paths"])
+
+
+def test_shipped_marketplace_roots_load_from_the_backend_app_directory() -> None:
+    # ADR-PLUGIN-001 P5 moved bootstrap.py into app/plugins/center; the shipped
+    # official-marketplace-roots.json stays in app/, where packaging puts it.
+    assert marketplace_roots_from_environment({}) == ()

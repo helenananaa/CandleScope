@@ -45,6 +45,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
 from app.core.async_cleanup import apply_thread_guard
+from app.data_engine.interval_resolution import IntervalPurpose, IntervalResolutionError, IntervalResolver
 from app.data_engine.kline_quality import incoming_source_can_replace
 
 from .config import CacheConfig
@@ -306,6 +307,25 @@ class BarSeries:
         self._bars = self._bars[overflow:]
         self._time_index = self._time_index[overflow:]
         return evicted
+
+    def retain_native_forming_tail(self, key: SeriesKey) -> bool:
+        """Keep an independently streamed tail without recording a user access."""
+        if not self._bars or self._bars[-1].is_closed:
+            return False
+        try:
+            route = IntervalResolver().resolve(
+                exchange=key.exchange, market_type=key.market_type,
+                interval=key.interval, purpose=IntervalPurpose.REALTIME,
+            )
+        except IntervalResolutionError:
+            return False
+        if not route.is_native:
+            return False
+        if len(self._bars) > 1:
+            del self._bars[:-1]
+            del self._time_index[:-1]
+            self._revision += 1
+        return True
 
     def clear(self) -> None:
         """Remove all bars from this series."""
@@ -1027,6 +1047,9 @@ class BarCache:
                         and candidate.exchange == key.exchange and candidate.market_type == key.market_type
                         and candidate.symbol == key.symbol and candidate.identity == key.identity):
                     self._invalidate_read_tokens(candidate)
+                    series = self._series.get(candidate)
+                    if series is not None and series.retain_native_forming_tail(candidate):
+                        continue
                     self._series.pop(candidate, None)
                     self._history_capacities.pop(candidate, None)
 

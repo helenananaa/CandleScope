@@ -29,7 +29,7 @@ import { ResearchBatchResults, ResearchBatchSources, ResearchExperimentResults }
 import { ResearchRobustness } from "./ResearchRobustnessPanel.js";
 import { ResearchSavedStrategy } from "./ResearchSavedStrategy.js";
 import { describeError } from "../../i18n/serverErrors.js";
-import { launchContextState, researchRunSource, type DatasetChoice } from "./researchLinks.js";
+import { launchContextState, linkedChartInterval, researchRunSource, type DatasetChoice } from "./researchLinks.js";
 import { CHART_STRATEGY_FOLLOW_ENABLED } from "../backtest/chart-tester/chartStrategyTesterFeature.js";
 import { importedExecutionDefaults } from "../backtest/chart-tester/chartStrategyRunRequest.js";
 import { strategyLanguageLabel } from "../backtest/chart-tester/strategyLanguageLabel.js";
@@ -52,6 +52,7 @@ import type {
 } from "../local-data/localAnalysisTypes.js";
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
 import { aShareRulesApply, CN_A_SHARE_CALENDAR_ID } from "../local-data/localTradingCalendars.js";
+import { resolveLocalIntervalSupport } from "../local-data/localIntervalPolicy.js";
 import { useLocalIntervalSelection } from "../local-data/useLocalIntervalSelection.js";
 import SettingsModal from "../settings/SettingsModal.js";
 import { useChartSettingsRuntime } from "../settings/chartAppearanceSettings.js";
@@ -78,7 +79,7 @@ import { readResearchHandoff, type ResearchHandoff } from "./strategyResearchHan
 import ResearchReturnButton from "./ResearchReturnButton.js";
 import { StrategyResearchShell } from "./StrategyResearchShell.js";
 import type { NativeFeedbackStatus } from "../backtest/native/nativeDiagnostics.js";
-import { useStrategyResearchRun } from "./useStrategyResearchRun.js";
+import { researchNativeOverlayRun, useStrategyResearchRun } from "./useStrategyResearchRun.js";
 import { loadStrategyResearchHostHealth } from "./strategyResearchHostHealth.js";
 import type { StrategyResearchNetworkDiagnostics } from "./strategyResearchHostHealth.js";
 import {
@@ -152,7 +153,7 @@ function dispatchImportedSource(
 }
 
 import { useControlCommands, usePageControlBridge } from "../app-control/useControlCommands.js";
-import { overlayRunForNative, useStrategyRunOverlay, type StrategyOverlayRun } from "../backtest/runResult/useStrategyRunOverlay.js";
+import { useStrategyRunOverlay, type StrategyOverlayRun } from "../backtest/runResult/useStrategyRunOverlay.js";
 import { settingsCommands } from "../app-control/settingsCommands.js";
 import { libraryCommands } from "../app-control/libraryCommands.js";
 import { command } from "../app-control/commandRegistry.js";
@@ -222,6 +223,7 @@ export default function StrategyResearchApp({
     loadingLibrary: libraryLoading,
     selectedId: librarySelectedId,
     setSelectedId: setLibrarySelectedId,
+    setError: setLibraryError,
   } = library;
 
   useEffect(() => {
@@ -308,10 +310,21 @@ export default function StrategyResearchApp({
     ? indicatorScopes.chartPersistence(importedManifest, indicatorScopeState.scopes, localIndicatorPersistence)
     : null, [importedManifest, indicatorScopes, indicatorScopeState.scopes, localIndicatorPersistence]);
 
-  const { intervalScope, selectedInterval, handleIntervalSelect } = useLocalIntervalSelection(
+  const [linkedDataset, setLinkedDataset] = useState<DatasetChoice | null>(null);
+  const { intervalScope, selectedInterval: preferredInterval, handleIntervalSelect: selectLocalInterval } = useLocalIntervalSelection(
     importedManifest,
     (message) => library.setError(message),
   );
+  const handleIntervalSelect = useCallback((value: string) => {
+    setLinkedDataset(null);
+    selectLocalInterval(value);
+  }, [selectLocalInterval]);
+  // Opening a linked run must not overwrite the user's ordinary interval preference.
+  const selectedInterval = linkedChartInterval(linkedDataset, importedManifest, preferredInterval);
+  useEffect(() => {
+    if (linkedDataset && (source?.kind !== "IMPORTED_DATASET" || source.datasetId !== linkedDataset.datasetId
+      || source.dataEpoch !== linkedDataset.dataEpoch)) setLinkedDataset(null);
+  }, [linkedDataset, source]);
   useControlCommands(() => ({ id: "research", title: "Strategy research source and mode",
     context: () => ({ source: state.source.source, nativeMode, selectedInterval }),
     snapshot: () => ({ state, nativeMode, selectedInterval, hostReady, runtimeMode: runtime.runtimeMode }), commands: [
@@ -436,17 +449,21 @@ export default function StrategyResearchApp({
     onRunId: handleRunId,
   });
   // ADR-BACKTEST-015 P1c: research runs draw on the research charts through the shared run overlay.
-  const researchChartInterval = (source?.kind === "CURRENT_CHART" ? source.interval : selectedInterval) ?? "";
+  const researchChartInterval = researchRun.session?.interval ?? "";
   // A failed run's error replaces the result shown before it, so that result's marks leave the chart too.
   const hostResearchRunId = researchRun.error === null && researchRun.sourceResult?.run.state === "COMPLETED"
     ? researchRun.sourceResult.run.run_id : null;
-  const nativeResearchRun = overlayRunForNative(nativeRun);
+  const nativeResearchRun = researchNativeOverlayRun(nativeRun, source, researchRun.session);
   // The overlay hook loads by family and run id, so a fresh object each render does not refetch.
   const researchOverlayRun: StrategyOverlayRun | null = nativeMode
     ? nativeResearchRun
     : hostResearchRunId ? { family: "host", runId: hostResearchRunId } : null;
   const researchOverlay = useStrategyRunOverlay({ run: researchOverlayRun, interval: researchChartInterval,
     manager: researchRun.historyManager });
+  // Do not attach the previous run's source while the overlay effect is
+  // clearing it or loading the newly selected result.
+  const overlaySource = researchOverlayRun && researchOverlay.shown?.run.family === researchOverlayRun.family
+    && researchOverlay.shown.run.runId === researchOverlayRun.runId ? researchOverlay.source : null;
   const saveResultReplay = useCallback((replay: BacktestResultReplayCursor) => {
     dispatch({ type: "result/replay", replay });
   }, [dispatch]);
@@ -524,9 +541,14 @@ export default function StrategyResearchApp({
     if (dataset) {
       setLibrarySelectedId(dataset.dataset_id);
       onSelectDataset(dataset.dataset_id);
+      if (pendingSource.interval) {
+        const support = resolveLocalIntervalSupport(dataset, pendingSource.interval);
+        if (support.supported) setLinkedDataset({ ...pendingSource, interval: support.target });
+        else setLibraryError(support.message);
+      }
     }
     setPendingSource(null);
-  }, [dispatch, libraryDatasets, libraryLoading, onSelectDataset, pendingSource, setLibrarySelectedId]);
+  }, [dispatch, libraryDatasets, libraryLoading, onSelectDataset, pendingSource, setLibraryError, setLibrarySelectedId]);
   const linkedRunSource = useRef(link?.entry.kind === "run" ? link.entry.runId : null);
   useEffect(() => {
     const shown = researchRun.result;
@@ -971,7 +993,7 @@ export default function StrategyResearchApp({
           settings={settings}
           onSettingsChange={setSettings}
           resolvedTheme={resolvedTheme}
-          overlaySource={researchOverlay.source}
+          overlaySource={overlaySource}
         >
           {({ toolbar, exportOverlay, chart, indicatorPanel }) => (
             <StrategyResearchShell
@@ -1009,7 +1031,7 @@ export default function StrategyResearchApp({
         chart={
           source?.kind === "CURRENT_CHART" || source?.kind === "EXCHANGE_SERIES"
             ? hostReady && runtime.runtimeMode === "LIVE" && researchRun.session
-              ? <MarketDataWorkspaceProvider><Suspense fallback={<p className="strategy-research-note">{t("research.loading")}</p>}><StrategyResearchLiveChart session={researchRun.session} result={nativeMode ? null : researchRun.sourceResult} focusRequest={focusRequest} overlaySource={researchOverlay.source}
+              ? <MarketDataWorkspaceProvider><Suspense fallback={<p className="strategy-research-note">{t("research.loading")}</p>}><StrategyResearchLiveChart session={researchRun.session} result={nativeMode ? null : researchRun.sourceResult} focusRequest={focusRequest} overlaySource={overlaySource}
                 anchorTimeMs={source.kind === "EXCHANGE_SERIES" ? source.endMs - 1 : null} /></Suspense></MarketDataWorkspaceProvider>
               : <StrategyResearchCurrentChart />
             : (

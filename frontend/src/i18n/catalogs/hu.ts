@@ -1527,6 +1527,7 @@ export const hu = {
   "settings.diag.deletedRows": "{count} sor törölve",
   "settings.diag.affectedSeries": "{count} sorozat érintett",
   "settings.diag.elapsed": "Eltelt {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Néhány régebbi gyertya törlés után már nem tölthető le újra.",
   "settings.diag.checkpointDone": "Ellenőrzőpont végrehajtva",
   "settings.diag.checkpointSkip": "Ellenőrzőpont kihagyva",
   "settings.diag.vacuumResult": "Tömörítés eredménye",

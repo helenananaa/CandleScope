@@ -6,6 +6,11 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const [executable, packagePath, driver, output, helloPackage] = process.argv.slice(2).map((value) => path.resolve(value));
+const windows = process.platform === "win32";
+// macOS has no isolated runtime for restricted sidecars (ADR-PLUGIN-001 P6, #819):
+// there the product must refuse this package, and the refusal is the platform result.
+const isolationRefusal = "restricted sidecar requires a qualified isolated runtime; unavailable";
+const ahoId = "candlescope.aho-corasick";
 const { _electron } = createRequire(import.meta.url)(driver);
 const profile = path.join(output, "desktop-profile");
 const digest = "sha256:" + createHash("sha256").update(await readFile(packagePath)).digest("hex");
@@ -52,7 +57,7 @@ async function launch() {
     const command = bootstrap.sidecar.command.replace(/^\\\\\?\\/, "");
     const bundledPython = path.relative(path.join(identity.resources, "python-runtime"), command);
     assert.ok(!path.isAbsolute(bundledPython) && !bundledPython.startsWith(".."));
-    assert.equal(path.basename(bundledPython).toLowerCase(), "python.exe");
+    assert.equal(path.basename(bundledPython).toLowerCase(), windows ? "python.exe" : "python3");
     assert.ok(bootstrap.sidecar.running);
     return { app, page, health: bootstrap.sidecar.healthUrl };
   } catch (error) {
@@ -86,6 +91,35 @@ async function install(page, archive) {
   await review.locator("input[type=checkbox]").check();
   await review.getByRole("button", { name: /Enable this version|确认启用/ }).click();
   await review.waitFor({ state: "detached" });
+}
+
+async function refuseRestricted(page, archive) {
+  await page.locator(".pc-toolbar-actions").getByRole("button", { name: /Install|安装/ }).click();
+  await page.locator(".extension-manager input[type=file]").first().setInputFiles(archive);
+  const review = page.locator(".extension-review");
+  await review.getByText(isolationRefusal, { exact: true }).waitFor({ timeout: 30_000 });
+  // The review offers no confirmation: no checkbox and no enable button.
+  assert.equal(await review.locator("input[type=checkbox]").count(), 0);
+  assert.equal(await review.getByRole("button", { name: /Enable this version|确认启用/ }).count(), 0);
+  await review.getByRole("button", { name: /^(Cancel|取消)$/ }).click();
+  await review.waitFor({ state: "detached" });
+  return isolationRefusal;
+}
+
+async function unifiedPlugins(page) {
+  return await page.evaluate(async () => {
+    const { apiBase, sessionToken } = window.candlescopeDesktop.getPluginManagementSession();
+    const response = await fetch(apiBase + "/manage/unified", {
+      headers: { "X-CandleScope-Plugin-Session": sessionToken },
+    });
+    if (!response.ok) throw new Error("plugin catalog " + response.status);
+    return (await response.json()).plugins.map(({ id, desired }) => ({ id, enabled: desired.enabled }));
+  });
+}
+
+async function assertAhoNotEnabled(page) {
+  const record = (await unifiedPlugins(page)).find(({ id }) => id === ahoId);
+  assert.ok(!record?.enabled, JSON.stringify(record));
 }
 
 async function verifyHello(page) {
@@ -137,7 +171,7 @@ async function verifyPython(session) {
 let running;
 const report = { packageSha256: digest, platform: process.platform, arch: process.arch };
 try {
-  assert.equal(process.platform, "win32");
+  assert.ok(["win32", "darwin"].includes(process.platform), process.platform);
   running = await launch();
   assert.equal((await computePython(running, "def broken")).ok, false);
   const initialIndicator = await verifyPython(running);
@@ -149,11 +183,16 @@ try {
   const first = running.page;
   await first.locator(".settings-btn").first().click();
   await first.locator(".st-nav-item").filter({ hasText: /^\s*(Plugins|插件与扩展)\s*$/ }).click();
-  await install(first, packagePath);
+  if (windows) {
+    await install(first, packagePath);
+  } else {
+    report.restrictedSidecar = { result: "refused", message: await refuseRestricted(first, packagePath) };
+    await assertAhoNotEnabled(first);
+  }
   if (helloPackage) await install(first, helloPackage);
   await first.locator(".st-content-header button").click();
-  const initial = await search(first);
-  report.installedSearch = "passed";
+  const initial = windows ? await search(first) : undefined;
+  report.installedSearch = windows ? "passed" : "not run: restricted sidecar refused on macOS";
   if (helloPackage) {
     await verifyHello(first);
     report.helloPackageSha256 = "sha256:" + createHash("sha256").update(await readFile(helloPackage)).digest("hex");
@@ -172,8 +211,14 @@ try {
   running = await launch();
   assert.deepEqual(await verifyPython(running), initialIndicator);
   report.pythonIndicator.restart = "passed";
-  assert.deepEqual(await search(running.page), initial);
-  report.restartSearch = "passed";
+  if (windows) {
+    assert.deepEqual(await search(running.page), initial);
+    report.restartSearch = "passed";
+  } else {
+    await assertAhoNotEnabled(running.page);
+    report.restrictedSidecar.afterRestart = "still not enabled";
+    report.restartSearch = "not run: restricted sidecar refused on macOS";
+  }
   if (helloPackage) {
     await verifyHello(running.page);
     report.restartHello = "passed";

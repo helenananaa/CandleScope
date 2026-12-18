@@ -185,16 +185,24 @@ def ordered_equity_summary(
             current = integer(intercept) + sum(
                 integer(weights[track] * price) for track, price in prices.items()
             )
-            price_exponent = min(
-                [p.as_tuple().exponent for p in prices.values()]
-                + [event[4].as_tuple().exponent for event in ordered]
-            )
+            # Each track keeps its own price scale (#931). With one scale for
+            # all tracks, a weight with more decimals than the finest prices of
+            # the other tracks could absorb was truncated and its moves lost.
+            # `exponent` is at most weight exponent + any price exponent of the
+            # same track, so every integer weight below is exact.
+            price_exponents = {
+                track: price.as_tuple().exponent for track, price in prices.items()
+            }
+            for event in ordered:
+                event_exponent = event[4].as_tuple().exponent
+                if event_exponent < price_exponents[event[2]]:
+                    price_exponents[event[2]] = event_exponent
             integer_weights = {
-                track: int(weight.scaleb(price_exponent - exponent))
+                track: int(weight.scaleb(price_exponents[track] - exponent))
                 for track, weight in weights.items()
             }
             integer_prices = {
-                track: int(price.scaleb(-price_exponent))
+                track: int(price.scaleb(-price_exponents[track]))
                 for track, price in prices.items()
             }
 
@@ -219,7 +227,7 @@ def ordered_equity_summary(
         for offset, (timestamp, _phase, track, _sequence, price) in enumerate(walk):
             prices[track] = price
             if exact_integer:
-                next_price = int(price.scaleb(-price_exponent))
+                next_price = int(price.scaleb(-price_exponents[track]))
                 current += integer_weights[track] * (next_price - integer_prices[track])
                 integer_prices[track] = next_price
             else:

@@ -1060,3 +1060,25 @@ async def test_forming_dependency_wakes_when_physical_source_fails_or_retires(tm
         assert dependent.completed_at is None and dependent.repaired == {}
     finally:
         await _close(dm, factory)
+
+
+@pytest.mark.anyio
+async def test_terminal_source_failure_requires_retirement_even_after_storage_repair(tmp_path, monkeypatch):
+    dm, store, factory, _ = await manager(tmp_path, monkeypatch)
+    _, errors, _ = capture(dm)
+    try:
+        await factory.emit(T, 99)
+        await factory.emit(T + 120_000, 101)
+        gap = dm.source_gaps.pending()[0]
+        await dm.emit_event(DataEvent(DataEventType.BACKFILL_FAILED, gap.key,
+                                      detail={"source_gap_id": gap.id}))
+        await _until(lambda: bool(errors))
+        await _history_repair(dm, store, T + 60_000, 150)
+        await dm.source_storage_available(gap.key)
+        assert gap.error == "source_repair_failed"
+        with pytest.raises(ConsumerRecoveryRequired):
+            await dm.source_gaps.wait_cleared(gap.key, fail_on_error=True)
+        dm.source_gaps.retire(gap.key)
+        await asyncio.wait_for(dm.source_gaps.wait_cleared(gap.key), 1)
+    finally:
+        await _close(dm, factory)

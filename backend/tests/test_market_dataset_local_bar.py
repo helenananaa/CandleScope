@@ -91,3 +91,30 @@ def test_cursor_does_not_include_bars_outside_requested_window(tmp_path: Path) -
     events = list(snapshot.cursor())
     assert len(events) == 1
     assert events[0].payload["open_time_ms"] == 1704067260000
+
+
+@pytest.mark.parametrize("interval,expected", [("1m", 3), ("2m", 1)])
+def test_bar_approx_excludes_unclosed_tail_but_chart_keeps_it(tmp_path, interval, expected):
+    csv_path = tmp_path / "bars.csv"
+    start = 1704067200000
+    csv_path.write_text("time,open,high,low,close,volume\n" + "".join(
+        f"{start + i * 60000},100,102,99,101,10\n" for i in range(4)
+    ), encoding="utf-8")
+    service = LocalDatasetService(tmp_path / "local")
+    manifest = service.import_csv(csv_path, LocalImportOptions(
+        name="partial", symbol="BTC-USDT", interval="1m", last_bar_closed=False,
+    ))
+    chart = service.query(manifest["dataset_id"], interval=interval, limit=10)
+    assert chart["data"][-1]["is_closed"] is False
+    ref = _ref(manifest, interval=interval)
+    snapshot = LocalBarSnapshotProvider(service).open(ref)
+    try:
+        events = list(snapshot.cursor())
+        assert len(events) == expected
+        assert events[-1].event_time_ms == start + (3 if interval == "1m" else 2) * 60000 - 1
+    finally:
+        snapshot.close()
+    # The unconfirmed tail must not consume the execution row budget.
+    bounded = LocalBarSnapshotProvider(service, max_rows=expected).open(ref)
+    assert bounded.row_count == expected
+    bounded.close()

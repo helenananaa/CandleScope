@@ -16,19 +16,19 @@ import pytest
 from candlescope_plugin_sdk.unified import PlanError
 from fastapi import FastAPI
 
-from app.plugin_lifecycle import LifecycleError, PackageError, PackageStore
-from app.plugin_lifecycle import store as store_module
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.bootstrap import (
+from app.plugins.lifecycle import LifecycleError, PackageError, PackageStore
+from app.plugins.lifecycle import store as store_module
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.bootstrap import (
     activate_unified,
     prepare_unified,
     prepare_unified_startup,
     stop_unified,
 )
-from app.plugin_lifecycle import bundle as bundle_module
-from app.plugin_lifecycle.runtime import RESTORED, UnifiedRuntime
-from app.plugin_lifecycle.script_bundle import PYTHON_ID, SCRIPT_BUNDLES
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.lifecycle import bundle as bundle_module
+from app.plugins.lifecycle.runtime import RESTORED, UnifiedRuntime
+from app.plugins.lifecycle.script_bundle import PYTHON_ID, SCRIPT_BUNDLES
+from app.plugins.security.management import LocalManagementGuard
 from tests.test_unified_plugin_runtime import WORKER, bundle, install
 
 GOOD, BAD, CHILD = "example.good", "example.bad", "example.child"
@@ -273,7 +273,7 @@ def descriptor(tmp_path):
         tmp_path, plugin_id=PYTHON_ID, entries=[entry], assets={"worker.py": WORKER}
     )
     data = archive.read_bytes()
-    from app.plugin_lifecycle import verify_package
+    from app.plugins.lifecycle import verify_package
 
     path = tmp_path / "bundled-python.json"
     path.write_text(
@@ -517,7 +517,7 @@ def test_dependants_of_an_over_budget_package_take_no_entries(tmp_path, monkeypa
 def test_restore_is_checked_against_a_pending_marketplace_rollback(
     tmp_path, monkeypatch
 ):
-    from app.plugin_lifecycle import verify_package
+    from app.plugins.lifecycle import verify_package
 
     store = PackageStore(tmp_path / "store")
     grant = {

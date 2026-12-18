@@ -100,10 +100,10 @@ def _qualified_pine_runtime(tmp_path_factory):
     from threading import Event
     from types import SimpleNamespace
 
-    from app.plugin_lifecycle.pine import PINE_ID
-    from app.plugin_lifecycle.runtime import UnifiedRuntime
-    from app.plugin_lifecycle.script_runtime import pin_script
-    from app.plugin_lifecycle.store import PackageStore
+    from app.plugins.lifecycle.pine import PINE_ID
+    from app.plugins.lifecycle.runtime import UnifiedRuntime
+    from app.plugins.lifecycle.script_runtime import pin_script
+    from app.plugins.lifecycle.store import PackageStore
 
     runtime = UnifiedRuntime(
         SimpleNamespace(state=SimpleNamespace()),
@@ -139,7 +139,7 @@ def _qualified_pine_runtime(tmp_path_factory):
 
 @pytest.fixture
 def qualified_pine_reference(monkeypatch, _qualified_pine_runtime):
-    from app.plugin_lifecycle import pine
+    from app.plugins.lifecycle import pine
 
     monkeypatch.setattr(pine, "_strategy_runtime", _qualified_pine_runtime)
     monkeypatch.setattr(pine, "_strategy_required", False)
@@ -147,7 +147,7 @@ def qualified_pine_reference(monkeypatch, _qualified_pine_runtime):
 
 @pytest.fixture
 def qualified_pine(monkeypatch, qualified_pine_reference):
-    from app.plugin_lifecycle import pine
+    from app.plugins.lifecycle import pine
 
     monkeypatch.setattr(pine, "_strategy_required", True)
 

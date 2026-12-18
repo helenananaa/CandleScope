@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.plugin_lifecycle import LifecycleError, PackageStore, build_package
-from app.plugin_lifecycle import script_runtime
-from app.plugin_lifecycle.script_bundle import PINE_ID, PYTHON_ID, SCRIPT_BUNDLES
-from app.plugin_lifecycle.script_runtime import SEED_RECEIPT_SCHEMA, stage_bundled_script
+from app.plugins.lifecycle import LifecycleError, PackageStore, build_package
+from app.plugins.lifecycle import script_runtime
+from app.plugins.lifecycle.script_bundle import PINE_ID, PYTHON_ID, SCRIPT_BUNDLES
+from app.plugins.lifecycle.script_runtime import SEED_RECEIPT_SCHEMA, stage_bundled_script
 
 
 class Killed(BaseException):

@@ -3,7 +3,8 @@ import test from "node:test";
 import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
 import { ReplayHistoryProvider } from "../replayHistoryProvider.js";
 import { replayDisplayBarToKline } from "../replaySeriesProjection.js";
-import { seekReplayViewportTime } from "../replayViewportNavigation.js";
+import { chartCalendar } from "../../market-data/chartCalendar.js";
+import { replayCalendarOffset, seekReplayViewportTime } from "../replayViewportNavigation.js";
 import type { ReplayDisplayBar } from "../replayTypes.js";
 
 const epoch = `sha256:${"a".repeat(64)}` as const;
@@ -109,4 +110,21 @@ test("a date page replaces a full historical window so overlap cannot evict the 
   assert.deepEqual(result, { status: "located", requestedTimeMs: 600000, actualTimeMs: 600000, exact: true });
   assert.ok(input.store.hasTime(600));
   assert.ok(input.store.barCount <= 20); assert.equal(input.store.rightTruncated, true);
+});
+
+test("a disclosed calendar date seeks on the chart timeline and reports the real date", async () => {
+  const input = fixture();
+  const offset = Date.UTC(2024, 0, 1);
+  const requestedTimeMs = offset + input.requestedTimeMs;
+  const calendar = chartCalendar(replayCalendarOffset(true, "NONE", offset + 60000, 60000));
+  const result = await seekReplayViewportTime({ ...input, requestedTimeMs: calendar.toChart(requestedTimeMs) });
+  assert.equal(result.status, "located");
+  assert.equal(calendar.toCalendar(result.actualTimeMs), requestedTimeMs);
+  assert.equal(result.exact, true);
+  assert.equal(replayCalendarOffset(false, "HIDE_YEAR", offset, 0), 0);
+  assert.equal(replayCalendarOffset(true, "HIDE_ALL", offset, 0), 0);
+  const future = await seekReplayViewportTime({ ...input,
+    requestedTimeMs: calendar.toChart(offset + input.revealedBoundaryMs + 1) });
+  assert.equal(future.status, "invalid");
+  assert.equal(input.requests[0]?.searchParams.get("revealed_boundary_ms"), "3600000");
 });

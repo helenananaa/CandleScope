@@ -142,7 +142,7 @@
 | Twelve Data（插件） | 美股、ETF、外汇与大宗商品 |
 | 自定义数据提供商（插件模板） | 私有行情或任何其他市场 |
 
-插件还可以提供指标、策略与运行时。见[插件开发指南](docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md)。
+插件还可以提供指标、策略与运行时。见[插件开发指南](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md)。
 
 ## 生态
 
@@ -150,7 +150,7 @@
 |---|---|---|
 | **CandleScope**（本仓库） | 工作台本身：图表、回放、模拟盘、回测与交易日志 | GPL-3.0 |
 | [pine-compat-runtime](https://github.com/helenananaa/pine-compat-runtime) | CandleScope Pine 插件背后的引擎：独立实现、经过测试的 Pine 兼容子集运行时，任何应用都能通过 Rust、Python、WASM 或命令行嵌入 | MIT |
-| [插件 SDK](packages/) | Python、TypeScript、Rust/WASM 与 Java SDK，用于编写数据提供商、指标与策略 | GPL-3.0 |
+| [插件 SDK](packages/candlescope-plugin-sdk/) | Python SDK，用于编写统一插件包：数据提供商、指标与策略 | GPL-3.0 |
 
 ## 快速开始
 
@@ -246,7 +246,7 @@ npm run dev
 | 行情数据与存储 | [Data Engine 指南](backend/app/data_engine/README.md) |
 | 离线数据 | [本地离线模式](docs/local-offline-mode.md) |
 | macOS 桌面版 | [macOS 打包指南](docs/MACOS_DESKTOP.md) |
-| 插件 | [插件开发指南](docs/PLUGIN_PLATFORM_AUTHOR_RUNTIME_GUIDE_zh.md) |
+| 插件 | [插件开发指南](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) |
 | 回测 | [Python 策略指南](docs/BACKTEST_PYTHON_LOCAL_BETA_GUIDE_zh.md) |
 | 回放 | [回放训练产品约定](docs/KLINE_REPLAY_TRAINING_PRODUCT_CONTRACT_zh.md) |
 | 警报 | [警报送达](docs/ALERTS_DELIVERY_zh.md) |

@@ -607,12 +607,14 @@ export async function planStorageGc(policy: StoragePolicy = {}): Promise<unknown
 }
 
 export async function runStorageGc({
+  planId,
   batchSize = 1_000,
   policy = {},
-}: { batchSize?: number; policy?: StoragePolicy } = {}): Promise<unknown> {
+}: { planId: string; batchSize?: number; policy?: StoragePolicy }): Promise<unknown> {
   return request(`${API_BASE}/settings/cache-gc/storage/run`, {
     method: "POST",
     body: {
+      plan_id: planId,
       db_limits: policy.dbLimits,
       sqlite_budget_bytes: policy.sqliteBudgetBytes ?? null,
       storage_row_limits_enabled: policy.storageRowLimitsEnabled,

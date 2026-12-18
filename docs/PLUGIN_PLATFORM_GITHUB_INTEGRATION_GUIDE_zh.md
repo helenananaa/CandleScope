@@ -101,6 +101,11 @@ Java、Node、WASM 还没有隔离运行时，restricted 的这类包在 build �
 才能构建）。`--publisher` 和 `--license`
 记在 `source-lock.json` 的 `adapter` 里，统一清单没有这两个字段。
 
+只有 Python 有会说 `candlescope.unified-entry/1` 的 SDK。Java、Node、WASM 的旧 SDK 只说 Platform v2，
+已按 ADR-PLUGIN-002 退役（Rust/WASM SDK 冻结，只留给 aho-corasick 参考）。这三类 Adapter 直接实现协议：
+帧格式见 `backend/app/plugins/lifecycle/README_zh.md`，可参考 `examples/unified-plugins/workbench/worker.py`
+和 `examples/unified-plugins/aho-corasick/src/main.rs`。
+
 ## 6. 第四步：人工审核并实现 thin Adapter
 
 审核者必须回答：

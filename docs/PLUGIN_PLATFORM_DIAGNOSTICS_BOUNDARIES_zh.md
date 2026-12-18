@@ -1,5 +1,7 @@
 # CandleScope 多运行时插件诊断与数据收集边界
 
+> **历史文档。** 本文写的是 Platform v2（`candlescope.plugin/2`）时期的设计，Platform v2 生命周期已按 ADR-PLUGIN-001 P4（#892、#894、#896）删除，文中的代码路径是 P5 移动前的旧路径。现在产品只有一套插件生命周期，见[统一插件实施记录](UNIFIED_PLUGIN_IMPLEMENTATION_zh.md) §8 和[运行指南](../backend/app/plugins/lifecycle/README_zh.md)。下文保留原样，作为历史记录。
+
 > 目标是让插件故障可复现、可归因，同时不把交易数据、账户权限或用户秘密变成诊断材料。
 > 默认本地收集、最小化、脱敏；Marketplace telemetry 默认关闭。
 

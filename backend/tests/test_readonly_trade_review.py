@@ -142,7 +142,7 @@ def test_guarded_http_review_lifecycle_and_legacy_notes(tmp_path, monkeypatch):
     import base64
     import httpx
     from fastapi import FastAPI
-    from app.plugin_security_v2.management import LocalManagementGuard
+    from app.plugins.security.management import LocalManagementGuard
     from app.readonly_accounts.api import router
     from tests.test_readonly_account_service import fixture_service
 

@@ -601,3 +601,23 @@ def test_new_revision_rejects_identity_change(tmp_path: Path) -> None:
             ),
         )
     assert error.value.code == "dataset_identity_mismatch"
+
+
+@pytest.mark.parametrize("unit", ["auto", "iso"])
+def test_csv_rejects_nonexistent_wall_time_without_publishing(tmp_path, unit):
+    service = LocalDatasetService(tmp_path / "local")
+    csv_path = tmp_path / "spring.csv"
+    options = LocalImportOptions(name="spring", symbol="TEST", interval="1m",
+                                 timezone_name="America/New_York", timestamp_unit=unit)
+    header = "time,open,high,low,close,volume\n"
+    csv_path.write_text(header + "2024-03-10T02:30:00,100,102,99,101,10\n", encoding="utf-8")
+    with pytest.raises(LocalDatasetError, match="Row 2"):
+        service.import_csv(csv_path, options)
+    assert service.list_datasets() == []
+    # The valid local minute before the jump and an explicit offset after it are adjacent.
+    csv_path.write_text(header + "2024-03-10T01:59:00,100,102,99,101,10\n"
+                        "2024-03-10T02:00:00-05:00,100,102,99,101,10\n"
+                        "2024-03-10T03:01:00,100,102,99,101,10\n", encoding="utf-8")
+    manifest = service.import_csv(csv_path, options)
+    assert manifest["last_open_ms"] - manifest["first_open_ms"] == 120000
+    assert manifest["excluded_range_count"] == 0

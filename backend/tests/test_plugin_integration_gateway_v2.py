@@ -12,15 +12,15 @@ from typing import Any
 import pytest
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest, RequestContext
 
-from app.plugin_gateway_v2.network import (
+from app.plugins.capabilities.gateway.network import (
     ConnectionControl,
     HostHttpGateway,
     PinnedHttpRequest,
     PinnedHttpResponse,
 )
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.capabilities import CapabilityLease
-from app.plugin_security_v2.errors import PlatformSecurityError
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.capabilities import CapabilityLease
+from app.plugins.security.errors import PlatformSecurityError
 
 
 PLUGIN_ID = "candlescope.integration-gateway"

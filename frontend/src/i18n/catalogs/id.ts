@@ -1526,6 +1526,7 @@ export const id = {
   "settings.diag.deletedRows": "Dihapus {count} baris",
   "settings.diag.affectedSeries": "Terdampak {count} seri",
   "settings.diag.elapsed": "Berlalu {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Beberapa candle lama tidak dapat diunduh lagi setelah dihapus.",
   "settings.diag.checkpointDone": "Checkpoint dieksekusi",
   "settings.diag.checkpointSkip": "Checkpoint dilewati",
   "settings.diag.vacuumResult": "Hasil pemadatan",

@@ -19,14 +19,14 @@ from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
     IndicatorRuntimeService,
 )
-from app.plugin_core_v2.api import create_core_plugin_router
-from app.plugin_core_v2.center import PluginCenter
-from app.plugin_lifecycle.api import create_unified_router
-from app.plugin_lifecycle.runtime import UnifiedRuntime
-from app.plugin_lifecycle.script_bundle import PYTHON_ID, build_script_package
-from app.plugin_lifecycle.script_runtime import ScriptRuntimeHost
-from app.plugin_lifecycle.store import PackageStore
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.center.api import create_core_plugin_router
+from app.plugins.center.center import PluginCenter
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.script_bundle import PYTHON_ID, build_script_package
+from app.plugins.lifecycle.script_runtime import ScriptRuntimeHost
+from app.plugins.lifecycle.store import PackageStore
+from app.plugins.security.management import LocalManagementGuard
 from candlescope_plugin_sdk import (
     AnalyzeRequest,
     Bar,

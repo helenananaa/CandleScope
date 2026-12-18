@@ -13,7 +13,7 @@ from app.indicator.pine_calculation import PineCalculationRuntime
 from app.indicator.pine_host import PineHostInputs
 from app.indicator.runtime_routes import IndicatorRuntimeRoutes, IndicatorRuntimeRoute
 from app.indicator.runtime_service import IndicatorRuntimeService, IndicatorRuntimeRequest
-from app.plugin_lifecycle.pine import PINE_ID
+from app.plugins.lifecycle.pine import PINE_ID
 from tests.test_runtime_owned_output import bars, counter, SOURCE
 from tests.unified_pine_owner import UnifiedPine
 

@@ -616,6 +616,7 @@ function LiveWorkspaceApp() {
     [appearanceOverrides, resetCellAppearance],
   );
   useChartAppearanceOffer({
+    workspace: workspace.view.runtimeKey,
     ready: workspace.view.ready,
     charts: workspace.view.layoutCellIds.length,
     shared: sharedCellAppearanceTheme(workspace.view.document, workspace.view.layoutCellIds),

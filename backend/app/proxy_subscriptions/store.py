@@ -35,7 +35,7 @@ class SnapshotStore:
             service = "CandleScope.proxy-subscriptions"
             key = vault.get_password(service, profile)
             if key is None and create:
-                from app.plugin_security_v2.storage import security_lock
+                from app.plugins.security.storage import security_lock
                 with security_lock(self.root / ".key.lock"):
                     key = vault.get_password(service, profile)
                     if key is None:

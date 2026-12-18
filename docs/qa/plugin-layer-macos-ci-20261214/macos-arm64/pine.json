@@ -1,0 +1,123 @@
+{
+  "profile": "/var/folders/h1/3fttc54x7z3g2knkcdc1ckch0000gn/T/candlescope-pine351-native-PbHdcP/profile",
+  "platform": "darwin",
+  "arch": "arm64",
+  "phases": [
+    {
+      "name": "seed-compute-run-save",
+      "electron": "43.3.0",
+      "instance": "5c264c900d534845bc2be9e417f9ca85",
+      "pointValues": [
+        20,
+        20,
+        20,
+        40,
+        40
+      ],
+      "rejectedFrames": [
+        "beyond-visible-horizon",
+        "different-document"
+      ],
+      "queuedChart": {
+        "id": "bt_a805aa3865e34fad8e301a4336d069e3",
+        "sourceHash": "3c942d42c3f8492828beb72295f6868213710fb98043ae66e1c67e961519743c",
+        "bars": 30,
+        "fills": 11,
+        "fillCallbacks": 11
+      },
+      "invalidInput": "NATIVE_EXECUTION_FAILED",
+      "run": {
+        "id": "native_c4a2489e33da43718d141a63fe26ca64",
+        "orders": 239,
+        "trades": 119,
+        "equity": 600,
+        "graphics": 1,
+        "engine": {
+          "adapter": "pine-native/3",
+          "bar_calendars": "host-bar-calendars/1",
+          "engine": {
+            "code_sha256": "184d4fa26c8c1b17f683aee24c53dc107bf309bdd007d84c8ac8267ac751928f",
+            "package": "pine-compat-runtime",
+            "version": "0.4.0"
+          },
+          "follow_session": "candlescope.pine-follow/1",
+          "historical_session": "fixed-history/1",
+          "plugin": {
+            "code_sha256": "393945d40dc1f5918ffd0e832cb611baa9cbd8fb59c5d56d22a65d306a539faa",
+            "package": "candlescope-plugin-pine-compat",
+            "version": "0.4.0"
+          },
+          "protocol": "candlescope.native-strategy/1",
+          "session_identity": "candlescope.session-identity/1",
+          "transport": {
+            "code_sha256": "23008cc587539a2686267cf0a959e14dbded0b370912175adc77489306405c8c",
+            "package": "candlescope-plugin-sdk",
+            "version": "0.2.1"
+          }
+        }
+      },
+      "replay": {
+        "id": "nr_7636ea9d6bb74b27abdda7495d9f38c7",
+        "cursor": 60,
+        "snapshot": "nrs_27a7c95d56a949939af3392028765522",
+        "method": "FIXED_HORIZON_INCREMENTAL"
+      },
+      "blockedNetworkAttempts": 0,
+      "remainingOwnedProcesses": [],
+      "ownedProcesses": 8,
+      "retainedExecutionTrees": 0
+    },
+    {
+      "name": "restart-restore-complete-disable",
+      "electron": "43.3.0",
+      "instance": "bff8d4408ace4cc4b4b8ccfdc63ff090",
+      "restoredBars": 60,
+      "completedBars": 600,
+      "ledgerMatchesBatch": true,
+      "updatedTo": {
+        "pluginId": "candlescope.pine-compat",
+        "version": "0.4.1",
+        "packageSha256": "sha256:bab355a170afb0c1635079c546ae809646291a1b2d02eb528a7db865a888a753",
+        "generation": 3
+      },
+      "rolledBackTo": {
+        "pluginId": "candlescope.pine-compat",
+        "version": "0.4.0",
+        "packageSha256": "sha256:10912f4bbce3d7c224244d734c6d0f0b87e3db0534bf50b9f1b8e7fcfd10a865",
+        "generation": 4
+      },
+      "disabled": true,
+      "blockedNetworkAttempts": 0,
+      "remainingOwnedProcesses": [],
+      "ownedProcesses": 8,
+      "retainedExecutionTrees": 0
+    },
+    {
+      "name": "restart-disabled",
+      "electron": "43.3.0",
+      "savedRunPreserved": true,
+      "blockedNetworkAttempts": 0,
+      "remainingOwnedProcesses": [],
+      "ownedProcesses": 6,
+      "retainedExecutionTrees": 0
+    }
+  ],
+  "package": {
+    "schema": "candlescope.bundled-unified-pine/1",
+    "filename": "candlescope-pine-unified-0.4.0-Darwin-arm64.cspkg",
+    "sha256": "sha256:10912f4bbce3d7c224244d734c6d0f0b87e3db0534bf50b9f1b8e7fcfd10a865",
+    "size": 11586752
+  },
+  "asarSha256": "5d429d89f2e9045d7b48c7073e56ec4859609accd697afbc553962fbd3796752",
+  "signatureVerified": true,
+  "dataset": {
+    "name": "Unified Pine 600",
+    "symbol": "BTCUSDT",
+    "interval": "1m",
+    "startMs": 1700000040000,
+    "bars": 600,
+    "csvSha256": "73021eb524ef05b0fbf17c5bd7368147bd90376fed476d30cbdb93e90ed502a1"
+  },
+  "strategySha256": "0e37e93998b799075ac926badf6e40399d16ce893033670131309addfd1acd71",
+  "ok": true
+}

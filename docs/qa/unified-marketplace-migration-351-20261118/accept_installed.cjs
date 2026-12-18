@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
+const { renameSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
@@ -16,6 +17,36 @@ const retired = process.env.CANDLESCOPE_QA_LEGACY_EXECUTION_RETIRED === "1";
 const legacyRuns = windows && !retired;
 const { trackInstalledProcesses } = require("../unified-installed-processes.cjs");
 const read = async file => JSON.parse(await fs.readFile(file, "utf8"));
+// Playwright puts no time limit on evaluate or on ElectronApplication.close(); an application
+// whose main thread is blocked (for example by a modal startup error box) would otherwise
+// hang the job without a word.
+const EVALUATE_MS = 60000;
+const CLOSE_MS = 60000;
+const progress = text => console.error(`[marketplace QA ${new Date().toISOString()}] ${text}`);
+class TimeLimit extends Error {}
+async function within(ms, label, promise) {
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new TimeLimit(`${label} did not finish within ${ms / 1000} s`)), ms);
+  });
+  try {
+    return await Promise.race([promise, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// The tails of the application's own logs: the startup error box's text and the backend's.
+async function logTails(userData) {
+  const tails = {};
+  for (const name of ["desktop-startup-error.log", "backend-sidecar.log"]) {
+    try {
+      tails[name] = (await fs.readFile(path.join(userData, "logs", name), "utf8")).slice(-4000);
+    } catch (err) {
+      if (err.code !== "ENOENT") tails[name] = String(err);
+    }
+  }
+  return tails;
+}
 
 async function main() {
   const qa = await fs.realpath(qaPath);
@@ -27,6 +58,7 @@ async function main() {
   const resources = windows ? path.join(path.dirname(installed), "resources")
     : path.join(installed, "Contents", "Resources");
   const executable = windows ? installed : path.join(installed, "Contents", "MacOS", "CandleScope");
+  progress(`start${mode ? " " + mode : ""}: ${installed}`);
   if (!windows) execFileSync("codesign", ["--verify", "--deep", "--strict", installed]);
   const receipt = {
     platform: process.platform, architecture: process.arch, signatureVerified: windows ? null : true,
@@ -51,7 +83,49 @@ async function main() {
     "CANDLESCOPE_DESKTOP_URL", "CANDLESCOPE_DESKTOP_SKIP_SIDECAR",
     "CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON", "CANDLESCOPE_PYTHON",
   ]) delete env[key];
-  const record = () => fs.writeFile(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+  const predecessor = mode === "--verify-restored-predecessor";
+  let userData = profile;
+  if (predecessor) {
+    // The previous application reopens only the migrated plugin data (#914): the retained
+    // theme selection, the old catalog entry and the byte-identical files all live under
+    // profile/plugins. Every other data location is a new empty folder, so a database that
+    // the current application moved to a newer schema (replay training schema 30 in run
+    // 49223462800) cannot stop the previous application from starting. Going back across
+    // those database versions follows RELEASE_NOTES' restore steps instead. One new folder per
+    // attempt, with a short name: programs put sockets under TMPDIR, and macOS limits socket
+    // paths to 104 bytes.
+    const fresh = await fs.mkdtemp(path.join(qa, "old-app-"));
+    const folders = { userData: "user-data", data: "data", library: "library" };
+    // HOME and TMPDIR do not move Electron's profile or temp folders on Windows (USERPROFILE,
+    // TEMP and TMP do), so there they stay as for the other sessions and are not claimed.
+    if (!windows) Object.assign(folders, { home: "home", temp: "tmp" });
+    for (const name of Object.values(folders)) await fs.mkdir(path.join(fresh, name));
+    const at = key => path.join(fresh, folders[key]);
+    userData = at("userData");
+    Object.assign(env, {
+      CANDLESCOPE_DESKTOP_USER_DATA: userData,
+      CANDLE_DATA_DIR: at("data"),
+      CANDLESCOPE_LOCAL_DATA_DIR: at("library"),
+    });
+    if (!windows) Object.assign(env, { HOME: at("home"), TMPDIR: at("temp") });
+    // Relative to the QA folder.
+    receipt.previousAppFolders = {
+      pluginData: path.relative(qa, env.CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT),
+      fresh: Object.fromEntries(Object.keys(folders).map(key => [key, path.relative(qa, at(key))])),
+    };
+  }
+  const record = () => writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+  // Also written at every phase, so a run that is stopped from outside still says how far it
+  // got: whole (written beside it, then renamed over it) and never stopping the cleanup. The
+  // final record() still fails loudly.
+  const snapshot = () => {
+    try {
+      writeFileSync(receiptPath + ".partial", JSON.stringify(receipt, null, 2) + "\n");
+      renameSync(receiptPath + ".partial", receiptPath);
+    } catch (err) {
+      progress(`receipt not written: ${err}`);
+    }
+  };
   let migratedStorage;
   let healthyGeneration;
   let legacyExport;
@@ -62,36 +136,48 @@ async function main() {
   async function inSession(name, run) {
     const result = { name };
     receipt.sessions.push(result);
+    const phase = step => {
+      result.phase = step;
+      progress(`${name}: ${step}`);
+      snapshot();
+    };
     let electron;
     let processTree;
+    let failed = false;
     try {
+      phase("launch");
       electron = await _electron.launch({
         executablePath: executable,
         args: ["--lang=en-US"],
         env,
         timeout: 120000,
       });
-      const identity = await electron.evaluate(({ app }) => ({
+      phase("identity");
+      const identity = await within(EVALUATE_MS, "electron.evaluate (identity)", electron.evaluate(({ app }) => ({
         packaged: app.isPackaged, pid: process.pid, userData: app.getPath("userData"),
         electron: process.versions.electron,
-      }));
+      })));
       processTree = trackInstalledProcesses(identity.pid);
       assert.equal(identity.packaged, true);
-      assert.equal(path.resolve(identity.userData), profile);
+      assert.equal(path.resolve(identity.userData), userData);
       result.electron = identity.electron;
+      phase("first window");
       const page = await electron.firstWindow({ timeout: 90000 });
+      phase("URL");
       await page.waitForURL(url => url.protocol === "http:" && url.hostname === "127.0.0.1", {
         waitUntil: "load", timeout: 90000,
       });
-      const bootstrap = await page.evaluate(() => window.candlescopeDesktop.getBootstrap());
+      phase("bootstrap");
+      const bootstrap = await within(EVALUATE_MS, "page.evaluate (bootstrap)",
+        page.evaluate(() => window.candlescopeDesktop.getBootstrap()));
       const command = bootstrap.sidecar.command.replace(/^\\\\\?\\/, "");
       const bundledPython = path.relative(path.join(resources, "python-runtime"), command);
       assert.ok(bundledPython && !path.isAbsolute(bundledPython) && !bundledPython.startsWith(".."));
-      const connection = await page.evaluate(() => ({
+      const connection = await within(EVALUATE_MS, "page.evaluate (connection)", page.evaluate(() => ({
         backend: new URL(window.candlescopeDesktop.apiBase).origin,
         session: window.candlescopeDesktop.getPluginManagementSession(),
         origin: location.origin,
-      }));
+      })));
       const request = async (route, { body, bytes, media, hash, status = 200 } = {}) => {
         const headers = {
           Origin: connection.origin,
@@ -112,6 +198,7 @@ async function main() {
         assert.equal(resp.status, status, JSON.stringify(payload).slice(0, 1300));
         return payload;
       };
+      phase("health");
       const health = await request("/health");
       assert.equal(health.runtime_mode, "LIVE");
       result.pluginPlatformStarted = health.plugin_platform_v2?.started === true;
@@ -119,6 +206,7 @@ async function main() {
       assert.ok(health.unified_plugins?.executors_attached, "unified executors did not start");
       const control = {
         page, result, request,
+        check: group => phase("check: " + group),
         catalog: () => request(unified),
         oldCatalog: () => request(api + "/catalog"),
         invokeLegacy: (status = 200) => request(api + "/manage/commands/" + fixtures.legacy.id + ".hello/invoke",
@@ -136,12 +224,12 @@ async function main() {
           await page.waitForFunction(expected => ["--surface-0", "--bg-primary"]
             .some(name => getComputedStyle(document.documentElement).getPropertyValue(name).trim() === expected),
           color, { timeout: 30000 });
-          return page.evaluate(expected => ({
+          return within(EVALUATE_MS, "page.evaluate (colour)", page.evaluate(expected => ({
             theme: document.documentElement.dataset.extensionTheme ?? null,
             background: ["--surface-0", "--bg-primary"]
               .map(name => getComputedStyle(document.documentElement).getPropertyValue(name).trim())
               .find(value => value === expected) ?? null,
-          }), color);
+          }), color));
         },
       };
       control.openMarket = async () => {
@@ -207,24 +295,79 @@ async function main() {
       };
       await run(control);
     } catch (err) {
+      failed = true;
       result.failure = String(err);
+      result.failedAt = result.phase;
+      progress(`${name}: failed at ${result.phase}: ${result.failure}`);
+      result.appLogs = await logTails(userData);
+      const startupError = result.appLogs["desktop-startup-error.log"];
+      if (startupError) progress(`${name}: desktop-startup-error.log ends with:\n${startupError}`);
       throw err;
     } finally {
       try {
         if (electron) {
+          phase("close");
           if (processTree) processTree.observe();
-          await electron.close();
-          if (processTree) {
+          let owned = processTree;
+          const closing = electron.close();
+          let closeTimeout;
+          try {
+            await within(CLOSE_MS, "electron.close()", closing);
+          } catch (err) {
+            if (!(err instanceof TimeLimit)) throw err;
+            closeTimeout = err;
+            closing.catch(() => {});
+            result.closeTimedOut = true;
+            // The process Playwright launched (the app itself, or cmd.exe in front of it on
+            // Windows). Until Node has seen it exit its PID cannot be reused, and
+            // ChildProcess.kill does nothing after that.
+            const launcher = electron.process();
+            const running = launcher && launcher.exitCode === null && launcher.signalCode === null;
+            if (!owned && running) {
+              try {
+                owned = trackInstalledProcesses(launcher.pid);
+              } catch (trackError) {
+                result.closeTrackingFailure = String(trackError);
+              }
+            } else if (owned) {
+              // Children started during the stalled close, such as a restarted backend.
+              owned.observe();
+            }
+            // The launcher first, so the app cannot restart the backend it supervises; then
+            // what the tracker still matches by PID and start time. Without a tracker the
+            // launcher is left alone: killing only cmd.exe on Windows would leave the app
+            // running and make Playwright skip its own tree kill when this script exits.
+            const killed = [];
+            if (running && owned && launcher.kill("SIGKILL")) killed.push(launcher.pid);
+            for (const { pid } of owned ? owned.remaining() : []) {
+              if (killed.includes(pid)) continue;
+              try {
+                process.kill(pid, "SIGKILL");
+                killed.push(pid);
+              } catch (killError) {
+                if (killError.code !== "ESRCH") throw killError;
+              }
+            }
+            result.killedAfterCloseTimeout = killed;
+            progress(`${name}: ${err.message}; killed ${killed.join(", ") || "nothing"}`);
+            // Again after the kill: what the app wrote while it was closing.
+            result.appLogs = await logTails(userData);
+            snapshot();
+          }
+          if (owned) {
             for (let attempt = 0; attempt < 10; attempt++) {
-              result.remainingOwnedProcesses = processTree.remaining();
+              result.remainingOwnedProcesses = owned.remaining();
               if (!result.remainingOwnedProcesses.length) break;
               await delay(250);
             }
-            assert.deepEqual(result.remainingOwnedProcesses, []);
           }
+          // An earlier failure says more than the close that followed it; both are in the receipt.
+          if (closeTimeout && !failed) throw closeTimeout;
+          if (owned) assert.deepEqual(result.remainingOwnedProcesses, []);
+          phase("closed");
         }
       } finally {
-        await record();
+        record();
       }
     }
   }
@@ -238,26 +381,40 @@ async function main() {
     }
   }
 
-  if (mode === "--verify-restored-predecessor") {
-    await inSession("reuse retained data in the previous application", async q => {
+  if (predecessor) {
+    await inSession("reuse retained plugin data in the previous application", async q => {
+      q.check("retained appearance");
       q.result.retainedAppearance = await q.color(fixtures.upgrade.color);
+      q.check("previous catalog");
       const original = plugin(await q.oldCatalog(), fixtures.legacy.id);
       assert.equal(original.version, fixtures.legacy.version);
       assert.equal(original.enabled, true);
       assert.equal(original.available, windows, JSON.stringify(original));
       if (windows) {
+        q.check("restored command");
         assert.equal((await q.invokeLegacy()).result.message, "Hello, Marketplace!");
         q.result.restoredCommand = "passed";
       }
+      q.check("legacy files");
       await preserved();
       q.result.legacyFilesByteIdentical = true;
+      q.check("fresh folders");
+      // The backend opened its databases in the new data folder, not the migrated profile's.
+      const { fresh } = receipt.previousAppFolders;
+      q.result.freshFolderContents = {
+        data: (await fs.readdir(path.join(qa, fresh.data))).sort(),
+        userData: (await fs.readdir(path.join(qa, fresh.userData))).sort(),
+      };
+      assert.notDeepEqual(q.result.freshFolderContents.data, []);
     });
     receipt.ok = true;
-    await record();
+    record();
+    progress("passed");
     return;
   }
 
   await inSession("install, update and migrate", async q => {
+    q.check("legacy plugin");
     await q.openMarket();
     const old = plugin(await q.oldCatalog(), fixtures.legacy.id);
     assert.equal(old.version, fixtures.legacy.version);
@@ -269,10 +426,12 @@ async function main() {
       assert.equal((await q.invokeLegacy(410)).detail.code, old.unavailableReason);
       q.result.legacyExecutionBlocked = true;
     }
+    q.check("install");
     const initial = await q.activate(fixtures.initial, { checkCancel: true });
     q.result.installGeneration = initial.activation.generation;
     await q.select(fixtures.initial.id);
     q.result.installedWindow = await q.color(fixtures.initial.color);
+    q.check("update");
     await q.index(2);
     // Navigating back refreshes the catalog normally after the fixture index import.
     await q.page.getByTestId("plugin-manager").getByRole("tab", { name: /My plugins|我的插件/ }).click();
@@ -281,11 +440,13 @@ async function main() {
     healthyGeneration = upgraded.activation.generation;
     assert.ok(healthyGeneration > initial.activation.generation);
     q.result.upgradedWindow = await q.color(fixtures.upgrade.color);
+    q.check("migrate");
     const migrated = await q.activate(fixtures.successor, { migration: true });
     q.result.migrationGeneration = migrated.activation.migration.generation;
     await q.select(fixtures.successor.id);
     q.result.migratedWindow = await q.color(fixtures.successor.color);
     assert.equal(plugin(await q.oldCatalog(), fixtures.legacy.id), undefined);
+    q.check("migrated data");
     migratedStorage = path.join(profile, "plugins", "unified", "marketplace-private",
       fixtures.legacy.id, String(migrated.activation.migration.generation));
     legacyExport = path.join(migratedStorage, "platform-v2");
@@ -302,9 +463,11 @@ async function main() {
   });
 
   await inSession("restart, manual and health rollback", async q => {
+    q.check("restarted window");
     q.result.restartedWindow = await q.color(fixtures.successor.color);
     assert.equal(plugin(await q.oldCatalog(), fixtures.legacy.id), undefined);
     assert.equal(await fs.readFile(path.join(migratedStorage, "qa-new-data.txt"), "utf8"), "new version data\n");
+    q.check("manual rollback");
     await q.openMarket();
     await q.page.locator(`[data-marketplace-rollback="${fixtures.legacy.id}"]`).click();
     const dialog = q.page.getByRole("alertdialog");
@@ -327,6 +490,7 @@ async function main() {
     await preserved();
     await q.select(fixtures.upgrade.id);
     await q.color(fixtures.upgrade.color);
+    q.check("health rollback");
     await q.index(3);
     await q.page.getByTestId("plugin-manager").getByRole("tab", { name: /My plugins|我的插件/ }).click();
     await q.openMarket();
@@ -342,7 +506,9 @@ async function main() {
   });
 
   await inSession("restart after both rollbacks", async q => {
+    q.check("final window");
     q.result.finalWindow = await q.color(fixtures.upgrade.color);
+    q.check("catalogs");
     const theme = plugin(await q.catalog(), fixtures.upgrade.id);
     assert.equal(theme.desired.packageSha256, fixtures.upgrade.sha256);
     assert.ok(theme.entries.find(item => item.id === "theme").observed.some(item => item.state === "ready"));
@@ -356,11 +522,19 @@ async function main() {
       assert.equal((await q.invokeLegacy(410)).detail.code, "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED");
       q.result.legacyExecutionBlockedAfterRestart = true;
     }
+    q.check("data kept");
     assert.equal(await fs.readFile(path.join(migratedStorage, "qa-new-data.txt"), "utf8"), "new version data\n");
     await preserved();
     q.result.bothVersionsDataPreserved = true;
   });
   receipt.ok = true;
-  await record();
+  record();
+  progress("passed");
 }
-main().catch(err => { console.error(err); process.exitCode = 1; });
+main().catch(err => { console.error(err); process.exitCode = 1; }).finally(() => {
+  // Ends the run if something the failure left behind (a socket, a child) keeps Node alive.
+  setTimeout(() => {
+    progress("still running 30 s after finishing; exiting");
+    process.exit();
+  }, 30000).unref();
+});

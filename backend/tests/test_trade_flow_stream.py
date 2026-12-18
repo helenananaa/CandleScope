@@ -293,3 +293,26 @@ def test_trade_flow_ws_labels_observational_trade_contract() -> None:
         assert batch["data"][0]["trade_id"] == "trade-11"
         ws.send_json({"action": "unsubscribe"})
         assert ws.receive_json()["type"] == "unsubscribed"
+
+
+def test_trade_flow_accepts_a_full_two_thousand_record_handoff():
+    class Retained(_TradeFlowDataManager):
+        def attach_trade_flow(self, keys, *, recent_limit, max_pending_records):
+            key, = keys
+            subscription = self.hub.subscribe(max_pending_records=max_pending_records)
+            recent = tuple(_trade(key, seq) for seq in range(1, 2001))[-recent_limit:]
+            self.hub.append(_trade(key, 2001))
+            self.hub.flush_all()
+            return SimpleNamespace(subscription=subscription, recent={recent[0].stream_identity: recent})
+
+    dm = Retained()
+    with _client(dm) as client:
+        for _ in range(2):
+            with client.websocket_connect("/api/v1/stream/trade-flow") as ws:
+                assert ws.receive_json()["max_recent_per_stream"] == 2000
+                ws.send_json({"action": "subscribe", "streams": [_stream()], "recent_limit": 2000})
+                assert ws.receive_json()["type"] == "subscribed"
+                recent = ws.receive_json()
+                assert [t["agg_trade_id"] for t in recent["data"]] == list(range(1, 2001))
+                assert ws.receive_json()["data"][0]["agg_trade_id"] == 2001
+    assert dm.release_calls == dm.ensure_calls

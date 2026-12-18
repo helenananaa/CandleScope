@@ -1848,6 +1848,7 @@ export const en = {
   "settings.diag.deletedRows": "Deleted {count} rows",
   "settings.diag.affectedSeries": "Affected {count} series",
   "settings.diag.elapsed": "Elapsed {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Some older candles cannot be downloaded again after deletion.",
   "settings.diag.checkpointDone": "Log written back to the database",
   "settings.diag.checkpointSkip": "Log not written back to the database",
   "settings.diag.vacuumResult": "Compaction result",

@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from app.plugin_host.process import ManagedSidecarProcess, SidecarProcessSpec
-from app.plugin_security_v2 import (
+from app.plugins.host.process import ManagedSidecarProcess, SidecarProcessSpec
+from app.plugins.security import (
     PlatformSecurityError,
     SandboxPolicy,
     delete_appcontainer_profile,
     prepare_sandbox_launch,
 )
-from app.plugin_security_v2.python_runtime import (
+from app.plugins.security.python_runtime import (
     _destination_files,
     _source_inventory,
     _validate_cached_runtime,

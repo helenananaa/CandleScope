@@ -17,24 +17,24 @@ from typing import Any
 
 import pytest
 
-from app.plugin_github_import_v3.assessment import (
+from app.plugins.marketplace.github_import.assessment import (
     assess_github_repository,
     github_import_enabled,
     render_assessment_markdown,
     write_assessment,
 )
-from app.plugin_github_import_v3.errors import GitHubImportError
-from app.plugin_github_import_v3.github import GitHubApiClient, GitHubApiResult
-from app.plugin_github_import_v3.models import GitHubPin, GitHubRepository
-from app.plugin_github_import_v3.build import (
+from app.plugins.marketplace.github_import.errors import GitHubImportError
+from app.plugins.marketplace.github_import.github import GitHubApiClient, GitHubApiResult
+from app.plugins.marketplace.github_import.models import GitHubPin, GitHubRepository
+from app.plugins.marketplace.github_import.build import (
     build_reviewed_adapter_package,
     validate_adapter_source,
 )
-from app.plugin_github_import_v3.cli import main as github_import_cli
-from app.plugin_github_import_v3.models import UNIFIED_ENTRY_PROTOCOL
-from app.plugin_github_import_v3.scaffold import scaffold_adapter
-from app.plugin_lifecycle import PackageStore, verify_package
-from app.plugin_lifecycle.runtime import UnifiedRuntime
+from app.plugins.marketplace.github_import.cli import main as github_import_cli
+from app.plugins.marketplace.github_import.models import UNIFIED_ENTRY_PROTOCOL
+from app.plugins.marketplace.github_import.scaffold import scaffold_adapter
+from app.plugins.lifecycle import PackageStore, verify_package
+from app.plugins.lifecycle.runtime import UnifiedRuntime
 from candlescope_plugin_sdk.platform_v2 import loads_strict
 from candlescope_plugin_sdk.unified import Manifest
 
@@ -553,6 +553,12 @@ def test_all_scaffolds_are_unified_pending_and_non_executable(
     assert lock["schemaVersion"] == "candlescope.adapter-source-lock/2"
     assert lock["adapter"]["entryArtifact"] == sidecar.path
     assert lock["adapter"]["publisher"] == "local-developer"
+    # The Java, Node and Rust/WASM SDKs spoke only the retired Platform v2
+    # protocol (ADR-PLUGIN-002); no template may send authors to them.
+    for generated_file in root.rglob("*"):
+        if generated_file.is_file():
+            text = generated_file.read_bytes().decode("utf-8", errors="replace")
+            assert "public CandleScope" not in text and "CandleScope SDK" not in text
     if sidecar.runtime == "python-module":
         generated = (root / sidecar.path).read_text(encoding="utf-8")
         assert f'PROTOCOL = "{UNIFIED_ENTRY_PROTOCOL}"' in generated
@@ -692,7 +698,7 @@ def test_completed_source_lock_rejects_host_internal_imports(tmp_path: Path) -> 
     root = _complete_python_source(tmp_path)
     internal = root / "src" / "host_internal.py"
     internal.parent.mkdir(exist_ok=True)
-    internal.write_text("from app.plugin_core_v2 import supervisor\n", encoding="utf-8")
+    internal.write_text("from app.plugins.center import supervisor\n", encoding="utf-8")
     with pytest.raises(GitHubImportError) as raised:
         validate_adapter_source(root)
     assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_HOST_IMPORT_FORBIDDEN"
@@ -921,7 +927,7 @@ def test_gate_refuses_a_receipt_for_a_different_manifest_than_it_parsed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.plugin_github_import_v3 import build as build_module
+    from app.plugins.marketplace.github_import import build as build_module
 
     root = _complete_python_source(tmp_path)
     read = build_module._file
@@ -1042,7 +1048,7 @@ def test_receipt_and_lock_must_bind_the_same_transcript_bytes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from app.plugin_github_import_v3 import build as build_module
+    from app.plugins.marketplace.github_import import build as build_module
 
     root = _complete_python_source(tmp_path)
     path = root / "conformance" / "control-transcript.json"
@@ -1145,3 +1151,27 @@ def test_retired_pyne_manifest_keeps_its_retirement_diagnostic(tmp_path: Path) -
         validate_adapter_source(root)
     assert raised.value.code == "PLUGIN_ADAPTER_SOURCE_MANIFEST_INVALID"
     assert raised.value.details["reason"].startswith("Pyne is retired")
+
+
+def test_cli_starts_without_the_marketplace_service_or_backend_settings() -> None:
+    # ADR-PLUGIN-001 P5 put the CLI inside app.plugins.marketplace. Importing it
+    # must not load the marketplace's cryptography or the backend settings, so a
+    # plugin author's lightweight environment and `v3 --help` keep working.
+    backend = Path(__file__).resolve().parents[1]
+    script = (
+        "import sys\n"
+        "import app.plugins.marketplace.github_import.cli\n"
+        "loaded = sorted(name for name in sys.modules if name in {\n"
+        "    'cryptography', 'app.core.config',\n"
+        "    'app.plugins.marketplace.crypto', 'app.plugins.marketplace.service'})\n"
+        "assert not loaded, loaded\n"
+    )
+    # The checkout's SDK first, as the CLI's own bootstrap does; inherited paths keep
+    # the environment's other dependencies.
+    paths = [str(backend), str(backend.parent / "packages/candlescope-plugin-sdk/src")]
+    if os.environ.get("PYTHONPATH"):
+        paths.append(os.environ["PYTHONPATH"])
+    subprocess.run(
+        [sys.executable, "-c", script], cwd=backend, check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)},
+    )

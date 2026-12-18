@@ -1527,6 +1527,7 @@ export const cs = {
   "settings.diag.deletedRows": "Smazáno {count} řádků",
   "settings.diag.affectedSeries": "Dotčeno {count} řad",
   "settings.diag.elapsed": "Uplynulo {count} ms",
+  "settings.diag.risk.outsideRefetchWindow": "Některé starší svíčky po odstranění nebude možné znovu stáhnout.",
   "settings.diag.checkpointDone": "Checkpoint proveden",
   "settings.diag.checkpointSkip": "Checkpoint přeskočen",
   "settings.diag.vacuumResult": "Výsledek komprese",

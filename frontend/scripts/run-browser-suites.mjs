@@ -54,6 +54,7 @@ export const RUN = [
   { flag: "--replay-visible", fixture: "replay-visible-indicators-browser.html" },
   { flag: "--replay-resize", fixture: "replay-resize-browser.html" },
   { flag: "--replay-training-input", fixture: "replay-training-input-browser.html" },
+  { flag: "--workspace-alerts", fixture: "workspace-alerts-browser.html" },
   { flag: "--quick-replay-step", fixture: "quick-replay-step-browser.html" },
   { flag: "--account-overlays", fixture: "chart-account-overlays-browser.html" },
   { flag: "--practice-order-ticket", fixture: "practice-order-ticket-browser.html" },

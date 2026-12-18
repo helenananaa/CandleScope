@@ -1124,3 +1124,134 @@ async def test_a_replay_market_serves_only_the_series_it_holds(tmp_path):
     again, _ = await adapter.acquire(stock, "again")
     assert again["origin"] == "replay_archive"
     assert adapter._archive_rows(stock.model_copy(update={"identity": None})) is None
+
+
+@pytest.mark.parametrize("cancel_during_publish", [False, True])
+@async_test
+async def test_storage_blocked_cancel_is_terminal_and_releases_pins(tmp_path, cancel_during_publish):
+    publishing, fail = asyncio.Event(), asyncio.Event()
+
+    class Blocked(Adapter):
+        async def publish(self, request, chunks, job_id):
+            publishing.set()
+            await fail.wait()
+            raise PreparationError("STORAGE_BUDGET", "publication exceeds budget")
+
+    repo, adapter = PreparationRepository(tmp_path / "jobs.db"), Blocked()
+    adapter.release.set()
+    service = PreparationService(repo, adapter, workers=1)
+    await service.start()
+    try:
+        job = await service.submit(request().model_copy(update={"consumer": "REPLAY"}))
+        job_id = job["id"]
+        await asyncio.wait_for(publishing.wait(), 3)
+        if cancel_during_publish:
+            await service.cancel(job_id)
+        fail.set()
+        result = await terminal(service, job_id)
+        if not cancel_during_publish:
+            assert result["state"] == "BLOCKED_STORAGE"
+            assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 0
+            result = await service.cancel(job_id)
+        assert result["state"] == result["stage"] == "CANCELLED"
+        assert result["cancel_requested"]
+        assert not repo.list(active=True)
+        assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 1
+    finally:
+        fail.set()
+        await service.shutdown()
+
+
+def test_recovery_finishes_legacy_blocked_cancel_without_releasing_other_jobs(tmp_path):
+    repo = PreparationRepository(tmp_path / "jobs.db")
+    pending = repo.create(request(), 1)["id"]
+    other = repo.create(request("request-0002"), 1)["id"]
+    for owner in (pending, other):
+        repo.publish_chunk("shared", {}, {"data": "shared"}, 40, owner)
+        repo.update(owner, state="BLOCKED_STORAGE", stage="BLOCKED_STORAGE")
+    with repo.connect() as db:
+        db.execute("UPDATE preparation_jobs SET cancel_requested=1 WHERE id=?", (pending,))
+    reopened = PreparationRepository(repo.path)
+    reopened.recover()
+    assert reopened.get(pending)["state"] == "CANCELLED"
+    assert reopened.get(other)["state"] == "BLOCKED_STORAGE"
+    assert reopened.evict_unreferenced(lambda _: None)["removed_chunks"] == 0
+    reopened.cancel(other)
+    assert reopened.evict_unreferenced(lambda _: None)["removed_chunks"] == 1
+
+
+class ContextAdapter(Adapter):
+    async def publish(self, request, chunks, job_id):
+        return {"inputs": [{"key": c["key"], "requirement": c["requirement"]} for c in chunks]}
+
+    def read(self, chunk):
+        return [{"open_time": chunk["requirement"]["start_ms"]}]
+
+
+@pytest.mark.parametrize("visible", [False, True])
+@async_test
+async def test_only_visible_cold_context_stays_pinned_before_first_read(tmp_path, visible):
+    repo, adapter = PreparationRepository(tmp_path / "jobs.db"), ContextAdapter()
+    service = PreparationService(repo, adapter, workers=1)
+    adapter.release.set()
+    await service.start()
+    try:
+        job = await service.submit(request(intent={"purpose": "replay_display_history"} if visible else {}))
+        assert (await terminal(service, job["id"]))["state"] == "READY"
+    finally:
+        await service.shutdown()  # Drain the worker before GC runs.
+    if visible:
+        assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 0
+        repo.release_finished(job["id"])
+    assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 1
+
+
+def test_legacy_ready_context_repins_available_inputs_and_rechecks_budget_on_miss(tmp_path):
+    repo = PreparationRepository(tmp_path / "jobs.db", cache_budget_bytes=1024)
+    context = request(intent={"purpose": "replay_display_history"})
+    repo.publish_chunk("cached", context.requirements[0].model_dump(), {"data": "A"}, 40, "seed")
+    job = repo.cached_replay_context(context)
+    repo.release("seed")
+    repo.release(job["id"])
+    assert repo.cached_replay_context(context)["id"] == job["id"]
+    assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 0
+    repo.release_finished(job["id"])
+    assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 1
+    assert repo.cached_replay_context(context) is None
+    with pytest.raises(PreparationError, match="cache budget"):
+        repo.create(context, 1)
+    assert not repo.list(active=True)
+
+
+@async_test
+async def test_evicted_context_receipt_recovers_without_manual_cache_reset(tmp_path):
+    from app.data_preparation.models import fingerprint
+    from app.data_preparation.replay_context import ReplayHistoryContext
+
+    repo, adapter = PreparationRepository(tmp_path / "jobs.db"), ContextAdapter()
+    part = request().requirements[0]
+    key = "replay-context-" + fingerprint(part.model_dump())
+    context = request(key, intent={"purpose": "replay_display_history"})
+    # Reproduce a READY selection left behind by a previous process with unpinned inputs.
+    repo.publish_chunk("old", part.model_dump(), {"data": "old"}, 40, "seed")
+    job = repo.cached_replay_context(context)
+    repo.release("seed")
+    repo.release(job["id"])
+    assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 1
+    service = PreparationService(PreparationRepository(repo.path), adapter, workers=1)
+    adapter.release.set()
+    await service.start()
+    try:
+        history = ReplayHistoryContext(service, wait_seconds=3)
+        with pytest.raises(PreparationError) as exc:
+            await history._prepared_rows(part, cached_only=True)
+        assert exc.value.code == "HISTORY_CACHE_UNAVAILABLE"
+        assert adapter.calls == 0
+        first, second = await asyncio.gather(history._prepared_rows(part), history._prepared_rows(part))
+        assert first == second == [{"open_time": START}]
+        assert await history._prepared_rows(part, cached_only=True) == first
+        assert adapter.calls == 1
+        assert repo.by_idempotency(key)["state"] == "READY"
+        assert repo.evict_unreferenced(lambda _: None)["removed_chunks"] == 0
+    finally:
+        await service.shutdown()

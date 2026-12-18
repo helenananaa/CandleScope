@@ -6,8 +6,8 @@ import sqlite3
 
 import pytest
 
-from app.plugin_host.errors import PlatformHostRemoteError
-from app.plugin_lifecycle.pine import PINE_ID
+from app.plugins.host.errors import PlatformHostRemoteError
+from app.plugins.lifecycle.pine import PINE_ID
 from tests.test_runtime_owned_output import bars, request, counter
 from tests.unified_pine_owner import UnifiedPine
 

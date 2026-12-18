@@ -36,7 +36,7 @@ from app.indicator.range_result_service import IndicatorRangeResultService
 from app.indicator.runtime_routes import IndicatorRuntimeRoute, IndicatorRuntimeRoutes
 from app.indicator.runtime_service import IndicatorRuntimeService
 from app.indicator.pine_host import PineHostInputs
-from app.plugin_lifecycle.pine import PINE_ID
+from app.plugins.lifecycle.pine import PINE_ID
 from tests.test_runtime_owned_output import bars as runtime_bars, SOURCE
 from tests.unified_pine_owner import OWNER_STOP_STATUSES, UnifiedPine
 

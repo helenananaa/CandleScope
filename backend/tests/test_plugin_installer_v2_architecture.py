@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 
-PACKAGE = Path(__file__).parents[1] / "app" / "plugin_installer_v2"
+PACKAGE = Path(__file__).parents[1] / "app" / "plugins" / "legacy_v2"
 
 
 def test_v2_installer_does_not_depend_on_legacy_or_business_modules() -> None:

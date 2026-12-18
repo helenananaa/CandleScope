@@ -18,24 +18,24 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.plugin_core_v2.private_storage import PluginPrivateStorage, StorageNamespace
-from app.plugin_installer_v2.bundle import VerifiedPlatformBundle
-from app.plugin_installer_v2.registry import (
+from app.plugins.center.private_storage import PluginPrivateStorage, StorageNamespace
+from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
+from app.plugins.legacy_v2.registry import (
     REGISTRY_FILE_NAME,
     ActivationRecord,
     ActivationRegistry,
     EntrypointActivation,
     load_activation_registry,
 )
-from app.plugin_installer_v2.state import STATE_TRANSACTION_SCHEMA_VERSION, InstallationReceipt
-from app.plugin_lifecycle.predecessor import (
+from app.plugins.legacy_v2.state import STATE_TRANSACTION_SCHEMA_VERSION, InstallationReceipt
+from app.plugins.lifecycle.predecessor import (
     GRANTS_FILE_NAME,
     TRANSACTION_FILE_NAME,
     PredecessorReader,
 )
-from app.plugin_security_v2.audit import AuditLog
-from app.plugin_security_v2.grants import GrantDocument, GrantStore
-from app.plugin_security_v2.storage import atomic_write_json, read_json
+from app.plugins.security.audit import AuditLog
+from app.plugins.security.grants import GrantDocument, GrantStore
+from app.plugins.security.storage import atomic_write_json, read_json
 
 V2_HOST_VERSION = "0.4.0"
 SETTINGS_FILE = "plugin-settings-v1.json"

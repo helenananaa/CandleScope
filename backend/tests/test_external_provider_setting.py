@@ -19,7 +19,7 @@ from app.backtest.external_provider.startup import publish_endpoint, start_runti
 from app.backtest.runtime import BacktestRuntime, BacktestWorker
 from app.core.config import load_backtest_settings
 from app.core.external_model_setting import ENVIRONMENT_VARIABLE, FILE_NAME, ExternalModelSetting
-from app.plugin_security_v2.management import LocalManagementGuard
+from app.plugins.security.management import LocalManagementGuard
 
 BASE = "/api/v1/settings/external-models"
 

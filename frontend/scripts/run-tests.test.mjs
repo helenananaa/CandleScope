@@ -45,9 +45,18 @@ test("frontend-only edits do not silently request the backend or omit colocated 
 });
 
 test("plugin edits include actual integration while shared or unmapped inputs broaden to full", () => {
-  const plugin = select(["dev", "--changed"], ["backend/app/plugin_lifecycle/predecessor.py"]);
+  const plugin = select(["dev", "--changed"], ["backend/app/plugins/lifecycle/predecessor.py"]);
   assert.ok(plugin.serialBackend.includes("backend/tests/test_plugin_windows_sandbox_v2.py"));
   assert.equal(plugin.deferred.length, 0);
+  // ADR-PLUGIN-001 P5: packages under backend/app/plugins/ select the same tests.
+  const moved = select(["dev", "--changed"], ["backend/app/plugins/host/transport.py"]);
+  assert.ok(moved.serialBackend.includes("backend/tests/test_plugin_windows_sandbox_v2.py"));
+  assert.ok(moved.backend.includes("backend/tests/test_plugin_host_v2.py"));
+  // The retired extension store has no area of its own: before the move it was
+  // unmapped, and it still runs the complete host tests.
+  const store = select(["dev", "--changed"], ["backend/app/plugins/trusted_extensions/store.py"]);
+  assert.ok(store.backend.includes("backend/tests/test_trusted_extensions.py"));
+  assert.ok(store.backend.includes("backend/tests/test_unified_appearance.py"));
   const fastBacktest = select(["dev", "backtest"]);
   assert.ok(fastBacktest.backend.includes("backend/tests/test_python_million_bar.py"));
   assert.ok(fastBacktest.deferred.includes("backend/tests/test_python_million_bar_reference.py"));

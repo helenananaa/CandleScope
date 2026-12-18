@@ -7,11 +7,11 @@ CandleScope internals.
 
 This document describes the Phase 1 control contract plus additive contracts
 shipped through Phase 11A. The CandleScope product now supplies the Host,
-installer, permission broker, core services, scoped read-only live market
-consumer, Host-owned chart analysis layers, declarative/sandbox UI surfaces,
-controlled integration gateways, public market-data providers, and an explicitly
-pinned Paper-only broker. Live account and trading brokers remain independently gated. A Python process using this SDK is
-not thereby a security sandbox.
+installer, permission broker, core services, declarative/sandbox UI surfaces,
+controlled integration gateways and public market-data providers. The market
+consumer, chart layers and Paper broker contracts were removed from the SDK with
+ADR-PLUGIN-002 (the capabilities were retired by ADR-PLUGIN-001 Q1 and Q2). A
+Python process using this SDK is not thereby a security sandbox.
 
 ## Stable identifiers
 
@@ -20,7 +20,6 @@ not thereby a security sandbox.
 | `candlescope.plugin/2` | Host-to-plugin lifecycle and contribution invocation |
 | `candlescope.host-api/1` | Plugin-to-Host capability calls through `host.call` |
 | `candlescope.stream/1` | Host-polled provider data plane for bounded public market streams |
-| `candlescope.paper/1` | Intent/ack protocol for the Host-owned Paper broker |
 | `jsonl/1` | One bounded UTF-8 JSON-RPC frame per line |
 | manifest `schemaVersion: 2` | Static identity, entrypoints, contributions, permissions, and probes |
 
@@ -337,82 +336,13 @@ still validate that the opaque handle binds the exact plugin, publisher,
 installation digest, entrypoint, process instance, generation, permission
 scope, expiration, and rate policy.
 
-## Phase 6 market consumer and chart layer
+## Phase 6 market consumer and chart layer (removed)
 
-The public SDK exports strict request models and schema identifiers for:
-
-- `market.symbols.read`;
-- `market.bars.read`, `market.bars.subscribe`, `market.bars.cancel`, and
-  `market.bars.resume`;
-- `market.trades.read` and `market.order-book.read`;
-- `chart.context.read`;
-- `chart.layer.publish` with marker-only `candlescope.render/1` or bounded
-  analysis geometry in `candlescope.render/2`.
-
-Every market request carries an explicit context:
-
-```json
-{
-  "mode": "live",
-  "exchange": "binance",
-  "marketType": "spot"
-}
-```
-
-Live Host adapters reject `mode: replay` even if a malformed or over-broad
-grant tries to include it. Symbol, market, interval, history depth, item count,
-order-book depth, and concurrency are checked against the opaque lease before
-the DataManager adapter runs. Bar pages include explicit coverage,
-trusted-finality, source-quality, missing-range, pagination, and availability
-fields; no unknown provenance is promoted to verified continuity.
-`trustedFinal` is true only when both `allRowsFinal` and
-`verifiedContiguous` are explicitly true.
-
-Bar subscriptions bind one exact series and activation generation. Forming
-updates use latest-only coalescing. Closed and amended rows enter a reliable
-bounded queue; saturation emits `resyncRequired: true` and tears down the
-consumer lease instead of silently dropping final data. Successful batches use
-monotonic sequence numbers, retain a small bounded resume window, and otherwise
-require an explicit resync. Revocation, disable, crash, generation change, or
-Host stop releases both the DataManager event subscription and stream consumer
-lease.
-
-Render IR v1 remains frozen and accepts declarative markers only. The Host validates IDs, time,
-position, shape, hex color, optional price, text length, total items, encoded
-bytes, revision, layer contribution ownership, context, and generation. Phase
-7 owns native frontend consumption; Phase 6 does not load plugin JavaScript.
-
-The additive `chart-layer/2` contribution uses `candlescope.render/2`. Its
-declarative items are `marker`, `polyline`, `price-line`, `band`, and `label`.
-The Host validates exact item shapes, finite prices, strictly increasing
-polyline times, line styles/widths, text and color bounds, aggregate item,
-point, and encoded-byte budgets. One polyline is limited to 10,000 points by
-the control-protocol container bound; `maxPoints` is the aggregate layer
-budget and may be higher across multiple polylines. The plugin still receives no Lightweight
-Charts instance and cannot supply JavaScript, callbacks, HTML, Canvas commands,
-or arbitrary component names.
-
-`chart.context.read` accepts only `{ "chartId": "main-chart" }` and returns a
-`candlescope.chart-context/1` snapshot. An active snapshot contains the exact
-live market context, series, and a Host-owned chart revision. A v2 layer
-publish must echo `chartId`, `chartRevision`, context, and series; a switch,
-expiry, stale revision, generation replacement, or permission-scope mismatch
-fails closed. The permission scope must include `chartIds`, contexts,
-exchanges, market types, symbols, and intervals. The layer publish scope also
-includes local layer IDs plus `maxItems` and `maxPoints`.
-
-The Host publishes `candlescope.chart.context-changed/1` with only chart ID,
-revision, and active state. A declared `event-subscriber/1` may react by using
-the batch request context to call `chart.context.read`, cancel/resubscribe the
-old market stream, and publish a fresh layer. Market bar batches use the same
-correlated path, so incremental analyzers do not need a timer or private Host
-object.
-
-The current product adapter is intentionally limited to the trusted desktop
-`main-chart`, live time-axis representations, and bounded JSON updates. Replay
-contexts, derived/ordinal chart representations, hit testing, arbitrary plugin
-frontend code, and a high-frequency binary render channel are not part of this
-contract.
+The request models for `market.*` reads and subscriptions, `chart.context.read`,
+`chart.layer.publish` and Render IR v2 (`platform_v2/market.py`, `chart.py` and
+`render.py`) were removed with ADR-PLUGIN-002. The capabilities were retired by
+ADR-PLUGIN-001 Q1. The provider data plane (`candlescope.stream/1`, Phase 10)
+does not depend on them. The earlier text is in git history.
 
 ## Phase 9 controlled integration gateways
 
@@ -591,40 +521,12 @@ reactivation releases it, and a sidecar that is no longer running holds none.
 Stopping a feed waits for a close already in progress rather than cancelling
 it. The provider keeps its own background polling within what remains.
 
-## Phase 11A Paper-only accounts and orders
+## Phase 11A Paper-only accounts and orders (removed)
 
-A Paper broker declares one paired `account-provider/1` and `order-executor/1`
-per broker ID on the same entrypoint. The account contribution declares bounded
-fixture accounts and initial balances. The executor declares symbols, tick/step,
-quantity/notional/position/rate/open-order limits, supported market/limit order
-types, and `candlescope.paper/1`. Phase 11A requires `accounts.read` and
-`trade.simulate`; `secrets.use`, `network.connect`, `trade.submit`, and
-`trade.cancel` remain unavailable to Paper plugins.
-
-`OrderIntent` uses canonical decimal strings and carries broker/account,
-client-order and idempotency IDs, symbol/market, side/type, quantity, optional
-limit price, and an exact Host quote ID plus observed market time. The sidecar
-may only return a strict `candlescope.paper-executor-ack/1` with `accepted`,
-`rejected`, or `unknown`; it cannot choose balances, fill price, fees, risk
-outcome, or account state. `accounts.snapshot`, `orders.submit`,
-`orders.cancel`, and `orders.recover` are the only Paper operations.
-
-The Host serializes submit/cancel/fill races, binds each idempotency key to the
-canonical intent hash, persists pending state before invocation, and never
-blindly replays an unknown submission or cancellation. Recovery is explicit.
-The legacy `orders.recover` shape targets `orders.submit`; cancel recovery adds
-`"targetOperation": "orders.cancel"` and the exact `orderId`, using the cancel
-idempotency key. An accepted cancel-recovery acknowledgement means the
-cancellation completed, a rejected acknowledgement restores the pre-cancel
-order state, and `unknown` remains fail-closed. Submission recovery is rejected
-while the same order has an unresolved cancel. Quotes are Host-published,
-time-bounded, and exact-ID matched, so future or stale prices fail before
-sidecar invocation. The Host owns the ledger, reservation/fill rules, immutable
-audit events, and a persisted global kill switch. Disabling a plugin or revoking
-either Paper grant removes the active broker before the next action. This mode
-is available only when the product explicitly enables Paper trading under
-`first-party-pinned`; saved grants become ineffective if that policy is absent
-on restart.
+The Paper broker contract (`candlescope.paper/1`, `account-provider/1` and
+`order-executor/1` models in `platform_v2/paper.py`) was removed with
+ADR-PLUGIN-002. Paper trading was retired by ADR-PLUGIN-001 Q2. The earlier
+text is in git history.
 
 ## Error behavior
 
@@ -660,6 +562,6 @@ Market Scanner, Integration Gateway, Scheduled Notification, Sandbox View and Pa
 Broker references were retired with the Platform v2 Host (ADR-PLUGIN-001 P4).
 
 The reference server is deliberately synchronous and bounded. The Host side of the
-wire (`backend/app/plugin_host/transport.py`) owns the async concurrent
+wire (`backend/app/plugins/host/transport.py`) owns the async concurrent
 reader/writer, generations, timeouts and reentrancy policy; it must preserve this
 wire contract rather than importing plugin implementation code.

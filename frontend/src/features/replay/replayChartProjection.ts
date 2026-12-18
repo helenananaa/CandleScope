@@ -30,6 +30,7 @@ export class ReplayChartProjection {
   private listeners = new Set<() => void>();
   private unsubscribe: (() => void) | null = null;
   private request: AbortController | null = null;
+  private requestKey: string | null = null;
   private authorityKey: string | null = null;
   private generation: number | null = null;
   private runRevealed = false;
@@ -163,7 +164,8 @@ export class ReplayChartProjection {
     }
     if (!config || boundary === null || epoch === null || sessionId === null) return;
     const source = this.lifecycle.store.seriesStore;
-    const key = JSON.stringify([sessionId, epoch, store.generation, boundary, source.version]);
+    const sourceVersion = source.version;
+    const key = JSON.stringify([sessionId, epoch, store.generation, boundary, sourceVersion]);
     if (this.completedKey === key) return;
     // A paged-back chart owns its historical window until the user returns to
     // the right edge. Advancing the clock must not replace it with the tail.
@@ -197,19 +199,42 @@ export class ReplayChartProjection {
       }
       return;
     }
-    // Finish one bounded request, then catch up. Aborting at every tick starves fast playback.
-    if (this.request !== null) return;
+    // A paused step needs its own projection immediately. During continuous
+    // playback let each bounded read finish instead of starving the chart.
+    if (this.request !== null) {
+      if (store.state !== "PAUSED" || this.requestKey === key) return;
+      this.request.abort();
+    }
+    this.requestKey = key;
     const request = new AbortController();
     this.request = request;
-    this.publish({ ...this.state, loading: this.state.boundaryMs === null });
-    void this.data.request(signal => this.api.displayProjectionBySession(sessionId, {
-      trackId: this.trackId, displayInterval: this.interval,
-      revealedBoundaryMs: boundary, dataEpoch: epoch,
-    }, signal), request.signal).then((response) => {
+    this.publish({ ...this.state, loading: this.state.boundaryMs === null || store.state === "PAUSED" });
+    const superseded = () => {
+      const latest = this.lifecycle.getSnapshot().store;
+      return latest.virtualTimeMs !== boundary || source.version !== sourceVersion;
+    };
+    void this.data.request(async signal => {
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        try {
+          return await this.api.displayProjectionBySession(sessionId, {
+            trackId: this.trackId, displayInterval: this.interval,
+            revealedBoundaryMs: boundary, dataEpoch: epoch,
+          }, signal);
+        } catch (cause) {
+          // The stream can publish a paused step just before the durable
+          // history cursor catches up. No subsequent tick is guaranteed.
+          if (attempt >= 3 || store.state !== "PAUSED" || superseded()
+            || !(cause instanceof Error && "code" in cause && cause.code === "HISTORY_BOUNDARY_AHEAD")) throw cause;
+          await new Promise(resolve => setTimeout(resolve, 50 * (2 ** attempt)));
+        }
+      }
+    }, request.signal).then((response) => {
       if (request.signal.aborted || this.request !== request) return;
       const current = this.lifecycle.getSnapshot().store;
       if (current.dataEpoch !== epoch || current.generation !== store.generation
         || current.sessionId !== sessionId) return;
+      if (current.state === "PAUSED" && superseded()) return;
       if (response.session_id !== sessionId || response.track_id !== this.trackId
         || response.data_epoch !== epoch || response.display_interval !== this.interval
         || response.revealed_boundary_ms !== boundary
@@ -223,13 +248,15 @@ export class ReplayChartProjection {
       this.publish({ loading: false, error: null, boundaryMs: boundary,
         historyBootstrapBeforeMs: response.history_before_ms ?? null });
     }).catch((error: unknown) => {
-      if (request.signal.aborted || !this.data.active) return;
+      if (request.signal.aborted || !this.data.active || superseded()) return;
       this.seriesStore.clear({ source: "replay-cell-projection-error" });
       this.publish({ loading: false, error: describeError(error, String(error)), boundaryMs: null });
     }).finally(() => {
       if (this.request !== request) return;
       this.request = null;
-      if (this.completedKey === key && this.leases > 0) this.schedule();
+      // A step may have consumed the scheduled refresh while the old read
+      // was pending. Its failure must not strand the newer cursor.
+      if (this.leases > 0 && superseded()) this.schedule();
     });
   };
 
