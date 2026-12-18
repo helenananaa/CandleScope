@@ -424,3 +424,52 @@ async def test_recovery_replays_a_command_tail_over_either_state(tmp_path, monke
         )
     finally:
         await service.shutdown(step_timeout=1.0)
+
+
+@pytest.mark.anyio
+async def test_period_summaries_written_before_the_tail_jump_to_the_same_v1_state(tmp_path, monkeypatch):
+    from tests.test_replay_v2_training_phase15 import (
+        INTERVAL_MS as BAR_MS,
+        ReplayV2CommandType,
+        _bar_service,
+        _create_acquired_bar_run,
+        _v2_command,
+    )
+
+    # The earlier program created both runs and the optimized run's summaries
+    # (its BAR window is 182 bars). This program then continues both.
+    paths = {name: tmp_path / f"{name}.db" for name in ("optimized", "reference")}
+    with monkeypatch.context() as patch:
+        _earlier_program(patch)
+        services = {name: await _bar_service(path, optimized=name == "optimized") for name, path in paths.items()}
+        try:
+            runs = {name: await _create_acquired_bar_run(service) for name, service in services.items()}
+            prepared = await services["optimized"].training.prepare_period_summaries(runs["optimized"][0])
+            assert prepared["build"]["candidate_count"] >= 1
+        finally:
+            for service in services.values():
+                await service.shutdown(step_timeout=1.0)
+    services = {name: await _bar_service(path, optimized=name == "optimized") for name, path in paths.items()}
+    try:
+        results, after = {}, {}
+        for name, service in services.items():
+            run, session = runs[name]
+            before = await service.get_session(session)
+            await service.training.command(run, _v2_command(
+                run, "reacquire", ReplayV2CommandType.ACQUIRE_CONTROLLER, before, {"takeover": False}))
+            before = await service.get_session(session)
+            target = int(before["snapshot"]["cursor"]["virtual_time_ms"]) + 150 * BAR_MS
+            results[name] = await service.training.command(run, _v2_command(
+                run, "advance", ReplayV2CommandType.ADVANCE_TO, before, {"virtual_time_ms": target}))
+            after[name] = (await service.get_session(session))["snapshot"]
+        assert results["optimized"]["data"]["plan"]["mode"] == "CHECKPOINT_JUMP"
+        assert results["optimized"]["data"]["summary_skipped_events"] >= 64
+        optimized, reference = after["optimized"], after["reference"]
+        assert optimized["components"]["bar_builder"]["schema_version"] == BAR_BUILDER_STATE_SCHEMA_VERSION
+        assert optimized["components"]["bar_builder"]["closed_count"] > CHECKPOINT_TAIL_BARS
+        assert optimized["cursor"] == reference["cursor"]
+        assert optimized["components"] == reference["components"]
+        assert optimized["state_hash"] == reference["state_hash"] == results["optimized"]["state_hash"]
+    finally:
+        for service in services.values():
+            await service.shutdown(step_timeout=1.0)
