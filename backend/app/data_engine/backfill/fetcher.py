@@ -89,24 +89,27 @@ RateLimiter = Callable[[], Awaitable[None]]  # async sleep / token-bucket
 class _SiblingGate(asyncio.Semaphore):
     """Wake undecided placements even if a holder releases during cancellation."""
 
-    def __init__(self, slots: int, returned: asyncio.Event):
+    def __init__(self, slots: int, *signals: asyncio.Event):
         super().__init__(slots)
-        self._returned = returned
+        self._signals = signals
 
     def release(self) -> None:
         super().release()
-        self._returned.set()
-        self._returned.clear()
+        for signal in self._signals:
+            signal.set()
+            signal.clear()
 
 
 class _SiblingGates(dict[str, asyncio.Semaphore]):
     def __init__(self):
         super().__init__()
         self.returned = asyncio.Event()
+        self.route_returned = asyncio.Event()
 
-    def gate(self, key: str, slots: int) -> asyncio.Semaphore:
+    def gate(self, key: str, slots: int, *, endpoint: bool = False) -> asyncio.Semaphore:
         if key not in self:
-            self[key] = _SiblingGate(slots, self.returned)
+            signals = (self.returned,) if endpoint else (self.returned, self.route_returned)
+            self[key] = _SiblingGate(slots, *signals)
         return self[key]
 
 
@@ -538,13 +541,18 @@ class HistoricalFetcher:
             local = nullcontext() if pipeline else gate
             tunnel = self._tunnel_gate(req)
             gates = _SIBLING_GATES.get()
+            local_busy = isinstance(local, asyncio.Semaphore) and local.locked()
             if (balanced and gates is not None and previous is None and req.proxy_route is not None
                     and req.quota_reservation is None
-                    and any(isinstance(s, asyncio.Semaphore) and s.locked() for s in (reuse, local, tunnel))):
+                    and (local_busy or any(isinstance(s, asyncio.Semaphore) and s.locked() for s in (reuse, tunnel)))):
                 # No await between checking the gates and registering the waiter.
                 # Take no slots until the first sibling returns, then choose once
                 # and queue normally so repeated arrivals cannot starve this page.
-                await gates.returned.wait()
+                # A streaming provider can still own the tunnel while writing
+                # source records after its physical HTTP permit was returned.
+                # Only a local endpoint waiter needs endpoint notifications.
+                signal = gates.returned if local_busy else gates.route_returned
+                await signal.wait()
                 if not self._route_before_gate(task):
                     raise TransportError("Proxy policy changed while waiting for a history page")
                 previous = req.proxy_route
@@ -1420,7 +1428,7 @@ class HistoricalFetcher:
             limit = rule.max_concurrency or self._rate_limit_policy(task).concurrency_for(task.market_type)
         except Exception:
             return nullcontext()  # No known endpoint limit: keep the old behaviour.
-        return gates.gate(rule.bucket_key, max(1, int(limit)))
+        return gates.gate(rule.bucket_key, max(1, int(limit)), endpoint=True)
 
     def _global_fetch_concurrency(self) -> int:
         configured = getattr(self._cfg, "fetch_global_concurrency", None)

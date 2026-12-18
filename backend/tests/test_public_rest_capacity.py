@@ -617,8 +617,8 @@ async def test_balanced_rest_reselects_on_capacity_change_without_corrupting_a_r
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("limit", [1, 4])
-@pytest.mark.parametrize("cancel", [True, False])
-async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, cancel):
+@pytest.mark.parametrize("phase", ["cancel", "immediate", "capture"])
+async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, phase):
     cfg, pool = config(), ProxyPool()
     for route in cfg.proxy_routes:
         route["max_concurrency"] = limit
@@ -639,6 +639,8 @@ async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, c
         client.ready.set()
     sent = []
     waiting = asyncio.Event()
+    capturing = asyncio.Event()
+    recorded = asyncio.Event()
     select = pool.select_rest
     selections = []
 
@@ -652,7 +654,13 @@ async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, c
     async def page(req, config):
         name = req.proxy_route.id
         sent.append(name)
-        return await clients[name].page()
+        result = await clients[name].page()
+        if phase == "capture" and name == "b":
+            # CCXT's HTTP permit is already released. The provider keeps
+            # the proxy until the asynchronous source journal is durable.
+            capturing.set()
+            await recorded.wait()
+        return result
 
     monkeypatch.setattr(pool, "select_rest", choose)
     binding = SimpleNamespace(
@@ -670,7 +678,7 @@ async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, c
     try:
         await asyncio.wait_for(waiting.wait(), 2)
         assert selections == ["a", "b", "a"] and sent == ["a", "b"]
-        if cancel:
+        if phase == "cancel":
             work.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(work, 2)
@@ -683,6 +691,12 @@ async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, c
             assert not any(client.active for client in clients.values())
             return
         clients["b"].finish.set()
+        if phase == "capture":
+            await asyncio.wait_for(capturing.wait(), 2)
+            await asyncio.sleep(0)
+            assert get_public_admission(manager).snapshot()["in_flight"] == 1
+            assert selections == ["a", "b", "a"]
+            recorded.set()
         async with asyncio.timeout(1):
             while len(sent) < 3 and not work.done():
                 await asyncio.sleep(0)
