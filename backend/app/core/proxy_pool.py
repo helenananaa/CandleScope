@@ -475,6 +475,7 @@ class ProxyPool:
     async def select_rest(
         self, config: Any, request: Any, rule: Any, manager: Any, *, spread_egress: bool = False,
         preferred_groups: set[str] | None = None,
+        busy_connections: set[str] | None = None,
     ) -> ProxyRoute | None:
         from app.exchanges.public_admission import get_public_admission
         from app.exchanges.rate_limits import scope_rate_limit_rule
@@ -517,6 +518,11 @@ class ProxyPool:
                     # tunnel can cost seconds, so keep least-loaded placement
                     # unless a warm route is persistently >3x slower.
                     load = group_load[route.egress_group]
+                    # Between pool.end and the woken sibling's pool.begin the
+                    # connection can already be promised while active is zero.
+                    # Floor at one, never double-count the in-flight owner.
+                    if busy_connections and scoped.bucket_key in busy_connections:
+                        load = max(1, load)
                     saturated = load >= max(1, rule.max_concurrency or 1)
                     slow = False
                     if route.url in seconds:

@@ -1315,6 +1315,7 @@ class HistoricalFetcher:
         rule = self._rate_limit_rule(task, historical_request)
         config = getattr(self._transport, "config", None)
         preferred_groups = set()
+        gates = _SIBLING_GATES.get()
         if (
             request is not None
             and getattr(config, "proxy_mode", None) == "pool"
@@ -1326,13 +1327,16 @@ class HistoricalFetcher:
                 config, historical_request, rule, self._rate_limit_manager,
                 spread_egress=self._route_before_gate(task),
                 preferred_groups=preferred_groups,
+                busy_connections={
+                    key.removeprefix("reuse:") for key, gate in (gates or {}).items()
+                    if key.startswith("reuse:") and gate.locked()
+                },
             )
             historical_request.egress_group = request.proxy_route.egress_group
             rule = scope_rate_limit_rule(rule, historical_request.egress_group)
         admission = await self._rate_limit_manager.inspect(rule, historical_request)
         if not admission.allowed:
             raise RateLimitDeferred(admission)
-        gates = _SIBLING_GATES.get()
         if gates is not None and len(preferred_groups) >= self._global_fetch_concurrency():
             # Keep this soft preference separate from the hard bucket limit:
             # a later sibling may find another exit cooling or persistently slow.

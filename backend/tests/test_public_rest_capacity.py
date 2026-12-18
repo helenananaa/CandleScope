@@ -492,6 +492,43 @@ async def test_balanced_rest_reselects_on_capacity_change_without_corrupting_a_r
 
 
 @pytest.mark.anyio
+async def test_connection_handoff_does_not_send_new_arrivals_behind_the_woken_sibling(
+    monkeypatch,
+):
+    cfg, pool = config(), ProxyPool()
+    monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+    fetcher = HistoricalFetcher(
+        BackfillConfig(fetch_global_concurrency=2, history_archive_enabled=False),
+        TransportLayer(cfg),
+        cfg,
+    )
+    fetcher._rate_limit_manager = RateLimitManager()
+    work = task()
+    desc = StreamDescriptor(
+        "BTCUSDT", StreamType.KLINE, interval="1m", market_type="futures"
+    )
+    req = TransportRequest(desc, limit=83)
+    quota = fetcher._rate_limit_rule(work, fetcher._historical_request(work, req))
+    gate = asyncio.Semaphore(0)
+    token = _SIBLING_GATES.set(
+        {"reuse:" + scope_rate_limit_rule(quota, "a").bucket_key: gate}
+    )
+    pending = asyncio.create_task(gate.acquire())
+    try:
+        await asyncio.sleep(0)
+        # A is no longer in flight, but its wakeup owns the connection. B is idle.
+        gate.release()
+        assert gate.locked() and not pending.done()
+        await fetcher._rate_limit_admission(work, req)
+        assert req.proxy_route.egress_group == "b"
+        assert not any(pool._active.values())
+    finally:
+        _SIBLING_GATES.reset(token)
+        await pending
+        gate.release()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("queued_on", ["reuse", "tunnel", "mode_change"])
 async def test_queued_history_reselects_once_before_spending_or_sending(
     monkeypatch, queued_on
@@ -518,7 +555,13 @@ async def test_queued_history_reselects_once_before_spending_or_sending(
         if queued_on == "reuse"
         else "proxy:" + pool.routes(cfg, "binance")[0].url
     )
-    token = _SIBLING_GATES.set({key: busy})
+    other = asyncio.Semaphore(0)
+    token = _SIBLING_GATES.set(
+        {
+            key: busy,
+            "reuse:" + scope_rate_limit_rule(quota, "b").bucket_key: other,
+        }
+    )
     seen = []
 
     async def physical(req):
@@ -540,6 +583,7 @@ async def test_queued_history_reselects_once_before_spending_or_sending(
             assert not seen and not busy.locked() and not any(pool._active.values())
             return
         manager.record_response(scoped, status_code=429, retry_after=60)
+        other.release()
         busy.release()
         await asyncio.wait_for(pending, 2)
         assert seen == ["b"] and not any(pool._active.values())
