@@ -86,7 +86,9 @@ leaderboard or requirement to prevent a user from editing their own local data.
   row shown (they are in the frozen dataset; more could need a download), and
   restored rows keep their public time labels. A forward tail snapshot that
   starts after the browser's newest row leaves revealed bars in neither, so the
-  chart starts over from the tail and pages the window back. SQL deltas diff a sliding list with the shift op. The final-state
+  chart starts over from the tail and pages the window back. Pages requested
+  before the restart are dropped, and cached charts of other intervals start
+  over when shown again. SQL deltas diff a sliding list with the shift op. The final-state
   frame keeps its suffix from the in-memory window and starts its retained range
   at the tail or the suffix, whichever is earlier; the browser keeps its older
   rows only when the frame continues its series (it replaces from a row the
