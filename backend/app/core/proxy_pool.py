@@ -487,8 +487,15 @@ class ProxyPool:
             admission = await manager.inspect(scoped, request)
             health = self.health(route, request.exchange)
             active = self._active.get(route.url, 0)
+            now = time.monotonic()
             wait = max(admission.retry_after_seconds if not admission.allowed else 0.0,
-                       health.retry_at - time.monotonic(), 0.0)
+                       health.retry_at - now, 0.0)
+            # Initial quota probes can temporarily cap a new exit at the
+            # smallest inspected weight. Keep its place for connection reuse
+            # only. It remains ineligible for dispatch until quota allows it.
+            if (spread_egress and preferred_groups is not None and admission.initial_probe_wait
+                    and health.retry_at <= now and active < route.max_concurrency):
+                preferred_groups.add(route.egress_group)
             if active >= route.max_concurrency:
                 wait = max(wait, 0.05)
             candidates.append((route, scoped, health, active, wait))

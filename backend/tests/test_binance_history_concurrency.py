@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -30,6 +31,66 @@ def task(start=0, count=83, *, interval="1m", market="futures"):
         exchange="binance",
         market_type=market,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "state", ["first_budget", "first_probe", "spent", "cooldown", "recovery", "proxy_backoff"]
+)
+async def test_cold_exit_keeps_its_warmup_place_without_allowing_a_request(state, monkeypatch):
+    clock = 1000.0
+    monkeypatch.setattr(
+        "app.exchanges.rate_limits.time",
+        SimpleNamespace(monotonic=lambda: clock, time=lambda: clock),
+    )
+    cfg = IngestionConfig(
+        proxy_mode="pool",
+        proxy_strategy="balanced",
+        proxy_routes=[
+            {"id": group, "url": f"http://127.0.0.1:{31760 + i}", "egress_group": group}
+            for i, group in enumerate("ab")
+        ],
+    )
+    pool = ProxyPool()
+    a, b = pool.routes(cfg, "binance")
+    manager = RateLimitManager(conservative_cold_start=state != "spent")
+    small = HistoricalRequest("binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=41)
+    larger = replace(small, limit=240)
+    rule = replace(
+        BinancePlugin._rate_limit_policy().rule_for(small),
+        capacity=10,
+        refill_interval_seconds=1,
+    )
+    other = scope_rate_limit_rule(rule, "b")
+    held = []
+    if state == "spent":
+        held = await manager.acquire_many_nowait([other], replace(small, limit=1500))
+    elif state == "first_probe":
+        held = await manager.acquire_many_nowait([other], small)
+    elif state in {"cooldown", "recovery"}:
+        manager.record_response(other, status_code=429, retry_after=60)
+        if state == "recovery":
+            clock += 61
+            held = await manager.acquire_many_nowait([other], small)
+    else:
+        # A small first inspection caps an unprobed bucket at one request.
+        await manager.inspect(other, small)
+        if state == "proxy_backoff":
+            pool.health(b, "binance").retry_at = float("inf")
+    pool.begin(a, "binance")
+    try:
+        assert not (await manager.inspect(other, larger)).allowed
+        preferred = set()
+        picked = await pool.select_rest(
+            cfg, larger, rule, manager, spread_egress=True, preferred_groups=preferred
+        )
+        assert picked == a
+        assert not (await manager.inspect(other, larger)).allowed
+        assert preferred == ({"a", "b"} if state.startswith("first_") else {"a"})
+    finally:
+        pool.end(a)
+        for reservation in held:
+            reservation.record_response(status_code=200)
 
 
 @pytest.mark.parametrize(
