@@ -318,6 +318,8 @@ async def measure(manager, directory, patch, options_cli):
             (directory / "public.json").write_text(json.dumps(responses.records), encoding="utf-8")
         print(json.dumps(summary), flush=True)
         (directory / "summary.json").write_text(json.dumps(summary))
+        if options_cli.replay and summary["errors"] != summary["cancelled"]:
+            raise AssertionError("A recorded response failed even though a later fetch completed the window")
         if options_cli.expect_sha256 and options_cli.expect_sha256 != summary["sha256"]:
             raise AssertionError("Unexpected time or market field in the closed window")
     finally:
