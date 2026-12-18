@@ -473,7 +473,7 @@ class HistoricalFetcher:
                     and self._transport.manages_physical_admission(req))
         exchange_semaphore = nullcontext() if physical else self._get_exchange_semaphore(task, req)
         gate = self._sibling_gate(task, req) if self._route_before_gate(task) else nullcontext()
-        async with reuse, gate, exchange_semaphore:
+        async with (reuse or nullcontext()), gate, exchange_semaphore:
             quota_reservation: RateLimitReservation | None = None
             if self._custom_rate_limiter is None and not physical:
                 quota_reservation = await self._rate_limit(task, req)
@@ -1238,12 +1238,12 @@ class HistoricalFetcher:
         self,
         task: BackfillTask,
         request: TransportRequest | None = None,
-    ):
+    ) -> asyncio.Semaphore | None:
         """Preflight quota and return this page's optional connection reuse gate."""
 
         if self._custom_rate_limiter is not None:
             await self._custom_rate_limiter()
-            return nullcontext()
+            return None
         historical_request = self._historical_request(task, request)
         rule = self._rate_limit_rule(task, historical_request)
         config = getattr(self._transport, "config", None)
@@ -1273,7 +1273,7 @@ class HistoricalFetcher:
             if key not in gates:
                 gates[key] = asyncio.Semaphore(1)
             return gates[key]
-        return nullcontext()
+        return None
 
     def _get_exchange_semaphore(
         self,
