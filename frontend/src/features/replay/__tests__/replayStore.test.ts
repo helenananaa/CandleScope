@@ -9,6 +9,7 @@ import {
   replayDeltaEvent,
   replayEndedEvent,
   replayFill,
+  replayBar,
   replayFinalStateEvent,
   replaySessionResponse,
   replayTradeDeltaEvent,
@@ -165,27 +166,34 @@ test("a final state after a closed-bar tail keeps the window's older rows and ra
     const response = replaySessionResponse();
     Object.assign(response.snapshot.components.bar_builder, {
       schema_version: "replay-bar-builder-state.v2", max_closed_bars: maxClosedBars,
-      closed_count: 200, closed_prefix_count: 199,
+      closed_count: 200, closed_prefix_count: 198,
+      closed_bars: [replayBar(BASE_TIME_MS - 60_000, "99"), replayBar(BASE_TIME_MS, "100")],
     });
     return parseReplaySessionResponse(response).snapshot;
   };
-  const run = (maxClosedBars: number) => {
+  const run = (maxClosedBars: number, retainedFrom: number) => {
     const store = new ReplayStore();
     store.beginGeneration(1, { resetAuthoritativeState: true, connectionState: "connecting" });
     store.applyAtomicSnapshot(1, tailSnapshot(maxClosedBars));
     assert.equal(store.getSnapshot().historyTargetBars, Math.min(200, maxClosedBars));
-    // The frame retains from the checkpoint tail, after the row the store holds.
-    assert.equal(store.applyEvent(1, parseReplayEvent(replayFinalStateEvent({ retainedFrom: 1 }))), true);
+    assert.equal(store.applyEvent(1, parseReplayEvent(replayFinalStateEvent({ retainedFrom }))), true);
     return store;
   };
-  const store = run(2_048);
-  assert.deepEqual(store.seriesStore.snapshot().map(row => row.close), [100, 101, 102]);
-  // 199 rows the snapshot left out plus the 3 the execution store holds.
+  // The step's anchor is the newest row the store holds. The frame replaces
+  // from it and retains from the checkpoint tail, after the row before it.
+  const store = run(2_048, 0);
+  assert.deepEqual(store.seriesStore.snapshot().map(row => row.close), [99, 100, 101, 102]);
+  // 198 rows the snapshot left out plus the 4 the execution store holds.
   assert.equal(store.getSnapshot().historyTargetBars, 202);
   // The server window bounds what the store keeps.
-  const bounded = run(2);
-  assert.deepEqual(bounded.seriesStore.snapshot().map(row => row.close), [101, 102]);
-  assert.equal(bounded.getSnapshot().historyTargetBars, 2);
+  const bounded = run(3, 0);
+  assert.deepEqual(bounded.seriesStore.snapshot().map(row => row.close), [100, 101, 102]);
+  assert.equal(bounded.getSnapshot().historyTargetBars, 3);
+  // A frame that starts after the anchor left the server window behind (a
+  // 16-bar multi-market transport tail does this). Older rows could leave
+  // revealed bars missing in between, so the series is replaced as before.
+  const jumped = run(2_048, 1);
+  assert.deepEqual(jumped.seriesStore.snapshot().map(row => row.close), [101, 102]);
 });
 
 test("a non-convergent compact suffix changes neither store authority nor chart", () => {

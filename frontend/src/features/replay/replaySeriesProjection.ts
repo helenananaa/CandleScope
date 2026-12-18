@@ -198,7 +198,16 @@ export function replaceReplaySeriesFromFinalState(
   // start at the 64-bar checkpoint tail while the server window still holds
   // older rows. Keep the ones this store has, up to that window, so rebuilds
   // from this store see what a whole-window frame left; viewers keep theirs.
-  const room = maxClosedBars - rows.filter((row) => row.replayClosed === true).length;
+  // That holds only when the frame continues this store: it replaces from a
+  // row the store holds (the step's anchor) or keeps rows the store sent. A
+  // step that left the server window behind, such as a multi-market advance
+  // with a 16-bar transport tail, replaces the series as before, so no
+  // revealed bars go missing between old rows and the new ones.
+  const continues = prefix.length > 0
+    || current.some((row) => Number(row.time) * 1_000 === replaceFrom);
+  const room = continues
+    ? maxClosedBars - rows.filter((row) => row.replayClosed === true).length
+    : 0;
   const older = room > 0
     ? current.filter((row) => Number(row.time) * 1_000 < retainedStart).slice(-room)
     : [];
@@ -206,7 +215,7 @@ export function replaceReplaySeriesFromFinalState(
     source: "replay-final-state",
     sourceSequence,
     publicTimeMs,
-    preserveRevealedPrefix: true,
+    preserveRevealedPrefix: continues,
   });
 }
 

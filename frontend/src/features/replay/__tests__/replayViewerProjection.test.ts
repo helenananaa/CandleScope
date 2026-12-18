@@ -466,6 +466,41 @@ test("a final state retaining only the closed tail leaves the viewer the rows of
   assert.equal(tail.viewer.length, 13);
 });
 
+test("a final state that left the server window behind replaces the series and the viewer without a gap", () => {
+  const displayBar = (index: number) => parseReplayDisplayBar(replayBar(BASE_TIME_MS + index * 60_000, String(100 + index)));
+  const finalState = (first: number) => {
+    const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    source.replace(Array.from({ length: 10 }, (_, index) => replayDisplayBarToKline(displayBar(index))),
+      { publicTimeMs: BASE_TIME_MS + 10 * 60_000 - 1 });
+    const viewer = new SeriesWindowStore({ maxBars: 100 });
+    rebuildReplayViewerSeries(viewer, source, "1m", "1m");
+    // The server window after the step: bars first..first+2, nothing older.
+    const window = [first, first + 1, first + 2].map(displayBar);
+    const delta = replaceReplaySeriesFromFinalState(source, {
+      schema_version: "replay-series-tail-patch.v1",
+      replace_from_open_ms: window[0]!.open_time_ms,
+      retained_start_open_ms: window[0]!.open_time_ms,
+      retained_end_open_ms: window.at(-1)!.open_time_ms,
+      retained_count: 3,
+      bars: window,
+    }, window.at(-1)!.close_time_ms, 2, 2_048);
+    applyReplayViewerSeriesDelta(viewer, source, "1m", "1m", delta);
+    const minutes = (rows: readonly KlineBar[]) => rows.map(row => (Number(row.time) * 1_000 - BASE_TIME_MS) / 60_000);
+    return { delta, source: minutes(source.snapshot()), viewer: minutes(viewer.snapshot()) };
+  };
+  // A step from the anchor (minute 9) keeps the rows before it.
+  const continued = finalState(9);
+  assert.equal(continued.delta.preserveRevealedPrefix, true);
+  assert.deepEqual(continued.source, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(continued.viewer, continued.source);
+  // A 30-minute step past a 3-bar server window: minutes 10..29 were
+  // revealed but are not in the frame. Keeping 0..9 would hide that gap.
+  const jumped = finalState(30);
+  assert.equal(jumped.delta.preserveRevealedPrefix, false);
+  assert.deepEqual(jumped.source, [30, 31, 32]);
+  assert.deepEqual(jumped.viewer, [30, 31, 32]);
+});
+
 test("backward final-state replacement drops display history beyond the new public cursor", () => {
   const source = new SeriesWindowStore({
     intervalSeconds: 60,
