@@ -13,6 +13,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import time
 from collections import Counter
@@ -1762,11 +1763,29 @@ class ParquetRawAggTradeArchive:
 
     def _receipt_identities(self, *, verify_objects: bool) -> Iterator[tuple[str, str, str]]:
         seen: set[tuple[str, str, str]] = set()
-        # A listed receipt sits in the one directory its identity maps to, so
-        # other days in that directory cannot add an identity. Skip them unread.
-        listed: set[Path] = set()
-        for receipt_path in self._verified_receipt_paths():
-            if receipt_path.parent.parent in listed:
+        for identity_root in self._identity_directories():
+            # A listed receipt sits in the one directory its identity maps to,
+            # so other days in that directory cannot add an identity. Stop at
+            # the first valid one and leave the other days unlisted.
+            if (identity := self._first_receipt_identity(identity_root, seen, verify_objects)) is not None:
+                seen.add(identity)
+                yield identity
+
+    def _identity_directories(self) -> Iterator[Path]:
+        """The exchange=*/market_type=*/symbol=* directories, as the receipt glob walks them."""
+        for exchange in _child_directories(self.root, "exchange="):
+            exchange_root = self.root / exchange
+            for market in _child_directories(exchange_root, "market_type="):
+                market_root = exchange_root / market
+                for symbol in _child_directories(market_root, "symbol="):
+                    yield market_root / symbol
+
+    def _first_receipt_identity(
+        self, identity_root: Path, seen: set[tuple[str, str, str]], verify_objects: bool,
+    ) -> tuple[str, str, str] | None:
+        for name in _child_directories(identity_root, "date="):
+            receipt_path = identity_root / name / "_verified_import.json"
+            if not os.path.lexists(receipt_path):
                 continue
             if (receipt_path.parent / "_verified_import_conflict.json").exists():
                 continue
@@ -1788,9 +1807,8 @@ class ParquetRawAggTradeArchive:
                     continue
             except (AssertionError, KeyError, OSError, RuntimeError, TypeError, ValueError):
                 continue
-            seen.add(identity)
-            listed.add(receipt_path.parent.parent)
-            yield identity
+            return identity
+        return None
 
     def has_verified_day(self, *, exchange: str, market_type: str, symbol: str, day: str,
                          allow_repair: bool = False, verify_parquet: bool = True) -> bool:
@@ -1892,30 +1910,34 @@ class ParquetRawAggTradeArchive:
         # Planning keeps the results of this walk only, so retired or removed
         # days leave the cache with their directories.
         planned: dict[str, _PlannedReceipt] | None = None if verify_parquet else {}
-        for receipt_path in sorted(identity_root.glob("date=*/_verified_import.json")):
-            partition = receipt_path.parent
-            if (partition / "_verified_import_conflict.json").exists():
+        # The same entries as glob("date=*/_verified_import.json"), sorted,
+        # without a Path object or a directory listing per day.
+        parents = None
+        for name in _child_directories(identity_root, "date="):
+            # Windows globs ignore case. A partition name is still lowercase.
+            if not name.startswith("date="):
+                continue
+            partition = identity_root / name
+            if not os.path.lexists(os.path.join(partition, "_verified_import.json")):
+                continue
+            if os.path.exists(os.path.join(partition, "_verified_import_conflict.json")):
                 continue
             try:
-                date_component = partition.name
-                if not date_component.startswith("date="):
-                    continue
-                date = date_component.removeprefix("date=")
+                date = name.removeprefix("date=")
                 _validate_utc_date(date)
                 if planned is None:
                     metadata = self._verified_partition_receipt(
                         partition, (*identity, date), verify_parquet=True,
                     )["metadata"]
                 else:
+                    if parents is None:
+                        # Every day of this walk shares these directories.
+                        # Stamp them once, before reading any receipt.
+                        parents = _planning_parent_stamps(identity_root)
                     # The receipt's identity must map to this partition path.
-                    metadata = self._planned_receipt(partition, planned)
+                    metadata = self._planned_receipt(partition, planned, parents=parents)
                 assert isinstance(metadata, Mapping)
-                day_start = int(
-                    datetime.strptime(date, "%Y-%m-%d")
-                    .replace(tzinfo=timezone.utc)
-                    .timestamp()
-                    * 1_000
-                )
+                day_start = _utc_day_start_ms(date)
                 daily_windows.append(
                     VerifiedRawAggTradeWindow(
                         start_time_ms=day_start,
@@ -3432,7 +3454,8 @@ class ParquetRawAggTradeArchive:
         return receipt
 
     def _planned_receipt(
-        self, partition: Path, walk: dict[str, _PlannedReceipt] | None = None,
+        self, partition: Path, walk: dict[str, _PlannedReceipt] | None = None, *,
+        parents: tuple[tuple[int, ...], ...] | None = None,
     ) -> Mapping[str, object]:
         """Return receipt metadata after the planning check, which skips Parquet bodies.
 
@@ -3448,7 +3471,7 @@ class ParquetRawAggTradeArchive:
             entry = self._planned_receipts.get(bucket, {}).get(partition.name)
         if entry is not None:
             try:
-                current = _planning_stamp(partition, entry.objects)
+                current = _planning_stamp(partition, entry.objects, parents)
             except OSError:
                 current = None
             if current == entry.stamp:
@@ -3458,7 +3481,7 @@ class ParquetRawAggTradeArchive:
         try:
             # Stamp each file before reading it. A file replaced in between then
             # fails the next comparison instead of hiding behind this result.
-            directories = _planning_directory_stamp(partition)
+            directories = _planning_directory_stamp(partition, parents)
             receipt_path = partition / "_verified_import.json"
             receipt_stamp = _file_stamp(receipt_path)
             receipt = self._read_verified_receipt(receipt_path)
@@ -4445,31 +4468,71 @@ def _status_stamp(status: os.stat_result) -> tuple[int, ...]:
             status.st_mtime_ns, status.st_ctime_ns)
 
 
-def _planning_directory_stamp(partition: Path) -> tuple[tuple[int, ...], ...]:
+def _directory_identity(status: os.stat_result) -> tuple[int, ...]:
+    return (status.st_dev, status.st_ino, status.st_mode)
+
+
+def _planning_parent_stamps(identity_root: Path) -> tuple[tuple[int, ...], ...]:
+    """The exchange=, market_type= and symbol= directories of one identity."""
+    directories = (identity_root.parent.parent, identity_root.parent, identity_root)
+    return tuple(_directory_identity(status) for status in map(os.lstat, directories))
+
+
+def _planning_directory_stamp(
+    partition: Path, parents: tuple[tuple[int, ...], ...] | None = None,
+) -> tuple[tuple[int, ...], ...]:
     # exchange=, market_type=, symbol= and date= directories. Entries come and
     # go inside them, so only their identity and type count. A directory
     # replaced by a link or by another directory changes the real path.
-    directories = (partition.parent.parent.parent, partition.parent.parent, partition.parent, partition)
-    return tuple(
-        (status.st_dev, status.st_ino, status.st_mode)
-        for status in map(os.lstat, directories)
-    )
+    # A walk passes PARENTS, stamped once before it reads its first receipt.
+    if parents is None:
+        parents = _planning_parent_stamps(partition.parent)
+    return (*parents, _directory_identity(os.lstat(partition)))
 
 
 def _object_stamps(partition: Path, names: tuple[str, ...]) -> tuple[tuple[int, ...], ...]:
     return tuple(
         stamp
         for name in names
-        for stamp in (_file_stamp(partition / name), _file_stamp(partition / f"{name}.manifest.json"))
+        for stamp in (_file_stamp(os.path.join(partition, name)),
+                      _file_stamp(os.path.join(partition, f"{name}.manifest.json")))
     )
 
 
-def _planning_stamp(partition: Path, names: tuple[str, ...]) -> tuple[object, ...]:
+def _planning_stamp(
+    partition: Path, names: tuple[str, ...], parents: tuple[tuple[int, ...], ...] | None = None,
+) -> tuple[object, ...]:
     return (
-        _planning_directory_stamp(partition),
-        _file_stamp(partition / "_verified_import.json"),
+        _planning_directory_stamp(partition, parents),
+        _file_stamp(os.path.join(partition, "_verified_import.json")),
         _object_stamps(partition, names),
     )
+
+
+def _child_directories(parent: Path, prefix: str) -> list[str]:
+    """Sorted names of PARENT's subdirectories starting with PREFIX.
+
+    Matches what Path.glob(PREFIX + "*/...") selects: a missing or unreadable
+    PARENT has none, an entry whose type cannot be read is skipped, and names
+    compare as the platform's paths do (ignoring case on Windows).
+    """
+    try:
+        with os.scandir(parent) as listing:
+            entries = list(listing)
+    except OSError:
+        return []
+    prefix = os.path.normcase(prefix)
+    names = []
+    for entry in entries:
+        if not os.path.normcase(entry.name).startswith(prefix):
+            continue
+        try:
+            if entry.is_dir():
+                names.append(entry.name)
+        except OSError:
+            continue
+    names.sort()
+    return names
 
 
 def _estimated_matching_rows(
@@ -4889,11 +4952,23 @@ def _validate_utc_date(value: str) -> None:
     if not isinstance(value, str):
         raise ValueError("archive date must use YYYY-MM-DD")
     try:
-        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+        # strptime costs ~8 us. Use it only off the canonical shape, where both
+        # parsers agree, so every input keeps its error.
+        parsed = (date.fromisoformat(value) if _CANONICAL_DATE.fullmatch(value)
+                  else datetime.strptime(value, "%Y-%m-%d").date())
     except ValueError as exc:
         raise ValueError("archive date must use YYYY-MM-DD") from exc
     if parsed.isoformat() != value:
         raise ValueError("archive date must use canonical YYYY-MM-DD")
+
+
+_CANONICAL_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_EPOCH_DATE = date(1970, 1, 1)
+
+
+def _utc_day_start_ms(value: str) -> int:
+    """UTC midnight of a date _validate_utc_date accepted, in milliseconds."""
+    return (date.fromisoformat(value) - _EPOCH_DATE).days * 86_400_000
 
 
 def _utc_dates(start_time_ms: int, end_time_ms: int) -> tuple[str, ...]:

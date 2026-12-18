@@ -242,15 +242,79 @@ def test_identity_listing_reads_one_good_receipt_per_directory(archive, monkeypa
         return read(path)
 
     monkeypatch.setattr(ParquetRawAggTradeArchive, "_read_verified_receipt", staticmethod(counted))
-    # Directory listing order differs between file systems; fix it here.
-    paths = sorted(archive._verified_receipt_paths())
-    monkeypatch.setattr(archive, "_verified_receipt_paths", lambda: iter(paths))
+    # The listing walks each directory level in name order on every file system.
     expected = [dict(IDENTITY), {**IDENTITY, "symbol": "ETHUSDT"}]
     assert archive.list_selection_candidates() == expected
     # BTC stops at its first day; ETH reads its broken day and the next one.
     assert reads == ["date=2026-06-01", "date=2026-06-01", "date=2026-06-02"]
     assert archive.list_verified_identities() == expected
     assert archive.has_verified_identity()
+
+
+def test_directory_listing_selects_what_the_receipt_glob_selected(tmp_path):
+    root = tmp_path / "symbol=BTCUSDT"
+    for name in ("date=2026-06-02", "date=2026-06-01", "other", ".retired-date=2026-05-31"):
+        (root / name).mkdir(parents=True)
+    (root / "date=2026-06-03").write_text("not a directory", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "date=2026-06-04").symlink_to(outside, target_is_directory=True)
+    (root / "date=2026-06-05").symlink_to(tmp_path / "missing", target_is_directory=True)
+    for day in ("2026-06-01", "2026-06-02", "2026-06-04"):
+        (root / f"date={day}" / "_verified_import.json").write_text("{}", encoding="utf-8")
+    globbed = [path.parent.name for path in sorted(root.glob("date=*/_verified_import.json"))]
+    assert globbed == ["date=2026-06-01", "date=2026-06-02", "date=2026-06-04"]
+    assert raw._child_directories(root, "date=") == ["date=2026-06-01", "date=2026-06-02", "date=2026-06-04"]
+    assert raw._child_directories(tmp_path / "missing", "date=") == []
+
+
+def test_planning_stamps_the_parent_directories_once_per_walk(archive, tmp_path, monkeypatch):
+    _import_day(archive, "2026-06-03", 1_014)
+    assert _plan(archive) == _full(archive)
+    stamps = []
+    parents = raw._planning_parent_stamps
+
+    def counted(identity_root):
+        stamps.append(identity_root.name)
+        return parents(identity_root)
+
+    monkeypatch.setattr(raw, "_planning_parent_stamps", counted)
+    checks = _count_object_checks(archive, monkeypatch)
+    planned = _plan(archive)
+    assert stamps == ["symbol=BTCUSDT"] and checks == []
+    assert planned == _full(archive)
+    # The walk still stamps them: a parent swapped for a link rechecks every day.
+    symbol = _partition(archive, DAYS[0]).parent
+    moved = tmp_path / "moved"
+    shutil.move(symbol, moved)
+    symbol.symlink_to(moved, target_is_directory=True)
+    checks.clear()
+    windows = _plan(archive)
+    assert sorted(checks) == [("date=2026-06-01", False), ("date=2026-06-02", False), ("date=2026-06-03", False)]
+    assert windows == _full(archive)
+
+
+@pytest.mark.parametrize("value", [
+    "2026-06-01", "2024-02-29", "0001-01-01", "9999-12-31", "2026-02-30", "2025-02-29", "0000-01-01",
+    "2026-6-01", "2026-06-1", "20260601", "2026-W22-1", "2026-06-01 ", " 2026-06-01", "2026-13-01",
+    "２０２６-06-01", "2026-06-01T00:00", "",
+])
+def test_date_fast_path_keeps_every_verdict(value):
+    def before(text):
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%d").date()
+        except ValueError:
+            return "must use YYYY-MM-DD"
+        return None if parsed.isoformat() == text else "must use canonical YYYY-MM-DD"
+
+    expected = before(value)
+    if expected is None:
+        raw._validate_utc_date(value)
+        assert raw._utc_day_start_ms(value) == int(
+            datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1_000)
+    else:
+        with pytest.raises(ValueError, match=f"^archive date {expected}$"):
+            raw._validate_utc_date(value)
 
 
 def test_object_paths_follow_a_moved_root_link(tmp_path):
