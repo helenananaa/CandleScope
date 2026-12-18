@@ -15,6 +15,7 @@ const { values: args } = parseArgs({ options: {
   market: { type: "string", default: "futures" }, timeout: { type: "string", default: "480" },
   planner: { type: "boolean" }, reopen: { type: "boolean" }, ema: { type: "boolean" },
   "seed-db": { type: "string" }, "unstable-once": { type: "boolean" },
+  "proxy-settings": { type: "string" },
   "js-close": { type: "boolean" }, "observe-minutes": { type: "string", default: "0" },
 } });
 const repo = path.resolve(import.meta.dirname, "../../..");
@@ -42,6 +43,10 @@ const parent = path.resolve(args.out);
 const data = path.join(parent, "data");
 fs.mkdirSync(parent);
 fs.mkdirSync(data);
+if (args["proxy-settings"]) {
+  // Supply a disposable QA pool with verified egress groups, never a personal profile.
+  fs.copyFileSync(args["proxy-settings"], path.join(data, "proxy_settings.json"), fs.constants.COPYFILE_EXCL);
+}
 if (args["seed-db"]) {
   const backup = [
     "import pathlib, sqlite3, sys",
