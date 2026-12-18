@@ -17,6 +17,55 @@ def test_delta_patch_round_trip(base, current):
     assert canonical_json_bytes(delta.apply(base, delta.difference(base, current))) == canonical_json_bytes(current)
 
 
+def _rows(start, stop):
+    return [{"open_time_ms": index * 60_000, "close": str(100 + index % 7)} for index in range(start, stop)]
+
+
+@pytest.mark.parametrize("base,current,shift", [
+    (_rows(0, 64), _rows(1, 65), 1),
+    (_rows(0, 64), _rows(5, 70), 5),
+    (_rows(0, 64), _rows(3, 64), 3),
+    (_rows(0, 64), _rows(80, 90), None),
+    (_rows(0, 64), [{"open_time_ms": 0, "close": "999"}, *_rows(1, 64)], None),
+    ({"bars": _rows(0, 64), "n": 1}, {"bars": _rows(2, 66), "n": 2}, 2),
+    ([[1, 2], [3, 4], [5, 6]], [[3, 4], [5, 7]], 1),
+    ([1, 2, 3], [2, 3], 1),
+])
+def test_shift_patch_round_trip(base, current, shift):
+    from app.replay.canonical import canonical_json_bytes
+
+    patch = delta.difference(base, current)
+    assert canonical_json_bytes(delta.apply(base, patch)) == canonical_json_bytes(current)
+    found = patch[2]["bars"] if isinstance(base, dict) else patch
+    assert (found[1] if found[0] == "s" else None) == shift
+
+
+def test_shift_scan_is_bounded_and_a_sliding_tail_stays_small(monkeypatch):
+    from app.replay.canonical import canonical_json_bytes
+
+    base = _rows(0, 3000)
+    current = _rows(1500, 3001)
+    # The new first row sits past the scan bound: positional diff instead.
+    assert delta.difference(base, current)[0] == "l"
+    monkeypatch.setattr(delta, "SHIFT_SCAN", 0)
+    assert delta.difference(_rows(0, 64), _rows(1, 65))[0] == "l"
+    monkeypatch.undo()
+    # A 64-row tail that slid by 16 rows keeps every unchanged row out of the patch.
+    shifted = canonical_json_bytes(delta.difference(_rows(0, 64), _rows(16, 80)))
+    assert len(shifted) < len(canonical_json_bytes(_rows(64, 80))) + 32
+    monkeypatch.setattr(delta, "SHIFT_SCAN", 0)
+    assert len(canonical_json_bytes(delta.difference(_rows(0, 64), _rows(16, 80)))) > 3 * len(shifted)
+
+
+@pytest.mark.parametrize("drop", [0, 4, -1, True, "1", 1.0])
+def test_invalid_shift_is_rejected(drop):
+    from app.replay.checkpoints import CheckpointError
+
+    with pytest.raises(CheckpointError):
+        delta.apply([1, 2, 3], ["s", drop, None])
+    assert delta.apply([1, 2, 3], ["s", 3, ["l", 0, {}, [9]]]) == [9]
+
+
 def test_phase_batch_matches_scalar_across_rotation_rollback_and_damage(monkeypatch):
     import random
     import sqlite3
@@ -187,6 +236,67 @@ def test_planned_tape_delta_never_materializes_large_history_until_read(monkeypa
         assert ref is None and full == candidate.full()
 
 
+def eager_plan(payload, component_bytes):
+    """The plan as it was hashed on the event loop before #918."""
+    import hashlib
+    from app.replay.canonical import _canonical_object_parts, _canonical_object_sha256
+    from app.replay.checkpoints import CHECKPOINT_SCHEMA_VERSION
+    from app.replay.immutable_json import freeze
+
+    frozen = freeze(payload)
+    inner = tuple(_canonical_object_parts(frozen, encoded_fields={"component_state": component_bytes}))
+    material = {"payload": frozen, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+    checksum = _canonical_object_sha256(material, encoded_fields={"payload": inner})
+    raw = b"".join(_canonical_object_parts({"checksum": checksum, **material}, encoded_fields={"payload": inner}))
+    return raw, "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_planned_checkpoint_hashes_on_first_use_with_the_eager_bytes(monkeypatch, fallback):
+    import random
+    import threading
+    from app.replay import canonical, checkpoints
+
+    if fallback:
+        monkeypatch.setattr(canonical, "orjson", None)
+    codec = CheckpointCodec()
+    component = {"history": random.Random(918).randbytes(40000).hex(), "large": 2**95, "text": "价格"}
+    encoded = canonical.canonical_json_bytes(component)
+    payload = {"component_state": component, "cursor": {"sequence": 7}, "note": "標記"}
+    expected_raw, expected_digest = eager_plan(payload, encoded)
+    assert expected_raw == codec._decode_wire(codec.encode(payload))
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("planning hashed the retained history")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoints, "_canonical_object_sha256", forbidden)
+        patch.setattr(checkpoints.hashlib, "sha256", forbidden)
+        plans = [checkpoints.plan_checkpoint(payload, encoded) for _ in range(5)]
+    # The size is known before the checksum, so the byte budget is still
+    # enforced while planning.
+    assert {len(plan) for plan in plans} == {len(expected_raw)}
+
+    sealed = plans[0].seal()
+    assert plans[0].seal() is sealed
+    assert plans[0].sha256 == expected_digest == delta.digest(expected_raw)
+    assert bytes(plans[0]) == expected_raw
+    assert plans[0].full() == codec.encode(payload, compress_small=True)
+    # Racing workers agree on the same immutable values.
+    results = []
+    threads = [threading.Thread(target=lambda plan=plan: results.append(
+        (plan.seal()[1], bytes(plan)))) for plan in plans[1:] for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results == [(expected_digest, expected_raw)] * 8
+
+    monkeypatch.setattr(checkpoints, "CHECKPOINT_MAX_RAW_BYTES", len(expected_raw) - 1)
+    with pytest.raises(checkpoints.CheckpointError, match="budget"):
+        checkpoints.plan_checkpoint(payload, encoded)
+
+
 @pytest.mark.anyio
 async def test_real_commands_write_deltas_and_restart_recovers(tmp_path, monkeypatch):
     monkeypatch.setattr(delta, "MIN_BYTES", 0)
@@ -284,17 +394,47 @@ async def test_delta_transaction_rollback_and_session_delete(tmp_path, monkeypat
         await service.shutdown(step_timeout=1)
 
 
+def _checkpoint_rows(path):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        return [tuple(row) for row in c.execute(
+            "SELECT checkpoint_id,session_id,payload,payload_sha256,state_hash FROM replay_checkpoint "
+            "ORDER BY checkpoint_id")]
+
+
+def _nested_builder_versions(path, session):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        rows = c.execute("SELECT * FROM replay_checkpoint WHERE session_id=? ORDER BY checkpoint_id",
+                         (session,)).fetchall()
+        return [CheckpointCodec().decode(delta.resolve(c, row))["component_state"]["bar_builder"]["schema_version"]
+                for row in rows]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("version", [4, 5])
+@pytest.mark.parametrize("version", [4, 5, 6])
 async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, version, monkeypatch):
     import sqlite3
+    from app.replay.bars import builder as builder_module
+    from app.replay.storage.schema import REPLAY_SCHEMA_VERSION
+
     path = tmp_path / "old.db"
-    service, run_id, session = await seed(path)
-    if version == 5:
-        monkeypatch.setattr(delta, "MIN_BYTES", 0)
-        await advance(service, run_id, session, 2)
-    before = await service.get_session_state(session)
-    await service.shutdown(step_timeout=1)
+    with monkeypatch.context() as patch:
+        # Write what the older program wrote: whole-window v1 builder states
+        # and no shift patches.
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        patch.setattr(delta, "SHIFT_SCAN", 0)
+        service, run_id, session = await seed(path)
+        if version >= 5:
+            patch.setattr(delta, "MIN_BYTES", 0)
+            await advance(service, run_id, session, 2)
+        before = await service.get_session_state(session)
+        await service.shutdown(step_timeout=1)
     with sqlite3.connect(path) as c:
         if version == 4:
             c.execute("DROP TABLE replay_checkpoint_delta_ref")
@@ -302,10 +442,29 @@ async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, ver
         else:
             assert c.execute("SELECT COUNT(*) FROM replay_checkpoint_delta_ref").fetchone()[0] > 0
         c.execute("UPDATE replay_schema_version SET version=?", (version,))
+    stored = _checkpoint_rows(path)
+    versions = _nested_builder_versions(path, session)
+    assert set(versions) == {"replay-bar-builder-state.v1"}
+    # The upgraded program would write a tail for a new builder of this size.
+    monkeypatch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 1)
     upgraded = await _risk_service(path)
     try:
+        copy = path.with_name(f"{path.name}.pre-replay-v{version}-to-v{REPLAY_SCHEMA_VERSION}.sqlite")
+        with sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True) as c:
+            assert c.execute("SELECT version FROM replay_schema_version").fetchone() == (version,)
+        assert _checkpoint_rows(path) == stored
         after = await upgraded.get_session_state(session)
         assert after["state_hash"] == before["state_hash"]
         assert after["cursor"] == before["cursor"]
+        if version == 6:
+            await _send(upgraded, run_id=run_id, session_id=session, command_id="after-upgrade",
+                        command_type=ReplayV2CommandType.ADVANCE,
+                        payload={"basis": "BASE_BAR", "count": 1})
     finally:
         await upgraded.shutdown(step_timeout=1)
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT version FROM replay_schema_version").fetchone() == (REPLAY_SCHEMA_VERSION,)
+    if version == 6:
+        # The session restored from v1 keeps writing v1.
+        assert _checkpoint_rows(path)[:len(stored)] == stored
+        assert set(_nested_builder_versions(path, session)) == {"replay-bar-builder-state.v1"}

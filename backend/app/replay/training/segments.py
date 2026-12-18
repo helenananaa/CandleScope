@@ -656,6 +656,17 @@ class ResolvedHistoryPolicy:
     def policy_hash(self) -> str:
         return canonical_sha256(self.to_dict(include_actual=True))
 
+    @property
+    def duration_start_ms(self) -> int | None:
+        """Actual open where a fixed visible-history duration stops chart history.
+
+        None for ALL_AVAILABLE: its boundary is the source listing, which a
+        frozen warmup never precedes.
+        """
+        if self.visible_history_mode is VisibleHistoryMode.DURATION:
+            return self.actual_visible_history_start_ms
+        return None
+
     def to_dict(self, *, include_actual: bool) -> dict[str, object]:
         payload: dict[str, object] = {
             "schema_version": DATA_POLICY_PROTOCOL,

@@ -398,6 +398,10 @@ class TrainingRunStore:
                 "catalog_epoch": request.catalog_epoch,
                 "dataset_epoch": str(session_state["data_epoch"]),
                 "compatibility": "READY",
+                # New HEDGE runs keep one review node per mark window. A
+                # shell created by create_empty_run already stores 1, and the
+                # UPDATE below leaves an older shell's value as it was.
+                "hedge_review_nodes": 1,
                 "now_ms": now_ms,
             }
             if existing_shell:
@@ -2363,6 +2367,8 @@ class TrainingRunStore:
                     "catalog_epoch": str(parent["catalog_epoch"]),
                     "dataset_epoch": str(parent["dataset_epoch"]),
                     "compatibility": "READY",
+                    # A fork continues the parent's history with its review rule.
+                    "hedge_review_nodes": int(parent["hedge_review_nodes"]),
                     "now_ms": now_ms,
                 },
             )

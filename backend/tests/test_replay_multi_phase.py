@@ -116,6 +116,26 @@ async def test_unsupported_atomic_pair_fails_without_waiting_for_builders():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("count", [0, 1, 2, 16, 17])
+async def test_tape_batches_take_one_to_sixteen_phases(count):
+    from app.replay.multi_phase_commit import commit_actor_phases
+    from app.replay.models import ReplayCommand
+    from app.replay.constants import CommandType, REPLAY_PROTOCOL
+
+    # A one-node HEDGE window is a single phase. The shape check passes and
+    # the next check refuses this non-ADVANCE_BY command before any work.
+    command = ReplayCommand(
+        protocol=REPLAY_PROTOCOL, command_id="tape-shape", client_instance_id="client",
+        expected_revision=0, type=CommandType.ACQUIRE_CONTROLLER, payload={"takeover": False},
+    )
+    with pytest.raises(ValueError, match="exact duration" if 1 <= count <= 16 else "1-16 tape phases"):
+        await commit_actor_phases(None, [{"commands": [("session", command)]}] * count, tape=True)
+    # BAR interval batches still pair exactly two phases.
+    with pytest.raises(ValueError, match="1-16 tape phases or two interval phases"):
+        await commit_actor_phases(None, [{"commands": [("session", command)]}])
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fail", [False, True, "second_builder"])
 async def test_lowpoint_and_endpoint_commit_together(tmp_path, monkeypatch, fail):
     install_shared_market(monkeypatch, tmp_path / "market")

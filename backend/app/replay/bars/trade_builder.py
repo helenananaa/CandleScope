@@ -653,7 +653,7 @@ class TradeReplayBarBuilder:
         # underlying display builder. Include the entire metadata and frozen
         # display rows so restores and retention changes cannot alias a hit.
         builder = self._bar_builder
-        basis = (builder._snapshot_payload([]), tuple(builder._closed_bars))
+        basis = (builder._snapshot_payload([]), tuple(builder.serialized_closed_bars()))
         cached = self._base_snapshot
         if cached is not None and cached[0] == basis:
             return cached[1]

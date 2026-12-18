@@ -3,8 +3,11 @@
 
 ONE_WAY ranges prove a trade-price risk envelope. HEDGE ranges stop before the
 next pinned input and prove both legs at their unchanged public marks. Both
-retain exact source order, deferred curves and two complete-cohort review anchors;
-an account interaction aborts the unpublished batch for the scalar coordinator.
+retain exact source order and deferred curves. ONE_WAY ranges keep two
+complete-cohort review anchors. A HEDGE mark window keeps the number of review
+nodes its run records (``hedge_review_nodes``): 2 (the median trade time and the
+end) or 1 (the end). An account interaction aborts the unpublished batch for the
+scalar coordinator.
 """
 
 import json
@@ -19,6 +22,7 @@ from app.replay.training.persistence import account_marks as account_marks_ops
 from app.replay.training.persistence import portfolio as portfolio_ops
 
 from ..canonical import canonical_json
+from ..checkpoints import CheckpointPlan
 from ..constants import CommandType, REPLAY_PROTOCOL
 from ..models import ReplayCommand
 from ..multi_phase_commit import BatchStopRequested, commit_actor_phases
@@ -230,6 +234,9 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                          source_goal, settled_marks, current, hedge, stop_event, wait_for_pause_lookup,
                          read_ahead):
     service, store = owner.replay_service, owner.store
+    # Phases, review nodes and intervals per mark window. A run keeps its
+    # rule for life, so restarts and retries rebuild the same phases.
+    per = binding["hedge_review_nodes"] if hedge else 2
     valuation_start = current
     started = time.perf_counter()
     upcoming = read_ahead.take_plans() if read_ahead is not None else {}
@@ -394,7 +401,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             parts, ends = prepare_intervals(
                 basis, snapshots, plans, prices, selected, binding=binding,
                 current=valuation_start if prefix is None else prefix.virtual_time_ms,
-                revision_offset=len(intervals),
+                revision_offset=len(intervals), nodes=per,
             )
             intervals.extend(parts)
             endpoints.extend(ends)
@@ -468,7 +475,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                 )
             )
         market_events = batches[ordinal]
-        prefix = windows[ordinal // 2][0] if windows and ordinal % 2 == 0 else None
+        prefix = windows[ordinal // per][0] if windows and ordinal % per == 0 else None
         mark_writer = None
         prefix_events = settled_marks if ordinal == 0 else ()
         if prefix is not None:
@@ -484,7 +491,8 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                    if prefix_events else market_events)
         encoded = {}
         prepared_deltas = {}
-        interval_command_id = command.command_id + ":tape:" + str(ordinal % 2) + ":" + str(at)
+        interval_command_id = (command.command_id + ":tape:" + str(int(ordinal % per == per - 1))
+                               + ":" + str(at))
 
         def prepare_candidates(mutations, encoded=encoded, ordered=ordered, ordinal=ordinal,
                                deltas=prepared_deltas, market_count=len(market_events),
@@ -492,6 +500,10 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             encoded["hashes"] = PreparedGlobalEventHashes.prepare(ordered, market_count=market_count)
             encoded["interval"] = PreparedIntervalRecord.prepare(interval, command.run_id, cid)
             for sid, mutation in mutations.items():
+                if isinstance(mutation.checkpoint, CheckpointPlan):
+                    # Hash the planned envelope here, not on the event loop.
+                    # The writer and the review recorder read its digest.
+                    mutation.checkpoint.seal()
                 if mutation.checkpoint is not None:
                     delta = checkpoint_delta.prepare_delta(mutation.checkpoint, bases.get(sid), ordinal)
                     if delta is not None:
@@ -542,7 +554,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                     raise TapeRiskBoundary()
                 if hedge:
                     from .hedge_tape_interval import validate_input_cursors
-                    prior = initial_cursors if ordinal == 0 else windows[ordinal // 2 - 1][0].cursors
+                    prior = initial_cursors if ordinal == 0 else windows[ordinal // per - 1][0].cursors
                     if not validate_input_cursors(connection, command.run_id, prior):
                         raise TapeRiskBoundary()
                     if mark_writer is not None:
@@ -634,9 +646,9 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                 interval=intervals[ordinal],
             )
             if hedge:
-                # Both anchors share one writer transaction and each has
-                # just revalidated the same risk fingerprint. Only reuse
-                # the financial summary, never cursors or review history.
+                # The nodes of one mark window share one writer transaction
+                # and each has just revalidated the same risk fingerprint. Only
+                # reuse the financial summary, never cursors or review history.
                 if pinned_portfolio is None:
                     from .review_account import capture_account
                     pinned_portfolio = capture_account(connection, command.run_id, tape_review=True)
@@ -649,7 +661,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                     context={"kind": "DIRECT", "category": "SYSTEM", "event_type": "HEDGE_TAPE_INTERVAL",
                              "continue_tape_batch": ordinal > 0,
                              "tape_window": tape_window,
-                             "share_mark": ordinal % 2 == 1,
+                             "share_mark": ordinal % per == 1,
                              "include_source": bool(recorded["inserted"])},
                     state=None, checkpoint=None, now_ms=store.base_store._validated_now_ms(),
                     pinned_portfolio=pinned_portfolio,
@@ -659,7 +671,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
 
         phases.append(
             dict(commands=commands, before=before, after=after, tape_summary=True,
-                 tape_endpoint=ordinal % 2 == 1, prepared_tape=prepared_tape,
+                 tape_endpoint=ordinal % per == per - 1, prepared_tape=prepared_tape,
                  prepare_candidates=prepare_candidates, prepared_deltas=prepared_deltas)
         )
         stable.extend(market_events.keys)

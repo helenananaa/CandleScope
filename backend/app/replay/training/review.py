@@ -1931,6 +1931,11 @@ class ReviewRecorder:
             if (isinstance(fresh, PreparedAnchor) and fresh.planned is not None
                     and checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC)):
                 candidate = fresh.planned
+            elif (isinstance(candidate, CheckpointPlan)
+                    and not checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC)):
+                # A plan stored as a full row has the digest of its compressed
+                # wire, which the writer kept on the plan.
+                candidate = candidate.full()
             candidate_digest = (candidate.sha256 if isinstance(candidate, CheckpointPlan)
                                 else _blob_digest(candidate) if candidate is not None else None)
             if candidate is not None and candidate_digest == checkpoint_row["payload_sha256"]:

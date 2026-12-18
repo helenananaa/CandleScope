@@ -85,6 +85,17 @@ export class ReplayViewerSeriesCache {
     readonly publicTimeMs: number | null;
     readonly sourceVersion: number;
   }>();
+  // Source version of the newest replacement marked replayHistoryReset.
+  private readonly historyResets = new WeakMap<SeriesWindowStore, number>();
+
+  /**
+   * Record that the source started over after a gap. Charts of inactive
+   * intervals miss that delta; their next synchronize drops their history
+   * rows, as the active chart did.
+   */
+  noteHistoryReset(source: SeriesWindowStore): void {
+    this.historyResets.set(source, Number(source.version));
+  }
 
   storeFor(source: SeriesWindowStore, displayInterval: string): SeriesWindowStore {
     return this.registry.getOrCreate(
@@ -130,14 +141,17 @@ export class ReplayViewerSeriesCache {
       && authority?.publicTimeMs !== undefined
       && normalizedPublicTimeMs !== null
       && normalizedPublicTimeMs < authority.publicTimeMs;
-    if (rewound || !target.rightTruncated || target.isEmpty()) {
+    const resetVersion = this.historyResets.get(source);
+    const restarted = authority !== undefined && resetVersion !== undefined
+      && authority.sourceVersion < resetVersion;
+    if (rewound || restarted || !target.rightTruncated || target.isEmpty()) {
       rebuildReplayViewerSeries(
         target,
         source,
         baseInterval,
         displayInterval,
         {
-          preserveContextHistory: !rewound && !target.isEmpty(),
+          preserveContextHistory: !rewound && !restarted && !target.isEmpty(),
           publicTimeMs: normalizedPublicTimeMs,
         },
       );
@@ -167,6 +181,22 @@ export function isReplayContextHistoryBar(
   row: KlineBar | null | undefined,
 ): boolean {
   return row?.replayContextHistory === true;
+}
+
+/**
+ * Chart rows that get public time labels: the replay projection, plus the
+ * newest restoredBars rows while the chart holds its newest row. History
+ * restores the rows a closed-bar tail snapshot left out as context rows; a
+ * whole-window snapshot carried them, so they keep their labels. Other
+ * history rows stay out.
+ */
+export function replayPublicTimelineRows(
+  store: SeriesWindowStore,
+  restoredBars: number,
+): KlineBar[] {
+  const rows = store.snapshot();
+  const firstRestored = store.rightTruncated ? rows.length : rows.length - restoredBars;
+  return rows.filter((row, index) => index >= firstRestored || !isReplayContextHistoryBar(row));
 }
 
 function nominalSeconds(interval: string, fieldName: string): number {
@@ -357,9 +387,12 @@ export function rebuildReplayViewerSeries(
   {
     preserveContextHistory = false,
     publicTimeMs = null,
+    historyReset = false,
   }: {
     readonly preserveContextHistory?: boolean;
     readonly publicTimeMs?: number | null;
+    /** The source started over (replayHistoryReset); pass it on to history. */
+    readonly historyReset?: boolean;
   } = {},
 ): void {
   const projectedRows = aggregateReplayBaseBars(
@@ -395,11 +428,12 @@ export function rebuildReplayViewerSeries(
   // A historical window can converge back to the authoritative row set while
   // retaining SeriesWindowStore's right-truncated flag. Rebuilding the latest
   // window must still replace once so that flag reaches its terminal state.
-  if (sameProjectedRows(previousRows, rows) && !target.rightTruncated) return;
+  if (!historyReset && sameProjectedRows(previousRows, rows) && !target.rightTruncated) return;
   target.replace(rows, {
     source: "replay-viewer-rebuild",
     baseInterval,
     displayInterval,
+    ...(historyReset ? { replayHistoryReset: true } : {}),
   });
 }
 
@@ -701,11 +735,15 @@ export function applyReplayViewerSeriesDelta(
   const sourceRows = source.snapshot();
   const displaySeconds = nominalSeconds(displayInterval, "display interval");
   const sourceDeltaType = sourceDelta.type;
+  // The source series started over after a gap it could not bridge. Earlier
+  // history rows belong to the old window; history pages the new one back.
+  const resetHistory = sourceDelta.replayHistoryReset === true;
   const meta = {
     source: `replay-viewer-${sourceDeltaType}`,
     sourceDeltaType,
     baseInterval,
     displayInterval,
+    ...(resetHistory ? { replayHistoryReset: true } : {}),
   };
   target.intervalSeconds = displaySeconds;
   target.seriesKey = buildReplayViewerSeriesKey(source, displayInterval);
@@ -748,7 +786,7 @@ export function applyReplayViewerSeriesDelta(
   );
   const preserveRevealedPrefix = sourceDeltaType !== WINDOW_DELTA_TYPES.REPLACE
     || sourceDelta.preserveRevealedPrefix === true;
-  const contextRows = revealedContextRows(previousRows, publicTimeMs);
+  const contextRows = resetHistory ? [] : revealedContextRows(previousRows, publicTimeMs);
   if (preserveRevealedPrefix) {
     contextRows.push(...carriedRevealedProjectionRows(
       previousRows,

@@ -128,7 +128,10 @@ class _PreparedChains:
 def freeze_builder(builder):
     result = copy(builder)
     result._closed_bars = list(builder._closed_bars)
-    result._prepared_closed_hashes = None
+    links = builder._prepared_closed_hashes
+    # Tail-mode links are bounded by the serialized tail. Whole-window (v1)
+    # builders keep their old behaviour and recompute each evicted prefix hash.
+    result._prepared_closed_hashes = dict(links) if links and builder.writes_tail else None
     return result
 
 
@@ -265,6 +268,9 @@ class PreparedBarInterval:
             builder._warmup_fingerprint,
             builder._gap_policy,
             builder._synthetic_policy,
+            # Never mix builders that write the whole window (v1) with
+            # builders that write a closed tail (v2).
+            builder._whole_window,
         )
 
     def compatible(self, source, builder, chain_hash):

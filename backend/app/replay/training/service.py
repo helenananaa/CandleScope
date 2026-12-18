@@ -2194,6 +2194,7 @@ class TrainingRunService:
                     initial_horizon_ms=int(progressive_preparation["initial_horizon_ms"]),
                     extension_factory=extension_factory,
                     execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE,
+                    history_start_ms=history_policy.duration_start_ms,
                 )
             else:
                 await self.replay_service.create_session(
@@ -2207,6 +2208,7 @@ class TrainingRunService:
                     _internal_training_selection=selection,
                     _extension_factory=extension_factory,
                     _internal_execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE,
+                    _internal_history_start_ms=history_policy.duration_start_ms,
                 )
         except ReplayDomainError as exc:
             await self.store.fail_selection_preparation(
@@ -3853,6 +3855,7 @@ class TrainingRunService:
                 _internal_training_selection=selection,
                 _extension_factory=extension_factory,
                 _internal_execution_mode=TOUCH_OR_TAPE_EXECUTION_MODE,
+                _internal_history_start_ms=binding.get("history_duration_start_ms"),
             )
         except ReplayDomainError as exc:
             await self.store.mark_market_track_error(

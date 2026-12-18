@@ -1,6 +1,8 @@
 from decimal import Decimal, localcontext
 import random
 
+import pytest
+
 from app.replay.training.account import instrument_rule_from_broker_config
 from app.replay.training.multi_interval import (
     IntervalLeg,
@@ -245,3 +247,32 @@ def test_compact_short_interval_retains_valid_warmup_checkpoint():
     assert restored.snapshot() == compact.snapshot()
     assert len(compact.closed_bars) == 64
     assert len(original.closed_bars) == 200
+
+
+@pytest.mark.parametrize("tail_limit", [16, 64])
+def test_compact_transport_tail_of_a_tail_mode_origin_matches_a_whole_window_origin(monkeypatch, tail_limit):
+    from app.replay.bars import builder as builder_module
+    from app.replay.bars.builder import ReplayBarBuilder
+    from app.replay.broker.shared_prepared import SharedPreparedInterval
+    from tests.fixtures.replay.broker_fakes import bar
+
+    warmup = tuple(bar(i, 100 + i % 5) for i in range(-200, 0))
+    start = bar(0, 100).open_time_ms
+
+    def compact(**kwargs):
+        origin = ReplayBarBuilder(base_interval="1m", display_interval="1m", replay_start_ms=start,
+                                  warmup_bars=warmup, max_closed_bars=2048)
+        interval = object.__new__(SharedPreparedInterval)
+        interval.origin = origin
+        interval.bars = tuple(bar(i, 100 + i % 3) for i in range(3))
+        return origin, [interval.builder_at(end, tail_limit=tail_limit).snapshot() for end in (1, 3)]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        whole, expected = compact()
+        assert whole.snapshot()["schema_version"] == "replay-bar-builder-state.v1"
+    tail, actual = compact()
+    assert tail.snapshot()["schema_version"] == "replay-bar-builder-state.v2"
+    # The shared transport tail stays a v1 state, byte for byte.
+    assert actual == expected
+    assert {state["schema_version"] for state in actual} == {"replay-bar-builder-state.v1"}
