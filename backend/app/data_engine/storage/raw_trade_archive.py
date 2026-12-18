@@ -1785,7 +1785,7 @@ class ParquetRawAggTradeArchive:
     ) -> tuple[str, str, str] | None:
         for name in _child_directories(identity_root, "date="):
             receipt_path = identity_root / name / "_verified_import.json"
-            if not os.path.lexists(receipt_path):
+            if not _lists_receipt(receipt_path.parent):
                 continue
             if (receipt_path.parent / "_verified_import_conflict.json").exists():
                 continue
@@ -1892,35 +1892,26 @@ class ParquetRawAggTradeArchive:
             exchange=exchange, market_type=market_type, symbol=symbol, verify_parquet=True,
         )
 
-    def _verified_windows(
-        self, *, exchange: str, market_type: str, symbol: str, verify_parquet: bool,
-    ) -> tuple[VerifiedRawAggTradeWindow, ...]:
-        identity = (
-            _identity(exchange, "exchange", lower=True),
-            _identity(market_type, "market_type", lower=True),
-            _identity(symbol, "symbol", upper=True),
-        )
-        identity_root = (
-            self.root
-            / f"exchange={_partition_value(identity[0])}"
-            / f"market_type={_partition_value(identity[1])}"
-            / f"symbol={_partition_value(identity[2])}"
-        )
+    def _walk_verified_days(
+        self, identity: tuple[str, str, str], identity_root: Path, *,
+        verify_parquet: bool, shared_parents: bool,
+    ) -> tuple[list[VerifiedRawAggTradeWindow], dict[str, _PlannedReceipt] | None,
+               tuple[tuple[int, ...], ...] | None]:
         daily_windows: list[VerifiedRawAggTradeWindow] = []
         # Planning keeps the results of this walk only, so retired or removed
         # days leave the cache with their directories.
         planned: dict[str, _PlannedReceipt] | None = None if verify_parquet else {}
-        # The same entries as glob("date=*/_verified_import.json"), sorted,
-        # without a Path object or a directory listing per day.
         parents = None
+        # The same entries as glob("date=*/_verified_import.json"), sorted,
+        # without a Path object per entry.
         for name in _child_directories(identity_root, "date="):
             # Windows globs ignore case. A partition name is still lowercase.
             if not name.startswith("date="):
                 continue
             partition = identity_root / name
-            if not os.path.lexists(os.path.join(partition, "_verified_import.json")):
+            if not _lists_receipt(partition):
                 continue
-            if os.path.exists(os.path.join(partition, "_verified_import_conflict.json")):
+            if (partition / "_verified_import_conflict.json").exists():
                 continue
             try:
                 date = name.removeprefix("date=")
@@ -1930,9 +1921,10 @@ class ParquetRawAggTradeArchive:
                         partition, (*identity, date), verify_parquet=True,
                     )["metadata"]
                 else:
-                    if parents is None:
+                    if shared_parents and parents is None:
                         # Every day of this walk shares these directories.
-                        # Stamp them once, before reading any receipt.
+                        # Stamp them once, before reading any receipt. The
+                        # caller compares them again after the walk.
                         parents = _planning_parent_stamps(identity_root)
                     # The receipt's identity must map to this partition path.
                     metadata = self._planned_receipt(partition, planned, parents=parents)
@@ -1958,6 +1950,37 @@ class ParquetRawAggTradeArchive:
                 # Planning is fail-closed per partition. The exact freeze path
                 # still revalidates every selected Parquet object and checksum.
                 continue
+        return daily_windows, planned, parents
+
+    def _verified_windows(
+        self, *, exchange: str, market_type: str, symbol: str, verify_parquet: bool,
+    ) -> tuple[VerifiedRawAggTradeWindow, ...]:
+        identity = (
+            _identity(exchange, "exchange", lower=True),
+            _identity(market_type, "market_type", lower=True),
+            _identity(symbol, "symbol", upper=True),
+        )
+        identity_root = (
+            self.root
+            / f"exchange={_partition_value(identity[0])}"
+            / f"market_type={_partition_value(identity[1])}"
+            / f"symbol={_partition_value(identity[2])}"
+        )
+        daily_windows, planned, parents = self._walk_verified_days(
+            identity, identity_root, verify_parquet=verify_parquet, shared_parents=True,
+        )
+        if parents is not None:
+            try:
+                moved = _planning_parent_stamps(identity_root) != parents
+            except OSError:
+                moved = True
+            if moved:
+                # A parent directory changed during the walk, after its days
+                # were compared with the stamp taken at the start. Walk again,
+                # stamping the parents with each day as a single check does.
+                daily_windows, planned, _ = self._walk_verified_days(
+                    identity, identity_root, verify_parquet=verify_parquet, shared_parents=False,
+                )
         if planned is not None:
             with self._planning_lock:
                 self._planned_receipts[str(identity_root)] = planned
@@ -4507,6 +4530,23 @@ def _planning_stamp(
         _file_stamp(os.path.join(partition, "_verified_import.json")),
         _object_stamps(partition, names),
     )
+
+
+_RECEIPT_NAME = os.path.normcase("_verified_import.json")
+
+
+def _lists_receipt(partition: Path) -> bool:
+    """Whether PARTITION lists the receipt, matched as Path.glob matches it.
+
+    The name compares as the platform's paths do, so on a macOS volume that
+    ignores case a receipt saved as _VERIFIED_IMPORT.JSON is not listed, as
+    in the retention inventory. An unreadable directory lists nothing.
+    """
+    try:
+        with os.scandir(partition) as listing:
+            return any(os.path.normcase(entry.name) == _RECEIPT_NAME for entry in listing)
+    except OSError:
+        return False
 
 
 def _child_directories(parent: Path, prefix: str) -> list[str]:

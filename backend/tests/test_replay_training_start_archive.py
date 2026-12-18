@@ -281,7 +281,8 @@ def test_planning_stamps_the_parent_directories_once_per_walk(archive, tmp_path,
     monkeypatch.setattr(raw, "_planning_parent_stamps", counted)
     checks = _count_object_checks(archive, monkeypatch)
     planned = _plan(archive)
-    assert stamps == ["symbol=BTCUSDT"] and checks == []
+    # Once before the first receipt and once after the walk, not once per day.
+    assert stamps == ["symbol=BTCUSDT"] * 2 and checks == []
     assert planned == _full(archive)
     # The walk still stamps them: a parent swapped for a link rechecks every day.
     symbol = _partition(archive, DAYS[0]).parent
@@ -292,6 +293,60 @@ def test_planning_stamps_the_parent_directories_once_per_walk(archive, tmp_path,
     windows = _plan(archive)
     assert sorted(checks) == [("date=2026-06-01", False), ("date=2026-06-02", False), ("date=2026-06-03", False)]
     assert windows == _full(archive)
+
+
+def test_planning_walks_again_when_a_parent_moves_during_the_walk(archive, tmp_path, monkeypatch):
+    _import_day(archive, "2026-06-03", 1_014)
+    assert _plan(archive) == _full(archive)
+    symbol = _partition(archive, DAYS[0]).parent
+    planned = archive._planned_receipt
+    moved = []
+
+    def move_during_walk(partition, *args, **kwargs):
+        if partition.name == "date=2026-06-02" and not moved:
+            # The same days behind a link: every later file stamp is unchanged.
+            shutil.move(symbol, tmp_path / "moved")
+            symbol.symlink_to(tmp_path / "moved", target_is_directory=True)
+            moved.append(partition.name)
+        return planned(partition, *args, **kwargs)
+
+    monkeypatch.setattr(archive, "_planned_receipt", move_during_walk)
+    checks = _count_object_checks(archive, monkeypatch)
+    windows = _plan(archive)
+    # The walk ran again with per-day stamps, so no day kept the old parents.
+    assert moved and sorted(checks) == [
+        ("date=2026-06-01", False), ("date=2026-06-02", False), ("date=2026-06-03", False),
+    ]
+    # Days behind a link out of the archive root fail, as in the full check,
+    # including the day compared before the move.
+    assert windows == _full(archive) == ()
+    assert archive._planned_receipts[str(symbol)] == {}
+
+
+def test_planning_lists_a_receipt_only_under_the_name_the_glob_matched(archive):
+    receipt = _partition(archive, DAYS[1]) / "_verified_import.json"
+    renamed = receipt.with_name("_VERIFIED_IMPORT.JSON")
+    receipt.rename(renamed)
+    identity_root = receipt.parent.parent
+    globbed = sorted(path.parent.name for path in identity_root.glob("date=*/_verified_import.json"))
+    windows = _plan(archive)
+    assert windows == _full(archive)
+    assert sum(item.partition_count for item in windows) == len(globbed)
+    assert [item["symbol"] for item in archive.list_selection_candidates()] == ["BTCUSDT"]
+
+
+def test_planning_still_raises_when_the_quarantine_check_fails(archive, monkeypatch):
+    conflict = str(_partition(archive, DAYS[1]) / "_verified_import_conflict.json")
+    stat = os.stat
+
+    def denied(path, *args, **kwargs):
+        if os.fspath(path) == conflict:
+            raise PermissionError(13, "denied", conflict)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denied)
+    with pytest.raises(PermissionError):
+        _plan(archive)
 
 
 @pytest.mark.parametrize("value", [
