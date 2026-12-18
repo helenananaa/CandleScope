@@ -264,9 +264,10 @@ export function useReplayHistoryRuntime(
   // Its target counts base bars. A BAR chart shows base bars unless its
   // interval differs, and then the server projection fills it instead.
   const snapshotTargetBars = usesSourceBucketProjection ? 0 : runtime.store.historyTargetBars;
+  const fillTargetBars = Math.min(viewer.seriesStore.maxBars, Math.max(warmupTargetBars, snapshotTargetBars));
   const warmupPagePending = replayHistoryNeedsWarmup({
     barCount: viewer.seriesStore.barCount,
-    targetBars: Math.max(warmupTargetBars, snapshotTargetBars),
+    targetBars: fillTargetBars,
     hasMore,
     loading,
     error,
@@ -326,6 +327,13 @@ export function useReplayHistoryRuntime(
       return;
     }
     retryRequestedRef.current = false;
+    // A page that fills the warm-up or snapshot target stays inside the store
+    // budget. An overflowing before-page would move the chart into history
+    // and stop it following the replay.
+    const fillRoom = !contiguous && pendingViewportBeforeMs === null && pendingRepairBeforeMs === null
+      && !viewer.seriesStore.rightTruncated && viewer.seriesStore.barCount < fillTargetBars
+      ? viewer.seriesStore.maxBars - viewer.seriesStore.barCount
+      : null;
     // Context history belongs only to the display store. The frozen base store
     // remains the execution/broker cursor and is never expanded by scrolling.
     const storeBeforeMs = replayHistoryStoreBeforeMs(
@@ -362,7 +370,7 @@ export function useReplayHistoryRuntime(
         beforeMs,
         revealedBoundaryMs: store.virtualTimeMs,
         dataEpoch: store.dataEpoch,
-        limit: 500,
+        limit: fillRoom === null ? 500 : Math.min(500, fillRoom),
       });
       const latest = storeRef.current;
       if (currentHistoryRef.current.key !== historyKey
@@ -397,7 +405,11 @@ export function useReplayHistoryRuntime(
         );
         if (latestRepairBeforeMs !== pendingRepairBeforeMs) { recordPage("stale-repair"); return; }
       }
-      applyReplayHistoryPage(viewer.seriesStore, page, {
+      // Live rows may have arrived during the request. Keep the newest rows
+      // of a fill page that still fit; older history stays one scroll away.
+      const room = fillRoom === null ? null : Math.max(0, viewer.seriesStore.maxBars - viewer.seriesStore.barCount);
+      const fitted = room !== null && page.bars.length > room;
+      applyReplayHistoryPage(viewer.seriesStore, fitted ? { ...page, bars: page.bars.slice(page.bars.length - room) } : page, {
         expectedBeforeMs: beforeMs,
         contextHistory: true,
       });
@@ -409,7 +421,7 @@ export function useReplayHistoryRuntime(
         olderCursorRef.current = page.bars.length === 0 && page.has_more && page.next_before_ms < beforeMs
           ? { oldest: storeBeforeMs, next: page.next_before_ms } : null;
       }
-      const nextHasMore = page.has_more;
+      const nextHasMore = page.has_more || fitted;
       // A gap can invalidate the whole target display bucket even when the
       // original fine-grained anchor itself is outside the excluded range.
       // The targeted page gets one attempt; actual post-apply coverage is the
@@ -424,7 +436,7 @@ export function useReplayHistoryRuntime(
       const gapNotice = sourceGaps > 0
         ? t("replay.history.excludedGaps", { count: sourceGaps })
         : null;
-      const nextNotice = !page.has_more
+      const nextNotice = !nextHasMore
         ? (page.history_policy.visible_history_lookback.mode === "DURATION"
           ? t("replay.history.oldRunBound", {
             count: page.history_policy.visible_history_rows,
@@ -466,6 +478,7 @@ export function useReplayHistoryRuntime(
   }, [
     config?.base_interval,
     displayInterval,
+    fillTargetBars,
     hasMore,
     historyKey,
     provider,

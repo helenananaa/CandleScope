@@ -1018,6 +1018,70 @@ test("a closed-bar tail snapshot pages back to its window and a rewind reopens e
 });
 
 
+test("pages that fill a closed-bar tail target never push the newest rows out of a full chart", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  const floor = BOUNDARY_MS - 30 * 60_000;
+  const limits: number[] = [];
+  // The fixture server ignores the limit and always answers with two rows.
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input, "http://fixture.test");
+    const end = Number(url.searchParams.get("before_ms"));
+    limits.push(Number(url.searchParams.get("limit")));
+    const rows = [end - 120_000, end - 60_000].map(time => bar(time));
+    return Response.json(response({ history_boundary_ms: floor, bars: rows,
+      next_before_ms: rows[0]!.open_time_ms, has_more: true }));
+  });
+  const row = (time: number) => ({ time: epochSeconds(time / 1000), open: 100, high: 102, low: 99, close: 101, volume: 10 });
+  // The server window is larger than this chart's budget.
+  const seriesStore = new SeriesWindowStore({ maxBars: 4, intervalSeconds: 60 });
+  seriesStore.replace([row(BOUNDARY_MS - 60_000)]);
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  function Host() {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars: 10_000,
+      replayStartMs: BOUNDARY_MS - 60_000, virtualTimeMs: BOUNDARY_MS, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    return null;
+  }
+  try {
+    await act(async () => { root.render(createElement(Host)); });
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    // The second page asked for the one free slot and kept only its newest row.
+    assert.deepEqual(limits, [3, 1]);
+    assert.equal(seriesStore.barCount, 4);
+    assert.equal(seriesStore.rightTruncated, false);
+    assert.equal(seriesStore.last()?.time, (BOUNDARY_MS - 60_000) / 1000);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 test("history download errors retain retry information and do not poison subsequent loads", async () => {
   let attempts = 0;
   const runtime = provider(async () => {
