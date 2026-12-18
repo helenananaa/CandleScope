@@ -62,6 +62,7 @@ export const REPLAY_ORDER_EVENT_COMMAND_TYPES = [
   "close_position",
   "execute_position_intent",
   "set_position_protection",
+  "set_position_leverage",
   "_training_adjust_capital",
 ] as const;
 export type ReplayOrderEventCommandType = (typeof REPLAY_ORDER_EVENT_COMMAND_TYPES)[number];

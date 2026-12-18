@@ -41,6 +41,8 @@ import { useSharedReplayChartRuntime } from "./replayChartRuntimePool.js";
 import type { ReplayChartResourcePool } from "./replayChartRuntimePool.js";
 import type { ReplayRuntime, ReplayRuntimeLifecycle } from "./useReplayRuntime.js";
 import type { ReplayViewerRuntime } from "./useReplayViewerRuntime.js";
+import { ChartCalendarContext, chartCalendar } from "../market-data/chartCalendar.js";
+import { replayCalendarOffset } from "./replayViewportNavigation.js";
 import { useReplayChartProjection } from "./replayChartProjection.js";
 import { useReplaySharedIndicatorRuntime } from "./useReplaySharedIndicatorRuntime.js";
 import { useReplayIntegrityRuntime } from "./useReplayIntegrityRuntime.js";
@@ -106,6 +108,9 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
   const runtime = useSharedReplayChartRuntime(pool, track.adapter_session_id!);
   // Only the selected adapter receives the reveal event.
   const runRevealed = integrity.integrity?.run_id === runId && integrity.integrity.revealed;
+  const offsetMs = replayCalendarOffset(runRevealed, integrity.integrity?.effective_time_disclosure_policy,
+    integrity.integrity?.start_selection.public_start.timeline_ms, runtime.store.replayStartMs);
+  const calendar = useMemo(() => chartCalendar(offsetMs), [offsetMs]);
   const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId, runRevealed);
   const active = workspace.view.activeCellId === cell.id;
   const scope = `replay:${runId}:${workspace.view.activeWorkspaceId}:${cell.id}`;
@@ -234,10 +239,12 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
     {projection.loading && <div role="status" className="replay-chart-loading">{t("replay.opening")}</div>}
     {projection.error && <InlineAlert tone="danger" className="replay-chart-error"
       action={<Button size="sm" onClick={projection.retry}>{t("replay.retry")}</Button>}>{projection.error}</InlineAlert>}
-    <ReplayTrainingPageShell runtime={runtime} viewer={viewer} indicators={indicators}
-      chartSurfaceRef={surface.ref} chartSurfaceActions={surface.actions}
-      pageExportRef={pageExportRef} preparePageDrawingExport={preparePageDrawingExport}
-      chartSettingsRuntime={settings} cell={cellOptions} />
+    <ChartCalendarContext.Provider value={calendar}>
+      <ReplayTrainingPageShell runtime={runtime} viewer={viewer} indicators={indicators}
+        chartSurfaceRef={surface.ref} chartSurfaceActions={surface.actions}
+        pageExportRef={pageExportRef} preparePageDrawingExport={preparePageDrawingExport}
+        chartSettingsRuntime={settings} cell={cellOptions} />
+    </ChartCalendarContext.Provider>
   </CellFrameContext.Provider>;
 }
 

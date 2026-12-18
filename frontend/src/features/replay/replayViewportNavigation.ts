@@ -5,6 +5,15 @@ import type { ReplayHistoryPage, ReplayHistorySource } from "./replayHistoryProv
 import { replayDisplayBarToKline } from "./replaySeriesProjection.js";
 import type { ReplayDigest } from "./replayTypes.js";
 
+/** Reveal applies to the run even when this adapter was not selected.
+ * Never infer hidden dates from a partial public label. */
+export function replayCalendarOffset(
+  revealed: boolean, policy: string | undefined, publicStartMs: number | undefined, replayStartMs: number | null,
+): number {
+  return revealed && policy === "NONE" && publicStartMs !== undefined && replayStartMs !== null
+    ? publicStartMs - replayStartMs : 0;
+}
+
 /** One bounded display read. This port cannot issue a clock/account command. */
 export async function seekReplayViewportTime(input: {
   requestedTimeMs: number; runId: string; dataEpoch: ReplayDigest;

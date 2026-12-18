@@ -452,7 +452,7 @@ test("Phase 16 account audit API is run-scoped, POST-only, and strictly parsed",
 });
 
 test("Phase 16 report and CSV retain archive/auditor proof and both liquidation domains", () => {
-  const response = parseReplayTrainingReportResponse({
+  const raw = {
     protocol: "replay.v3",
     run_id: "run-16",
     data_fidelity: "EXACT_BAR_COVERAGE",
@@ -500,7 +500,16 @@ test("Phase 16 report and CSV retain archive/auditor proof and both liquidation 
       simulated_account: "MODELLED_ACCOUNT_NOT_MARKET_LIQUIDATION_FEED",
       historical_market: "INDEPENDENT_FEED_OR_UNSUPPORTED",
     },
-  });
+  };
+  const response = parseReplayTrainingReportResponse(raw);
+  const disclosed = { ...raw, integrity: { ...raw.integrity, revealed: true, effective_time_disclosure_policy: "NONE" },
+    public_time_index: { ...raw.public_time_index, policy: "NONE" } };
+  const endedOnAnotherTrack = parseReplayTrainingReportResponse(disclosed);
+  assert.equal(endedOnAnotherTrack.integrity.revealed, true);
+  assert.equal(endedOnAnotherTrack.actual_history, undefined);
+  assert.throws(() => parseReplayTrainingReportResponse({ ...disclosed, public_time_index: raw.public_time_index }));
+  assert.throws(() => parseReplayTrainingReportResponse({ ...raw, revealed: true,
+    actual_history: { replay_start_ms: 1, replay_end_open_ms: 2 } }));
   const exported = buildReplayTrainingReportExport(response);
   assert.equal(
     (exported.account_audit as { status: string }).status,

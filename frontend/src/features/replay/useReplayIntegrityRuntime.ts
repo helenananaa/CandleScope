@@ -137,6 +137,13 @@ export function useReplayIntegrityRuntime(
   const pendingPolicy = useRef(false);
   const pendingReviewOpen = useRef(false);
   const pendingReviewControl = useRef(false);
+  const reviewGeneration = useRef(0);
+  const resetReview = useCallback(() => {
+    reviewGeneration.current += 1;
+    pendingReviewControl.current = false;
+    pendingReviewOpen.current = false;
+    setOperation(current => current === "review" || current === "review-control" ? null : current);
+  }, []);
   const runtimeRef = useRef(runtime);
   const viewerRef = useRef(viewer);
   runtimeRef.current = runtime;
@@ -156,34 +163,47 @@ export function useReplayIntegrityRuntime(
     || viewer.controlPending?.type === "advance"
     || runtime.pendingCommand !== null;
 
+  const refreshReport = useCallback(async (): Promise<void> => {
+    const currentRunId = replayRunId(viewerRef.current);
+    if (currentRunId === null) return;
+    return reportRefreshGate.current.run(currentRunId, async () => {
+      const requestGeneration = generation.current;
+      try {
+        const nextReport = await api.reportRun(currentRunId);
+        if (requestGeneration !== generation.current
+          || replayRunId(viewerRef.current) !== currentRunId) return;
+        setReport(nextReport);
+        setError(null);
+      } catch (cause) {
+        if (requestGeneration !== generation.current) return;
+        setError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.integrityLoad"));
+      }
+    });
+  }, [api]);
+
   const refresh = useCallback(async (): Promise<void> => {
     const currentRunId = replayRunId(viewerRef.current);
     if (currentRunId === null) return;
     return refreshGate.current.run(currentRunId, async () => {
       const requestGeneration = generation.current;
+      // A manual refresh after the run ended must also update the report.
+      // It has a separate retry gate and must not hold up the other evidence.
+      if (replayEffectiveTrainingState(viewerRef.current.marketTracks?.global_clock?.state,
+        runtimeRef.current.store.state, runtimeRef.current.store.controllerClientId) === "ENDED") {
+        void refreshReport();
+      }
       setOperation((current) => current ?? "refresh");
       try {
-        const currentRuntime = runtimeRef.current;
-        const currentViewer = viewerRef.current;
-        const currentState = replayEffectiveTrainingState(
-          currentViewer.marketTracks?.global_clock?.state,
-          currentRuntime.store.state,
-          currentRuntime.store.controllerClientId,
-        );
         const [
           nextIntegrity,
           nextRules,
           nextEquity,
           nextDrawing,
-          nextReport,
         ] = await Promise.all([
           api.integrityRun(currentRunId),
           api.rulesRun(currentRunId),
           api.equityRun(currentRunId, "AUTO", 1_000),
           api.currentDrawingRun(currentRunId),
-          currentState === "ENDED"
-            ? api.reportRun(currentRunId)
-            : Promise.resolve(null),
         ]);
         if (requestGeneration !== generation.current
           || replayRunId(viewerRef.current) !== currentRunId) return;
@@ -199,7 +219,6 @@ export function useReplayIntegrityRuntime(
         ));
         setDrawingLoaded(true);
         setBudget(nextDrawing.budget);
-        setReport(nextReport);
         loadedRunRef.current = currentRunId;
         setError(null);
       } catch (cause) {
@@ -211,7 +230,7 @@ export function useReplayIntegrityRuntime(
         }
       }
     });
-  }, [api]);
+  }, [api, refreshReport]);
 
   const refreshEquity = useCallback(async (): Promise<void> => {
     const currentRunId = replayRunId(viewerRef.current);
@@ -235,24 +254,6 @@ export function useReplayIntegrityRuntime(
     });
   }, [api]);
 
-  const refreshReport = useCallback(async (): Promise<void> => {
-    const currentRunId = replayRunId(viewerRef.current);
-    if (currentRunId === null) return;
-    return reportRefreshGate.current.run(currentRunId, async () => {
-      const requestGeneration = generation.current;
-      try {
-        const nextReport = await api.reportRun(currentRunId);
-        if (requestGeneration !== generation.current
-          || replayRunId(viewerRef.current) !== currentRunId) return;
-        setReport(nextReport);
-        setError(null);
-      } catch (cause) {
-        if (requestGeneration !== generation.current) return;
-        setError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.integrityLoad"));
-      }
-    });
-  }, [api]);
-
   const discardPendingViewActions = useCallback(() => {
     if (viewTimer.current !== null) clearTimeout(viewTimer.current);
     viewTimer.current = null;
@@ -261,6 +262,7 @@ export function useReplayIntegrityRuntime(
 
   useEffect(() => {
     generation.current += 1;
+    resetReview();
     discardPendingViewActions();
     viewActionsPaused.current = false;
     setIntegrity(null);
@@ -275,7 +277,7 @@ export function useReplayIntegrityRuntime(
     setError(null);
     loadedRunRef.current = null;
     if (runId !== null) void refresh();
-  }, [discardPendingViewActions, refresh, runId]);
+  }, [discardPendingViewActions, refresh, resetReview, runId]);
 
   useEffect(() => {
     if (
@@ -284,12 +286,25 @@ export function useReplayIntegrityRuntime(
       || !equityVisible
       || loadedRunRef.current !== runId
     ) return;
-    // Rules, integrity and drawings are revisioned evidence, not per-bar
-    // projections.  The training stream already carries the live portfolio;
-    // only the chart-oriented equity series needs one post-commit refresh.
-    const timer = setTimeout(() => { void refreshEquity(); }, 50);
-    return () => clearTimeout(timer);
+    // The clock also changes on a settled step. Leave rules, drawings and
+    // the full report alone while refreshing the visible drawer.
+    const abort = new AbortController();
+    const timer = setTimeout(() => {
+      void refreshEquity();
+      void api.integrityRun(runId, abort.signal).then(next => {
+        if (!abort.signal.aborted && next.run_id === runId) {
+          setIntegrity(current => current?.run_id === runId
+            && current.effective_time_disclosure_policy === next.effective_time_disclosure_policy
+            ? { ...current, public_time: next.public_time } : current);
+        }
+      }).catch((cause: unknown) => {
+        if (!abort.signal.aborted) setError(cause instanceof Error
+          ? describeError(cause, cause.message) : t("replay.rt.integrityLoad"));
+      });
+    }, 50);
+    return () => { clearTimeout(timer); abort.abort(); };
   }, [
+    api,
     clockIsAdvancing,
     equityVisible,
     effectiveState,
@@ -297,6 +312,8 @@ export function useReplayIntegrityRuntime(
     globalClock?.tick,
     refreshEquity,
     runId,
+    runtime.store.sessionId,
+    runtime.store.virtualTimeMs,
     runtime.store.revision,
   ]);
 
@@ -305,6 +322,7 @@ export function useReplayIntegrityRuntime(
     // The terminal adapter snapshot and immutable v2 report commit are
     // separate projections of one command. Retry while the report is absent;
     // a transient read cannot strand an already-ended training page forever.
+    void refreshReport();
     const timer = setInterval(() => { void refreshReport(); }, 1_000);
     return () => clearInterval(timer);
   }, [effectiveState, refreshReport, report, runId]);
@@ -387,6 +405,7 @@ export function useReplayIntegrityRuntime(
 
   useEffect(() => () => {
     generation.current += 1;
+    reviewGeneration.current += 1;
     discardPendingViewActions();
   }, [discardPendingViewActions]);
 
@@ -470,7 +489,8 @@ export function useReplayIntegrityRuntime(
     if (pendingReviewOpen.current) throw new Error("another Review is opening");
     pendingReviewOpen.current = true;
     const wasPaused = viewActionsPaused.current;
-    const runGeneration = generation.current;
+    const opening = ++reviewGeneration.current;
+    pendingReviewControl.current = false;
     viewActionsPaused.current = true;
     // A read-only projection must open after any already-submitted training
     // telemetry. Drop unsent samples and stop collecting during Review.
@@ -479,22 +499,24 @@ export function useReplayIntegrityRuntime(
     setError(null);
     try {
       await viewWork.current;
-      if (generation.current !== runGeneration) throw new Error("Review run changed before opening");
+      if (reviewGeneration.current !== opening) throw new DOMException("Review closed", "AbortError");
       const response = await api.reviewRun(currentRunId, eventId);
-      if (generation.current !== runGeneration) throw new Error("Review run changed while opening");
+      if (reviewGeneration.current !== opening) throw new DOMException("Review closed", "AbortError");
       setReview(response);
       setRules(response.projection.rules);
       setBudget(response.budget);
       return response;
     } catch (cause) {
-      if (generation.current === runGeneration) {
+      if (reviewGeneration.current === opening) {
         viewActionsPaused.current = wasPaused;
         setError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.reviewLoad"));
       }
       throw cause;
     } finally {
-      pendingReviewOpen.current = false;
-      setOperation((current) => current === "review" ? null : current);
+      if (reviewGeneration.current === opening) {
+        pendingReviewOpen.current = false;
+        setOperation(current => current === "review" ? null : current);
+      }
     }
   }, [api, discardPendingViewActions]);
 
@@ -511,6 +533,7 @@ export function useReplayIntegrityRuntime(
       throw new Error("ReviewMode is not active");
     }
     if (pendingReviewControl.current) throw new Error("another Review control is pending");
+    const controlling = reviewGeneration.current;
     pendingReviewControl.current = true;
     setOperation("review-control");
     setError(null);
@@ -525,6 +548,7 @@ export function useReplayIntegrityRuntime(
           playback_rate: options.playbackRate ?? null,
         },
       );
+      if (reviewGeneration.current !== controlling) throw new DOMException("Review closed", "AbortError");
       if (response.review_id !== current.review_id
         || response.original_state_hash !== current.original_state_hash) {
         throw new Error("Review cursor response drifted from its immutable session");
@@ -546,13 +570,15 @@ export function useReplayIntegrityRuntime(
       setBudget(response.budget);
       return response;
     } catch (cause) {
-      setError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.reviewCursor"));
+      if (reviewGeneration.current === controlling) {
+        setError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.reviewCursor"));
+      }
       throw cause;
     } finally {
-      pendingReviewControl.current = false;
-      setOperation((currentOperation) => (
-        currentOperation === "review-control" ? null : currentOperation
-      ));
+      if (reviewGeneration.current === controlling) {
+        pendingReviewControl.current = false;
+        setOperation(current => current === "review-control" ? null : current);
+      }
     }
   }, [api, review]);
 
@@ -572,11 +598,12 @@ export function useReplayIntegrityRuntime(
   ]);
 
   const closeReview = useCallback(() => {
+    resetReview();
     viewActionsPaused.current = false;
     setReview(null);
     setForked(null);
     void refresh();
-  }, [refresh]);
+  }, [refresh, resetReview]);
 
   const forkReview = useCallback(async (eventId: string): Promise<ReplayReviewForkResponse> => {
     const currentRunId = replayRunId(viewerRef.current);

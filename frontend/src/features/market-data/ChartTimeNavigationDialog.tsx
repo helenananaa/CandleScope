@@ -1,6 +1,7 @@
 import { Button } from "../../components/ui/Button.js";
 import { SegmentedControl } from "../../components/ui/Choice.js";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { ChartCalendarContext } from "./chartCalendar.js";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { formatUtcDateTimeInput } from "../../utils/utcDateTimeInput.js";
@@ -38,13 +39,14 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
   onSubmit(timeMs: number): Promise<Array<{ cellId: string; result: ChartTimeSeekResult }>>;
 }) {
   useLocale();
+  const calendar = useContext(ChartCalendarContext);
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const sequence = useRef(0);
   const localZone = useMemo(localTimeZone, []);
   const [mode, setMode] = useState<ChartTimeZoneMode>(readChartTimeZoneMode);
   const zone = chartTimeZone(mode, localZone);
-  const [input, setInput] = useState(() => wallInput(initialTimeMs ?? Date.now(), zone));
+  const [input, setInput] = useState(() => wallInput(initialTimeMs === undefined ? Date.now() : calendar.toCalendar(initialTimeMs), zone));
   const { value, instant } = input;
   // Switching zones keeps the same instant and rewrites the wall time.
   const changeMode = (next: ChartTimeZoneMode) => {
@@ -85,7 +87,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
     const resolved = parsed.resolution === "gap"
       ? `${t("chartTime.gap", { zone, time: chartTimeLabel(timeMs, zone) })} `
       : parsed.resolution === "overlap" ? `${t("chartTime.overlap", { zone, time: chartTimeLabel(timeMs, zone) })} ` : "";
-    await run(() => onSubmit(timeMs), resolved);
+    await run(() => onSubmit(calendar.toChart(timeMs)), resolved);
   }
   /** One seek at a time; a newer one supersedes the message of an older one. */
   async function run(start: () => Promise<ChartTimeOutcomes> | null, prefix = "", syncInput = false) {
@@ -101,13 +103,13 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
       let text = status === "located" && own?.status === "located"
         ? hideDates ? t(own.exact ? "chartTime.moved" : "chartTime.movedNearest")
         : mode === "local"
-          ? t(own.exact ? "chartTime.locatedZoned" : "chartTime.nearestZoned", { time: chartTimeLabel(own.actualTimeMs, zone) })
-          : t(own.exact ? "chartTime.located" : "chartTime.nearest", { time: formatUtcDateTimeInput(own.actualTimeMs).replace("T", " ") })
+          ? t(own.exact ? "chartTime.locatedZoned" : "chartTime.nearestZoned", { time: chartTimeLabel(calendar.toCalendar(own.actualTimeMs), zone) })
+          : t(own.exact ? "chartTime.located" : "chartTime.nearest", { time: formatUtcDateTimeInput(calendar.toCalendar(own.actualTimeMs)).replace("T", " ") })
         : t(status === "empty" ? "chartTime.empty" : status === "invalid" ? "chartTime.invalid" : "chartTime.unavailable");
       if (outcomes.some((item) => item.cellId !== cellId && item.result.status !== "located")) text += ` ${t("chartTime.linkFailed")}`;
       setMessage(prefix + text);
       // A shortcut fills the field with where it went, so it can be adjusted from there.
-      if (syncInput && own?.status === "located") setInput(wallInput(own.actualTimeMs, zone));
+      if (syncInput && own?.status === "located") setInput(wallInput(calendar.toCalendar(own.actualTimeMs), zone));
     } catch { if (ticket === sequence.current) setMessage(t("chartTime.unavailable")); }
     finally { if (ticket === sequence.current) setBusy(false); }
   }
@@ -117,7 +119,7 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
     const edge = await source.latest().catch(() => null);
     if (ticket !== sequence.current) return;
     setBusy(false);
-    if (edge !== null) setInput(wallInput(edge, zone));
+    if (edge !== null) setInput(wallInput(calendar.toCalendar(edge), zone));
     setMessage(t(edge !== null ? "chartTime.latestDone" : "chartTime.unavailable"));
   }
   return <dialog ref={dialog} className="chart-time-dialog" aria-labelledby={`${id}-title`} onCancel={onClose}>
@@ -150,13 +152,13 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
           <Button size="sm" variant="secondary" onClick={() => {
             sequence.current += 1; setBusy(false);
             const first = shortcuts.firstLoaded();
-            if (first !== null) setInput(wallInput(first, zone));
+            if (first !== null) setInput(wallInput(calendar.toCalendar(first), zone));
             setMessage(first === null ? t("chartTime.unavailable")
-              : hideDates ? t("chartTime.firstLoadedHidden") : t("chartTime.firstLoadedDone", { time: chartTimeLabel(first, zone) }));
+              : hideDates ? t("chartTime.firstLoadedHidden") : t("chartTime.firstLoadedDone", { time: chartTimeLabel(calendar.toCalendar(first), zone) }));
           }}>{t("chartTime.firstLoaded")}</Button>
           <Button size="sm" variant="secondary" disabled={shortcuts.lastViewedMs === null}
             title={shortcuts.lastViewedMs === null ? t("chartTime.noLastViewed")
-              : hideDates ? undefined : t("chartTime.lastViewedAt", { time: chartTimeLabel(shortcuts.lastViewedMs, zone) })}
+              : hideDates ? undefined : t("chartTime.lastViewedAt", { time: chartTimeLabel(calendar.toCalendar(shortcuts.lastViewedMs), zone) })}
             onClick={() => { void run(() => shortcuts.jumpLastViewed(), "", true); }}>{t("chartTime.lastViewed")}</Button>
         </div>
       </>}
