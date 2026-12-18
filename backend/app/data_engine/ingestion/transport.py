@@ -407,11 +407,7 @@ class TransportLayer:
         return bool(getattr(plugin, "manages_physical_admission", False)
                     and getattr(plugin, "supports_download_window", False))
 
-    async def _enter_proxy(self, pool, req: TransportRequest):
-        # Only this layer's own placements may move. A supplied route or
-        # reservation already names its quota owner and client.
-        movable = (req.quota_reservation is None and req.proxy_route is None
-                   and self._cfg.proxy_strategy == "balanced")
+    async def _enter_proxy(self, pool, req: TransportRequest, *, movable: bool):
         admission = await self.http_admission(req) if req.proxy_route is None else None
         while True:
             if admission is not None and not admission.allowed and req.defer_on_rate_limit:
@@ -455,9 +451,12 @@ class TransportLayer:
         reservation = req.quota_reservation
         if reservation is not None and reservation.proxy_route is not None:
             req.proxy_route = reservation.proxy_route
+        # A supplied route or reservation already names its quota owner and client.
+        movable = (reservation is None and req.proxy_route is None
+                   and self._cfg.proxy_strategy == "balanced")
         route = None
         try:
-            route = await self._enter_proxy(pool, req)
+            route = await self._enter_proxy(pool, req, movable=movable)
             started = time.monotonic()
             result = await self._http_fetch(req)
             from app.exchanges.public_download import current_download
@@ -482,6 +481,10 @@ class TransportLayer:
         finally:
             if route is not None:
                 pool.end(route)
+            elif movable:
+                # Deferred before taking the connection. Retrying this request
+                # must not turn a tentative candidate into a caller binding.
+                req.proxy_route = None
 
     async def _http_fetch(self, req: TransportRequest) -> list[RawMessage]:
         """Fetch data via REST API for any stream type.
@@ -959,6 +962,12 @@ class TransportLayer:
                 raise TransportError(str(exc)) from exc
             quota_request.egress_group = req.proxy_route.egress_group
             quota_rule = scope_rate_limit_rule(quota_rule, quota_request.egress_group)
+            if self._cfg.proxy_strategy == "balanced":
+                # All exits may have free tunnels but occupied public HTTP
+                # endpoints. Wait before binding a client so any exit can win.
+                from app.exchanges.public_admission import get_public_admission
+
+                return await get_public_admission(self._rate_limits).inspect_endpoint(quota_rule, quota_request)
         return await self._rate_limits.inspect(quota_rule, quota_request)
 
     async def _wait_for_http_admission(

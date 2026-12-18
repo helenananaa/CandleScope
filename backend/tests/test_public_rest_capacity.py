@@ -403,6 +403,54 @@ async def test_other_public_users_of_an_endpoint_count_in_route_selection():
 
 
 @pytest.mark.anyio
+async def test_unbound_transport_waits_for_endpoint_capacity_before_choosing_client(
+    monkeypatch,
+):
+    cfg, pool, manager = config(), ProxyPool(), RateLimitManager()
+    monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+    transport = TransportLayer(cfg)
+    transport._rate_limits = manager
+    binding = SimpleNamespace(
+        protocol=lambda: SimpleNamespace(rest_request=lambda req, config: None),
+        provider_rate_limit_endpoint=lambda req: PATH,
+        rate_limit_policy=lambda cfg: RateLimitPolicy(endpoint_rules=(RULE,)),
+    )
+    transport._registry = SimpleNamespace(get_plugin=lambda _: binding)
+    scheduler = get_public_admission(manager)
+    held = [
+        await scheduler.acquire([scope_rate_limit_rule(RULE, group)], TARGET)
+        for group in "aabb"
+    ]
+    sent = []
+
+    async def wait(_delay):
+        assert not held[-1].settled and not any(pool._active.values())
+        held[-1].finish(status_code=200)
+
+    async def physical(req):
+        sent.append(req.proxy_route.id)
+        return []
+
+    monkeypatch.setattr(manager, "wait_for_change", wait)
+    monkeypatch.setattr(transport, "_http_fetch", physical)
+    descriptor = StreamDescriptor(
+        "BTCUSDT", StreamType.KLINE, interval="1m", market_type="futures"
+    )
+    try:
+        request = TransportRequest(descriptor, defer_on_rate_limit=True)
+        with pytest.raises(RateLimitDeferred, match="endpoint_concurrency"):
+            await transport.http_fetch(request)
+        assert request.proxy_route is None and not sent
+        request.defer_on_rate_limit = False
+        await transport.http_fetch(request)
+        assert sent == ["b"] and not any(pool._active.values())
+        assert scheduler.snapshot()["counts"]["attempts"] == 4
+    finally:
+        for permit in held:
+            permit.finish(status_code=200)
+
+
+@pytest.mark.anyio
 async def test_balanced_rest_reselects_on_capacity_change_without_corrupting_a_reservation(
     monkeypatch,
 ):

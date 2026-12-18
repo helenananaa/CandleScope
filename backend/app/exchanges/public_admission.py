@@ -200,6 +200,13 @@ class PublicAdmission:
         """A routing hint only. Admission rechecks under the scheduler lock."""
         return bool(rule.max_concurrency and self._by_bucket[rule.bucket_key] >= rule.max_concurrency)
 
+    async def inspect_endpoint(self, rule: RateLimitRule, request: HistoricalRequest) -> RateLimitAdmission:
+        """Inspect an unbound request without claiming quota or a proxy connection."""
+        admission = await self.manager.inspect(rule, request)
+        if admission.allowed and self.endpoint_full(rule):
+            return self._deferred(rule, request, "endpoint_concurrency").admission
+        return admission
+
     def refresh(self) -> None:
         """Wake consumers after business cancellation, completion or promotion."""
         self._prune()
