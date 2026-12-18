@@ -50,6 +50,8 @@ def test_reference_and_colocated_have_identical_full_report_and_result(tmp_path,
             service.shutdown()
     assert results[0]["report"] == results[1]["report"]
     assert results[0]["result"] == results[1]["result"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(*results)
 
 
 def hanging_provider(tmp_path, monkeypatch):

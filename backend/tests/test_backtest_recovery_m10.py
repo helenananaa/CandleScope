@@ -146,7 +146,7 @@ def test_trade_timeout_preserves_v2_checkpoint_and_explicit_resume_is_exact(
         provider=DeterministicFakeProvider(),
         now_ms=7,
     )
-    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
+    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash", "cost_sensitivity"):
         assert resumed["result"][name] == uninterrupted["result"][name], {
             "name": name,
             "differing": {
@@ -277,7 +277,7 @@ def test_bar_worker_fault_points_resume_without_hash_drift(
         provider=registry.require("builtin-order-command-v1").factory(),
         now_ms=7,
     )
-    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
+    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash", "cost_sensitivity"):
         assert resumed["result"][name] == uninterrupted["result"][name], {
             "name": name,
             "differing": {
@@ -360,7 +360,7 @@ def _check_legacy_bar_targets_after_resume(tmp_path, monkeypatch, first_close, p
         assert service.requeue_interrupted_run(interrupted, expected_generation=1, now_ms=4)
         service._fault_injector = None
         resumed = execute(interrupted)
-        for key in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
+        for key in ("decision_hash", "fill_hash", "ledger_hash", "report_hash", "cost_sensitivity"):
             assert resumed["result"][key] == result["result"][key]
     finally:
         service.shutdown()
@@ -425,7 +425,7 @@ def test_funding_fault_resume_does_not_duplicate_settlement(tmp_path: Path) -> N
         now_ms=7,
     )
     assert resumed["result"]["ledger"]["account"]["funding_event_count"] == 1
-    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
+    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash", "cost_sensitivity"):
         assert resumed["result"][name] == uninterrupted["result"][name]
     service.shutdown()
 
@@ -470,7 +470,7 @@ def test_sqlite_busy_keeps_prior_safe_checkpoint_and_can_resume(tmp_path: Path) 
         provider=DeterministicFakeProvider(),
         now_ms=7,
     )
-    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
+    for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash", "cost_sensitivity"):
         assert resumed["result"][name] == uninterrupted["result"][name]
     service.shutdown()
 

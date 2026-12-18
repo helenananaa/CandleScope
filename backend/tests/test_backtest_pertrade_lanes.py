@@ -143,6 +143,8 @@ def test_trade_lanes_have_identical_results_reports_and_final_state(tmp_path, mo
     for other in (batched, colocated):
         assert other["result"] == reference["result"]
         assert other["report"] == reference["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(reference, batched, colocated)
     # Engine, provider and planner state at every periodic and final checkpoint.
     assert len(reference_checkpoints) == 8
     assert batched_checkpoints == reference_checkpoints

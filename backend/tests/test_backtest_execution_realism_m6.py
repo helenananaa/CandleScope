@@ -469,8 +469,12 @@ def test_public_runtime_report_contains_v2_trace_lifecycle_and_sensitivity(
         )
         assert report["fill_trace"]["complete"] is True
         assert report["order_events"]
-        assert len(report["cost_sensitivity"]["scenarios"]) == 5
-        assert report["cost_sensitivity"]["included_in_primary_config_hash"] is False
+        # The result is published first; the matrix follows in its own record (#935).
+        from tests.test_backtest_deferred_sensitivity import REF, settled_matrix
+        assert report["cost_sensitivity"] == REF
+        matrix = settled_matrix(runtime.service, str(created["run_id"]))
+        assert len(matrix["scenarios"]) == 5
+        assert matrix["included_in_primary_config_hash"] is False
         assert "volume participation" not in report["unmodeled"]
         assert "intrabar path" in report["unmodeled"]
     finally:

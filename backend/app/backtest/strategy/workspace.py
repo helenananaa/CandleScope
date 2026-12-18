@@ -14,8 +14,8 @@ from app.backtest.strategy.builtin import (
 from app.backtest.strategy.pine_adapter import MATRIX_VERSION, analyze_pine_strategy
 from app.backtest.strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, SOURCE_SCHEMA, ORDER_CONTRACT, PineEngineProvider, analyze as analyze_engine, validate_libraries
 from app.backtest.strategy.protocol import StrategyProviderError, canonical_hash
-from app.backtest.external_provider.contracts import EXTERNAL_REVISION, parse_manifest
 from app.backtest.pine_risk_state import STOP_FUNCTIONS
+from app.backtest.external_provider import EXTERNAL_REVISION
 
 STRATEGY_REVISION_SCHEMA = "STRATEGY_REVISION_V2"
 COMPILE_RECEIPT_SCHEMA = "STRATEGY_COMPILE_RECEIPT_V2"
@@ -78,6 +78,10 @@ def pine_execution_source(source: str, libraries: Mapping[str, str], pine_analys
 
 
 def compile_revision(payload: Mapping[str, object], *, now_ms: int) -> dict[str, Any]:
+    # The pydantic manifest contract is compiler-only; run workers import this
+    # module through the service and never compile.
+    from app.backtest.external_provider.contracts import parse_manifest
+
     language = str(payload.get("language") or "BUILTIN_TEMPLATE").upper()
     if language not in LANGUAGES:
         raise StrategyProviderError(

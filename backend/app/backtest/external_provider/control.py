@@ -8,23 +8,21 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.backtest.repository import BacktestRepository
 from app.backtest.strategy.protocol import StrategyProviderError
 from app.core.config import BacktestSettings
 
-from .contracts import (
-    CONNECTION_PROTOCOL,
-    EXTERNAL_REVISION,
-    ExternalProviderManifest,
-    parse_manifest,
-)
+from . import CONNECTION_PROTOCOL, EXTERNAL_REVISION
 from .journal import ExternalCallJournal
 from .provider import ExternalDecisionProvider
 from .repository import ExternalConnectionRepository
 from .sample import command, descriptor
 from .wire import digest, encode
+
+if TYPE_CHECKING:
+    from .contracts import ExternalProviderManifest
 
 
 class ExternalStartError(RuntimeError):
@@ -61,6 +59,8 @@ class ExternalProviderControl:
         self.store.close()
 
     def manifest(self, revision_id: str, *, require_active: bool = True) -> ExternalProviderManifest:
+        from .contracts import parse_manifest
+
         self.require_enabled()
         row = self.revisions.get_strategy_revision(revision_id)
         if row is None or (require_active and row["archived_at_ms"] is not None) or row["base_revision_id"] != EXTERNAL_REVISION:

@@ -167,3 +167,5 @@ def test_fused_switch_preserves_complete_spawned_result_and_report(tmp_path, mon
             service.shutdown()
     assert results[0]["result"] == results[1]["result"]
     assert results[0]["report"] == results[1]["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(*results)

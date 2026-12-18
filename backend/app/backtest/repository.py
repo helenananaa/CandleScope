@@ -16,6 +16,17 @@ from .run_updates import run_updates_for
 
 F = TypeVar("F", bound=Callable[..., Any])
 
+_INTERRUPT_COST_SENSITIVITY = (
+    "UPDATE backtest_cost_sensitivity SET state = 'INTERRUPTED', failure_code = 'WORKER_INTERRUPTED', "
+    "failure_message = 'the worker stopped before the cost sensitivity matrix was stored', updated_at_ms = ? "
+    "WHERE run_id = ? AND state = 'COMPUTING'"
+)
+# Appended to a matrix record update: a NULL generation means any.
+_AT_GENERATION = (
+    " AND (? IS NULL OR EXISTS (SELECT 1 FROM backtest_runs AS runs"
+    " WHERE runs.run_id = backtest_cost_sensitivity.run_id AND runs.generation = ?))"
+)
+
 
 def _locked(method: F) -> F:
     @wraps(method)
@@ -677,6 +688,8 @@ class BacktestRepository:
             payload,
         )
         self.connection.commit()
+        if cursor.rowcount == 1:
+            self.run_updates.notify_queue()
         return cursor.rowcount == 1
 
     @_locked
@@ -723,6 +736,7 @@ class BacktestRepository:
                 payload,
             )
             connection.commit()
+            self.run_updates.notify_queue()
             return "INSERTED"
         except Exception:
             connection.rollback()
@@ -750,6 +764,8 @@ class BacktestRepository:
         )
         self.connection.commit()
         self.run_updates.notify(run_id)
+        if state == "QUEUED":
+            self.run_updates.notify_queue()
 
     @_locked
     def compare_and_set_run_state(
@@ -780,6 +796,8 @@ class BacktestRepository:
         self.connection.commit()
         if cursor.rowcount == 1:
             self.run_updates.notify(run_id)
+            if state == "QUEUED":
+                self.run_updates.notify_queue()
         return cursor.rowcount == 1
 
     @_locked
@@ -1092,9 +1110,28 @@ class BacktestRepository:
                         (now_ms, row["run_id"]),
                     )
                     recovered.append((row["run_id"], generation))
+            # A matrix whose worker lost its lease, or that no lease holds at startup,
+            # will never finish. Its inputs died with the worker, so it is not resumed.
+            interrupted = [str(item[0]) for item in connection.execute(
+                """SELECT matrix.run_id FROM backtest_job_leases AS leases
+                   JOIN backtest_cost_sensitivity AS matrix ON matrix.run_id = leases.run_id
+                   WHERE leases.expires_at_ms < ? AND matrix.state = 'COMPUTING'""",
+                (now_ms,),
+            ).fetchall()]
+            if recover_orphans:
+                interrupted.extend(str(item[0]) for item in connection.execute(
+                    """SELECT run_id FROM backtest_cost_sensitivity AS matrix WHERE state = 'COMPUTING'
+                       AND NOT EXISTS (SELECT 1 FROM backtest_job_leases WHERE run_id = matrix.run_id)""",
+                ).fetchall())
+            for run_id in interrupted:
+                connection.execute(_INTERRUPT_COST_SENSITIVITY, (now_ms, run_id))
             connection.execute("DELETE FROM backtest_job_leases WHERE expires_at_ms < ?", (now_ms,))
         for run_id, _ in recovered:
             self.run_updates.notify(run_id)
+        for run_id in interrupted:
+            self.run_updates.notify(run_id)
+        if recovered:
+            self.run_updates.notify_queue()
         return [row["run_id"] for row in expired], recovered
 
     @_locked
@@ -1162,12 +1199,16 @@ class BacktestRepository:
         )]
 
     @_locked
-    def release_lease(self, run_id: str, *, owner: str) -> None:
-        self.connection.execute(
+    def release_lease(self, run_id: str, *, owner: str, now_ms: int) -> None:
+        released = self.connection.execute(
             "DELETE FROM backtest_job_leases WHERE run_id = ? AND owner = ?",
             (run_id, owner),
-        )
+        ).rowcount
+        # The lease holder has returned, so a matrix still COMPUTING can no longer finish.
+        settled = released and self.connection.execute(_INTERRUPT_COST_SENSITIVITY, (now_ms, run_id)).rowcount
         self.connection.commit()
+        if settled:
+            self.run_updates.notify(run_id)
 
     @_locked
     def insert_trial(self, payload: dict[str, Any]) -> None:
@@ -1671,8 +1712,14 @@ class BacktestRepository:
         signal_trace_rows: list[dict[str, Any]] | None = None,
         chart_cache: dict[str, Any] | None = None,
         report_chunks: dict[str, str] | None = None,
+        cost_sensitivity_pending: bool = False,
     ) -> None:
-        """Atomically persist the immutable report, completion audit, and state."""
+        """Atomically persist the immutable report, completion audit, and state.
+
+        With ``cost_sensitivity_pending`` the run's matrix record starts as
+        COMPUTING in the same commit, so a completed run always has a known
+        matrix state.
+        """
         connection = self.connection
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -1783,11 +1830,83 @@ class BacktestRepository:
                 (run_id,),
             )
             connection.execute("DELETE FROM backtest_checkpoint_chunks WHERE run_id = ?", (run_id,))
+            if cost_sensitivity_pending:
+                connection.execute(
+                    "INSERT INTO backtest_cost_sensitivity(run_id, report_hash, state, updated_at_ms) "
+                    "VALUES (?, ?, 'COMPUTING', ?)",
+                    (run_id, report_hash, updated_at_ms),
+                )
             connection.commit()
             self.run_updates.notify(run_id)
         except Exception:
             connection.rollback()
             raise
+
+    @_locked
+    def end_cost_sensitivity(
+        self,
+        run_id: str,
+        *,
+        state: str,
+        updated_at_ms: int,
+        matrix_json: str | None = None,
+        matrix_hash: str | None = None,
+        code: str | None = None,
+        message: str | None = None,
+        generation: int | None = None,
+    ) -> bool:
+        """Settle a COMPUTING matrix record. Returns False when it was already settled.
+
+        A READY matrix also replaces INTERRUPTED: only the worker that published the run
+        computes it, so a worker whose lease expired while it was still alive (a laptop
+        asleep, for example) keeps the matrix it finished. With ``generation`` the write
+        applies only while the run is still at that generation, so a supervisor cleaning
+        up after a superseded worker cannot settle a newer worker's matrix.
+        """
+        cursor = self.connection.execute(
+            """UPDATE backtest_cost_sensitivity SET state = ?, matrix_json = ?, matrix_hash = ?,
+                   failure_code = ?, failure_message = ?, updated_at_ms = ?
+               WHERE run_id = ? AND (state = 'COMPUTING' OR (state = 'INTERRUPTED' AND ? = 'READY'))"""
+            + _AT_GENERATION,
+            (state, matrix_json, matrix_hash, code, message, updated_at_ms, run_id, state, generation, generation),
+        )
+        self.connection.commit()
+        if cursor.rowcount != 1:
+            return False
+        self.run_updates.notify(run_id)
+        return True
+
+    @_locked
+    def interrupt_cost_sensitivity(self, run_id: str, *, now_ms: int, generation: int | None = None) -> bool:
+        changed = self.connection.execute(
+            _INTERRUPT_COST_SENSITIVITY + _AT_GENERATION, (now_ms, run_id, generation, generation)).rowcount
+        self.connection.commit()
+        if changed:
+            self.run_updates.notify(run_id)
+        return bool(changed)
+
+    @_locked
+    def get_cost_sensitivity(self, run_id: str) -> tuple[dict[str, Any] | None, str | None]:
+        """The matrix record and the stored report hash, read together."""
+        connection = self.connection
+        connection.execute("SAVEPOINT cost_sensitivity_read")
+        try:
+            row = connection.execute(
+                "SELECT * FROM backtest_cost_sensitivity WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            report = connection.execute(
+                "SELECT report_hash FROM backtest_reports WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            return (None if row is None else dict(row)), (None if report is None else report[0])
+        finally:
+            connection.execute("RELEASE cost_sensitivity_read")
+
+    @_locked
+    def cost_sensitivity_status(self, run_id: str) -> tuple[str, str | None] | None:
+        row = self.connection.execute(
+            "SELECT state, failure_code FROM backtest_cost_sensitivity WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        return None if row is None else (str(row[0]), row[1])
 
     @_locked
     def get_report(self, run_id: str) -> dict[str, Any] | None:

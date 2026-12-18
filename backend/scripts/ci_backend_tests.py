@@ -102,10 +102,13 @@ STAGES = {
         "test_script_batch_input_scope.py",
     ),
     # Strategy hosts without the Pine engine: Host planning and fee caps, Python snapshots,
-    # Pine risk-stop windows and restored runs (#827).
+    # Pine risk-stop windows and restored runs (#827), the run worker's lean
+    # imports, standby process, acknowledgement and queue wake-up (#920), and the
+    # cost-sensitivity matrix computed after the result is published (#935).
     "strategy": (
         "test_backtest_host_policy_m5.py", "test_backtest_colocated.py",
         "test_pine_risk_stops.py", "test_backtest_recovery_m10.py",
+        "test_backtest_worker_standby.py", "test_backtest_deferred_sensitivity.py",
     ),
     # Data engine: history, backfill, catalogs, ingestion, preparation, order books and trades.
     # test_review_regressions.py sits here too: its alert indicator check reads stored bars.
