@@ -35,9 +35,12 @@ def task(start=0, count=83, *, interval="1m", market="futures"):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "state", ["first_budget", "first_probe", "spent", "cooldown", "recovery", "proxy_backoff"]
+    "state",
+    ["first_budget", "first_probe", "spent", "cooldown", "recovery", "proxy_backoff"],
 )
-async def test_cold_exit_keeps_its_warmup_place_without_allowing_a_request(state, monkeypatch):
+async def test_cold_exit_keeps_its_warmup_place_without_allowing_a_request(
+    state, monkeypatch
+):
     clock = 1000.0
     monkeypatch.setattr(
         "app.exchanges.rate_limits.time",
@@ -54,7 +57,9 @@ async def test_cold_exit_keeps_its_warmup_place_without_allowing_a_request(state
     pool = ProxyPool()
     a, b = pool.routes(cfg, "binance")
     manager = RateLimitManager(conservative_cold_start=state != "spent")
-    small = HistoricalRequest("binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=41)
+    small = HistoricalRequest(
+        "binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=41
+    )
     larger = replace(small, limit=240)
     rule = replace(
         BinancePlugin._rate_limit_policy().rule_for(small),
@@ -280,6 +285,63 @@ def test_overlapping_history_route_choices_reuse_a_warm_tunnel_if_other_exits_ca
         assert peak == expected_peak
 
     asyncio.run(run())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "fast,other,expected",
+    [
+        # A noisy four-exit trace. The medians differ by more than 3x, but
+        # their ordinary response times overlap. Reuse B before reconnecting A.
+        (
+            [0.56, 0.30, 1.31, 0.25, 0.53, 0.28, 0.23],
+            [0.36, 0.55, 1.45, 1.12, 0.56, 2.16, 1.34],
+            "b",
+        ),
+        # A single opposite outlier on each consistently separated route
+        # must not undo demotion.
+        (
+            [0.10, 0.10, 0.11, 0.09, 0.10, 0.10, 1.40],
+            [0.42, 0.41, 0.09, 0.39, 0.41, 0.42, 0.40],
+            "a",
+        ),
+    ],
+)
+async def test_balanced_history_distinguishes_jitter_from_sustained_delay(
+    fast, other, expected
+):
+    cfg = IngestionConfig(
+        proxy_mode="pool",
+        proxy_strategy="balanced",
+        proxy_routes=[
+            {"id": group, "url": f"http://127.0.0.1:{31780 + i}", "egress_group": group}
+            for i, group in enumerate("ab")
+        ],
+    )
+    pool = ProxyPool()
+    a, b = pool.routes(cfg, "binance")
+    for route, samples in [(a, fast), (b, other)]:
+        for elapsed in samples:
+            pool.record(route, "binance", elapsed=elapsed, history=True)
+    req = HistoricalRequest(
+        "binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=83
+    )
+    rule = BinancePlugin._rate_limit_policy().rule_for(req)
+    preferred = set()
+    pool.begin(a, "binance")
+    try:
+        choice = await pool.select_rest(
+            cfg,
+            req,
+            rule,
+            RateLimitManager(),
+            spread_egress=True,
+            preferred_groups=preferred,
+        )
+        assert choice.id == expected
+        assert preferred == {"a", expected}
+    finally:
+        pool.end(a)
 
 
 @pytest.mark.parametrize(
