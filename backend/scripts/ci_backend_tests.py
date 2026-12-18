@@ -244,6 +244,7 @@ STAGES = {
     # prints and books.
     "backtest": (
         "test_backtest_execution_realism_m6.py", "test_dual_clock_book.py",
+        "test_backtest_loop_paths.py",
     ),
 }
 

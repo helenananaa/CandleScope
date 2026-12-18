@@ -125,8 +125,7 @@ def _execution_kernel_kwargs(config: Mapping[str, object]) -> dict[str, object]:
     }
 
 
-def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
-    account = kernel.account
+def _reference_price(account: Any, event: MarketEvent) -> Decimal:
     reference = getattr(account, "mark", None)
     if reference is None:
         reference = event.payload.get("close", event.payload.get("price"))
@@ -134,14 +133,56 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
         raise BacktestError(
             "DATA_ROLE_COVERAGE_MISSING", "Host policy requires a visible price"
         )
+    return Decimal(str(reference))
+
+
+def _contract_multiplier(account: Any) -> Decimal:
+    return Decimal(str(getattr(account, "multiplier", None) or Decimal("1")))
+
+
+def _host_plan(planner: Any, kernel: Any, output: object, event: MarketEvent) -> list:
+    """Plan one strategy output for the kernel; ``kernel`` owns the account.
+
+    The versioned risk policy observes every event. When the strategy has no
+    output there is nothing to size or check, so the policy gets only the five
+    values it tracks and no PlanningContext is built. The plain ``[]`` that
+    results takes the kernel's empty-decision path.
+    """
+    if planner.config is None:
+        return planner.plan(output)
+    if output is None:
+        account = kernel.account
+        planner.risk.observe_values(
+            equity=account.equity(),
+            event_time_ms=event.event_time_ms,
+            actual_position=account.position_qty,
+            reference_price=_reference_price(account, event),
+            contract_multiplier=_contract_multiplier(account),
+        )
+        return []
+    return planner.plan(output, context=_planning_context(kernel, event))
+
+
+def _active_order_count(kernel: Any) -> int:
+    if isinstance(kernel, SimulationKernel):
+        return len(kernel._live_orders())
+    if isinstance(kernel, TradeSimulationKernel):
+        working = kernel._working_orders()
+        # Every status change leaves the index at once, so it holds only live orders.
+        if kernel._active_index_enabled:
+            return len(working)
+        return sum(order.status in {"OPEN", "PARTIAL"} for order in working)
+    return sum(order.status in {"OPEN", "PARTIAL"} for order in kernel.orders)
+
+
+def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
+    account = kernel.account
+    reference_price = _reference_price(account, event)
     quantity_step = getattr(account, "step", None) or getattr(kernel, "qty_step", None)
     min_notional = getattr(account, "min_notional", None) or getattr(
         kernel, "min_notional", None
     )
-    contract_multiplier = getattr(account, "multiplier", None) or Decimal("1")
-    active_orders = (len(kernel._live_orders()) if isinstance(kernel, SimulationKernel)
-                     else sum(order.status in {"OPEN", "PARTIAL"} for order in
-                              (kernel._working_orders() if isinstance(kernel, TradeSimulationKernel) else kernel.orders)))
+    active_orders = _active_order_count(kernel)
     cumulative_fees = getattr(account, "cumulative_fees", None)
     if cumulative_fees is None:
         cumulative_fees = getattr(kernel, "fee_total", Decimal("0"))
@@ -150,7 +191,7 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
         event_time_ms=event.event_time_ms,
         actual_position=account.position_qty,
         projected_position=kernel.projected_position_qty,
-        reference_price=Decimal(str(reference)),
+        reference_price=reference_price,
         equity=account.equity(),
         initial_balance=kernel.initial_balance,
         cumulative_fees=Decimal(str(cumulative_fees)),
@@ -158,7 +199,7 @@ def _planning_context(kernel: Any, event: MarketEvent) -> PlanningContext:
         active_order_count=active_orders,
         quantity_step=quantity_step,
         min_notional=min_notional,
-        contract_multiplier=Decimal(str(contract_multiplier)),
+        contract_multiplier=_contract_multiplier(account),
         rule_revision=str(getattr(account, "rule_version", None) or "LEGACY_CONFIG"),
         taker_fee_bps=kernel.taker_fee_bps,
         maker_fee_bps=kernel.maker_fee_bps,

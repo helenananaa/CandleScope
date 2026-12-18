@@ -110,6 +110,7 @@ from .host_bar import (
     _build_bar_kernel,
     _declared_feature_names,
     _execution_kernel_kwargs,
+    _host_plan,
     _new_host_planner,
     _pine_account_view,
     _planning_context,
@@ -3089,14 +3090,14 @@ class BacktestService:
                     return historical_callbacks.observe(event)
                 if generic_bar is not None:
                     wire = generic_bar.observe(event, phase)
-                    return planner.plan(wire, context=(None if planner.config is None else _planning_context(kernel, event)))
+                    return _host_plan(planner, kernel, wire, event)
                 if python_batch is not None:
                     from .strategy.protocol import ObservationFrame
                     frame = ObservationFrame(run_id, event.sequence, event.event_time_ms,
                                              event.event_time_ms, phase, {}, "")
                     session._accept_frame(frame)
                     wire = provider.step(frame)
-                    return planner.plan(wire, context=(None if planner.config is None else _planning_context(kernel, event)))
+                    return _host_plan(planner, kernel, wire, event)
                 bar = dict(event.payload)
                 self._assert_frame_inputs(provider, bar=bar, trade=None, _modes=input_modes)
                 wire = adapter.observe(
@@ -3109,10 +3110,7 @@ class BacktestService:
                     features=self._observation_features(provider, bar=bar, trade=None, _names=feature_names),
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
-                return planner.plan(
-                    wire,
-                    context=(None if planner.config is None else _planning_context(kernel, event)),
-                )
+                return _host_plan(planner, kernel, wire, event)
 
             streamed_last: MarketEvent | None = None
             streamed_count = 0
@@ -3399,6 +3397,10 @@ class BacktestService:
                     "BUDGET_EXCEEDED",
                     "aggregate-trade snapshot exceeds worker memory ceiling",
                 )
+            # The chart cache refuses more bars only after the whole run. On a fixed
+            # grid that rejects empty buckets the count is known now.
+            if _fixed_grid_bar_count(events, str(config["signal_interval"])) > CHART_CACHE_MAX_BARS:
+                raise _chart_bar_ceiling()
             kernel = DualClockSimulationKernel(
                 execution_fidelity=str(record["fidelity_mode"]),
                 process_orders_on_close=bool(config.get("pine_process_on_close")),
@@ -3477,25 +3479,28 @@ class BacktestService:
                     event_bytes=event_bytes,
                 )
 
-            reuse_chart_bars = (
+            fresh_trade_clock = (
                 checkpoint is None
                 and record["fidelity_mode"] == "AGG_TRADE_EXECUTION"
                 and not config.get("chart_event_contract")
                 and not config.get("pine_realtime_ticks")
-                and _reuse_trade_chart(events, kernel.signal_interval)
             )
+            reuse_chart_bars = fresh_trade_clock and _reuse_trade_chart(events, kernel.signal_interval)
             collected_chart_bars = []
             # A fresh worker owns this already isolated, all-trade tuple. The
             # primary clock validates every print before these offsets are used.
-            # Never carry them across a restore, script replay or chart pass.
+            # A bar's position costs one tuple, so record it whether or not the
+            # chart is reused. Never carry them across a restore, script replay
+            # or chart pass.
             signal_offsets = [] if (
-                reuse_chart_bars and getattr(self, "_colocated_worker", False)
+                fresh_trade_clock and getattr(self, "_colocated_worker", False)
                 and not realtime_context and not config.get("pine_runtime_identity")
                 and not config.get("pine_fill_callbacks") and not config.get("pine_process_on_close")
                 and kernel.execution_model_revision == EXECUTION_REALISM_V2
                 and kernel.account_model == "LINEAR_PERP_ONE_WAY_V1"
                 and kernel.funding_rate == 0
                 and config.get("cost_sensitivity_mode", "FULL") != "SKIP"
+                and (reuse_chart_bars or _positive_trades(events))
             ) else None
 
             callbacks = None
@@ -3519,6 +3524,9 @@ class BacktestService:
             def strategy(
                 _visible: tuple[MarketEvent, ...], bar: MarketEvent
             ) -> list[dict]:
+                # Every bar but one closed by the frozen end boundary is in the chart.
+                if bar.sequence > CHART_CACHE_MAX_BARS + 1:
+                    raise _chart_bar_ceiling()
                 if reuse_chart_bars:
                     collected_chart_bars.append(_trade_chart_bar(bar))
                 if signal_offsets is not None:
@@ -3553,10 +3561,7 @@ class BacktestService:
                     ),
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
-                return planner.plan(
-                    wire,
-                    context=_planning_context(kernel.execution, bar),
-                )
+                return _host_plan(planner, kernel.execution, wire, bar)
 
             remaining_events = tuple(
                 event for event in events if event.sequence > resume_sequence
@@ -4005,10 +4010,7 @@ class BacktestService:
                     observed += 1
                     aggregate_open, aggregate_high, aggregate_low, aggregate_close, aggregate_volume = after
                     wire = adapter.observe_frame(frame)
-                return planner.plan(
-                    wire,
-                    context=(None if planner.config is None else _planning_context(kernel, event)),
-                )
+                return _host_plan(planner, kernel, wire, event)
 
             kernel = TradeSimulationKernel(
                 account_model=str(
@@ -5635,10 +5637,8 @@ class BacktestService:
         *,
         generated_at_ms: int,
     ) -> dict[str, object]:
-        if len(bars) > 50_000:
-            raise BacktestError(
-                "BUDGET_EXCEEDED", "derived chart cache exceeds bounded bar ceiling"
-            )
+        if len(bars) > CHART_CACHE_MAX_BARS:
+            raise _chart_bar_ceiling()
         bars_json = canonical_json(bars)
         if len(bars_json.encode("utf-8")) > self.settings.max_report_bytes:
             raise BacktestError(
@@ -5933,11 +5933,38 @@ def _reuse_trade_chart(events: tuple[MarketEvent, ...], interval: str) -> bool:
             return False
         span = spec.floor_ms(events[-1].event_time_ms) - spec.floor_ms(events[0].event_time_ms)
         bars = span // spec.nominal_ms
-        if not 0 < bars <= min(50_000, len(events) // 32):
+        if not 0 < bars <= min(CHART_CACHE_MAX_BARS, len(events) // 32):
             return False
     elif setting.strip() != "1":
         return False
+    return _positive_trades(events)
+
+
+def _positive_trades(events: tuple[MarketEvent, ...]) -> bool:
     return all(event.role == "TRADES" and event.sequence > 0 for event in events)
+
+
+CHART_CACHE_MAX_BARS = 50_000
+
+
+def _chart_bar_ceiling() -> BacktestError:
+    return BacktestError("BUDGET_EXCEEDED", "derived chart cache exceeds bounded bar ceiling")
+
+
+def _fixed_grid_bar_count(events: tuple[MarketEvent, ...], interval: str) -> int:
+    """Closed signal bars the trades must produce on a fixed grid, else 0.
+
+    The bar builder rejects an empty bucket, so a run that gets through has a
+    closed bar for every bucket from the first trade's to the last one's.
+    """
+    spec = parse_interval_spec(interval)
+    if spec is None or spec.alignment is not IntervalAlignment.FIXED_EPOCH or spec.timezone:
+        return 0
+    first = next((event for event in events if event.role == "TRADES"), None)
+    last = next((event for event in reversed(events) if event.role == "TRADES"), None)
+    if first is None or last is None:
+        return 0
+    return max(0, (spec.floor_ms(last.event_time_ms) - spec.floor_ms(first.event_time_ms)) // spec.nominal_ms)
 
 
 def _trade_chart_bar(bar: MarketEvent) -> dict[str, object]:

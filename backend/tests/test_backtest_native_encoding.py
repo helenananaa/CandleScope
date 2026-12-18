@@ -277,7 +277,7 @@ def test_result_hashes_reuse_exact_decimal_wires_and_preserve_fallback(native, m
         fills = [{"mark": value, "amount": Decimal("0.00400")}]
         ledger = {"count": 1, "orders": [{"order_id": "a", "qty": value}]}
         for doc in (fills, ledger):
-            raw = result._financial_bytes(doc)
+            raw = result.canonical_bytes(doc)
             if raw is not None:
                 assert raw == canonical_json(doc).encode()
             assert result.financial_hash(doc) == sha256_hex(doc)

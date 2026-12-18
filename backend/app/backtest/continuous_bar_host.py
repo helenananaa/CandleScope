@@ -19,7 +19,7 @@ from .continuous_source_identity import affects_protected_prefix, source_owner
 from .errors import BacktestError
 from .external_provider.forward import ForwardExternalProvider
 from .models import ENGINE_VERSION
-from .host_bar import (_build_bar_kernel, _new_host_planner, _pine_account_view, _planning_context, _strategy_execution_reporter,
+from .host_bar import (_build_bar_kernel, _host_plan, _new_host_planner, _pine_account_view, _planning_context, _strategy_execution_reporter,
                        _strategy_observation_features, _assert_strategy_frame_inputs, _declared_feature_names)
 from .strategy.host_adapter import StrategyHostAdapter
 from .strategy.protocol import StrategyProvider, StrategyProviderSession
@@ -214,7 +214,7 @@ class ContinuousBarHost:
             features=_strategy_observation_features(self.session.provider,bar=event.payload,trade=None,_names=self.feature_names),
             account_view=_pine_account_view(self.kernel) if self.pine else None)
         self._check_stopping()
-        return self.planner.plan(output, context=None if self.planner.config is None else _planning_context(self.kernel,event))
+        return _host_plan(self.planner, self.kernel, output, event)
 
     def request_stop(self):
         # Signal without waiting for the batch lock or touching a live provider.

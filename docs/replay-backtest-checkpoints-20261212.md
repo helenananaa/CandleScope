@@ -1,6 +1,6 @@
 # 多商品回放与策略检查点
 
-对应 [#822](https://github.com/helenananaa/CandleScope/issues/822)、[#884](https://github.com/helenananaa/CandleScope/issues/884)、[#886](https://github.com/helenananaa/CandleScope/issues/886)、[#887](https://github.com/helenananaa/CandleScope/issues/887)、[#888](https://github.com/helenananaa/CandleScope/issues/888)、[#889](https://github.com/helenananaa/CandleScope/issues/889)、[#890](https://github.com/helenananaa/CandleScope/issues/890)、[#891](https://github.com/helenananaa/CandleScope/issues/891)、[#893](https://github.com/helenananaa/CandleScope/issues/893)、[#895](https://github.com/helenananaa/CandleScope/issues/895) 和 [#899](https://github.com/helenananaa/CandleScope/issues/899)。本地服务优化了检查点存储、成交数据读取、快进准备和策略回测，保留原有回测采样频率、保存时机和回放事件顺序。
+对应 [#822](https://github.com/helenananaa/CandleScope/issues/822)、[#884](https://github.com/helenananaa/CandleScope/issues/884)、[#886](https://github.com/helenananaa/CandleScope/issues/886)、[#887](https://github.com/helenananaa/CandleScope/issues/887)、[#888](https://github.com/helenananaa/CandleScope/issues/888)、[#889](https://github.com/helenananaa/CandleScope/issues/889)、[#890](https://github.com/helenananaa/CandleScope/issues/890)、[#891](https://github.com/helenananaa/CandleScope/issues/891)、[#893](https://github.com/helenananaa/CandleScope/issues/893)、[#895](https://github.com/helenananaa/CandleScope/issues/895)、[#899](https://github.com/helenananaa/CandleScope/issues/899) 和 [#921](https://github.com/helenananaa/CandleScope/issues/921)。本地服务优化了检查点存储、成交数据读取、快进准备和策略回测，保留原有回测采样频率、保存时机和回放事件顺序。
 
 **升级提示**　训练库现为 v33，回放库为 v7。文件数据库升级前保留副本，旧版无法直接打开升级后的训练库。回退时需要先停止服务、另存当前数据库，再恢复与目标版本兼容的升级前副本。旧副本不包含升级后新增的训练进度。
 
@@ -39,9 +39,11 @@ python -c "import _candlescope_tape as tape; print(tape.__file__, tape.TAPE_ABI)
 
 短 ASCII 策略输入和空决策直接计算相同的规范 JSON 摘要。策略仍然逐次观察行情、接收订单反馈。含账户视图的输入、复杂结构和无法精确编码的值走原有路径。回测结束时，成交和账本各编码一次，用同一份字节计算明细和整份报告摘要。普通金额始终以 Decimal 计算，序列化保留原有小数位和上下文。
 
+设置了仓位规模和风控策略的回测，每根 K 线或每笔成交仍由风控策略记录权益、时间、实际持仓、参考价和合约乘数。策略没有输出时，只传入这五个值，不再生成完整的规划上下文。规划器返回普通的空列表，内核记录的空决策和摘要不变。缺少参考价时仍返回 `DATA_ROLE_COVERAGE_MISSING`。Pine 成交回调仍把这类结果标记为 `NO_OUTPUT`。
+
 ### 大报告的生成与读取
 
-启用分块存储时，回测报告中任一可分页列表达到 4,096 条就会分段生成规范 JSON。整份报告的摘要和落库分块共用同一批字节。报告是否需要分块仍由最终字节数决定。计算复现摘要时仍排除具体运行编号，并将报告摘要字段置空。读取分块报告时按规范字段顺序依次验证分块摘要、行数和整份报告摘要。单次只需对一个分块进行临时编码。原生路径只接受可以逐字节还原的 JSON 数据，遇到大整数、浮点数、转义差异或缺少适用的原生模块时使用标准库解析及规范编码。内联报告和单独分页查询保留原有格式。
+启用分块存储时，回测报告中任一可分页列表达到 4,096 条就会分段生成规范 JSON。整份报告的摘要和落库分块共用同一批字节。报告分块、检查点历史分块以及检查点中的其他列表和对象，先用成交摘要所用的原生规范编码。只有纯 JSON 结构、精确的 Decimal 和纯 ASCII 输出走这条路径，其余情况使用标准库，保存的字节和摘要不变。报告是否需要分块仍由最终字节数决定。计算复现摘要时仍排除具体运行编号，并将报告摘要字段置空。读取分块报告时按规范字段顺序依次验证分块摘要、行数和整份报告摘要。单次只需对一个分块进行临时编码。原生路径只接受可以逐字节还原的 JSON 数据，遇到大整数、浮点数、转义差异或缺少适用的原生模块时使用标准库解析及规范编码。内联报告和单独分页查询保留原有格式。
 
 固定回测的报告生成与图表投影共用同一套先入先出配对规则。开仓批次用队列保存，部分平仓只修改剩余数量与费用。继续按原始成交序号和同序号内的先后顺序计算 Decimal 费用、合约乘数和盈亏。图表从配对结果直接提取所需字段。只有记录的交易条数与全部配对相符时才使用决策解释。
 
@@ -53,11 +55,15 @@ python -c "import _candlescope_tape as tape; print(tape.__file__, tape.TAPE_ABI)
 
 在受监督的逐笔回测和独立成本情景里，普通合约的 GTC 市价单可以按入队顺序撮合。所有在途订单须构成连续的队尾，最早可成交的序号和时间均不倒退。每笔行情仍按参与率计算可用量，按原顺序记录部分成交、手续费、剩余量和回报。当容量用尽或队首尚未到达可成交时点时停止扫描。限价、止损、IOC、OCO、只减仓、独立订单规则等情形使用完整撮合流程。恢复时从已有订单重新验证队列，检查点不新增队列字段。设置 `BACKTEST_MARKET_FIFO_ENABLED=0` 可关闭。
 
+同样由内核自己完成全部订单变化时，在途订单达到 64 笔后，内核按买卖方向累计在途市价单的数量，计算预计持仓时不再逐笔求和。在途订单回落到 16 笔以下，或者累计值自上次读取后的变化次数已超过在途订单数，就停止累计，改回逐笔求和。之后读取时在途订单达到 64 笔，再从订单索引重新建立。累计值在精确上下文中计算。当前 Decimal 上下文中逐笔求和可能舍入或触发 Decimal 信号时（例如中间值低于 Emin），仍逐笔求和，否则按逐笔求和的小数位返回同一个值。订单索引重建后改回逐笔求和，从检查点恢复后重新建立累计值。规划上下文中的在途订单数直接取订单索引的大小。
+
 按收盘生成信号、下一笔成交执行的回测，在没有在途订单、资金费、市场观察器和逐笔回调时，可以合并同一根 K 线中的部分成交。每次最多 8,192 笔，处理到下次权益采样、检查点或换 K 线之前。保留最高价和最低价首次出现时的原始精度、最新成交价、累计量精度和实际来源游标。只有在当前 Decimal 上下文能精确表示每次中间加法时，才使用整数定点汇总。遇到异常输入时，原始循环按相同顺序处理未覆盖的部分。设置 `BACKTEST_DUAL_IDLE_SPANS_ENABLED=0` 可单独关闭。
 
-按收盘决策、逐笔撮合时，订单延迟从信号 K 线的收盘时间开始计算。成本敏感性分析复用主回测的成交位置时，同时保留该收盘时间。即使前一笔成交与收盘间隔很长，订单也需要等时间和成交序号两项条件都满足后才可成交。
+按收盘决策、逐笔撮合时，订单延迟从信号 K 线的收盘时间开始计算。成本敏感性分析复用主回测的成交位置时，同时保留该收盘时间。即使前一笔成交与收盘间隔很长，订单也需要等时间和成交序号两项条件都满足后才可成交。受监督进程中的全新纯成交回测总会记录这些位置，不再要求同时复用图表 K 线。
 
-成本敏感性分析仍逐个执行所有配置情景，在计算完整成交和账本摘要后，只保留报告中需要的指标与摘要。主回测仍保存详细结果。默认报告存储上限为 256 MiB。成交极其密集时仍可能触发 `BUDGET_EXCEEDED`，不会静默丢弃成交记录。
+这类回测的派生图表最多保存 50,000 根 K 线，原来要到整个回测和成本情景都完成、保存结果时才检查。固定的 UTC 周期不允许出现空时间桶，开始前就能由首末两笔成交算出收盘 K 线的数量，超过上限时直接返回同样的 `BUDGET_EXCEEDED` 和提示。其他周期在第 50,002 根 K 线收盘、交给策略之前停止。同时还有其他问题的回测，例如中途缺少时间桶，现在可能先报告这个错误。
+
+成本敏感性分析仍逐个执行所有配置情景，在计算完整成交和账本摘要后，只保留报告中需要的指标与摘要。各情景与主回测重放同一批行情对象，每笔来源行情的摘要只计算一次，取自主回测的成交，按序号和时间逐笔核对。主回测仍保存详细结果。默认报告存储上限为 256 MiB。成交极其密集时仍可能触发 `BUDGET_EXCEEDED`，不会静默丢弃成交记录。
 
 ## 回测的权益曲线
 
@@ -353,6 +359,7 @@ K 线、逐笔构建器和经纪账户快照只编码一次各字段，先计算
 - `backend/tests/test_replay_review_incremental.py` 覆盖训练库升级、普通模式和盲测、临时检查点清理、重启后分叉、完整基准和差异损坏、预计轮换早于实际轮换时的增量恢复、共享记录校验，以及全仓和逐仓模式下的估值对照和缓存失效。
 - `backend/tests/test_replay_hedge_fixed_funding.py` 覆盖同毫秒部分成交后的持仓、标记价和资金费时序。
 - `backend/tests/test_backtest_checkpoint_encoding.py` 覆盖三种模式的日内替换、分块边界、完整字节预算、恢复和缺块检测。
+- `backend/tests/test_backtest_loop_paths.py` 将无输出事件的风控记录、在途市价单累计、图表上限的提前检查、报告和检查点的原生编码、稀疏行情的成交位置及共享来源摘要分别与原路径对照。
 - `backend/tests/test_replay_v2_training_phase5.py` 用 SQLite 执行步数检查多商品重试，并验证批量插入的顺序、尾部、标识冲突和中途失败回滚。
 - `backend/tests/test_replay_hedge_tape_interval.py` 对照逐笔执行、复盘分叉、摘要失配回退及失败恢复，并确认双向持仓的计划检查点只在候选准备线程中计算摘要，落库内容与原算法一致。
 - `backend/tests/test_replay_prepared_tape.py` 对照固定标记价的逐笔估值、同毫秒成交、错开时间的商品及资金费边界，并在有无原生模块以及旧模块下逐字节对照单向持仓区间、各阶段高低价和零权重商品的汇总。`backend/tests/test_replay_native_tape.py` 用随机商品、同时间成交、末尾补零和空仓对照原生权益计算与 Python 实现，并检查价格文字、溢出和格式错误时的回退。
