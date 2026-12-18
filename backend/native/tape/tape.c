@@ -492,7 +492,7 @@ static PyObject *price_scan(PyObject *self, PyObject *const *args, Py_ssize_t na
 typedef struct {
     PyObject *id, *times, *prices;
     Py_ssize_t begin, count, base, cursor;
-    int64_t sequence, weight, price;
+    int64_t sequence, weight, price, places;
     Py_ssize_t low[2], high[2];
 } Lane;
 
@@ -584,25 +584,25 @@ static int walk_lanes(Lane *lanes, Py_ssize_t lanes_n, Walk *w, int64_t current,
     return 1;
 }
 
-/* (lanes, places, current, after, fallback). Each lane is (track id, times,
- * prices, first, last, sequence, integer weight, integer price) and lanes
- * arrive sorted by track id. Returns the whole-range and two partition
- * extents, the pivot, the merged basis rows and each lane's first lowest and
- * highest literal per partition. */
+/* (lanes, current, after, fallback). Each lane is (track id, times, prices,
+ * first, last, sequence, integer weight, integer price, places) and lanes
+ * arrive sorted by track id. A lane's integer price and its prints use the
+ * lane's own places, and weight x price change is in the common value unit.
+ * Returns the whole-range and two partition extents, the pivot, the merged
+ * basis rows and each lane's first lowest and highest literal per partition. */
 static PyObject *equity_walk(PyObject *self, PyObject *const *args, Py_ssize_t nargs) {
-    if (nargs != 5 || !PyTuple_CheckExact(args[0])) Py_RETURN_NONE;
+    if (nargs != 4 || !PyTuple_CheckExact(args[0])) Py_RETURN_NONE;
     Py_ssize_t lanes_n = PyTuple_GET_SIZE(args[0]), total = 0;
-    int64_t places, current, after, fallback;
-    if (!lanes_n || lanes_n > MAX_LANES || !signed_integer(args[1], &places) || places < 0 || places > 18
-        || !signed_integer(args[2], &current) || !signed_integer(args[3], &after)
-        || !signed_integer(args[4], &fallback)) Py_RETURN_NONE;
+    int64_t current, after, fallback;
+    if (!lanes_n || lanes_n > MAX_LANES || !signed_integer(args[1], &current)
+        || !signed_integer(args[2], &after) || !signed_integer(args[3], &fallback)) Py_RETURN_NONE;
     Lane lanes[MAX_LANES];
     for (Py_ssize_t k=0; k<lanes_n; ++k) {
         PyObject *item = PyTuple_GET_ITEM(args[0], k);
         Lane *lane = &lanes[k];
         Py_ssize_t end;
         uint64_t sequence;
-        if (!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) != 8) Py_RETURN_NONE;
+        if (!PyTuple_CheckExact(item) || PyTuple_GET_SIZE(item) != 9) Py_RETURN_NONE;
         lane->id = PyTuple_GET_ITEM(item, 0);
         lane->times = PyTuple_GET_ITEM(item, 1);
         lane->prices = PyTuple_GET_ITEM(item, 2);
@@ -612,7 +612,9 @@ static PyObject *equity_walk(PyObject *self, PyObject *const *args, Py_ssize_t n
                            &lane->begin, &end)
             || !integer(PyTuple_GET_ITEM(item, 5), &sequence) || sequence + (uint64_t)end > MAX_EXACT
             || !signed_integer(PyTuple_GET_ITEM(item, 6), &lane->weight)
-            || !signed_integer(PyTuple_GET_ITEM(item, 7), &lane->price)) {
+            || !signed_integer(PyTuple_GET_ITEM(item, 7), &lane->price)
+            || !signed_integer(PyTuple_GET_ITEM(item, 8), &lane->places)
+            || lane->places < 0 || lane->places > 18) {
             if (PyErr_Occurred()) return NULL;
             Py_RETURN_NONE;
         }
@@ -642,8 +644,8 @@ static PyObject *equity_walk(PyObject *self, PyObject *const *args, Py_ssize_t n
             if (!integer(PyTuple_GET_ITEM(lane->times, i), &stamp)
                 || (j && (int64_t)stamp < at[e-1])
                 || !literal(PyTuple_GET_ITEM(lane->prices, i), &value, &decimals, &adjusted)
-                || decimals > places) { ok = 0; break; }
-            for (int64_t d=decimals; d<places; ++d) scale *= 10;
+                || decimals > lane->places) { ok = 0; break; }
+            for (int64_t d=decimals; d<lane->places; ++d) scale *= 10;
             if (!mul_i64(value, scale, &price[e])) { ok = 0; break; }
             at[e] = (int64_t)stamp;
         }

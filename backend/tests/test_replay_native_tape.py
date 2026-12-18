@@ -337,23 +337,26 @@ def test_native_equity_walk_refuses_malformed_or_overflowing_input():
     from app.replay.training.multi_interval import ordered_equity_summary, ordered_tape_summary
     from tests.test_replay_multi_interval import leg
 
-    lane = ("track-1", (1, 2, 2, 3), ("10", "11", "12", "9"), 0, 4, 0, 5, 10)
-    assert native.equity_walk((lane,), 0, 1000, 0, 2) is not None
-    for lanes, places in [
-        ((lane, lane), 0),  # duplicate track
-        ((("track-2", *lane[1:]), lane), 0),  # not in track id order
-        ((lane[:7],), 0),
-        (((*lane[:3], 3, 2, *lane[5:]),), 0),  # first after last
-        (((lane[0], (1, 3, 2, 4), *lane[2:]),), 0),  # time goes back
-        (((lane[0], (-1, 2, 2, 3), *lane[2:]),), 0),
-        (((*lane[:2], ("10", "11", "1.2", "9"), *lane[3:]),), 0),  # more places than the scale
-        ((lane,), 19),
-        ((), 0),
-        (((*lane[:6], 2**63, 10),), 0),
-        (((*lane[:6], 2**62, 10),), 0),  # weight x price change overflows
-        ([lane], 0),
+    lane = ("track-1", (1, 2, 2, 3), ("10", "11", "12", "9"), 0, 4, 0, 5, 10, 0)
+    assert native.equity_walk((lane,), 1000, 0, 2) is not None
+    assert native.equity_walk((lane,), 0, 1000, 0, 2) is None  # the old global places
+    for lanes in [
+        (lane, lane),  # duplicate track
+        (("track-2", *lane[1:]), lane),  # not in track id order
+        (lane[:8],),  # no places
+        (lane[:7],),
+        ((*lane[:3], 3, 2, *lane[5:]),),  # first after last
+        ((lane[0], (1, 3, 2, 4), *lane[2:]),),  # time goes back
+        ((lane[0], (-1, 2, 2, 3), *lane[2:]),),
+        ((*lane[:2], ("10", "11", "1.2", "9"), *lane[3:]),),  # more places than the lane's
+        ((*lane[:8], 19),),
+        ((*lane[:8], -1),),
+        (),
+        ((*lane[:6], 2**63, 10, 0),),
+        ((*lane[:6], 2**62, 10, 0),),  # weight x price change overflows
+        [lane],
     ]:
-        assert native.equity_walk(lanes, places, 1000, 0, 2) is None
+        assert native.equity_walk(lanes, 1000, 0, 2) is None
     # A value that overflows int64 keeps the exact Python result.
     args = dict(cash=Decimal("10000"), legs=[leg("a", quantity="9999999", entry="1")],
                 initial_prices={"a": Decimal("1")})
@@ -361,3 +364,26 @@ def test_native_equity_walk_refuses_malformed_or_overflowing_input():
     events = [(1, 20, "a", 1, Decimal("1.0000001")), (2, 20, "a", 2, Decimal("9999999.9999999"))]
     assert ordered_tape_summary(**args, lanes=lanes, partition_after=(0, 1)) is None
     assert ordered_equity_summary(**args, events=events, _partition_after=(0, 1))["integer_path"]
+
+
+@requires_walk
+def test_native_walk_keeps_small_weights_on_coarse_price_tracks():
+    # #931: with one price scale for every lane, a's integer weight int(0.001)
+    # was 0 and its moves were lost. Each lane now keeps its own scale.
+    from decimal import Decimal
+    from app.replay.training.multi_interval import ordered_equity_summary, ordered_tape_summary
+    from tests.test_replay_multi_interval import leg
+
+    args = dict(cash=Decimal(10000),
+                legs=[leg("a", quantity="0.001", entry="100000.5"), leg("b", quantity="10", entry="0.5123")],
+                initial_prices={"a": Decimal("100000.5"), "b": Decimal("0.5123")})
+    lanes = [("a", (1, 2), ("200000.5", "50000.5"), 0, 2, 0), ("b", (3,), ("0.6123",), 0, 1, 2)]
+    events = [(1, 20, "a", 1, Decimal("200000.5")), (2, 20, "a", 2, Decimal("50000.5")),
+              (3, 20, "b", 3, Decimal("0.6123"))]
+    actual = ordered_tape_summary(**args, lanes=lanes, partition_after=(0, 1))
+    expected = ordered_equity_summary(**args, events=events, _partition_after=(0, 1))
+    actual.pop("price_bounds")
+    assert actual.pop("ordered_events") == [[*e[:4], str(e[4])] for e in expected.pop("ordered_events")]
+    assert actual == expected
+    assert (actual["first"], actual["last"], actual["peak"], actual["trough"], actual["max_drawdown"]) == (
+        "10000.0000", "9951.0000", "10100.0000", "9950.0000", "150.0000")

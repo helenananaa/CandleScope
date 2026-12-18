@@ -298,8 +298,10 @@ def ordered_tape_summary(*, cash, legs, initial_prices, lanes, partition_after):
     Each lane is (track id, times, price literals, first, last, sequence) and
     covers prints ``first <= i < last`` with source sequence ``sequence + i + 1``.
     Python applies the reference formulas to each lane's largest places and
-    adjusted exponent, so the scale, the integer weights, the starting value
-    and convert() are the same. The native walk only adds the integers.
+    adjusted exponent, so the value scale, the starting value and convert()
+    are the same. Each lane keeps its own price scale, as in the reference
+    (#931), and passes its places with its integer weight and price. The
+    native walk only adds the integers.
     ``ordered_events`` are the final basis rows with the original literals,
     which the walk accepts only when Decimal spells them the same way.
     ``price_bounds`` holds each track's first lowest and highest literal for
@@ -353,20 +355,19 @@ def ordered_tape_summary(*, cash, legs, initial_prices, lanes, partition_after):
             int((weights[track] * price).scaleb(-exponent))
             for track, price in initial_prices.items()
         )
-        price_exponent = min(
-            [price.as_tuple().exponent for price in initial_prices.values()]
-            + [low for low, _ in exponents.values()]
-        )
         after, fallback = partition_after
-        walked = walk(
-            tuple(
-                (track, times, prices, first, last, sequence,
-                 int(weights[track].scaleb(price_exponent - exponent)),
-                 int(initial_prices[track].scaleb(-price_exponent)))
-                for track, times, prices, first, last, sequence in lanes
-            ),
-            -price_exponent, current, after, fallback,
-        )
+        native_lanes = []
+        for track, times, prices, first, last, sequence in lanes:
+            # `exponent` is at most this track's weight exponent plus any of
+            # its price exponents, so the integer weight is exact.
+            price_exponent = min(initial_prices[track].as_tuple().exponent, exponents[track][0])
+            native_lanes.append((
+                track, times, prices, first, last, sequence,
+                int(weights[track].scaleb(price_exponent - exponent)),
+                int(initial_prices[track].scaleb(-price_exponent)),
+                -price_exponent,
+            ))
+        walked = walk(tuple(native_lanes), current, after, fallback)
         if walked is None:
             return None
         whole, pivot, _cut, parts, rows, bounds = walked
