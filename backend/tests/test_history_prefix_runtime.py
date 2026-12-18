@@ -1,22 +1,23 @@
 """Real SQLite canonical changes through the actual live aggregator boundary."""
 import asyncio
 import sqlite3
-from dataclasses import replace
 import threading
+from dataclasses import replace
 
 import pytest
 
 from app.data_engine.bar_aggregator import BarAggregator
-from app.data_engine.bar_aggregator.models import MergeMode
+from app.data_engine.bar_aggregator.bar_state import ComponentSnapshotOHLCVMerge
 from app.data_engine.bar_aggregator.history_prefix_runtime import HistoryPrefixRuntime
-from tests.test_shared_blocks_integration import dm, write, read_rows, KEY, DAY
+from app.data_engine.bar_aggregator.models import MergeMode
 from app.data_engine.data_manager.models import DataEventType
 from app.data_engine.ingestion.models import DataSource, MarketEvent, StreamType
 from app.data_engine.storage import klines_repo
+from tests import test_shared_blocks_integration
 from tests.test_history_prefix_overlay import component, equal, state
-from app.data_engine.bar_aggregator.bar_state import ComponentSnapshotOHLCVMerge
+from tests.test_shared_blocks_integration import DAY, KEY, read_rows, write
 
-
+dm = test_shared_blocks_integration.dm
 PRODUCTION_MIN_ROWS = HistoryPrefixRuntime.MIN_ROWS
 
 
@@ -185,6 +186,115 @@ def test_initial_revision_race_keeps_bounded_owner_for_next_canonical_close(dm, 
         assert service.metrics['adoptions'] == adopted
         equal(actual(agg), reference(dm, tail))
         await service.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("conflicts", [0, 1, 2])
+def test_first_recovering_close_drains_delivery_and_restarts_from_page_one(
+    dm, runtime, monkeypatch, conflicts
+):
+    from app.data_engine.aggregation.blocks import BlockRevisionChanged
+
+    agg, service, recovery = runtime
+
+    async def check():
+        rows = read_rows(dm)
+        dm.query_engine.storage.delete_bars(
+            "BTCUSDT", "1d", start_ms=0, end_ms=120 * DAY, market_type="futures"
+        )
+        assert await service.seed(KEY, "121d", 0, 120 * DAY)
+        tail = replace(rows[-1], time=120 * DAY // 1000, volume=4)
+        floors = []
+
+        async def flush_pending():
+            write([replace(rows[-1], volume=42)])
+            floors.append(dm.query_engine.storage.revision_store.head())
+
+        service.flush_delivery = flush_pending
+        await feed(agg, tail)
+        assert not floors and actual(agg)._history_prefix is None
+        write(rows[:-1])
+        read = service.reader._read_page
+        starts = []
+
+        def racing_page(source, start, end, prefix, cursor, page_rows, cancel, complete):
+            result = read(source, start, end, prefix, cursor, 32, cancel, complete)
+            if cursor is None:
+                starts.append(prefix)
+                if len(starts) <= conflicts:
+                    # A canonical commit invalidates this attempt's continuation.
+                    write([replace(rows[12], volume=500 + len(starts))])
+            return result
+
+        monkeypatch.setattr(service.reader, "_read_page", racing_page)
+        if conflicts == 2:
+            with pytest.raises(BlockRevisionChanged):
+                await feed(agg, rows[-1], closed=True)
+            assert recovery and actual(agg)._history_prefix is None
+        else:
+            await feed(agg, rows[-1], closed=True)
+            adopted = actual(agg)._history_prefix
+            assert adopted.complete and adopted.acquisition_revision == floors[0]
+            equal(actual(agg), reference(dm, tail))
+            assert not recovery
+        assert len(floors) == 1 and starts == [None] * min(1 + conflicts, 2)
+        await service.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("interrupt", ["detach", "cancel"])
+def test_interrupted_first_close_discards_late_recovery_pages(
+    dm, runtime, monkeypatch, interrupt
+):
+    from app.data_engine.aggregation.blocks import BlockRevisionChanged
+
+    agg, service, _ = runtime
+
+    async def check():
+        rows = read_rows(dm)
+        dm.query_engine.storage.delete_bars(
+            "BTCUSDT", "1d", start_ms=0, end_ms=120 * DAY, market_type="futures"
+        )
+        assert await service.seed(KEY, "121d", 0, 120 * DAY)
+        write(rows)
+        reader = service.reader._read_page
+        loop = asyncio.get_running_loop()
+        entered, release = asyncio.Event(), threading.Event()
+        calls = 0
+
+        def hold_restart(*args):
+            nonlocal calls
+            calls += 1
+            result = reader(*args)
+            if calls == 1:
+                write([replace(rows[15], volume=333)])
+            else:
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(10)
+            return result
+
+        monkeypatch.setattr(service.reader, "_read_page", hold_restart)
+        task = asyncio.create_task(feed(agg, rows[-1], closed=True))
+        try:
+            await asyncio.wait_for(entered.wait(), 5)
+            if interrupt == "detach":
+                agg.remove_target("BTCUSDT", "121d", market_type="futures")
+            else:
+                task.cancel()
+            release.set()
+            with pytest.raises(
+                BlockRevisionChanged if interrupt == "detach" else asyncio.CancelledError
+            ):
+                await task
+            assert calls == 2 and actual(agg) is None
+            assert not service.tasks and not service.metrics["adoptions"]
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+            await service.close()
+        assert dm.memory_budget.snapshot()["reserved_bytes"] == 0
 
     asyncio.run(check())
 

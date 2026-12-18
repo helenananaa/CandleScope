@@ -854,11 +854,11 @@ class HistoryPrefixRuntime:
         if state is not None and all(item is not state for item in states):
             states.append(state)
         if (self.flush_delivery is not None and incoming.is_closed
-                and any(item._history_prefix is not None for item in states)):
+                and (slot.recovering or any(item._history_prefix is not None for item in states))):
             # Native-first dispatch promises admission, not commit. Even a new
             # tail outside the prefix changes its source-series revision. Drain
-            # that predecessor before validating/refreshing any retained prefix,
-            # including a covered correction which would otherwise be ignored.
+            # that predecessor before validating a retained prefix or reading
+            # the first canonical pages after an empty seed.
             async with asyncio.timeout(1.5):
                 await self.flush_delivery()
             if not self._current(slot):
@@ -877,12 +877,25 @@ class HistoryPrefixRuntime:
             _, end = pipeline.time_bucket.compute_bucket_range(start)
             through = min(end, spec.floor_ms(int(time.time() * 1000)))
             if incoming.open_time_ms < through:
+                key = (incoming.exchange, incoming.market_type, incoming.symbol, start)
+                owner = pipeline.bar_state.get_state(*key)
+
+                def recovering():
+                    return (self._current(slot) and slot.recovering
+                            and pipeline.bar_state.get_state(*key) is owner)
+
                 try:
-                    async with self.reader.stage(slot.source, start, through, require_complete=False) as prefix:
-                        current = pipeline.bar_state.get_state(incoming.exchange, incoming.market_type, incoming.symbol, start)
-                        adopted = self._adopt(slot, prefix, refresh=bool(current and current._history_prefix))
+                    # A historical page can still commit after the native close.
+                    # Use the refresh reader's single restart and original floor.
+                    async with self.reader.stage(slot.source, start, through, require_complete=False,
+                                                 retry_current=recovering) as prefix:
+                        if not recovering():
+                            raise BlockRevisionChanged('history target changed during recovery')
+                        adopted = self._adopt(slot, prefix, refresh=bool(owner and owner._history_prefix))
                         slot.recovering = False
                 except EmptyHistoryPrefix:
+                    if not recovering():
+                        raise BlockRevisionChanged('empty history target changed during recovery')
                     reader = self.aggregator.source_recovery_reader
                     if (incoming.merge_mode == MergeMode.COMPONENT and incoming.extra.get('source_ref')
                             and reader is not None and reader.available()):
