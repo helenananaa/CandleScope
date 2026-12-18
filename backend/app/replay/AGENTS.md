@@ -73,7 +73,11 @@ leaderboard or requirement to prevent a user from editing their own local data.
   which keeps its size for display. A builder restored from a v1 state writes v1
   for its whole life (reset, copies, display rebuilds and prepared intervals keep
   the flag), so old runs, their forks, anchors, summaries and imports reproduce
-  their stored hashes. Windows of 64 bars or fewer stay v1. Never rebuild the
+  their stored hashes. Windows of 64 bars or fewer stay v1. A new BAR builder
+  whose frozen warmup starts before the run's fixed visible-history duration
+  also writes v1: `/history` refuses rows before that boundary, so its snapshot
+  is the only place the chart gets them (training passes the boundary into
+  session creation; forks and restores follow the state). Never rebuild the
   window on restore: a restore into a live builder keeps its earlier rows when
   the live row after them equals the restored tail's first row; a fresh restore
   starts at the tail and refills as bars close. Charts read older rows from
