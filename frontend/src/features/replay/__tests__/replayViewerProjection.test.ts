@@ -499,6 +499,11 @@ test("a final state that left the server window behind replaces the series and t
   assert.equal(continued.delta.replayHistoryReset, undefined);
   assert.deepEqual(continued.source, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   assert.deepEqual(continued.viewer, [-2, -1, ...continued.source]);
+  // A step of exactly the server window opens right after minute 9.
+  const next = finalState(10);
+  assert.equal(next.delta.preserveRevealedPrefix, true);
+  assert.equal(next.delta.replayHistoryReset, undefined);
+  assert.deepEqual(next.source, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
   // A 30-minute step past a 3-bar server window: minutes 10..29 were
   // revealed but are not in the frame. Keeping 0..9, or the history rows
   // before them, would hide that gap; history pages back from minute 30.

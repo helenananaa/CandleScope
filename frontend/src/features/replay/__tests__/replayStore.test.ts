@@ -190,11 +190,15 @@ test("a final state after a closed-bar tail keeps the window's older rows and ra
   const bounded = run(3, 0);
   assert.deepEqual(bounded.seriesStore.snapshot().map(row => row.close), [100, 101, 102]);
   assert.equal(bounded.getSnapshot().historyTargetBars, 3);
-  // A frame that starts after the anchor left the server window behind (a
-  // 16-bar multi-market transport tail does this). Older rows could leave
-  // revealed bars missing in between, so the series is replaced as before.
-  const jumped = run(2_048, 1);
-  assert.deepEqual(jumped.seriesStore.snapshot().map(row => row.close), [101, 102]);
+  // A frame that opens right after the newest closed row continues it.
+  const next = run(2_048, 1);
+  assert.deepEqual(next.seriesStore.snapshot().map(row => row.close), [99, 100, 101, 102]);
+  // A frame that starts later left the server window behind (a 16-bar
+  // multi-market transport tail does this). Older rows could leave revealed
+  // bars missing in between, so the series is replaced as before.
+  const jumped = run(2_048, 2);
+  assert.deepEqual(jumped.seriesStore.snapshot().map(row => row.close), [102]);
+  assert.equal(jumped.historyResets, 1);
 });
 
 test("a forward closed-bar tail snapshot that starts after the series replaces it and its history", () => {

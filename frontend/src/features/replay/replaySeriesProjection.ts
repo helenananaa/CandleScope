@@ -223,15 +223,19 @@ export function replaceReplaySeriesFromFinalState(
   // older rows. Keep the ones this store has, up to that window, so rebuilds
   // from this store see what a whole-window frame left; viewers keep theirs.
   // That holds only when the frame continues this store: it replaces from a
-  // row the store holds (the step's anchor) or keeps rows the store sent. A
+  // row the store holds (the step's anchor), keeps rows the store sent, or
+  // opens right after the store's newest closed row (a step of exactly the
+  // transport tail). A
   // step that left the server window behind, such as a multi-market advance
   // with a 16-bar transport tail, replaces the series as before, so no
   // revealed bars go missing between old rows and the new ones. When history
   // restores the window, viewers drop their history rows too and history
   // pages it back from the frame. A whole-window run keeps them as before:
   // its warmup can begin before what history serves.
+  const newest = current.at(-1);
   const continues = prefix.length > 0
-    || current.some((row) => Number(row.time) * 1_000 === replaceFrom);
+    || current.some((row) => Number(row.time) * 1_000 === replaceFrom)
+    || (newest !== undefined && retainedStart <= replaySeriesContinuesBeforeMs(newest));
   const room = continues
     ? maxClosedBars - rows.filter((row) => row.replayClosed === true).length
     : 0;
