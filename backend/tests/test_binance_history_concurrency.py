@@ -62,6 +62,7 @@ def test_physical_and_backfill_limits_agree(monkeypatch, override, expected):
         (["a", "a"], 4, 2),
         (["a", "b"], 4, 4),
         (["a", "b"], 2, 2),
+        (["a", "b", "c", "d"], 4, 4),
         ([], 4, 2),
     ],
 )
@@ -119,5 +120,58 @@ def test_history_uses_distinct_egress_slots_and_releases_on_cancel(
         assert not sum(active.values()) and not any(pool._active.values())
         results = await asyncio.wait_for(fetcher.fetch(work), 3)
         assert all(not result.errors for result in results)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "groups,cooling,expected_peak",
+    [
+        (["a", "b", "c", "d"], False, 1),
+        (["a", "b", "c", "c"], False, 2),
+        (["a", "b", "c", "d"], True, 2),
+    ],
+)
+def test_overlapping_history_route_choices_reuse_a_warm_tunnel_if_other_exits_can_fill_slots(
+    monkeypatch, groups, cooling, expected_peak
+):
+    async def run():
+        cfg = IngestionConfig(
+            proxy_mode="pool",
+            proxy_strategy="balanced",
+            proxy_routes=[
+                {"id": f"r{i}", "url": f"http://127.0.0.1:{31440 + i}", "egress_group": group}
+                for i, group in enumerate(groups)
+            ],
+        )
+        pool = ProxyPool()
+        monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+        routes = pool.routes(cfg, "binance")
+        if cooling:
+            pool.health(routes[-1], "binance").retry_at = float("inf")
+        transport = TransportLayer(cfg)
+        fetcher = HistoricalFetcher(
+            BackfillConfig(fetch_global_concurrency=4, history_archive_enabled=False), transport, cfg
+        )
+        fetcher._rate_limit_manager = RateLimitManager()
+        active = peak = 0
+
+        async def same_route(*args, **kwargs):
+            # Reproduce a pair selected while other clients await metadata.
+            return routes[0]
+
+        async def fetch(req):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0)
+            active -= 1
+            return []
+
+        monkeypatch.setattr(pool, "select_rest", same_route)
+        monkeypatch.setattr(transport, "_http_fetch", fetch)
+        results = await asyncio.wait_for(fetcher.fetch([task(0), task(6_000_000)]), 3)
+        assert all(not result.errors for result in results)
+        assert peak == expected_peak
 
     asyncio.run(run())

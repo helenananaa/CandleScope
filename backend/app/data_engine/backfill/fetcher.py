@@ -1303,6 +1303,15 @@ class HistoricalFetcher:
             return nullcontext()  # No known endpoint limit: keep the old behaviour.
         gate = gates.get(rule.bucket_key)
         if gate is None:
+            if request is not None and request.proxy_route is not None and self._route_before_gate(task):
+                from app.core.proxy_pool import get_proxy_pool
+
+                # Two siblings can pick the same warm route before other
+                # clients finish market discovery. If different exits can
+                # already fill the global slots, reuse one connection each.
+                groups = get_proxy_pool().healthy_egress_count(self._transport.config, task.exchange)
+                if groups >= self._global_fetch_concurrency():
+                    limit = 1
             gate = gates[rule.bucket_key] = asyncio.Semaphore(max(1, int(limit)))
         return gate
 

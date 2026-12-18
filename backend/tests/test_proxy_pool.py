@@ -448,7 +448,8 @@ async def test_history_routing_samples_cold_exits_then_prefers_recent_fast_capac
         finally:
             pool.end(first)
         for _ in range(4):
-            pool.record(slow, "binance", elapsed=.12, history=True)
+            # Ordinary RTT differences do not justify a second tunnel.
+            pool.record(slow, "binance", elapsed=.22, history=True)
         assert await choice() == slow
         manager.record_response(scope_rate_limit_rule(quota, slow.egress_group), status_code=429, retry_after=60)
         assert await choice() == first

@@ -460,6 +460,15 @@ class ProxyPool:
         return self._health.setdefault((route.url, exchange, kind), _Health())
 
     @_http_locked
+    def healthy_egress_count(self, config, exchange: str) -> int:
+        """Alias ports share one group. Ignore routes still in connection backoff."""
+        now = time.monotonic()
+        return len({
+            route.egress_group for route in self.routes(config, exchange)
+            if self.health(route, exchange).retry_at <= now
+        })
+
+    @_http_locked
     def _history_load(self, routes, exchange, now):
         load: dict[str, int] = {}
         seconds = {}
@@ -484,7 +493,7 @@ class ProxyPool:
         choices = []
         if spread_egress:
             group_load, seconds = self._history_load(routes, request.exchange, now)
-            unmeasured = min(seconds.values(), default=0.25)
+            fastest = min(seconds.values(), default=0.0)
         for index, route in enumerate(routes):
             scoped = scope_rate_limit_rule(rule, route.egress_group)
             admission = await manager.inspect(scoped, request)
@@ -503,17 +512,19 @@ class ProxyPool:
                 available = manager.available_capacity(scoped)
                 refill = scoped.capacity / max(scoped.refill_interval_seconds, 0.001)
                 scarcity = scoped.request_cost(request) / max(available + refill, 1.0)
+                load = 0
                 saturated = False
                 if spread_egress and not wait:
-                    # Prefer idle exits while sampling. Once warm, compare the
-                    # cost of another concurrent page to an idle slow route.
-                    # Aliases share occupancy and the actual IP gate below.
+                    # Idle exits usually reuse a connection. Opening a second
+                    # tunnel can cost seconds, so keep least-loaded placement
+                    # unless a warm route is persistently >3x slower.
                     load = group_load[route.egress_group]
-                    capacity = max(1, rule.max_concurrency or 1)
-                    saturated = load >= capacity
-                    delay = seconds.get(route.url, unmeasured) * (1 + load / capacity)
-                    delay += health.failures * 0.25
-                score = (wait > 0, saturated, wait + delay + scarcity, index)
+                    saturated = load >= max(1, rule.max_concurrency or 1)
+                    if route.url in seconds:
+                        latency = seconds[route.url]
+                        delay = latency * (1 + load) + health.failures * 0.25
+                        load += int(latency > 3 * fastest)
+                score = (wait > 0, saturated, load, wait + delay + scarcity, index)
             choices.append((score, route))
         return min(choices, key=lambda item: item[0])[1]
 
