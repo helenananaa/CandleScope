@@ -229,6 +229,11 @@ export function useReplayHistoryRuntime(
         // older history (exhausted, a failed request, repaired seams)
         // belonged to the old window, so page again from the new one.
         chartWindowRef.current += 1;
+        // A page still loading (or waiting out a pending download) holds the
+        // load gate; abort it so the new window pages now. Keep the epoch.
+        const epoch = provider?.historyEpoch ?? null;
+        provider?.cancel();
+        if (epoch !== null) provider?.adoptEpoch(epoch);
         repairAttemptsRef.current.clear();
         olderCursorRef.current = null;
         setHistoryState(current => current.key === historyKey

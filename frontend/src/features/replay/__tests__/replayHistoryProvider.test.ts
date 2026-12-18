@@ -1168,7 +1168,7 @@ test("a closed-bar tail fill asks only for the rows the snapshot left out and re
   }
 });
 
-test("a page still loading when the chart starts over is dropped and the new window is filled", async (context) => {
+test("a page still loading when the chart starts over is aborted and the new window is filled", async (context) => {
   const scope = globalThis as Record<string, unknown>;
   const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
   for (const [name, value] of Object.entries(shims)) {
@@ -1233,13 +1233,18 @@ test("a page still loading when the chart starts over is dropped and the new win
     await settle();
     assert.deepEqual(requests, [{ before: start - 3 * 60_000, limit: 7 }]);
     // A forward snapshot replaces the chart with a tail that starts later.
+    // The old page is aborted, so the new window pages at once.
     await act(async () => {
       seriesStore.replace([3, 2, 1].map(back => row(later - back * 60_000)), { replayHistoryReset: true });
     });
+    await settle();
+    assert.deepEqual(requests.slice(1), [{ before: later - 3 * 60_000, limit: 7 }]);
+    assert.equal(seriesStore.barCount, 10);
+    assert.equal(seriesStore.first()?.time, (later - 10 * 60_000) / 1000);
+    // The old window's page, answered late, does not land.
     await act(async () => { hold!(); });
     await settle();
-    // The old window's page did not land; the new window was paged instead.
-    assert.deepEqual(requests.slice(1), [{ before: later - 3 * 60_000, limit: 7 }]);
+    assert.equal(requests.length, 2);
     assert.equal(seriesStore.barCount, 10);
     assert.equal(seriesStore.first()?.time, (later - 10 * 60_000) / 1000);
   } finally {
