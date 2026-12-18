@@ -311,7 +311,7 @@ def ordered_tape_summary(*, cash, legs, initial_prices, lanes, partition_after):
     from .. import tape_acceleration
 
     native = tape_acceleration._native_tape
-    walk = getattr(native, "equity_walk", None)
+    walk = getattr(native, "equity_walk_v2", None)
     scan = getattr(native, "price_scan", None)
     if walk is None or scan is None or not lanes:
         return None

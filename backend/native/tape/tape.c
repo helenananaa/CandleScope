@@ -589,8 +589,10 @@ static int walk_lanes(Lane *lanes, Py_ssize_t lanes_n, Walk *w, int64_t current,
  * arrive sorted by track id. A lane's integer price and its prints use the
  * lane's own places, and weight x price change is in the common value unit.
  * Returns the whole-range and two partition extents, the pivot, the merged
- * basis rows and each lane's first lowest and highest literal per partition. */
-static PyObject *equity_walk(PyObject *self, PyObject *const *args, Py_ssize_t nargs) {
+ * basis rows and each lane's first lowest and highest literal per partition.
+ * v2: a lane carries its own places (#931). A build with the old signature has
+ * no equity_walk_v2, so Python skips the walk instead of calling it. */
+static PyObject *equity_walk_v2(PyObject *self, PyObject *const *args, Py_ssize_t nargs) {
     if (nargs != 4 || !PyTuple_CheckExact(args[0])) Py_RETURN_NONE;
     Py_ssize_t lanes_n = PyTuple_GET_SIZE(args[0]), total = 0;
     int64_t current, after, fallback;
@@ -720,7 +722,7 @@ static PyMethodDef methods[] = {
     {"source_blocks", source_blocks, METH_VARARGS, "Hash and summarize a bounded list of tape phases."},
     {"event_hashes", event_hashes, METH_O, "Compute the canonical v1 hash of each individual event."},
     {"price_scan", (PyCFunction)price_scan, METH_FASTCALL, "Largest places and adjusted exponent of price literals."},
-    {"equity_walk", (PyCFunction)equity_walk, METH_FASTCALL, "Exact ONE_WAY equity walk over merged tape lanes."},
+    {"equity_walk_v2", (PyCFunction)equity_walk_v2, METH_FASTCALL, "Exact ONE_WAY equity walk over merged tape lanes."},
     {NULL, NULL, 0, NULL}
 };
 static struct PyModuleDef module = {

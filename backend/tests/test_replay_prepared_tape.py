@@ -530,5 +530,5 @@ def test_one_way_intervals_match_reference_with_or_without_native_walk(monkeypat
     monkeypatch.setattr(tape_interval, "ordered_tape_summary",
                         lambda **kwargs: walked.append(summary(**kwargs)) or walked[-1])
     assert prepare() == reference
-    native = getattr(tape_acceleration._native_tape, "equity_walk", None) is not None
+    native = getattr(tape_acceleration._native_tape, "equity_walk_v2", None) is not None
     assert (walked[0] is not None) == (native and "0.0000000123" not in literals)

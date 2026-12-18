@@ -23,7 +23,7 @@ native = accel._native_tape
 requires_native = pytest.mark.skipif(native is None, reason="optional tape extension not installed")
 # Production falls back to Python on an older ABI-1 build without the walk.
 requires_walk = pytest.mark.skipif(
-    getattr(native, "equity_walk", None) is None or getattr(native, "price_scan", None) is None,
+    getattr(native, "equity_walk_v2", None) is None or getattr(native, "price_scan", None) is None,
     reason="installed tape extension predates the ONE_WAY equity walk",
 )
 SEED = "sha256:" + "a" * 64
@@ -338,8 +338,8 @@ def test_native_equity_walk_refuses_malformed_or_overflowing_input():
     from tests.test_replay_multi_interval import leg
 
     lane = ("track-1", (1, 2, 2, 3), ("10", "11", "12", "9"), 0, 4, 0, 5, 10, 0)
-    assert native.equity_walk((lane,), 1000, 0, 2) is not None
-    assert native.equity_walk((lane,), 0, 1000, 0, 2) is None  # the old global places
+    assert native.equity_walk_v2((lane,), 1000, 0, 2) is not None
+    assert native.equity_walk_v2((lane,), 0, 1000, 0, 2) is None  # the old global places
     for lanes in [
         (lane, lane),  # duplicate track
         (("track-2", *lane[1:]), lane),  # not in track id order
@@ -356,7 +356,7 @@ def test_native_equity_walk_refuses_malformed_or_overflowing_input():
         ((*lane[:6], 2**62, 10, 0),),  # weight x price change overflows
         [lane],
     ]:
-        assert native.equity_walk(lanes, 1000, 0, 2) is None
+        assert native.equity_walk_v2(lanes, 1000, 0, 2) is None
     # A value that overflows int64 keeps the exact Python result.
     args = dict(cash=Decimal("10000"), legs=[leg("a", quantity="9999999", entry="1")],
                 initial_prices={"a": Decimal("1")})
