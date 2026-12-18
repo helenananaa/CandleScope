@@ -66,6 +66,21 @@ leaderboard or requirement to prevent a user from editing their own local data.
   decoding it again during delta construction. Imported/disk bytes still undergo
   normal verification. Base reuse must match exact bytes, survive rollback/id
   reuse, and be bounded by raw JSON size rather than compressed size.
+- Checkpoints and snapshots carry only the last 64 closed bars of a bar builder
+  whose window is longer than that: nested `replay-bar-builder-state.v2` inside
+  the unchanged trade-builder v1 wrapper. Its prefix fields describe the closed
+  chain before the tail and `max_closed_bars` still names the in-memory window,
+  which keeps its size for display. A builder restored from a v1 state writes v1
+  for its whole life (reset, copies, display rebuilds and prepared intervals keep
+  the flag), so old runs, their forks, anchors, summaries and imports reproduce
+  their stored hashes. Windows of 64 bars or fewer stay v1. Never rebuild the
+  window on restore: a restore into a live builder keeps its earlier rows when
+  the live row after them equals the restored tail's first row; a fresh restore
+  starts at the tail and refills as bars close. Charts read older rows from
+  history, BAR pages up to the snapshot's window and tape seeds from the live
+  window. SQL deltas diff a sliding list with the shift op. The final-state
+  frame keeps its suffix from the in-memory window and starts its retained range
+  at the tail or the suffix, whichever is earlier; the browser keeps older rows.
 - Legacy BAR preparation reads market rows once and defers builder and account
   work until advance or query. Old per-event chain bytes stay on an explicit
   compatibility path; new archives use range hashes.
