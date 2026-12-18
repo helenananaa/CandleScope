@@ -15,6 +15,9 @@ state hashes of the next 80 bars.
 from __future__ import annotations
 
 import json
+import shutil
+import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -30,8 +33,16 @@ from app.replay.bars.trade_builder import (
     TRADE_BAR_BUILDER_STATE_SCHEMA_VERSION,
     TradeReplayBarBuilder,
 )
+from app.replay.checkpoints import CheckpointCodec
 from app.replay.sources.trade_reader import ReplayTrade
+from app.replay.storage import checkpoint_delta as delta
+from app.replay.training.control_rules import virtual_event_time_ms
+from app.replay.training.review import ReviewRecorder
 from tests.fixtures.replay.bar_builder_fakes import INTERVAL_MS, REPLAY_START_MS, make_replay_bar
+from tests.fixtures.replay.service_fakes import SessionIdFactory
+from tests.test_replay_hedge_review_nodes import MARKS, _history, _read_only, _seven_minutes
+from tests.test_replay_hedge_tape_cohort_batch import _assert_complete_global_prefix
+from tests.test_replay_hedge_tape_interval import C, fixtures, make_run
 
 GOLDEN = json.loads(
     (Path(__file__).parent / "fixtures" / "replay" / "bar_builder_v1_window.json").read_text()
@@ -152,3 +163,264 @@ def test_v1_trade_state_restores_unchanged(monkeypatch):
         restored.apply_trade(_trade(index))
         assert restored.state_hash == expected
     assert restored.snapshot()["bar_builder"]["schema_version"] == BAR_BUILDER_STATE_SCHEMA_VERSION
+
+
+# Service level. The HEDGE tape fixture keeps a 9-bar window (W = 9 dataset
+# rows) and closes at most 7 bars, so these tests shorten the tail to 4 bars
+# to make the serialized tail differ from the window. The earlier program is
+# the whole-window code path with positional SQL deltas.
+
+
+def _earlier_program(patch):
+    patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+    patch.setattr(delta, "SHIFT_SCAN", 0)
+
+
+def _tail_program(patch):
+    patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 4)
+
+
+TABLES = (
+    "replay_training_contract_ledger", "replay_training_contract_fill", "replay_training_contract_order",
+    "replay_training_position_leg", "replay_training_contract_account", "replay_training_global_event",
+    "replay_training_global_event_block", "replay_equity_sample", "replay_interval_curve",
+    "replay_multi_bar_interval", "replay_prepared_curve", "replay_training_global_checkpoint",
+    "replay_review_timeline_event", "replay_review_event_anchor", "replay_review_actor_anchor",
+)
+# Review events and anchors commit to the actors' state hashes. Equity
+# samples name the state they were read from.
+STATE_BOUND = {
+    "replay_review_timeline_event": {
+        "state_hash", "account_hash", "projection_json", "anchor_set_hash", "previous_event_hash", "event_hash",
+    },
+    "replay_equity_sample": {"state_hash"},
+}
+
+
+def _stored(path, run):
+    with _read_only(path) as db:
+        db.row_factory = sqlite3.Row
+        rows = {}
+        for table in TABLES:
+            columns = ",".join(row[1] for row in db.execute(f"PRAGMA table_info({table})"))
+            rows[table] = [dict(row) for row in db.execute(
+                f"SELECT * FROM {table} WHERE run_id=? ORDER BY {columns}", (run,))]
+        checkpoints = db.execute(
+            "SELECT c.* FROM replay_checkpoint AS c JOIN replay_training_market_track AS t "
+            "ON t.adapter_session_id=c.session_id WHERE t.run_id=? ORDER BY c.checkpoint_id", (run,)).fetchall()
+        rows["checkpoints"] = [
+            (row["checkpoint_id"], row["session_id"], row["payload_sha256"], row["state_hash"],
+             CheckpointCodec().decode(delta.resolve(db, row)))
+            for row in checkpoints
+        ]
+        rows["projections"] = [
+            ReviewRecorder.decode_event_projection(db, event=row) for row in db.execute(
+                "SELECT * FROM replay_review_timeline_event WHERE run_id=? ORDER BY timeline_sequence", (run,))
+        ]
+    return rows
+
+
+def _nested(checkpoint):
+    return checkpoint[4]["component_state"]["bar_builder"]["bar_builder"]
+
+
+def _versions(stored):
+    return {_nested(checkpoint)["schema_version"] for checkpoint in stored["checkpoints"]}
+
+
+async def _session_hashes(service, run):
+    tracks = (await service.training.get_market_tracks(run))["tracks"]
+    return {track["adapter_session_id"]: (await service.get_session_state(track["adapter_session_id"]))["state_hash"]
+            for track in tracks}
+
+
+async def _open(folder):
+    service = await fixtures._trade_service(
+        folder / "run.db", archive_root=folder / "tape", symbols=("BTCUSDT", "ETHUSDT"), symbol_time_offset_ms=5,
+    )
+    service.settings = replace(service.settings, replay_fast_forward_optimization_enabled=True,
+                               controller_ttl_seconds=600)
+    return service
+
+
+async def _start(tmp_path, name):
+    """A two-track HEDGE tape run that closed a few bars past its funding."""
+    service, run, sid, req, send = await make_run(
+        tmp_path / name, enabled=True, track_count=2, track_marks=MARKS,
+    )
+    binding = await service.training.store.run_binding(run)
+    start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
+    await send("past-funding", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))
+    await send("first", C.ADVANCE_TO, dict(virtual_time_ms=start + 60000, stop_on_event=True))
+    command = fixtures._command(run, "continue", C.ADVANCE_TO, await service.get_session(sid),
+                                dict(virtual_time_ms=start + 180000, stop_on_event=True))
+    return service, run, command
+
+
+async def _continue(service, run, command):
+    reply = await service.training.command(run, command)
+    assert (await service.training.audit_account(run))["status"] == "PASS"
+    await _assert_complete_global_prefix(service, run)
+    return reply, await _history(service, run)
+
+
+async def _fork_at_first_node(service, run):
+    # A reopened test service would hand out its first IDs again.
+    service._session_id_factory = SessionIdFactory("fork-session")
+    service.training._run_id_factory = SessionIdFactory("fork-run")
+    node = await service.store.run_extension_read(lambda c: c.execute(
+        "SELECT event_id FROM replay_review_timeline_event WHERE run_id=? AND event_type='HEDGE_TAPE_INTERVAL' "
+        "ORDER BY timeline_sequence LIMIT 1", (run,)).fetchone()[0])
+    review = await service.training.start_review(run, event_id=node)
+    child = (await service.training.fork_run(run, event_id=review["selected_event_id"]))["run"]["run_id"]
+    assert (await service.training.audit_account(child))["status"] == "PASS"
+    return child
+
+
+@pytest.mark.anyio
+async def test_hedge_run_written_before_the_tail_continues_unchanged_after_the_upgrade(tmp_path, monkeypatch):
+    _seven_minutes(monkeypatch)
+    with monkeypatch.context() as patch:
+        _earlier_program(patch)
+        service, run, command = await _start(tmp_path, "run")
+        try:
+            written = await _session_hashes(service, run)
+        finally:
+            await service.shutdown(step_timeout=5)
+    before = _stored(tmp_path / "run" / "run.db", run)
+    assert _versions(before) == {BAR_BUILDER_STATE_SCHEMA_VERSION}
+    assert max(_nested(checkpoint)["closed_count"] for checkpoint in before["checkpoints"]) > 4
+    # "earlier" continues the run with the earlier program, "run" with this one.
+    shutil.copytree(tmp_path / "run", tmp_path / "earlier")
+    continued = {}
+    for name, program in (("earlier", _earlier_program), ("run", _tail_program)):
+        with monkeypatch.context() as patch:
+            program(patch)
+            service = await _open(tmp_path / name)
+            try:
+                # Recovery restores the v1 states with the hashes they stored.
+                assert await _session_hashes(service, run) == written
+                reply, history = await _continue(service, run, command)
+                continued[name] = (reply, history, _stored(tmp_path / name / "run.db", run))
+            finally:
+                await service.shutdown(step_timeout=5)
+    assert continued["run"] == continued["earlier"]
+    _, _, after = continued["run"]
+    assert _versions(after) == {BAR_BUILDER_STATE_SCHEMA_VERSION}
+    assert len(after["checkpoints"]) > len(before["checkpoints"])
+    assert after["checkpoints"][:len(before["checkpoints"])] == before["checkpoints"]
+
+    with monkeypatch.context() as patch:
+        _tail_program(patch)
+        service = await _open(tmp_path / "run")
+        try:
+            # A fork from an anchor the earlier program wrote keeps v1.
+            child = await _fork_at_first_node(service, run)
+            forked = _stored(tmp_path / "run" / "run.db", child)
+            assert forked["checkpoints"] and _versions(forked) == {BAR_BUILDER_STATE_SCHEMA_VERSION}
+        finally:
+            await service.shutdown(step_timeout=5)
+
+
+def _without_state(stored):
+    rows = {
+        table: [{key: value for key, value in row.items() if key not in STATE_BOUND.get(table, ())}
+                for row in stored[table]]
+        for table in TABLES if table not in ("replay_review_event_anchor", "replay_review_actor_anchor")
+    }
+    rows["projections"] = [
+        {**projection, "account_hash": None,
+         "tracks": [{**track, "state_hash": None} for track in projection["tracks"]]}
+        for projection in stored["projections"]
+    ]
+    return rows
+
+
+@pytest.mark.anyio
+async def test_new_hedge_run_with_a_tail_keeps_money_events_curves_and_review_values(tmp_path, monkeypatch):
+    _seven_minutes(monkeypatch)
+    results = {}
+    for name, program in (("whole", _earlier_program), ("tail", _tail_program)):
+        for restart in (False, True):
+            folder = f"{name}-restarted" if restart else name
+            with monkeypatch.context() as patch:
+                program(patch)
+                service, run, command = await _start(tmp_path, folder)
+                try:
+                    if restart:
+                        # A fresh restore starts each window at its tail.
+                        written = await _session_hashes(service, run)
+                        await service.shutdown(step_timeout=5)
+                        service = await _open(tmp_path / folder)
+                        assert await _session_hashes(service, run) == written
+                    reply, history = await _continue(service, run, command)
+                    results[folder] = (reply, history, _stored(tmp_path / folder / "run.db", run))
+                    if folder == "tail":
+                        # A fork from a v2 anchor restores and keeps writing v2.
+                        child = await _fork_at_first_node(service, run)
+                        forked = _stored(tmp_path / folder / "run.db", child)
+                        assert forked["checkpoints"]
+                        assert _versions(forked) == {BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION}
+                finally:
+                    await service.shutdown(step_timeout=5)
+    for suffix in ("", "-restarted"):
+        _, whole_history, whole = results["whole" + suffix]
+        _, tail_history, tail = results["tail" + suffix]
+        assert _versions(whole) == {BAR_BUILDER_STATE_SCHEMA_VERSION}
+        assert _versions(tail) == {BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION}
+        # Ledger rows and chain, fills, orders, legs, global events and
+        # blocks, intervals, curves, global checkpoints and equity values are
+        # identical. Review rows and samples differ only where they commit to
+        # a state hash.
+        assert _without_state(tail) == _without_state(whole)
+        for key in whole_history:
+            if not key.endswith("-states"):
+                assert tail_history[key] == whole_history[key], key
+        assert tail["projections"] != whole["projections"]
+        # Checkpoints differ only in the serialized closed bars and the
+        # hashes over them.
+        for left, right in zip(whole["checkpoints"], tail["checkpoints"], strict=True):
+            assert left[:2] == right[:2]
+            old_state, new_state = left[4]["component_state"], right[4]["component_state"]
+            old_nested = old_state["bar_builder"]["bar_builder"]
+            new_nested = new_state["bar_builder"]["bar_builder"]
+            retained = min(old_nested["closed_count"], 4)
+            assert new_nested["closed_bars"] == old_nested["closed_bars"][len(old_nested["closed_bars"]) - retained:]
+            assert new_nested["closed_prefix_count"] == old_nested["closed_count"] - retained
+            for key in ("closed_count", "closed_chain_hash", "max_closed_bars", "active_bar"):
+                assert new_nested[key] == old_nested[key], key
+            assert {key: value for key, value in new_state.items() if key not in ("bar_builder", "state_hash")} == {
+                key: value for key, value in old_state.items() if key not in ("bar_builder", "state_hash")}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tail", [False, True], ids=["written-before-the-tail", "tail"])
+async def test_recovery_replays_a_command_tail_over_either_state(tmp_path, monkeypatch, tail):
+    from tests.test_replay_recovery import _durable_session, _service
+
+    # The BAR fixture keeps a 24-bar window; a 2-bar tail makes the state differ.
+    path = tmp_path / "replay.db"
+    with monkeypatch.context() as patch:
+        if tail:
+            patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 2)
+        else:
+            _earlier_program(patch)
+        session_id, state_hash, source_sequence = await _durable_session(path)
+    # Recovery starts from the initial checkpoint and replays every command,
+    # comparing each result with the state hash stored for it.
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE replay_checkpoint SET payload = X'00' WHERE is_initial = 0")
+    monkeypatch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 2)
+    service = await _service(path)
+    try:
+        snapshot = (await service.get_session(session_id))["snapshot"]
+        assert snapshot["state_hash"] == state_hash
+        assert snapshot["cursor"]["source_sequence"] == source_sequence
+        builder = snapshot["components"]["bar_builder"]
+        assert builder["closed_count"] > 2
+        assert builder["closed_prefix_count"] == (builder["closed_count"] - 2 if tail else 0)
+        assert builder["schema_version"] == (
+            BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION if tail else BAR_BUILDER_STATE_SCHEMA_VERSION
+        )
+    finally:
+        await service.shutdown(step_timeout=1.0)
