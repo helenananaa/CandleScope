@@ -469,7 +469,7 @@ test("a final state retaining only the closed tail leaves the viewer the rows of
 
 test("a final state that left the server window behind replaces the series and the viewer without a gap", () => {
   const displayBar = (index: number) => parseReplayDisplayBar(replayBar(BASE_TIME_MS + index * 60_000, String(100 + index)));
-  const finalState = (first: number) => {
+  const finalState = (first: number, tail = true) => {
     const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
     source.replace(Array.from({ length: 10 }, (_, index) => replayDisplayBarToKline(displayBar(index))),
       { publicTimeMs: BASE_TIME_MS + 10 * 60_000 - 1 });
@@ -488,7 +488,7 @@ test("a final state that left the server window behind replaces the series and t
       retained_end_open_ms: window.at(-1)!.open_time_ms,
       retained_count: 3,
       bars: window,
-    }, window.at(-1)!.close_time_ms, 2, 2_048);
+    }, window.at(-1)!.close_time_ms, 2, 2_048, tail);
     applyReplayViewerSeriesDelta(viewer, source, "1m", "1m", delta);
     const minutes = (rows: readonly KlineBar[]) => rows.map(row => (Number(row.time) * 1_000 - BASE_TIME_MS) / 60_000);
     return { delta, source: minutes(source.snapshot()), viewer: minutes(viewer.snapshot()) };
@@ -507,6 +507,12 @@ test("a final state that left the server window behind replaces the series and t
   assert.equal(jumped.delta.replayHistoryReset, true);
   assert.deepEqual(jumped.source, [30, 31, 32]);
   assert.deepEqual(jumped.viewer, [30, 31, 32]);
+  // A whole-window run keeps its history rows as before: its warmup can
+  // begin before what history serves, so dropping them could lose them.
+  const whole = finalState(30, false);
+  assert.equal(whole.delta.replayHistoryReset, undefined);
+  assert.deepEqual(whole.source, [30, 31, 32]);
+  assert.deepEqual(whole.viewer, [-2, -1, 30, 31, 32]);
 });
 
 test("a history reset replacement drops the viewer's history rows and survives coalescing", () => {

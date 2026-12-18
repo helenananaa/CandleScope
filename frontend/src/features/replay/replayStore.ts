@@ -7,7 +7,7 @@ import {
 } from "./replaySeriesProjection.js";
 import type { WindowDelta } from "../market-data/klineContracts.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
-import { replaySnapshotHistoryTarget } from "./replayHistoryWarmup.js";
+import { replayBarBuilderWritesTail, replaySnapshotHistoryTarget } from "./replayHistoryWarmup.js";
 import type {
   ReplayAccount,
   ReplayAnyBarBuilderSnapshot,
@@ -259,6 +259,7 @@ export class ReplayStore {
         event.virtual_time_ms,
         data.source_sequence_to,
         this.barBuilder?.max_closed_bars ?? 0,
+        this.barBuilder !== null && replayBarBuilderWritesTail(this.barBuilder),
       ));
       this.ordersById = new Map(data.projection.orders.map((order) => [order.order_id, order]));
       this.fillsById = new Map(data.projection.fills.map((fill) => [fill.fill_id, fill]));

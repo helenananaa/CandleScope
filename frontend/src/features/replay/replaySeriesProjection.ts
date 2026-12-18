@@ -168,6 +168,8 @@ export function replaceReplaySeriesFromFinalState(
   publicTimeMs: number,
   sourceSequence: number,
   maxClosedBars = 0,
+  // The run checkpoints a closed-bar tail, so history restores its window.
+  historyRestoresWindow = false,
 ): WindowDelta {
   for (const bar of patch.bars) assertRevealed(bar, publicTimeMs);
   if (patch.retained_count === 0) {
@@ -213,8 +215,10 @@ export function replaceReplaySeriesFromFinalState(
   // row the store holds (the step's anchor) or keeps rows the store sent. A
   // step that left the server window behind, such as a multi-market advance
   // with a 16-bar transport tail, replaces the series as before, so no
-  // revealed bars go missing between old rows and the new ones. Viewers drop
-  // their history rows too, and history pages the window back from the frame.
+  // revealed bars go missing between old rows and the new ones. When history
+  // restores the window, viewers drop their history rows too and history
+  // pages it back from the frame. A whole-window run keeps them as before:
+  // its warmup can begin before what history serves.
   const continues = prefix.length > 0
     || current.some((row) => Number(row.time) * 1_000 === replaceFrom);
   const room = continues
@@ -228,7 +232,7 @@ export function replaceReplaySeriesFromFinalState(
     sourceSequence,
     publicTimeMs,
     preserveRevealedPrefix: continues,
-    ...(!continues && current.length > 0 ? { replayHistoryReset: true } : {}),
+    ...(historyRestoresWindow && !continues && current.length > 0 ? { replayHistoryReset: true } : {}),
   });
 }
 
