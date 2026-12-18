@@ -235,6 +235,7 @@ export function useReplayHistoryRuntime(
         provider?.cancel();
         if (epoch !== null) provider?.adoptEpoch(epoch);
         repairAttemptsRef.current.clear();
+        viewportAttemptsRef.current.clear();
         olderCursorRef.current = null;
         setHistoryState(current => current.key === historyKey
           ? { ...current, hasMore: true, error: null, notice: null }
