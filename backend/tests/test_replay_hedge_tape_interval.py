@@ -778,7 +778,9 @@ async def test_adjacent_mark_restart_resumes_only_after_complete_windows(tmp_pat
             return original(codec, payload, **options)
 
         with monkeypatch.context() as patch:
+            # Encode every checkpoint in full, here on the lane threads.
             patch.setattr(multi_actor_batch, "_PARALLEL_CHECKPOINT_BYTES", 0)
+            patch.setattr(multi_actor_batch, "_MIN_PLAN_BYTES", 2**62)
             patch.setattr(CheckpointCodec, "_encode", observed)
             before = service.store._metrics["transactions"]
             events, committed = await tape_phases.try_advance(service.training, **kwargs)
@@ -1290,6 +1292,7 @@ async def test_staggered_prints_use_pinned_marks_even_without_batching(tmp_path,
 @pytest.mark.parametrize("time_policy", ["NONE", "HIDE_ALL"])
 async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, time_policy, nodes):
     from app.replay.storage import checkpoint_delta
+    from app.replay.checkpoints import CheckpointPlan
     from app.replay.training.anchor_codec import PreparedAnchor, decode_anchor_payload, resolve_anchor
     from app.replay.training.control_rules import virtual_event_time_ms
     from app.replay.training.persistence import portfolio as portfolio_ops
@@ -1344,7 +1347,12 @@ async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, ti
                     "SELECT * FROM replay_review_actor_anchor WHERE run_id=? AND adapter_session_id=? "
                     "ORDER BY checkpoint_id DESC LIMIT 1", (kwargs["run_id"], sid),
                 ).fetchone()
-                assert resolve_anchor(connection, anchor) == candidate.raw
+                raw = candidate.raw
+                if isinstance(raw, CheckpointPlan):
+                    # A planned delta row anchors the plain bytes, a full row its wire.
+                    assert resolve_anchor(connection, anchor) in (bytes(raw), raw.full())
+                else:
+                    assert resolve_anchor(connection, anchor) == raw
             return result
         return append(self, connection, **kwargs)
 
@@ -1399,6 +1407,66 @@ async def test_settled_marks_join_next_tape_phase_once(tmp_path, monkeypatch, ti
         assert all(event.event_phase == 20 for event in prints)
         assert marks[-1].actual_event_time_ms < prints[0].actual_event_time_ms
     assert outcomes[0] == outcomes[1]
+
+
+async def test_tape_checkpoints_a_delta_can_replace_are_planned_not_compressed(tmp_path, monkeypatch):
+    """#943: below 64 KiB the event loop compressed whole envelopes that the
+    writer then replaced with a delta. Plan from the delta floor instead."""
+    from app.replay import checkpoints, multi_actor_batch
+    from app.replay.storage import checkpoint_delta
+    from app.replay.training.control_rules import virtual_event_time_ms
+
+    assert multi_actor_batch._MIN_PLAN_BYTES == checkpoint_delta.MIN_BYTES
+    source = fixtures._multi_trade_sources
+    monkeypatch.setattr(fixtures, "TRADE_REPLAY_MINUTES", 7)
+    monkeypatch.setattr(fixtures, "TRADE_NOW_MS", fixtures.TRADE_REPLAY_START_MS + 10 * 60000)
+    monkeypatch.setattr(fixtures, "_multi_trade_sources",
+                        lambda *a, **kw: source(*a, trades_per_minute=16, **kw))
+    planned, eager = [], []
+    plan, encode = multi_actor_batch.plan_checkpoint, checkpoints.CheckpointCodec._encode
+
+    def recorded_plan(payload, component_bytes):
+        planned.append(len(component_bytes))
+        return plan(payload, component_bytes)
+
+    def recorded_encode(self, payload, *, compress_small, component_bytes):
+        if component_bytes is not None:
+            eager.append(len(component_bytes))
+        return encode(self, payload, compress_small=compress_small, component_bytes=component_bytes)
+
+    monkeypatch.setattr(multi_actor_batch, "plan_checkpoint", recorded_plan)
+    monkeypatch.setattr(checkpoints.CheckpointCodec, "_encode", recorded_encode)
+    service, run, sid, req, send = await make_run(
+        tmp_path / "run", enabled=True, track_count=2,
+        track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+    )
+    try:
+        service.store._max_recent_checkpoints = 10_000
+        # No in-memory recovery checkpoint, which keeps the eager encoding.
+        for session in service._sessions.values():
+            session.actor._checkpoint_event_interval = 10**9
+            session.actor._checkpoint_virtual_ms = 10**12
+        binding = await service.training.store.run_binding(run)
+        start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
+        await send("past-funding", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))
+        del planned[:], eager[:]
+        await send("advance", C.ADVANCE_TO, dict(virtual_time_ms=start + 180000, stop_on_event=False))
+        assert planned and min(planned) < multi_actor_batch._PARALLEL_CHECKPOINT_BYTES
+        assert all(size < checkpoint_delta.MIN_BYTES for size in eager)
+
+        def stored(connection):
+            rows = connection.execute("SELECT * FROM replay_checkpoint WHERE session_id IN (%s)" % ",".join(
+                "?" * len(service._sessions)), tuple(service._sessions)).fetchall()
+            for row in rows:
+                checkpoint_delta.resolve(connection, row)
+            return [bytes(row["payload"]).startswith(checkpoint_delta.MAGIC) for row in rows]
+
+        kinds = await service.store.run_extension_read(stored)
+        assert any(kinds) and not all(kinds)
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+        await _assert_complete_global_prefix(service, run)
+    finally:
+        await service.shutdown(step_timeout=5)
 
 
 @pytest.mark.parametrize("nodes", [1, 2])

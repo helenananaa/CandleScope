@@ -9,7 +9,11 @@ from .timing import timed_to_thread
 
 _TAPE_RESULT_CACHE_SIZE = 64
 _PARALLEL_CHECKPOINT_BYTES = 64 * 1024
-_MIN_PLAN_BYTES = 64 * 1024
+# Plan every tape checkpoint the writer may store as a delta (the same bound
+# as checkpoint_delta.MIN_BYTES). An eager encode compresses the whole
+# envelope on the event loop, and that wire is discarded whenever a delta is
+# stored, which is 15 phases of every 16.
+_MIN_PLAN_BYTES = 8 * 1024
 _MAX_PLAN_BYTES = 2 * 1024 * 1024
 
 

@@ -54,13 +54,14 @@ class CheckpointPlan:
     in the tape candidate worker, so the event loop only plans the fragments.
     """
 
-    __slots__ = ("payload", "raw_size", "_inner", "_sealed")
+    __slots__ = ("payload", "raw_size", "_inner", "_sealed", "_full")
 
     def __init__(self, payload: Mapping[str, object], inner: tuple[bytes, ...], raw_size: int):
         self.payload = payload
         self.raw_size = raw_size
         self._inner = inner
         self._sealed: tuple[tuple[bytes, ...], str] | None = None
+        self._full: bytes | None = None
 
     def seal(self) -> tuple[tuple[bytes, ...], str]:
         """Return the envelope fragments and their digest, hashing them once.
@@ -90,8 +91,17 @@ class CheckpointPlan:
         return b"".join(self.seal()[0])
 
     def full(self) -> bytes:
-        raw = bytes(self)
-        return _OwnedCheckpoint(pack_checkpoint(raw), self.payload, CHECKPOINT_SCHEMA_VERSION, len(raw))
+        """The compressed wire of a full row, made once.
+
+        The writer stores it when no delta is taken, and the review anchor
+        reuses the same bytes instead of reading the row back.
+        """
+        full = self._full
+        if full is None:
+            raw = bytes(self)
+            full = self._full = _OwnedCheckpoint(
+                pack_checkpoint(raw), self.payload, CHECKPOINT_SCHEMA_VERSION, len(raw))
+        return full
 
 
 def plan_checkpoint(payload, component_bytes: bytes) -> CheckpointPlan:
