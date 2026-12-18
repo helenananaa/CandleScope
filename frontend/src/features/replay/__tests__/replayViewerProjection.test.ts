@@ -13,6 +13,7 @@ import {
   ReplayViewerSeriesCache,
   aggregateReplayBaseBars,
   rebuildReplayViewerSeries,
+  replayPublicTimelineRows,
   replaceReplayViewerSeriesFromServer,
 } from "../replayViewerProjection.js";
 import type { ReplayDisplayBar } from "../replayTypes.js";
@@ -526,6 +527,19 @@ test("a history reset replacement drops the viewer's history rows and survives c
   assert.equal(reset.delta.replayHistoryReset, true);
   assert.equal(reset.projected.replayHistoryReset, true);
   assert.deepEqual(reset.minutes, [40, 41, 42, 43]);
+});
+
+test("history rows restored after a closed-bar tail keep their public time labels", () => {
+  const rows = [
+    ...[5, 6, 7, 8].map(index => ({ ...baseBar(index), replayContextHistory: true })),
+    ...[9, 10].map(index => baseBar(index)),
+  ];
+  const minutes = (restored: number) => replayPublicTimelineRows(rows, restored)
+    .map(row => (Number(row.time) - HOUR_START) / 60);
+  // A whole-window snapshot: only the projection is labelled, as before.
+  assert.deepEqual(minutes(0), [9, 10]);
+  // The snapshot window held four bars; two came back from history.
+  assert.deepEqual(minutes(4), [7, 8, 9, 10]);
 });
 
 test("backward final-state replacement drops display history beyond the new public cursor", () => {
