@@ -1168,6 +1168,85 @@ test("a closed-bar tail fill asks only for the rows the snapshot left out and re
   }
 });
 
+test("a page still loading when the chart starts over is dropped and the new window is filled", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  const start = BOUNDARY_MS - 60_000;
+  const floor = start - 10 * 60_000;
+  const later = start + 30 * 60_000;
+  const requests: { before: number; limit: number }[] = [];
+  let hold: (() => void) | null = null;
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input, "http://fixture.test");
+    const end = Number(url.searchParams.get("before_ms"));
+    const limit = Number(url.searchParams.get("limit"));
+    requests.push({ before: end, limit });
+    // The first page is still on its way when the chart starts over.
+    if (requests.length === 1) await new Promise<void>(resolve => { hold = resolve; });
+    const rows: ReturnType<typeof bar>[] = [];
+    for (let time = end - 60_000; time >= floor && rows.length < limit; time -= 60_000) rows.unshift(bar(time));
+    return Response.json(response({ history_boundary_ms: floor, bars: rows, revealed_boundary_ms: later,
+      next_before_ms: rows[0]?.open_time_ms ?? end, has_more: (rows[0]?.open_time_ms ?? floor) > floor }));
+  });
+  const row = (time: number) => ({ time: epochSeconds(time / 1000), open: 100, high: 102, low: 99, close: 101,
+    volume: 10, replayClosed: true });
+  const seriesStore = new SeriesWindowStore({ maxBars: 100, intervalSeconds: 60 });
+  seriesStore.replace([3, 2, 1].map(back => row(start - back * 60_000)));
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  function Host() {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars: 10,
+      replayStartMs: start, virtualTimeMs: later, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    return null;
+  }
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+  };
+  try {
+    await act(async () => { root.render(createElement(Host)); });
+    await settle();
+    assert.deepEqual(requests, [{ before: start - 3 * 60_000, limit: 7 }]);
+    // A forward snapshot replaces the chart with a tail that starts later.
+    await act(async () => {
+      seriesStore.replace([3, 2, 1].map(back => row(later - back * 60_000)), { replayHistoryReset: true });
+    });
+    await act(async () => { hold!(); });
+    await settle();
+    // The old window's page did not land; the new window was paged instead.
+    assert.deepEqual(requests.slice(1), [{ before: later - 3 * 60_000, limit: 7 }]);
+    assert.equal(seriesStore.barCount, 10);
+    assert.equal(seriesStore.first()?.time, (later - 10 * 60_000) / 1000);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 test("history download errors retain retry information and do not poison subsequent loads", async () => {
   let attempts = 0;
   const runtime = provider(async () => {

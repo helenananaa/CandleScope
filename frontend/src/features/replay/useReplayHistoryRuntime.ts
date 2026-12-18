@@ -172,6 +172,10 @@ export function useReplayHistoryRuntime(
   const repairAttemptsRef = useRef(new Set<number>());
   const viewportAttemptsRef = useRef(new Set<number>());
   const olderCursorRef = useRef<{ oldest: number | null; next: number } | null>(null);
+  // Counts chart restarts (a rewind, a new dataset or a forward tail
+  // snapshot). A page requested for an earlier window must not land in front
+  // of the new one: it was checked against the old window's cursor.
+  const chartWindowRef = useRef(0);
   const {
     loading,
     hasMore,
@@ -224,6 +228,7 @@ export function useReplayHistoryRuntime(
         // that starts after it replaces it. What earlier pages learned about
         // older history (exhausted, a failed request, repaired seams)
         // belonged to the old window, so page again from the new one.
+        chartWindowRef.current += 1;
         repairAttemptsRef.current.clear();
         olderCursorRef.current = null;
         setHistoryState(current => current.key === historyKey
@@ -373,6 +378,7 @@ export function useReplayHistoryRuntime(
       loading: true,
       error: null,
     }));
+    const chartWindow = chartWindowRef.current;
     try {
       const page = await provider.loadBefore({
         beforeMs,
@@ -387,6 +393,7 @@ export function useReplayHistoryRuntime(
         || latest.dataEpoch !== page.data_epoch
         || latest.virtualTimeMs === null
         || page.revealed_boundary_ms > latest.virtualTimeMs) { recordPage("stale-generation"); return; }
+      if (chartWindowRef.current !== chartWindow) { recordPage("stale-window"); return; }
       // A display-interval switch can start a viewport/repair page while the
       // source-bucket projection is still in flight.  Once that authoritative
       // projection arrives it may already cover the requested anchor.  Do not
@@ -464,6 +471,7 @@ export function useReplayHistoryRuntime(
     } catch (cause) {
       recordPage(cause instanceof DOMException && cause.name === "AbortError" ? "aborted" : "error");
       if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (chartWindowRef.current !== chartWindow) return;
       setHistoryState((current) => current.key === historyKey ? {
         ...current,
         error: cause instanceof ReplayHistoryProtocolError && cause.code === "HISTORY_DOWNLOAD_PENDING"
