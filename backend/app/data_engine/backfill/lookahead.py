@@ -342,7 +342,8 @@ class _ReadAhead:
         pipeline = fetcher._pipeline_page(task)
         gate = nullcontext() if pipeline or fetcher._route_before_gate(task) else fetcher._sibling_gate(task)
         try:
-            async with gate, (fetcher._prepare_gate() if pipeline else fetcher._semaphore):
+            # The lookahead already owns its full memory reservation.
+            async with gate, (fetcher._preparations if pipeline else fetcher._semaphore):
                 if not self.live() or not self.matches(fetcher):
                     return None
                 fetcher.metrics.inc("lookahead_requests")

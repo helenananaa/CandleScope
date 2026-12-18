@@ -234,6 +234,75 @@ async def test_cancel_after_getting_download_before_scheduler_lock():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("scenario", ["extra_finishes_first", "needs_memory", "cancel"])
+async def test_preparation_queue_uses_first_free_position_and_respects_page_memory(
+    scenario,
+):
+    cfg = IngestionConfig(proxy_mode="none")
+    fetcher = HistoricalFetcher(
+        BackfillConfig(fetch_global_concurrency=1, history_archive_enabled=False),
+        TransportLayer(cfg),
+        cfg,
+    )
+    # Two small pages fit together. The 100-row page only fits on its own.
+    fetcher.memory_budget = MemoryBudget()
+    fetcher.memory_budget.register("history-backfill", limit_bytes=900_000, usage=dict)
+    started = [asyncio.Event() for _ in range(3)]
+    release = [asyncio.Event() for _ in range(2)]
+    waiting = asyncio.Event()
+
+    async def request(work, **kwargs):
+        index = work.start_ms // 6_000_000
+        started[index].set()
+        if index < 2:
+            await release[index].wait()
+
+    async def run(index):
+        if index == 2:
+            waiting.set()
+        count = 100 if index == 2 and scenario != "extra_finishes_first" else 10
+        work = task(index * 6_000_000, count)
+        work.metadata["mixed_cold_candidates"] = True
+        await fetcher._fetch_rest_task(
+            work, consume=lambda _: pytest.fail("no payload")
+        )
+
+    fetcher._fetch_rest_task_inner = request
+    jobs = [asyncio.create_task(run(i)) for i in range(3)]
+    try:
+        async with asyncio.timeout(3):
+            await asyncio.gather(started[0].wait(), started[1].wait(), waiting.wait())
+            assert not started[2].is_set()
+            if scenario == "extra_finishes_first":
+                release[1].set()
+                await jobs[2]
+                assert started[2].is_set() and not jobs[0].done()
+                release[0].set()
+            else:
+                release[0].set()
+                await jobs[0]
+                await asyncio.sleep(0)
+                assert not jobs[2].done() and not started[2].is_set()
+                if scenario == "cancel":
+                    jobs[2].cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await jobs[2]
+                release[1].set()
+            await asyncio.gather(*jobs[:2])
+            if scenario != "cancel":
+                await jobs[2]
+            assert started[2].is_set() == (scenario != "cancel")
+            assert (
+                fetcher.memory_budget.rejections == 0 and fetcher._reserved_pages == 0
+            )
+            assert fetcher.memory_budget.snapshot()["reserved_bytes"] == 0
+    finally:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "condition", ["ordinary", "tight", "one_tunnel", "one_tunnel_wide"]
 )
@@ -296,7 +365,7 @@ async def test_bounded_pages_can_prepare_ahead_but_never_run_an_extra_download(
         work.cancel()
         await asyncio.gather(work, return_exceptions=True)
     assert not fetcher._preparations.locked() and not fetcher._semaphore.locked()
-    assert not fetcher._extra_preparation.locked()
+    assert fetcher._reserved_pages == 0
     assert fetcher.memory_budget.rejections == 0
     assert fetcher.memory_budget.snapshot()["reserved_bytes"] == 0
 

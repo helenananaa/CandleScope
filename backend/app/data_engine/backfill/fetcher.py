@@ -126,10 +126,12 @@ class HistoricalFetcher:
         self._last_history_diagnostics: dict[str, Any] = {}
 
         # Concurrency control
-        self._semaphore = asyncio.Semaphore(self._global_fetch_concurrency())
+        limit = self._global_fetch_concurrency()
+        self._semaphore = asyncio.Semaphore(limit)
         # An extra bounded page may prepare and pace, never an extra HTTP attempt.
-        self._preparations = asyncio.Semaphore(self._global_fetch_concurrency())
-        self._extra_preparation = asyncio.Lock()
+        self._preparations = asyncio.Semaphore(limit + 1)
+        self._reserved_pages = 0
+        self._page_released = asyncio.Event()
         self._overlap_write = asyncio.Lock()
         self._rate_limit_manager = get_shared_rate_limit_manager()
         self._source_router = source_router
@@ -433,18 +435,31 @@ class HistoricalFetcher:
                 and isinstance(self._transport, TransportLayer)
                 and self._transport.supports_download_window(task.exchange))
 
-    def _prepare_gate(self, allowance: int = 0) -> asyncio.Semaphore | asyncio.Lock:
-        if not self._preparations.locked() or self._extra_preparation.locked():
-            return self._preparations
-        # An optional producer must not turn a working one-page budget into a
-        # failed batch. Lookahead already owns its full memory reservation.
-        if allowance:
-            budget = self.memory_budget.snapshot()
-            for scope in (budget, budget["owners"]["history-backfill"]):
-                used = scope["reserved_bytes"] + scope.get("estimated_bytes", 0)
-                if used + allowance > scope["limit_bytes"]:
-                    return self._preparations
-        return self._extra_preparation
+    def _room_for_page(self, allowance: int) -> bool:
+        budget = self.memory_budget.snapshot()
+        return all(
+            scope["reserved_bytes"] + scope.get("estimated_bytes", 0) + allowance <= scope["limit_bytes"]
+            for scope in (budget, budget["owners"]["history-backfill"])
+        )
+
+    @asynccontextmanager
+    async def _page_memory(self, allowance: int, pipeline: bool):
+        if self.memory_budget is None:
+            yield
+            return
+        # A small extra page may outlive an ordinary one, even during the
+        # final write. Wait only for leases owned by this fetcher. Unrelated
+        # pressure and oversized pages still follow normal budget admission.
+        while pipeline and self._reserved_pages and not self._room_for_page(allowance):
+            await self._page_released.wait()
+        with self.memory_budget.reserve("history-backfill", allowance):
+            self._reserved_pages += 1
+            try:
+                yield
+            finally:
+                self._reserved_pages -= 1
+                self._page_released.set()
+                self._page_released.clear()
 
     async def _fetch_rest_task(self, task: BackfillTask, *, consume=None, turn=None) -> FetchResult | FetchReceipt:
         """Fetch all REST pages for a single task."""
@@ -466,9 +481,7 @@ class HistoricalFetcher:
                 # USD-M requests at most the number of remaining opens.
                 page_size = slots
             allowance = page_size * PAGE_BYTES_PER_ROW + (slots+7)//8 + 32*1024
-            await permits.enter_async_context(self._prepare_gate(allowance) if pipeline else self._semaphore)
-            scope = (self.memory_budget.reserve('history-backfill', allowance)
-                     if self.memory_budget is not None else nullcontext())
+            await permits.enter_async_context(self._preparations if pipeline else self._semaphore)
 
             async def commit(page):
                 # Only the last forward page can return the task permits
@@ -482,7 +495,7 @@ class HistoricalFetcher:
                 else:
                     await consume(page)
 
-            with scope:
+            async with self._page_memory(allowance, pipeline):
                 return await self._fetch_rest_task_inner(task, collector=PageConsumer(
                     task, page_size, commit), staged=staged, pipeline=pipeline)
 
