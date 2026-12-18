@@ -5,6 +5,9 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import ChartStrategyTesterPanel from "../ChartStrategyTesterPanel.js";
+import { StrategyDraftStore, createMemoryStrategyDraftAdapter } from "../StrategyDraftStore.js";
+import { createChartStrategyTesterState } from "../chartStrategyTesterState.js";
 import { t } from "../../../../i18n/index.js";
 import type { RecentRunCompareV1, TradeExplanationV1 } from "../../backtestTypes.js";
 import type { ChartStrategyResultBundle } from "../chartStrategyResultCache.js";
@@ -285,4 +288,26 @@ test("trade prices use the bars' precision, sides are translated and only profit
   // Without bars the price keeps its digits rather than guessing a precision.
   const bare = renderToStaticMarkup(<ChartStrategyTradeList result={{ ...copy, chart: { ...copy.chart, bars: [] } }} locale="en-US" onLocateTrade={() => {}} />);
   assert.match(bare, />9\.230923<small>/);
+});
+
+test("an old host trade can only be located on its own chart market and interval", () => {
+  const completed = structuredClone(result);
+  Object.assign(completed.config, { symbol: "BTCUSDT", interval: "1m", exchange: "binance", market_type: "spot" });
+  completed.report.trades = [{ trade_id: "trade-1", side: "LONG", entry_time_ms: 1_700_000_000_000,
+    exit_time_ms: 1_700_003_000_000, entry_price: "9", exit_price: "10", net_pnl: "1", fees: "0" }];
+  const render = (symbol: string, interval = "1m", marketType = "spot") => renderToStaticMarkup(
+    <ChartStrategyTesterPanel cellScope="fixture" session={{ exchange: "binance", marketType, symbol, interval }}
+      attachment={{ schemaVersion: 1, strategyDraftId: "draft-original", strategyRevisionId: null, displayName: "A",
+        language: "python", parameters: {}, rangeMode: "ALL_AVAILABLE", customRange: null, fidelityPreference: "FAST",
+        quickPresetId: "CRYPTO_SPOT_STANDARD_V1", autoRun: false }}
+      draftStore={new StrategyDraftStore(createMemoryStrategyDraftAdapter())}
+      runState={createChartStrategyTesterState(null, "fixture")} resolution={null} result={completed}
+      sourceDiagnostics={[]} pendingDataDraftRevision={null} onAttachmentChange={() => undefined}
+      onEntryStateChange={() => undefined} onRunRequest={() => undefined} onPrepareData={() => undefined}
+      onStopObserving={() => undefined} onResumeObserving={() => undefined} onSourceDirty={() => undefined}
+      onClose={() => undefined} />);
+  assert.match(render("BTCUSDT"), /chart-strategy-trade-row/);
+  assert.doesNotMatch(render("ETHUSDT"), /chart-strategy-trade-row/);
+  assert.doesNotMatch(render("BTCUSDT", "5m"), /chart-strategy-trade-row/);
+  assert.doesNotMatch(render("BTCUSDT", "1m", "futures"), /chart-strategy-trade-row/);
 });

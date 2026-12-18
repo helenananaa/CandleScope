@@ -2,8 +2,13 @@
 <button id="run-checks">Run worker and React integration checks</button><pre id="results">Ready</pre>
 <script type="module">
 import { checkFrontendScripts, checkFrontendScriptEditor } from "/src/test/__tests__/frontendScript.browser.tsx";
+import { checkStrategyTester } from "/src/test/strategyTester.browser.tsx";
 window.__frontendScriptCheck = checkFrontendScripts;
-window.__frontendScriptEditorCheck = checkFrontendScriptEditor;
+window.__frontendScriptEditorCheck = async () => {
+  const editor = await checkFrontendScriptEditor();
+  await checkStrategyTester();
+  return editor;
+};
 document.getElementById("run-checks").onclick = async () => {
   const result = document.getElementById("results");
   result.textContent = "Running";

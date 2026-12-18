@@ -10,6 +10,7 @@ export type ChartStrategyAutoRunPauseReason =
   | "NEEDS_DATA_CONFIRMATION"
   | "UNSUPPORTED_CONTEXT"
   | "BACKEND_BUSY"
+  | "PYTHON_CONFIRMATION"
   | "DRAFT_UNAVAILABLE";
 
 export interface ChartStrategyAutoRunContext {

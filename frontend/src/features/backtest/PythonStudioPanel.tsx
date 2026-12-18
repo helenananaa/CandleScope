@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Checkbox, Field, InlineAlert, Select, Textarea } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -68,7 +68,7 @@ export default function PythonStudioPanel({
   startTimeMs,
   endTimeMs,
   schemaParameters,
-  selectedRevisionId,
+  selectedRevisionId: selectedRevision,
   restored,
   trustedFlagEnabled = isPythonTrustedLocalEnabled(),
   onLoading,
@@ -80,6 +80,10 @@ export default function PythonStudioPanel({
   const locale = useLocale();
   const defaultTemplate = PYTHON_TEMPLATES[0]!;
   const [templateId, setTemplateId] = useState(defaultTemplate.id);
+  const packageVersion = useRef(0);
+  // A replacement bundle cannot use the previous package's revision or its permissions.
+  const [frozenRevision, setFrozenRevision] = useState<string | null | undefined>(undefined);
+  const selectedRevisionId = frozenRevision === undefined || frozenRevision === selectedRevision ? selectedRevision : "";
   const [files, setFiles] = useState<PythonBundleFileMap>(defaultTemplate.files);
   const [inspectResult, setInspectResult] = useState<Record<string, unknown> | null>(null);
   const [bundleIdentity, setBundleIdentity] = useState<PythonBundleIdentity | null>(restored?.bundleIdentity ?? null);
@@ -88,7 +92,9 @@ export default function PythonStudioPanel({
     ? smokeKey(restored.revisionId, datasetId, startTimeMs, endTimeMs) : null);
   const smokePassed = Boolean(selectedRevisionId) && smokedKey === smokeKey(selectedRevisionId, datasetId, startTimeMs, endTimeMs);
   const [runtimeMode, setRuntimeMode] = useState<PythonRuntimeMode>(restored?.runtimeMode ?? "SANDBOXED_LOCAL");
-  const [trustedConfirmed, setTrustedConfirmed] = useState(Boolean(restored?.trustedConfirmed));
+  const [trustedRevision, setTrustedRevision] = useState(restored?.trustedConfirmed ? restored.revisionId : null);
+  const trustedConfirmed = !!selectedRevisionId && trustedRevision === selectedRevisionId;
+  const setTrustedConfirmed = (confirmed: boolean) => setTrustedRevision(confirmed ? selectedRevisionId : null);
   const [showManifest, setShowManifest] = useState(false);
   const [failure, setFailure] = useState<StudioFailure | null>(null);
   const template = templateById(templateId);
@@ -140,7 +146,11 @@ export default function PythonStudioPanel({
   }, [onError]);
 
   const applyFiles = useCallback((next: PythonBundleFileMap) => {
+    packageVersion.current++;
     setFiles(next);
+    setBundleIdentity(null);
+    setFrozenRevision(null);
+    setTrustedRevision(null);
     setInspectResult(null);
     setSmokedKey(null);
     setFailure(null);
@@ -169,27 +179,32 @@ export default function PythonStudioPanel({
   }, [applyFiles, onNotice, reportFailure]);
 
   const handleInspect = useCallback(async () => {
+    const version = packageVersion.current;
     onLoading(true);
     onError(null);
     setFailure(null);
     try {
       const inspected = await api.inspectPythonBundle(zipFilesToBase64(files));
+      if (version !== packageVersion.current) return;
       setInspectResult(inspected);
       onNotice(t("python.notice.inspected"));
     } catch (reason) {
-      reportFailure(reason);
+      if (version === packageVersion.current) reportFailure(reason);
     } finally {
       onLoading(false);
     }
   }, [api, files, onError, onLoading, onNotice, reportFailure]);
 
   const handleFreeze = useCallback(async () => {
+    const version = packageVersion.current;
     onLoading(true);
     onError(null);
     setFailure(null);
     try {
       const created = await api.createPythonBundle(zipFilesToBase64(files));
+      if (version !== packageVersion.current) return;
       const revision = await api.createPythonRevision(String(created.bundle_id));
+      if (version !== packageVersion.current) return;
       const identity: PythonBundleIdentity = {
         bundle_id: String(created.bundle_id),
         bundle_hash: String(created.bundle_hash),
@@ -201,6 +216,7 @@ export default function PythonStudioPanel({
         identity.requirements_lock_hash = String(created.requirements_lock_hash);
       }
       setBundleIdentity(identity);
+      setFrozenRevision(revision.revision_id);
       setSmokedKey(null);
       onRevisionReady(revision, identity);
       onNotice(t("python.notice.frozen", {
@@ -208,7 +224,7 @@ export default function PythonStudioPanel({
         revision: revision.revision_id,
       }));
     } catch (reason) {
-      reportFailure(reason);
+      if (version === packageVersion.current) reportFailure(reason);
     } finally {
       onLoading(false);
     }
@@ -216,6 +232,7 @@ export default function PythonStudioPanel({
 
   const handleSmoke = useCallback(async () => {
     if (!snapshot || !selectedRevisionId) return;
+    const version = packageVersion.current;
     onLoading(true);
     onError(null);
     setFailure(null);
@@ -231,9 +248,11 @@ export default function PythonStudioPanel({
         python_runtime_mode: runtimeMode,
         python_trusted_confirmed: runtimeMode === "TRUSTED_LOCAL" && trustedConfirmed,
       });
+      if (version !== packageVersion.current) return;
       setSmokedKey(smoked);
       onNotice(t("python.notice.smoke"));
     } catch (reason) {
+      if (version !== packageVersion.current) return;
       setSmokedKey(null);
       reportFailure(reason);
     } finally {
