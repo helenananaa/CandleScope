@@ -92,14 +92,15 @@ leaderboard or requirement to prevent a user from editing their own local data.
   whole-window run keeps its rows, whose warmup history may not serve). A tail
   that opens right after the newest closed row continues it. Workspace chart
   cells rebuild from the series and see the restart in
-  `ReplayStore.historyResets`. A restart aborts pages still loading, and
-  cached charts of other intervals start over when shown again. SQL deltas
-  diff a sliding list with the shift op. The final-state frame keeps its
-  suffix from the in-memory window and starts its retained range at the tail
-  or the suffix, whichever is earlier; the browser keeps its older rows only
-  when the frame continues its series (it replaces from a row the series
-  holds, or retains rows it holds). A step past the whole server window, as
-  with the 16-bar multi-market transport tail, replaces the series as before.
+  `ReplayStore.historyResets`, or start over when the series no longer
+  continues their newest row. A restart aborts pages still loading, and cached
+  charts of other intervals start over when shown again. SQL deltas diff a
+  sliding list with the shift op. The final-state frame keeps its suffix from
+  the in-memory window and starts its retained range at the tail or the
+  suffix, whichever is earlier; the browser keeps its older rows only when the
+  frame continues its series (it replaces from a row the series holds, or
+  retains rows it holds). A step past the whole server window, as with the
+  16-bar multi-market transport tail, replaces the series as before.
 - Legacy BAR preparation reads market rows once and defers builder and account
   work until advance or query. Old per-event chain bytes stay on an explicit
   compatibility path; new archives use range hashes.
