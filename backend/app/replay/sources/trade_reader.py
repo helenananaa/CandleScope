@@ -261,6 +261,7 @@ class PagedReplayTradeReader:
         validate_generation: bool = True,
         publish_pages: ResidentTradePages | None = None,
         display_pages: ResidentTradePages | None = None,
+        pin_token: str | None = None,
     ) -> None:
         if not isinstance(dataset_ref, (RawAggTradeDatasetRef, LocalTradeDatasetRef)):
             raise TypeError("dataset_ref must identify an immutable replay trade source")
@@ -273,9 +274,15 @@ class PagedReplayTradeReader:
             raise TypeError("page_rows must be an integer")
         if page_rows < 1 or page_rows > 50_000:
             raise ValueError("page_rows must be between 1 and 50000")
+        # A live pin already hashed these bodies and still holds their retention
+        # leases. The archive then checks everything else without hashing them.
+        validate_pinned = (
+            getattr(archive, "validate_pinned_dataset", None) if pin_token is not None else None
+        )
         if validate_generation:
             try:
-                archive.validate_dataset(dataset_ref)
+                if validate_pinned is None or validate_pinned(pin_token, dataset_ref) is not True:
+                    archive.validate_dataset(dataset_ref)
             except Exception as exc:
                 raise ReplayDomainError(
                     ReplayErrorCode.DATASET_MISMATCH,

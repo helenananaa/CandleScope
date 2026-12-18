@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
+from functools import partial
 from threading import Event
 
 from app.data_engine.storage.raw_trade_archive import RawAggTradeCursor
 
 from ..errors import ReplayDomainError, ReplayErrorCode
 from .base import SourceCursor
-from ..timing import timed_to_thread
+from ..timing import current_timing, timed_to_thread
 from .trade_reader import PagedReplayTradeReader, ReplayTrade, ReplayTradePage, _ResidentPage, _ResidentTrades
 
 
+logger = logging.getLogger(__name__)
+
 POSITIONED_TAIL_PAGE_ROWS = 64
+# A new cursor reads a short first page, so a market opens without decoding a
+# whole page first. The next page is a full one and can be read while idle.
+FIRST_PAGE_ROWS = 4096
 _PACK_PAGE_ROWS = 2048
 
 
@@ -34,6 +41,20 @@ async def trade_read_worker(name, function, *args):
     except asyncio.CancelledError:
         await asyncio.gather(task, return_exceptions=True)
         raise
+
+
+async def _fill_pending(pending: PendingTradePage, source: TradeReplaySource) -> None:
+    # This read outlives the request that started it; keep it out of that
+    # request's timing.
+    current_timing.set(None)
+    try:
+        pending.page = await trade_read_worker(
+            "trade_read_ahead", partial(source._read_page, read_ahead=True),
+        )
+    except ReplayDomainError as error:
+        logger.debug("Trade page read-ahead deferred to demand (%s)", error.code.value)
+    finally:
+        pending.task = None
 
 
 class TradeReplaySource:
@@ -306,6 +327,35 @@ class TradeReplaySource:
     @property
     def buffered_count(self) -> int:
         return max(0, len(self._page) - self._page_index)
+
+    def shorten_first_page(self) -> bool:
+        """Limit the first read of an unread cursor to FIRST_PAGE_ROWS.
+
+        Pages after it use the reader's full size. Cursors and checkpoints
+        count trades, not pages, so they do not change.
+        """
+        rows = min(FIRST_PAGE_ROWS, self._reader.page_rows)
+        if (rows == self._reader.page_rows or self._source_sequence or self._page
+                or self._fetch_cursor is not None or self._prefetched is not None
+                or self._loaded_exhausted):
+            return False
+        self._next_page_rows = rows
+        return True
+
+    def read_next_page_in_background(self) -> asyncio.Task | None:
+        """Read the page after the buffered one on a worker.
+
+        Forks share the pending page, so whichever cursor reaches the page end
+        first uses it. The caller must await the returned task before the
+        dataset pin is released. A failed read only empties the slot: the
+        cursor then reads the page on demand with the usual errors.
+        """
+        if self._loaded_exhausted or self._prefetched is not None or not self.buffered_count:
+            return None
+        pending = PendingTradePage()
+        self._prefetched = pending
+        pending.task = asyncio.create_task(_fill_pending(pending, self.fork()))
+        return pending.task
 
     @property
     def actual_cursor(self) -> RawAggTradeCursor | None:

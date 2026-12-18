@@ -62,7 +62,9 @@ class RecoveryMixin:
             if self._recovery_target is not None:
                 await self._recover_persisted_tail(self._recovery_target)
         else:
+            short_first_page = False
             if type(self._source) is TradeReplaySource and not self._source.buffered_count:
+                short_first_page = self._source.shorten_first_page()
                 await self._source.prepare_page()
             first = self._source.peek()
             if first is None:
@@ -77,6 +79,9 @@ class RecoveryMixin:
                 )
             self._state = SessionState.PAUSED
             self._create_checkpoint(initial=True)
+            if short_first_page:
+                # The rest of the page is read once the mailbox goes quiet.
+                self._schedule_idle_page_read()
         if self._state is not SessionState.ENDED and type(self._source) is TradeReplaySource:
             await self._source.prepare_page()
         if self._state is SessionState.ENDED or (
