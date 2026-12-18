@@ -478,7 +478,11 @@ class ProxyPool:
         busy_connections: set[str] | None = None,
     ) -> ProxyRoute | None:
         from app.exchanges.public_admission import get_public_admission
-        from app.exchanges.rate_limits import scope_rate_limit_rule
+        from app.exchanges.rate_limits import (
+            RateLimitAdmission,
+            RateLimitDeferred,
+            scope_rate_limit_rule,
+        )
 
         routes = self.routes(config, request.exchange)
         if not routes:
@@ -505,7 +509,17 @@ class ProxyPool:
 
         choices = []
         if spread_egress:
-            group_load, seconds = self._history_load(routes, request.exchange, time.monotonic())
+            # A busy tunnel is local to the chosen route. Only a transport
+            # backoff on every idle exit can defer the rest of a cold window.
+            now = time.monotonic()
+            retry_at = min(health.retry_at for _, _, health, _, _ in candidates)
+            if retry_at > now and not any(active for _, _, _, active, _ in candidates):
+                delay = retry_at - now
+                raise RateLimitDeferred(RateLimitAdmission(
+                    False, f"proxy:rest:{request.exchange}", 1, "proxy_pool_cooldown", delay,
+                    retry_at, int((time.time() + delay) * 1000), "proxy_route",
+                ))
+            group_load, seconds = self._history_load(routes, request.exchange, now)
             fastest_upper = min((seconds[r.url][2] for r, _, _, _, wait in candidates
                                  if not wait and r.url in seconds), default=0.0)
         for index, (route, scoped, health, active, wait) in enumerate(candidates):

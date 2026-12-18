@@ -2015,8 +2015,8 @@ class BackfillScheduler:
                              and self._chunks.get(peer.chunk_id) is peer else None)
                     await turn.finish(owner)
 
-    def _hold_older_history(self, chunk: _FetchChunk, until: float) -> None:
-        """Give a visible edge its short admission recheck before older work.
+    def _hold_older_history(self, chunk: _FetchChunk, until: float, *, pool_cooling: bool = False) -> None:
+        """Give a visible edge its admission recheck before older work.
 
         A mixed request has one chunk per candle. Shared source pieces have
         separate request IDs. Both can otherwise occupy the same series lane
@@ -2027,8 +2027,14 @@ class BackfillScheduler:
         composed = request.metadata.get("required_history_composition")
         if not (shared or composed) or not self._is_interactive(request):
             return
+        if pool_cooling and not (composed and request.metadata.get("query_reason") == "query_empty"
+                                 and "initial_history" in self._reasons(request)):
+            return
         now = time.monotonic()
-        until = min(until, now + _PROBE_RECHECK_SECONDS)
+        # If all exits are backing off, no sibling can send before the
+        # earliest recovery. Leave untouched candles eligible for grouping.
+        if not pool_cooling:
+            until = min(until, now + _PROBE_RECHECK_SECONDS)
         retry = int(time.time() * 1000 + 1000 * (until - now))
         series = request.series_key
         for older in self._chunks.values():
@@ -2037,7 +2043,7 @@ class BackfillScheduler:
                     or older.request.priority < request.priority):
                 continue
             if older.parent_id != chunk.parent_id and not (
-                shared and older.request.metadata.get("symbol_history_piece")
+                not pool_cooling and shared and older.request.metadata.get("symbol_history_piece")
                 and older.request.series_key == series
             ):
                 continue
@@ -2105,6 +2111,8 @@ class BackfillScheduler:
             self.exchange_rate_limit_deferrals += 1
             if exc.reason in {"probe_in_flight", "metadata_pending", "endpoint_concurrency"}:
                 self._hold_older_history(chunk, eligible_at)
+            elif exc.reason == "proxy_pool_cooldown":
+                self._hold_older_history(chunk, eligible_at, pool_cooling=True)
         if series is None:
             series = self._series.setdefault(
                 chunk.request.series_key,

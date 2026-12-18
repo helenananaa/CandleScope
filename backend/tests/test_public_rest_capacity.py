@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -477,6 +478,32 @@ async def test_inflight_lookahead_shares_physical_limit_only_with_its_consumer(
     assert scheduler.snapshot()["in_flight"] == scheduler.snapshot()["pending"] == 0
     assert not any(gate.locked() for gate in incoming.sibling_gates.values())
     assert fetcher.memory_budget.snapshot()["reserved_bytes"] == 0
+
+
+@pytest.mark.anyio
+async def test_balanced_history_waits_only_until_the_first_idle_proxy_can_recover():
+    pool, cfg, manager = ProxyPool(), config(), RateLimitManager()
+    a, b = pool.routes(cfg, "binance")
+    now = time.monotonic()
+    pool.health(a, "binance").retry_at = now + 30
+    pool.health(b, "binance").retry_at = now + 10
+    with pytest.raises(RateLimitDeferred) as deferred:
+        await pool.select_rest(cfg, TARGET, RULE, manager, spread_egress=True)
+    assert deferred.value.reason == "proxy_pool_cooldown"
+    assert deferred.value.retry_at_monotonic == now + 10
+    assert not get_public_admission(manager).snapshot()["counts"].get("attempts")
+
+    pool.health(b, "binance").retry_at = 0
+    assert await pool.select_rest(cfg, TARGET, RULE, manager, spread_egress=True) == b
+    pool.begin(b, "binance")
+    try:
+        # A pending response can reopen B. Do not park the entire viewport.
+        pool.health(b, "binance").retry_at = now + 5
+        assert (
+            await pool.select_rest(cfg, TARGET, RULE, manager, spread_egress=True) == b
+        )
+    finally:
+        pool.end(b)
 
 
 @pytest.mark.anyio

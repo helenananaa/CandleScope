@@ -248,6 +248,12 @@ async def measure(manager, directory, patch, options_cli):
     await transport.start()
     start = time.monotonic()
     try:
+        if options_cli.pool_backoff_ms:
+            from app.core.proxy_pool import get_proxy_pool
+
+            pool = get_proxy_pool()
+            for route in pool.routes(cfg, "binance"):
+                pool.health(route, "binance").retry_at = start + options_cli.pool_backoff_ms / 1000
         query = manager.query_composed(
             "BTCUSDT",
             "10007m",
@@ -337,6 +343,9 @@ if __name__ == "__main__":
     parser.add_argument("--replay-pool", action="store_true", help="one simulated egress per replay delay")
     parser.add_argument("--cool-second", action="store_true", help="simulate a 300s quota cooldown on exit1")
     parser.add_argument(
+        "--pool-backoff-ms", type=int, default=0, help="start every simulated proxy in transport backoff"
+    )
+    parser.add_argument(
         "--skip-replay-throttle",
         action="store_true",
         help="offline only, measure the contribution of CCXT pacing with recorded responses",
@@ -350,6 +359,8 @@ if __name__ == "__main__":
         parser.error("--replay-pool requires an offline --replay file")
     if cli.cool_second and (not cli.replay_pool or len(cli.delay_ms) < 2):
         parser.error("--cool-second requires --replay-pool with at least two delays")
+    if cli.pool_backoff_ms < 0 or (cli.pool_backoff_ms and not cli.replay_pool):
+        parser.error("--pool-backoff-ms needs a nonnegative delay and --replay-pool")
     directory = cli.directory.resolve()
     if not directory.is_dir() or any(p.name != "proxy_settings.json" for p in directory.iterdir()):
         raise ValueError("Provide a fresh directory containing at most proxy_settings.json")
