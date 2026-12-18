@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -4540,38 +4542,41 @@ def _planning_stamp(
     )
 
 
-def _lists_receipt(partition: Path) -> bool:
-    """Whether the receipt glob, which the retention inventory still runs, finds PARTITION's receipt.
+# The archive walk selects what Python 3.12's Path.glob selected for the
+# receipt pattern (3.12 is what CI and the desktop build run), on any
+# interpreter: each part is matched in a directory listing, case-sensitively
+# unless the platform's paths ignore case, a listing or entry type that
+# cannot be read selects nothing, and only the walk's root is checked with
+# Path.is_dir, which raises on an access error.
+_GLOB_FLAGS = 0 if os.path.normcase("Aa") == "Aa" else re.IGNORECASE
 
-    The name is matched by this runtime's Path.glob, so planning and
-    retention agree on a receipt whose name differs in case (Python 3.12
-    matches the directory listing, 3.11 the literal path). An unreadable
-    directory lists nothing.
-    """
+
+@functools.lru_cache(maxsize=None)
+def _glob_part(pattern: str):
+    return re.compile(fnmatch.translate(pattern), _GLOB_FLAGS).match
+
+
+def _lists_receipt(partition: Path) -> bool:
+    """Whether PARTITION's listing has the receipt, as the receipt glob matched it."""
+    match = _glob_part("_verified_import.json")
     try:
-        return next(partition.glob("_verified_import.json"), None) is not None
+        with os.scandir(partition) as listing:
+            return any(match(entry.name) for entry in listing)
     except OSError:
         return False
 
 
 def _child_directories(parent: Path, prefix: str) -> list[str]:
-    """Sorted names of PARENT's subdirectories starting with PREFIX.
-
-    Matches what Path.glob(PREFIX + "*/...") selects below its first
-    directory: a missing or unreadable PARENT has none, an entry whose type
-    cannot be read is skipped, and names compare as the platform's paths do
-    (ignoring case on Windows). Callers check the walk's root with
-    Path.is_dir first, which raises on an access error as glob does.
-    """
+    """Sorted names of PARENT's subdirectories that PREFIX* matches, as the receipt glob matched them."""
+    match = _glob_part(prefix + "*")
     try:
         with os.scandir(parent) as listing:
             entries = list(listing)
     except OSError:
         return []
-    prefix = os.path.normcase(prefix)
     names = []
     for entry in entries:
-        if not os.path.normcase(entry.name).startswith(prefix):
+        if not match(entry.name):
             continue
         try:
             if entry.is_dir():

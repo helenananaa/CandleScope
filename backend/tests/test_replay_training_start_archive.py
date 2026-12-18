@@ -268,6 +268,19 @@ def test_directory_listing_selects_what_the_receipt_glob_selected(tmp_path):
     assert raw._child_directories(tmp_path / "missing", "date=") == []
 
 
+def test_name_match_is_the_python_312_glob_match():
+    import pathlib
+    compile_pattern = getattr(pathlib, "_compile_pattern", None)
+    if compile_pattern is None:
+        pytest.skip("compares with Python 3.12's pathlib internals")
+    sensitive = os.path.normcase("Aa") == "Aa"
+    names = ("date=2026-06-01", "DATE=2026-06-01", "date=", "xdate=1", "date=\n", "_verified_import.json",
+             "_VERIFIED_IMPORT.JSON", "_verified_import.jsonx", "x_verified_import.json")
+    for pattern in ("exchange=*", "date=*", "_verified_import.json"):
+        for name in names:
+            assert bool(raw._glob_part(pattern)(name)) == bool(compile_pattern(pattern, sensitive)(name))
+
+
 def test_planning_stamps_the_parent_directories_once_per_walk(archive, tmp_path, monkeypatch):
     _import_day(archive, "2026-06-03", 1_014)
     assert _plan(archive) == _full(archive)
@@ -327,11 +340,12 @@ def test_planning_lists_a_receipt_only_under_the_name_the_glob_matched(archive):
     receipt = _partition(archive, DAYS[1]) / "_verified_import.json"
     renamed = receipt.with_name("_VERIFIED_IMPORT.JSON")
     receipt.rename(renamed)
-    identity_root = receipt.parent.parent
-    globbed = sorted(path.parent.name for path in identity_root.glob("date=*/_verified_import.json"))
+    # Python 3.12's glob matched the name in the day's listing, ignoring case
+    # only where the platform's paths do, whatever the volume does.
+    days = 1 if os.path.normcase("Aa") == "Aa" else 2
     windows = _plan(archive)
     assert windows == _full(archive)
-    assert sum(item.partition_count for item in windows) == len(globbed)
+    assert sum(item.partition_count for item in windows) == days
     assert [item["symbol"] for item in archive.list_selection_candidates()] == ["BTCUSDT"]
 
 
@@ -360,9 +374,7 @@ def test_planning_still_raises_when_the_walk_root_cannot_be_checked(archive, mon
         return stat(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "stat", denied)
-    # The receipt glob raised here too, rather than reporting no history.
-    with pytest.raises(PermissionError):
-        list(root.glob("date=*/_verified_import.json"))
+    # Python 3.12's receipt glob raised here too, rather than reporting no history.
     with pytest.raises(PermissionError):
         if level == "archive":
             archive.list_selection_candidates()
