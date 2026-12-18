@@ -43,7 +43,6 @@ from app.backtest.snapshot_validation import bind_external_snapshot_symbol, requ
 from app.backtest.chart_book import DUAL_MODES
 from app.data_engine.interval_policy import parse_interval_ms
 from app.backtest.errors import BacktestError
-from app.backtest.reports import export_bundle
 from app.backtest.result_encoding import result_body
 from app.backtest.runtime import BacktestRuntime
 from app.backtest.service import BacktestService
@@ -492,6 +491,15 @@ def get_report_details(request: Request, run_id: str, section: str = "fills",
         return _error(exc)
 
 
+@router.get("/runs/{run_id}/cost-sensitivity")
+def get_cost_sensitivity(request: Request, run_id: str) -> dict[str, Any]:
+    """The run's cost-sensitivity matrix and its state (``candlescope.cost-sensitivity-record/1``)."""
+    try:
+        return _service(request).get_cost_sensitivity(run_id)
+    except BacktestError as exc:
+        return _error(exc)
+
+
 @router.get("/runs/{run_id}/chart", response_model=dict[str, Any])
 def get_chart(request: Request, run_id: str) -> Response:
     try:
@@ -835,8 +843,7 @@ async def reveal_review_bridge(request: Request, bridge_id: str) -> dict[str, An
 @router.get("/runs/{run_id}/export")
 def export_run(request: Request, run_id: str) -> dict[str, Any]:
     try:
-        service = _service(request)
-        return export_bundle(service.get_run(run_id), service.get_report(run_id))
+        return _service(request).export_run(run_id)
     except BacktestError as exc:
         return _error(exc)
     except ValueError as exc:

@@ -61,6 +61,8 @@ def test_dual_clock_whole_worker_full_equivalence(tmp_path, monkeypatch, python)
             service.shutdown()
     assert outcomes[0]["result"] == outcomes[1]["result"]
     assert outcomes[0]["report"] == outcomes[1]["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(*outcomes)
 
 
 def mixed_orders(visible, event):

@@ -25,7 +25,7 @@ from app.backtest.metrics_v2 import (
     parse_metrics_identity,
 )
 from app.backtest.report_storage import seal_for_storage
-from app.backtest.reports import build_report_content
+from app.backtest.reports import build_report_content, export_bundle
 from app.backtest.trade_explanation import (
     RUN_COMPARE_SCHEMA,
     build_comparison_context,
@@ -74,6 +74,7 @@ from .models import (
     transition,
 )
 from .repository import BacktestRepository
+from . import sensitivity_record
 from .study import (
     compare_runs,
     grid_sampler,
@@ -1532,6 +1533,12 @@ class BacktestService:
         origin: RunState | None = None
         for _attempt in range(8):
             current = RunState(self.get_run(run_id)["state"])
+            # A published run cannot be cancelled. Its matrix still computing can:
+            # the record becomes FAILED (CANCELLED) and the run stays COMPLETED.
+            if current is RunState.COMPLETED and self.repository.end_cost_sensitivity(
+                    run_id, state="FAILED", code="CANCELLED",
+                    message="cost sensitivity was cancelled", updated_at_ms=stamp):
+                return {**self.get_run(run_id), "cost_sensitivity": self.get_cost_sensitivity(run_id)}
             if current in {RunState.COMPLETED, RunState.CANCELLED, RunState.FAILED}:
                 raise BacktestError(
                     "IDENTITY_MUTATION",
@@ -3192,13 +3199,13 @@ class BacktestService:
                 streamed_last,streamed_count=None,0
                 last_order_count,last_fill_count=len(kernel.orders),len(kernel.fills)
             result=window_discovery.execute(run_window,reset_window_bookkeeping)
-            cost_sensitivity = (
-                self._build_cost_sensitivity(config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
+            cost_sensitivity, cost_sensitivity_job = (
+                self._cost_sensitivity_plan(record, config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
                     market=observation_market or {"venue": "local", "symbol": str(record["dataset_id"])}, warmup=warmup_events,
                     deadline=deadline, control=lambda: self._assert_execution_control(run_id, deadline=deadline,
                         expected_generation=expected_generation), run_id=run_id)
                 if materialized
-                else None
+                else (None, None)
             )
             metrics_market_context = _metrics_market_context(
                 config, events if materialized else (), result.fills
@@ -3252,13 +3259,14 @@ class BacktestService:
         finally:
             if adapter is not None:
                 adapter.close()
-        return self._persist_completed_run(
+        completed = self._persist_completed_run(
             run_id,
             result=result,
             provider=provider,
             provider_close_hash=provider_close_hash,
             stamp=stamp,
             expected_generation=expected_generation,
+            cost_sensitivity_pending=cost_sensitivity_job is not None,
             result_overrides={
                 "data_quality": dict((snapshot_evidence or {}).get("quality") or {}),
                 "strategy_metadata": strategy_metadata,
@@ -3303,6 +3311,7 @@ class BacktestService:
             }
             | _policy_result_overrides(planner, result),
         )
+        return self._complete_cost_sensitivity(completed, cost_sensitivity_job, deadline=deadline)
 
     def execute_dual_clock_run(
         self,
@@ -3634,7 +3643,7 @@ class BacktestService:
                     signal_offsets.clear()
                 last_order_count,last_fill_count=len(kernel.execution.orders),len(kernel.execution.fills)
             result=window_discovery.execute(run_window,reset_window_bookkeeping)
-            cost_sensitivity = self._build_cost_sensitivity(config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
+            cost_sensitivity, cost_sensitivity_job = self._cost_sensitivity_plan(record, config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
                 _dual_offsets=signal_offsets,
                 market=observation_market or {"venue": "local", "symbol": str(record["dataset_id"])}, warmup=warmup_events,
                 deadline=deadline, control=lambda: self._assert_execution_control(run_id, deadline=deadline,
@@ -3681,13 +3690,14 @@ class BacktestService:
         finally:
             if adapter is not None:
                 adapter.close()
-        return self._persist_completed_run(
+        completed = self._persist_completed_run(
             run_id,
             result=result,
             provider=provider,
             provider_close_hash=provider_close_hash,
             stamp=stamp,
             expected_generation=expected_generation,
+            cost_sensitivity_pending=cost_sensitivity_job is not None,
             chart_interval=str(config["signal_interval"]),
             chart_bars=(collected_chart_bars if reuse_chart_bars else [
                 _trade_chart_bar(bar)
@@ -3738,6 +3748,7 @@ class BacktestService:
             }
             | _policy_result_overrides(planner, result),
         )
+        return self._complete_cost_sensitivity(completed, cost_sensitivity_job, deadline=deadline)
 
     def execute_trade_run(
         self,
@@ -4138,7 +4149,7 @@ class BacktestService:
                 finalize=True,
                 checkpoint_callback=checkpoint_after,
             )
-            cost_sensitivity = self._build_cost_sensitivity(config, kernel, events, result)
+            cost_sensitivity, cost_sensitivity_job = self._cost_sensitivity_plan(record, config, kernel, events, result)
             metrics_market_context = _metrics_market_context(
                 config, events, result.fills
             )
@@ -4186,13 +4197,14 @@ class BacktestService:
             if record["fidelity_mode"] == "TRADE_TAPE"
             else "AGGREGATED_TRADE_SEQUENCE"
         )
-        return self._persist_completed_run(
+        completed = self._persist_completed_run(
             run_id,
             result=result,
             provider=provider,
             provider_close_hash=provider_close_hash,
             stamp=stamp,
             expected_generation=expected_generation,
+            cost_sensitivity_pending=cost_sensitivity_job is not None,
             result_overrides={
                 "report_label": report_label,
                 "strategy_metadata": strategy_metadata,
@@ -4223,6 +4235,7 @@ class BacktestService:
             }
             | _policy_result_overrides(planner, result),
         )
+        return self._complete_cost_sensitivity(completed, cost_sensitivity_job, deadline=deadline)
 
     def get_report(self, run_id: str) -> dict[str, object]:
         self.get_run(run_id)
@@ -4238,6 +4251,26 @@ class BacktestService:
         if value is None:
             raise BacktestError("IDENTITY_MUTATION", "backtest report is not ready")
         return value
+
+    def get_cost_sensitivity(self, run_id: str) -> dict[str, object]:
+        """The run's matrix and its state, from its record or, for older reports, the report."""
+        self.get_run(run_id)
+        row, report_hash = self.repository.get_cost_sensitivity(run_id)
+        if row is not None:
+            return sensitivity_record.view_from_row(run_id, row, report_hash)
+        if report_hash is None:
+            # Read before the run completed. Its record, if any, commits with the report.
+            raise BacktestError("IDENTITY_MUTATION", "backtest report is not ready")
+        summary = self.get_report_view(run_id)
+        return sensitivity_record.view_from_report(
+            run_id, str(summary["reportHash"]), summary["summary"].get("cost_sensitivity"))
+
+    def export_run(self, run_id: str) -> dict[str, object]:
+        """The export bundle. A report whose matrix has its own record carries that record too."""
+        run, report = self.get_run(run_id), self.get_report(run_id)
+        sensitivity = (self.get_cost_sensitivity(run_id)
+                       if sensitivity_record.is_ref(report.get("cost_sensitivity")) else None)
+        return export_bundle(run, report, cost_sensitivity=sensitivity)
 
     def get_study(self, study_id: str) -> dict[str, object]:
         record = self.repository.get_study(study_id)
@@ -5059,6 +5092,62 @@ class BacktestService:
     ) -> Any:
         return _strategy_execution_reporter(session)
 
+    def _cost_sensitivity_plan(self, record, config, kernel, events, result, **context):
+        """Return the report's cost_sensitivity section and a job for a matrix computed later.
+
+        Most runs publish their result first and compute the matrix afterwards (#935): the
+        report gets REF and the job runs once the run is COMPLETED. The matrix stays inline
+        (job None) when it is skipped or does not apply, for study runs (selection and the
+        out-of-sample report read it), for Host Pine runs (their baseline re-execution must
+        pass before anything is published) and with BACKTEST_DEFERRED_SENSITIVITY_ENABLED=0.
+        """
+        if (app_getenv("BACKTEST_DEFERRED_SENSITIVITY_ENABLED", "1").strip() != "1"
+                or config.get("cost_sensitivity_mode", "FULL") == "SKIP"
+                or kernel.execution_model_revision != EXECUTION_REALISM_V2
+                or config.get("pine_runtime_identity") or record.get("study_id")):
+            return self._build_cost_sensitivity(config, kernel, events, result, **context), None
+        return dict(sensitivity_record.REF), lambda: self._build_cost_sensitivity(
+            config, kernel, events, result, **context)
+
+    def _complete_cost_sensitivity(self, completed, job, *, deadline):
+        """Compute a deferred matrix for a published run and record how it ended.
+
+        The run stays COMPLETED whatever happens here. A matrix that fails, or ends past
+        the run's deadline, becomes FAILED. An interruption records INTERRUPTED and
+        propagates. The worker's slot and lease stay held until this returns.
+        """
+        if job is None:
+            return completed
+        run_id = str(completed["run_id"])
+        if getattr(self, "_worker_standby", None) is not None or getattr(self, "_acknowledges_only", False):
+            # The long-lived worker keeps only an acknowledgement (#920) and the report
+            # is stored, so do not hold it in memory beside the scenario replays.
+            completed.pop("report", None)
+        try:
+            self._maybe_inject_fault("before_cost_sensitivity", run_id=run_id, sequence=0)
+            matrix = job()
+            if time.monotonic() > deadline:
+                raise BacktestError("BUDGET_EXCEEDED", "backtest run exceeded time ceiling")
+            matrix_json, matrix_hash = canonical_json(matrix), str(matrix["matrix_hash"])
+        except Exception as exc:
+            error = self._normalize_execution_error(exc)
+            self.repository.end_cost_sensitivity(
+                run_id, state="FAILED", code=str(getattr(error, "code", "PROVIDER_CRASH_UNRECOVERABLE")),
+                message=str(error), updated_at_ms=_now_ms())
+        except BaseException:
+            self.repository.interrupt_cost_sensitivity(run_id, now_ms=_now_ms())
+            raise
+        else:
+            self.repository.end_cost_sensitivity(
+                run_id, state="READY", matrix_json=matrix_json, matrix_hash=matrix_hash,
+                updated_at_ms=_now_ms())
+        view = self.get_cost_sensitivity(run_id)
+        completed["cost_sensitivity"] = view
+        if view["state"] == "READY":
+            # The in-memory result carries the matrix as before; the stored report holds REF.
+            completed["result"]["cost_sensitivity"] = view["matrix"]
+        return completed
+
     def _build_cost_sensitivity(self, config, kernel, events, result, *, _dual_offsets=None, **pine_context):
         if config.get("cost_sensitivity_mode", "FULL") == "SKIP":
             return {"status": "SKIPPED_BY_REQUEST", "scenarios": []}
@@ -5382,6 +5471,7 @@ class BacktestService:
         result_overrides: Mapping[str, object] | None = None,
         chart_interval: str | None = None,
         chart_bars: list[dict[str, object]] | None = None,
+        cost_sensitivity_pending: bool = False,
     ) -> dict[str, object]:
         current = transition(RunState.RUNNING, RunState.COMPLETING)
         completing_won = self.repository.compare_and_set_run_state(
@@ -5519,6 +5609,7 @@ class BacktestService:
                         chart_interval, chart_bars, generated_at_ms=stamp
                     )
                 ),
+                cost_sensitivity_pending=cost_sensitivity_pending,
             )
         except Exception as exc:
             normalized = self._normalize_execution_error(exc)

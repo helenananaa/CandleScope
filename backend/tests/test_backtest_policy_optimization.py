@@ -49,6 +49,8 @@ def test_spawned_feedback_and_owned_report_equivalence(tmp_path, monkeypatch, ca
             service.shutdown()
     assert outputs[0]["result"] == outputs[1]["result"]
     assert outputs[0]["report"] == outputs[1]["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(*outputs)
 
 
 @pytest.mark.parametrize("bound", [False, True])

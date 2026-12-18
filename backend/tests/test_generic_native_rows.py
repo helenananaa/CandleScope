@@ -268,3 +268,5 @@ def test_arbitrary_scripts_keep_entire_report_and_v1_receipt(tmp_path, monkeypat
             service.shutdown()
     assert results[0]["result"] == results[1]["result"]
     assert results[0]["report"] == results[1]["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(*results)

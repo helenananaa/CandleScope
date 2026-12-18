@@ -139,6 +139,8 @@ def test_spawned_scalar_and_batch_financial_results_and_explanations_equal(tmp_p
         first, second = [value["result"] for value in outcomes]
         for key in ("decision_hash", "fill_hash", "ledger_hash", "fills", "ledger", "equity_curve", "cost_sensitivity"):
             assert first[key] == second[key], key
+        from tests.test_backtest_deferred_sensitivity import same_matrix
+        assert same_matrix(*outcomes)
         for key in ("trades", "orders", "rejected_orders", "metrics", "fill_model"):
             assert outcomes[0]["report"].get(key) == outcomes[1]["report"].get(key), key
         assert outcomes[0]["report"]["identity"]["config_hash"] != outcomes[1]["report"]["identity"]["config_hash"]

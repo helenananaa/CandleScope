@@ -174,6 +174,8 @@ def main() -> int:
             )
             duration = time.perf_counter() - started
             report = service.get_report(str(created["run_id"]))
+            # The report holds a reference; the matrix has its own record (#935).
+            matrix = service.get_cost_sensitivity(str(created["run_id"]))["matrix"] or {}
             connection = sqlite3.connect(settings.db_path)
             try:
                 report_rows = int(
@@ -192,7 +194,6 @@ def main() -> int:
             service.shutdown()
     monitoring = False
     thread.join(timeout=1)
-    matrix = report.get("cost_sensitivity") or {}
     fills = report.get("fills") or []
     measured = {
         "duration_seconds": round(duration, 6),
