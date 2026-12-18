@@ -347,7 +347,7 @@ def test_short_final_state_step_retains_the_serialized_tail(legacy) -> None:
     broker = make_broker(max_closed_bars=500)
     if legacy:
         # As restored from a v1 state: the whole window is serialized.
-        broker.bar_builder._legacy_window = True
+        broker.bar_builder._whole_window = True
     source_bars = tuple(bar(index, str(100 + index % 9)) for index in range(306))
     broker.apply_source_events_final_state(source_bars[:300])
     anchor = broker.final_state_transport_anchor()

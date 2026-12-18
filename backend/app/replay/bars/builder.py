@@ -376,6 +376,7 @@ class ReplayBarBuilder:
         synthetic_policy: str = BAR_SYNTHETIC_POLICY,
         verified_halts: Iterable[ReplayBarHalt] = (),
         calendar: object | None = None,
+        whole_window: bool = False,
     ) -> None:
         self._capability = assess_bar_builder_capability(
             base_interval,
@@ -453,9 +454,10 @@ class ReplayBarBuilder:
         if self._schedule.skips_closures:
             warmup_fingerprint_payload["bar_schedule_hash"] = self._schedule.fingerprint
         self._warmup_fingerprint = canonical_sha256(warmup_fingerprint_payload)
-        # Set once here and by restore(); reset() keeps it, so a builder
-        # restored from a v1 state writes v1 for its whole life.
-        self._legacy_window = False
+        # Set here and by restore(); reset() keeps it. A builder restored
+        # from a v1 state writes v1 for its whole life, and so does a new
+        # builder whose chart cannot read its older rows back from history.
+        self._whole_window = whole_window
         self.reset()
 
     @property
@@ -485,7 +487,7 @@ class ReplayBarBuilder:
     @property
     def writes_tail(self) -> bool:
         """Whether snapshots carry only the last CHECKPOINT_TAIL_BARS bars."""
-        return self._max_closed_bars > CHECKPOINT_TAIL_BARS and not self._legacy_window
+        return self._max_closed_bars > CHECKPOINT_TAIL_BARS and not self._whole_window
 
     def serialized_closed_bars(self) -> list[ReplayDisplayBar]:
         """Closed rows a snapshot writes, after the prefix. Do not modify."""
@@ -610,10 +612,8 @@ class ReplayBarBuilder:
             synthetic_policy=self._synthetic_policy,
             verified_halts=self._verified_halts,
             calendar=self._calendar,
+            whole_window=self._whole_window,
         )
-        if self._legacy_window:
-            rebuilt._legacy_window = True
-            rebuilt.reset()
         for bar in revealed:
             rebuilt.apply_bar(bar)
         return rebuilt
@@ -683,7 +683,7 @@ class ReplayBarBuilder:
         closed_bars = candidate["closed_bars"]
         if candidate["tail_state"]:
             closed_bars = self._window_head(candidate) + closed_bars
-        self._legacy_window = (
+        self._whole_window = (
             not candidate["tail_state"] and self._max_closed_bars > CHECKPOINT_TAIL_BARS
         )
         self._active_bar = candidate["active_bar"]

@@ -1378,6 +1378,7 @@ class ReplayService:
         _internal_training_selection: Mapping[str, object] | None = None,
         _extension_factory: Callable[..., object] | None = None,
         _internal_execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
+        _internal_history_start_ms: int | None = None,
     ) -> dict[str, object]:
         if not isinstance(config, ReplaySessionConfig):
             raise TypeError("config must be ReplaySessionConfig")
@@ -1541,6 +1542,7 @@ class ReplayService:
                 forked=False,
                 extension_factory=_extension_factory,
                 execution_mode=_internal_execution_mode,
+                history_start_ms=_internal_history_start_ms,
             )
         except ReplayDomainError as exc:
             if config.blind_mode:
@@ -1566,6 +1568,7 @@ class ReplayService:
         initial_horizon_ms: int | None = None,
         extension_factory: Callable[..., object] | None = None,
         execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
+        history_start_ms: int | None = None,
     ) -> dict[str, object]:
         """Bind an immutable prefix while persisting the complete requested horizon.
 
@@ -1617,7 +1620,7 @@ class ReplayService:
             return await self._create_from_dataset(
                 config=config, actual_dataset=initial_dataset, bar_paging_manifest=manifest,
                 restore_checkpoint=None, forked=False, extension_factory=extension_factory,
-                execution_mode=execution_mode,
+                execution_mode=execution_mode, history_start_ms=history_start_ms,
             )
         except ReplayDomainError as exc:
             if config.blind_mode:
@@ -2935,7 +2938,15 @@ class ReplayService:
         broker_config: BrokerConfig | None = None,
         extension_factory: Callable[..., object] | None = None,
         execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
+        history_start_ms: int | None = None,
     ) -> dict[str, object]:
+        """Create a session, new or restored from ``restore_checkpoint``.
+
+        ``history_start_ms`` is the actual open time before which the run's
+        chart history refuses rows (a fixed visible-history duration). A new
+        BAR session whose frozen warmup starts earlier keeps checkpointing
+        its whole window: its snapshot is the only source of those rows.
+        """
         session_id = self._session_id_factory()
         if (
             session_id in self._sessions
@@ -2986,6 +2997,12 @@ class ReplayService:
                 None
                 if restore_checkpoint is None
                 else self._checkpoint_max_closed_bars(restore_checkpoint)
+            ),
+            # A restored builder follows the state it restores.
+            whole_window=(
+                restore_checkpoint is None
+                and history_start_ms is not None
+                and actual_dataset.rows[0].open_time_ms < history_start_ms
             ),
         )
         self._datasets.pin(session_id, actor_dataset)
@@ -4295,6 +4312,7 @@ class ReplayService:
         actual_dataset: BarDatasetSnapshot | None = None,
         execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
         max_closed_bars_override: int | None = None,
+        whole_window: bool = False,
     ) -> ConservativeBarBroker:
         dataset_retention_bound = min(10_000, max(1, dataset.row_count))
         if max_closed_bars_override is not None:
@@ -4346,6 +4364,7 @@ class ReplayService:
                 calendar=ReplayService._actor_bar_calendar(
                     actual_dataset=actual_dataset or dataset, actor_dataset=dataset
                 ),
+                whole_window=whole_window,
             )
         return ConservativeBarBroker(
             config=broker_config,

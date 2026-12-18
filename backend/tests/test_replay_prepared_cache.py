@@ -35,7 +35,7 @@ def fixture(max_closed_bars=32, *, legacy=False):
     broker = make_broker(max_closed_bars=max_closed_bars)
     if legacy:
         # As restored from a v1 state: the builder writes its whole window.
-        broker._bar_builder._legacy_window = True
+        broker._bar_builder._whole_window = True
     broker.place_order(request(client_order_id="open"), command_id="open")
     broker.apply_bar(bar(0, 100))
     return broker, [bar(i, str(100 + i % 7)) for i in range(1, 514)]

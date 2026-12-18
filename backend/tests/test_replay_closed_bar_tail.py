@@ -4,7 +4,9 @@ New bar builders with a window longer than CHECKPOINT_TAIL_BARS write
 replay-bar-builder-state.v2: the last 64 closed bars plus the prefix chain
 before them. The in-memory window keeps its size for display. A builder
 restored from a v1 state writes v1 for its whole life, so old checkpoints,
-anchors, forks and in-progress runs reproduce the hashes they stored.
+anchors, forks and in-progress runs reproduce the hashes they stored. A new
+BAR builder whose warmup starts before the run's visible-history boundary
+writes v1 too, because /history cannot give its chart those rows.
 
 bar_builder_v1_window.json was written by the program before this change
 (73a5d0f3f), with the builders and bars of _golden_builder: the v1 state after
@@ -473,3 +475,170 @@ async def test_period_summaries_written_before_the_tail_jump_to_the_same_v1_stat
     finally:
         for service in services.values():
             await service.shutdown(step_timeout=1.0)
+
+
+# A fixed visible-history duration stops /history at that boundary. A BAR
+# chart whose warmup starts before it has only the snapshot for those rows.
+BAR_SOURCE_START_MS = 1_710_000_000_000
+BAR_ROWS = 260
+BAR_WARMUP = 100
+BAR_START_MS = BAR_SOURCE_START_MS + 150 * INTERVAL_MS
+BAR_NOW_MS = BAR_SOURCE_START_MS + (BAR_ROWS + 2) * INTERVAL_MS
+
+
+async def _bar_service(path):
+    from app.replay.service import ReplayService
+    from app.replay.storage import ReplaySQLiteStore
+    from tests.fixtures.replay.fakes import FixtureIdentity, make_bar
+    from tests.fixtures.replay.service_fakes import ImmutableReplayHistoryFake, replay_settings
+
+    repository = ImmutableReplayHistoryFake()
+    for offset, symbol in enumerate(("BTCUSDT", "ETHUSDT"), start=1):
+        repository.add_rows(FixtureIdentity("binance", "spot", symbol), "1m", [
+            make_bar(BAR_SOURCE_START_MS + index * INTERVAL_MS, price=str(100 * offset + index % 17))
+            for index in range(BAR_ROWS)
+        ])
+    service = ReplayService(
+        settings=replace(replay_settings(path), controller_ttl_seconds=600),
+        store=ReplaySQLiteStore(path, now_ms=lambda: BAR_NOW_MS),
+        repository=repository, now_ms=lambda: BAR_NOW_MS,
+        session_id_factory=SessionIdFactory("adapter"), training_run_id_factory=SessionIdFactory("run"),
+        native_intervals=lambda _identity: ("1m",),
+    )
+    await service.start()
+    return service
+
+
+async def _bar_run(service, lookback):
+    """A 1m BAR run with a 100-bar warmup and a WARM second market."""
+    from app.replay.training.models import TrainingRunCreateRequest
+
+    catalog = await service.catalog(
+        warmup_bars=BAR_WARMUP, horizon_ms=100 * INTERVAL_MS, quality_mode="exact", blind_mode=False,
+    )
+    created = await service.training.create_run(TrainingRunCreateRequest.from_dict({
+        "protocol": "replay.v3", "catalog_epoch": catalog["catalog_epoch"], "name": "lookback",
+        "source_kind": "BAR", "start_mode": "MANUAL", "exchange": "binance", "market_type": "spot",
+        "symbol": "BTCUSDT", "settlement_asset": "USDT", "base_interval": "1m", "display_interval": "1m",
+        "requested_start_ms": BAR_START_MS, "indicator_warmup_bars": BAR_WARMUP,
+        "visible_history_lookback": lookback, "forward_cache_ms": 100 * INTERVAL_MS,
+        "random_seed": None, "initial_equity": "10000", "max_leverage": "3", "maker_fee_bps": "2",
+        "taker_fee_bps": "5", "market_slippage_bps": "1", "integrity_mode": "CHALLENGE",
+        "time_disclosure_policy": "NONE", "book_mode": "OFF", "margin_mode": "CROSS",
+        "position_mode": "ONE_WAY", "account_data_mode": "APPROX_PROXY", "funding_mode": "OFF",
+        "allow_rule_changes": False,
+    }))
+    run, primary = created["run"]["run_id"], created["run"]["adapter_session_id"]
+    added = await fixtures._add_track(
+        service, run_id=run, selected_session_id=primary, symbol="ETHUSDT", tier="WARM", command_id="add-eth",
+    )
+    track = added["data"]["track"]
+    return run, {"track-1": primary, track["track_id"]: track["adapter_session_id"]}
+
+
+async def _bar_snapshots(service, sessions):
+    return {track: (await service.get_session(session))["snapshot"] for track, session in sessions.items()}
+
+
+async def _history_opens(service, session, snapshot, before_ms, track):
+    page = await service.training.history_page(
+        session, track_id=track, before_ms=before_ms,
+        revealed_boundary_ms=int(snapshot["cursor"]["virtual_time_ms"]), limit=500,
+        data_epoch=str(snapshot["data_epoch"]), history_epoch=None,
+    )
+    return page["history_boundary_ms"], [bar["open_time_ms"] for bar in page["bars"]]
+
+
+def _bar_checkpoint_versions(path, sessions):
+    with _read_only(path) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            f"SELECT * FROM replay_checkpoint WHERE session_id IN ({','.join('?' * len(sessions))})",
+            tuple(sessions.values()),
+        ).fetchall()
+        return {
+            CheckpointCodec().decode(delta.resolve(db, row))["component_state"]["bar_builder"]["schema_version"]
+            for row in rows
+        }
+
+
+@pytest.mark.anyio
+async def test_bar_run_with_a_lookback_shorter_than_its_warmup_keeps_the_whole_window(tmp_path, monkeypatch):
+    # 30 minutes visible, 100 warmup bars: /history stops 70 bars after the
+    # first warmup bar, which only the snapshot can show. Such a run writes
+    # what the earlier program wrote, through advance and restart.
+    lookback = {"mode": "DURATION", "duration_ms": 30 * INTERVAL_MS}
+    results = {}
+    for name, program in (("earlier", _earlier_program), ("now", lambda patch: None)):
+        path = tmp_path / name / "run.db"
+        path.parent.mkdir()
+        with monkeypatch.context() as patch:
+            program(patch)
+            service = await _bar_service(path)
+            try:
+                run, sessions = await _bar_run(service, lookback)
+                created = await _bar_snapshots(service, sessions)
+                primary = sessions["track-1"]
+                await fixtures._acquire(service, run_id=run, selected_session_id=primary, command_id="acquire")
+                await service.training.command(run, fixtures._command(
+                    run, "advance", C.ADVANCE_TO, await service.get_session(primary),
+                    {"virtual_time_ms": BAR_START_MS + 40 * INTERVAL_MS},
+                ))
+                advanced = await _bar_snapshots(service, sessions)
+            finally:
+                await service.shutdown(step_timeout=5)
+            service = await _bar_service(path)
+            try:
+                restored = await _bar_snapshots(service, sessions)
+                histories = {
+                    track: await _history_opens(
+                        service, session, restored[track],
+                        restored[track]["components"]["bar_builder"]["closed_bars"][0]["open_time_ms"], track,
+                    )
+                    for track, session in sessions.items()
+                }
+            finally:
+                await service.shutdown(step_timeout=5)
+        results[name] = (created, advanced, restored, histories, _bar_checkpoint_versions(path, sessions))
+    assert results["now"] == results["earlier"]
+    created, advanced, restored, histories, versions = results["now"]
+    assert versions == {BAR_BUILDER_STATE_SCHEMA_VERSION}
+    assert len(advanced["track-1"]["components"]["bar_builder"]["closed_bars"]) == BAR_WARMUP + 40
+    first_warmup_ms = BAR_START_MS - BAR_WARMUP * INTERVAL_MS
+    for track, snapshot in created.items():
+        state = snapshot["components"]["bar_builder"]
+        assert state["schema_version"] == BAR_BUILDER_STATE_SCHEMA_VERSION
+        assert state["max_closed_bars"] > CHECKPOINT_TAIL_BARS
+        assert [bar["open_time_ms"] for bar in state["closed_bars"]] == [
+            first_warmup_ms + index * INTERVAL_MS for index in range(BAR_WARMUP)
+        ]
+        assert restored[track]["components"] == advanced[track]["components"]
+        # History refuses what the snapshot shows before the lookback.
+        boundary, opens = histories[track]
+        assert boundary == BAR_START_MS - 30 * INTERVAL_MS > first_warmup_ms
+        assert opens == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("lookback", [
+    {"mode": "DURATION", "duration_ms": BAR_WARMUP * INTERVAL_MS},
+    {"mode": "ALL_AVAILABLE", "duration_ms": None},
+], ids=["lookback-covers-the-warmup", "all-available"])
+async def test_bar_run_whose_history_reaches_its_warmup_writes_the_tail(tmp_path, lookback):
+    service = await _bar_service(tmp_path / "run.db")
+    try:
+        _, sessions = await _bar_run(service, lookback)
+        first_warmup_ms = BAR_START_MS - BAR_WARMUP * INTERVAL_MS
+        omitted = [first_warmup_ms + index * INTERVAL_MS for index in range(BAR_WARMUP - CHECKPOINT_TAIL_BARS)]
+        for track, snapshot in (await _bar_snapshots(service, sessions)).items():
+            state = snapshot["components"]["bar_builder"]
+            assert state["schema_version"] == BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+            assert state["closed_prefix_count"] == len(omitted)
+            tail_start_ms = state["closed_bars"][0]["open_time_ms"]
+            assert tail_start_ms == first_warmup_ms + len(omitted) * INTERVAL_MS
+            # History serves every warmup row the tail leaves out.
+            boundary, opens = await _history_opens(service, sessions[track], snapshot, tail_start_ms, track)
+            assert boundary <= first_warmup_ms
+            assert opens[-len(omitted):] == omitted
+    finally:
+        await service.shutdown(step_timeout=5)

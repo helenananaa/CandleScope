@@ -1596,7 +1596,9 @@ class TrainingRunRepository:
                        dataset.actual_replay_start_ms,
                        dataset.actual_replay_end_ms,
                        dataset.snapshot_ref_json AS primary_snapshot_ref_json,
-                       dataset.synthetic_origin_ms
+                       dataset.synthetic_origin_ms,
+                       policy.visible_history_mode,
+                       policy.actual_visible_history_start_ms
                 FROM replay_training_run AS r
                 JOIN replay_training_viewer_state AS viewer USING(run_id)
                 JOIN replay_training_market_track AS selected
@@ -1609,6 +1611,8 @@ class TrainingRunRepository:
                 JOIN replay_training_integrity AS i USING(run_id)
                 JOIN replay_training_contract_account AS account USING(run_id)
                 JOIN replay_training_account_history AS history USING(run_id)
+                LEFT JOIN replay_training_data_policy AS policy
+                  ON policy.run_id = r.run_id
                 WHERE r.run_id = ?
                 """,
                 (run_id,),
@@ -1680,6 +1684,13 @@ class TrainingRunRepository:
             "account_fidelity": row["account_fidelity"],
             "insurance_adl_fidelity": row["insurance_adl_fidelity"],
             "hedge_review_nodes": int(row["hedge_review_nodes"]),
+            # Where a fixed visible-history duration stops chart history, as
+            # ResolvedHistoryPolicy.duration_start_ms; new market tracks need it.
+            "history_duration_start_ms": (
+                int(row["actual_visible_history_start_ms"])
+                if row["visible_history_mode"] == "DURATION"
+                else None
+            ),
         }
 
     async def integrity(self, run_id: str) -> dict[str, object]:
