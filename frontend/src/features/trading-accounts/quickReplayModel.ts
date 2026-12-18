@@ -4,10 +4,12 @@
  * Nothing after the cursor reaches the chart. Candles, fill markers, notes,
  * position and P&L are all cut by the same `time < cursor` rule, so the exit
  * and post-exit notes are simply absent until the cursor passes them. The
- * cursor is always a step boundary in epoch seconds; a candle that opened at
- * `t` is complete once `t + interval <= cursor`, and a candle still forming at
+ * cursor is in epoch seconds and can be between boundaries after switching steps.
+ * A candle that opened at
+ * `t` is complete once its next boundary is reached, and a candle forming at
  * the cursor is rebuilt from finer candles that closed before it.
  */
+import { addUtcCalendarMonths, type IntervalTimeline } from "../../utils/intervalTimeline.js";
 import type { JournalEntry, Trade, TradeLeg, TradeProtectionOrder } from "./tradingTypes.js";
 
 export interface ReplayBar {
@@ -39,7 +41,35 @@ export interface ReplayPosition {
 
 export const STANDARD_STEPS = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
 
-export function floorTo(timeSec: number, stepSec: number): number {
+type ReplayPeriod = number | IntervalTimeline;
+
+export function shiftReplayTime(time: number, period: ReplayPeriod, steps = 1): number {
+  if (typeof period === "number") return time + steps * period;
+  if (steps === 0) return time;
+  if (period.spec.monthCount) {
+    // A fine step can leave the cursor inside a month. Going backwards
+    // reaches this month's start first, going forwards reaches the next one.
+    const start = period.floor(time);
+    if (start === null) throw new RangeError("Invalid replay month");
+    if (steps < 0 && start < time) steps += 1;
+    time = start;
+  }
+  if (period.spec.monthCount && !period.spec.timezone) {
+    const next = addUtcCalendarMonths(time, steps * period.spec.monthCount);
+    if (next === null) throw new RangeError("Invalid replay month");
+    return next;
+  }
+  const shift = steps < 0 ? period.previous : period.next;
+  for (let i = 0; i < Math.abs(steps); i++) {
+    const next = shift(time);
+    if (next === null) throw new RangeError("Invalid replay boundary");
+    time = next;
+  }
+  return time;
+}
+
+export function floorTo(timeSec: number, stepSec: ReplayPeriod): number {
+  if (typeof stepSec !== "number") return stepSec.floor(timeSec) ?? timeSec;
   return Math.floor(timeSec / stepSec) * stepSec;
 }
 
@@ -51,12 +81,12 @@ export function floorTo(timeSec: number, stepSec: number): number {
  */
 export function quickReplayCursorAt(
   timeMs: number,
-  { stepSec, minCursor, maxCursor }: { readonly stepSec: number; readonly minCursor: number; readonly maxCursor: number },
+  { stepSec, minCursor, maxCursor }: { readonly stepSec: ReplayPeriod; readonly minCursor: number; readonly maxCursor: number },
 ): { cursor: number; lastStepSec: number; clamped: boolean } | null {
-  if (!Number.isFinite(timeMs) || timeMs < 0 || !(stepSec > 0) || minCursor > maxCursor) return null;
-  const wanted = floorTo(Math.floor(timeMs / 1000), stepSec) + stepSec;
+  if (!Number.isFinite(timeMs) || timeMs < 0 || (typeof stepSec === "number" && !(stepSec > 0)) || minCursor > maxCursor) return null;
+  const wanted = cursorRevealing(timeMs, stepSec);
   const cursor = Math.max(minCursor, Math.min(maxCursor, wanted));
-  return { cursor, lastStepSec: cursor - stepSec, clamped: cursor !== wanted };
+  return { cursor, lastStepSec: shiftReplayTime(cursor, stepSec, -1), clamped: cursor !== wanted };
 }
 
 /** Bars visible at the cursor, with the forming bar rebuilt from finer bars. */
@@ -64,19 +94,19 @@ export function visibleBars(
   chartBars: readonly ReplayBar[],
   fineBars: readonly ReplayBar[] | null,
   cursorSec: number,
-  intervalSec: number,
+  period: ReplayPeriod,
   stepSec: number,
 ): ReplayBar[] {
   const out: ReplayBar[] = [];
   for (const bar of chartBars) {
-    if (bar.time + intervalSec <= cursorSec) out.push(bar);
+    if (shiftReplayTime(bar.time, period) <= cursorSec) out.push(bar);
     else break;
   }
-  if (stepSec >= intervalSec || !fineBars) return out;
+  if (!fineBars || (typeof period === "number" && stepSec >= period)) return out;
   // Stock bars start with the session, not on a full UTC hour.
   const next = chartBars[out.length];
-  const phase = (chartBars.at(-1)?.time ?? 0) % intervalSec;
-  const formingStart = next && next.time <= cursorSec ? next.time : floorTo(cursorSec - phase, intervalSec) + phase;
+  const phase = typeof period === "number" ? (chartBars.at(-1)?.time ?? 0) % period : 0;
+  const formingStart = next && next.time <= cursorSec ? next.time : floorTo(cursorSec - phase, period) + phase;
   if (formingStart === cursorSec) return out;
   let partial: ReplayBar | null = null;
   for (const bar of fineBars) {
@@ -115,7 +145,7 @@ export function positionAt(
   trade: Pick<Trade, "direction" | "legs" | "readonlySource">,
   bars: readonly ReplayBar[],
   cursorSec: number,
-  intervalSec: number,
+  period: ReplayPeriod,
 ): ReplayPosition {
   const sign = trade.direction === "long" ? 1 : -1;
   let qty = 0;
@@ -161,7 +191,7 @@ export function positionAt(
   if (reference !== null && firstFillSec !== null) {
     for (const bar of bars) {
       // Candle-level estimate: entry and exit candles count in full.
-      if (bar.time + intervalSec <= firstFillSec) continue;
+      if (shiftReplayTime(bar.time, period) <= firstFillSec) continue;
       if (flat && lastFillSec !== null && bar.time > lastFillSec) continue;
       const favorable = sign > 0 ? bar.high - reference : reference - bar.low;
       const adverse = sign > 0 ? reference - bar.low : bar.high - reference;
@@ -191,11 +221,11 @@ export function replayEvents(trade: Trade, entries: readonly JournalEntry[]): Re
 }
 
 /** Smallest step-aligned cursor that reveals an event at `timeMs`. */
-export function cursorRevealing(timeMs: number, stepSec: number): number {
-  return floorTo(Math.floor(timeMs / 1000), stepSec) + stepSec;
+export function cursorRevealing(timeMs: number, stepSec: ReplayPeriod): number {
+  return shiftReplayTime(floorTo(Math.floor(timeMs / 1000), stepSec), stepSec);
 }
 
-export function nextEventCursor(events: readonly ReplayEvent[], cursorSec: number, stepSec: number): number | null {
+export function nextEventCursor(events: readonly ReplayEvent[], cursorSec: number, stepSec: ReplayPeriod): number | null {
   for (const event of events) {
     const reveal = cursorRevealing(event.timeMs, stepSec);
     if (reveal > cursorSec) return reveal;
@@ -203,7 +233,7 @@ export function nextEventCursor(events: readonly ReplayEvent[], cursorSec: numbe
   return null;
 }
 
-export function previousEventCursor(events: readonly ReplayEvent[], cursorSec: number, stepSec: number): number | null {
+export function previousEventCursor(events: readonly ReplayEvent[], cursorSec: number, stepSec: ReplayPeriod): number | null {
   let found: number | null = null;
   for (const event of events) {
     const reveal = cursorRevealing(event.timeMs, stepSec);
@@ -213,8 +243,8 @@ export function previousEventCursor(events: readonly ReplayEvent[], cursorSec: n
 }
 
 /** Start just before the entry candle: the entry appears on the first step. */
-export function initialCursor(trade: Pick<Trade, "openedAtMs">, intervalSec: number): number {
-  return floorTo(Math.floor(trade.openedAtMs / 1000), intervalSec);
+export function initialCursor(trade: Pick<Trade, "openedAtMs">, period: ReplayPeriod): number {
+  return floorTo(Math.floor(trade.openedAtMs / 1000), period);
 }
 
 export function notesBefore<T extends { createdAtMs: number; marketTimeMs: number | null }>(
@@ -270,13 +300,13 @@ export function journalAtCursor(entries: readonly JournalEntry[], cursorSec: num
 /** Load window: warm-up history before entry, a short tail after the exit. */
 export function replayWindow(
   trade: Pick<Trade, "openedAtMs" | "closedAtMs">,
-  intervalSec: number,
+  period: ReplayPeriod,
   nowMs: number,
   { warmupBars = 300, tailBars = 60 }: { warmupBars?: number; tailBars?: number } = {},
 ): { startSec: number; endSec: number } {
   const open = Math.floor(trade.openedAtMs / 1000);
   const close = Math.floor((trade.closedAtMs ?? nowMs) / 1000);
-  const startSec = floorTo(open, intervalSec) - warmupBars * intervalSec;
-  const endSec = Math.min(Math.floor(nowMs / 1000), floorTo(close, intervalSec) + tailBars * intervalSec);
+  const startSec = Math.max(0, shiftReplayTime(floorTo(open, period), period, -warmupBars));
+  const endSec = Math.min(Math.floor(nowMs / 1000), shiftReplayTime(floorTo(close, period), period, tailBars));
   return { startSec, endSec };
 }

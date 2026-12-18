@@ -81,3 +81,26 @@ test("replay receipt waits for authoritative advancement and the committed idle 
   assert.equal(f.replies[0]!.ok, true); assert.equal(f.replies[0]!.result!.scope, "shared_replay_clock");
   assert.equal(JSON.stringify(f.replies).includes('"revision":2'), false);
 });
+
+test("closing a chart with a pending receipt only rejects that request", async () => {
+  const f = fixture();
+  const task = f.adapter.handle(f.request({ interval: "60m" }));
+  await Promise.resolve();
+  const runtime = f.runtime();
+  f.adapter.update({ ...runtime, view: { ...runtime.view, layoutCellIds: ["cell-1"] } }, "window-1", "market");
+  await task;
+  assert.equal(f.replies[0]?.code, "CONTROL_VIEW_NOT_FOUND");
+  assert.deepEqual(f.adapter.views().map(view => view.viewId), ["cell-1"]);
+});
+
+test("a normalized interval acknowledges the requested alias", async () => {
+  const f = fixture();
+  const task = f.adapter.handle(f.request({ interval: "60m" }));
+  await Promise.resolve();
+  const runtime = f.runtime();
+  runtime.view.document.cells["cell-2"]!.session.interval = "1h";
+  f.adapter.update(runtime, "window-1", "market");
+  await Promise.resolve();
+  assert.equal(f.replies[0]?.ok, true);
+  await task;
+});

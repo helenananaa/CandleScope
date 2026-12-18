@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { takePendingAlertDraft } from "../../../features/alerts/alertDeliveryClient.js";
 import { buildChartWorkspaceViewModel } from "../chartWorkspaceViewModel.js";
 import { drawingToolWhenInteractionReady } from "../../drawingInteractionReadiness.js";
 import { mustBeDefined, structuralMock } from "../../../test/testHelpers.js";
@@ -308,4 +309,24 @@ test("auto-selection preference reaches both toolbar and chart surface", () => {
   assert.equal(model.chart.chartProps.drawingAutoSelectEnabled, true);
   mustBeDefined(model.drawingToolbar.onDrawingAutoSelectEnabledChange)(false);
   assert.deepEqual(changes, [false]);
+});
+
+test("add alert captures the clicked chart before the drawer loads", (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const context = buildContext();
+  const session = { symbol: "BTC_USD", marketType: "swap.inverse", exchange: "gate", interval: "30m",
+    volumeSemantics: "contract_count" };
+  Object.assign(context.sessionView, session);
+  buildChartWorkspaceViewModel(context).chart.chartProps.onAddAlertAtPrice!(123);
+  Object.assign(context.sessionView, { symbol: "ETHUSDT" });
+  assert.deepEqual(takePendingAlertDraft(), { price: 123, session: {
+    ...session, providerId: "gate", venue: "gate", assetClass: "crypto", seriesVariant: "native",
+    priceAdjustment: "raw", sessionVariant: "continuous",
+  } });
+  assert.equal(takePendingAlertDraft(), null);
 });

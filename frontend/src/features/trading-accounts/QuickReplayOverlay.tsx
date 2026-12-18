@@ -22,9 +22,12 @@ import { useGoToDateHotkey } from "../market-data/useGoToDateHotkey.js";
 import { useMarketDataWorkspaceResources } from "../market-data/marketDataWorkspaceContext.js";
 import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey } from "../market-data/klineSeriesIdentity.js";
 import { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
+import { createIntervalTimeline } from "../../utils/intervalTimeline.js";
 import { createManagedReplayHistoryReader, loadReplayBars, quickReplayInstrument, ReplayHistoryPendingError } from "./quickReplayData.js";
 import {
   STANDARD_STEPS,
+  floorTo,
+  shiftReplayTime,
   initialCursor,
   nextEventCursor,
   journalAtCursor,
@@ -96,7 +99,12 @@ export default function QuickReplayOverlay({
   const { trade } = request;
   const api = request.api ?? tradingApi;
   const intervalSec = parseIntervalSeconds(request.interval) ?? 900;
-  const window_ = useMemo(() => replayWindow(trade, intervalSec, Date.now()), [intervalSec, trade]);
+  const period = useMemo(() => {
+    const timeline = createIntervalTimeline(request.interval);
+    return timeline && (timeline.spec.alignment === "calendar-month" || timeline.spec.timezone)
+      ? timeline : intervalSec;
+  }, [intervalSec, request.interval]);
+  const window_ = useMemo(() => replayWindow(trade, period, Date.now()), [period, trade]);
   const [chartBars, setChartBars] = useState<ReplayBar[]>([]);
   const [detail, setDetail] = useState<TradeDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -105,7 +113,7 @@ export default function QuickReplayOverlay({
   const [loadFailed, setLoadFailed] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [step, setStep] = useState(() => savedStep && stepSeconds(savedStep, intervalSec) <= intervalSec ? savedStep : request.interval);
-  const [localCursor, setLocalCursor] = useState(() => savedCursorSec ?? initialCursor(trade, intervalSec));
+  const [localCursor, setLocalCursor] = useState(() => savedCursorSec ?? initialCursor(trade, period));
   const desiredCursor = onCursorChange ? savedCursorSec ?? localCursor : localCursor;
   useEffect(() => { onProgress?.(desiredCursor, step); }, [desiredCursor, onProgress, step]);
   const [playing, setPlaying] = useState<0 | 1 | 2>(0);
@@ -119,6 +127,7 @@ export default function QuickReplayOverlay({
   }, [desiredCursor, onCursorChange]);
   const [showOutcome, setShowOutcome] = useState(false);
   const stepSec = Math.min(stepSeconds(step, intervalSec), intervalSec);
+  const stepPeriod = stepSec === intervalSec ? period : stepSec;
   const chartSurface = useChartSurfaceRuntime();
   const { exchange, marketType, symbol, identity } = trade;
   const instrument = useMemo(() => quickReplayInstrument({ exchange, marketType, symbol, ...(identity ? { identity } : {}) }),
@@ -130,10 +139,10 @@ export default function QuickReplayOverlay({
   const fineRequest = useMemo(() => ({
     reader: historyReader,
     input: { ...instrument, interval: step },
-    startSec: Math.floor(trade.openedAtMs / 1000) - intervalSec * 4,
+    startSec: Math.max(0, shiftReplayTime(Math.floor(trade.openedAtMs / 1000), period, -4)),
     endSec: window_.endSec,
     reload,
-  }), [historyReader, instrument, intervalSec, reload, step, trade.openedAtMs, window_.endSec]);
+  }), [historyReader, instrument, period, reload, step, trade.openedAtMs, window_.endSec]);
   const [fineLoaded, setFineLoaded] = useState<{ request: typeof fineRequest; bars: ReplayBar[] } | null>(null);
   // Hide an old period in the same render that changes the request. Clearing
   // it only in an effect would still expose its final OHLC at the new step's
@@ -180,10 +189,14 @@ export default function QuickReplayOverlay({
     return () => controller.abort();
   }, [fineRequest, intervalSec, stepSec]);
 
-  const minCursor = (chartBars[0]?.time ?? window_.startSec) + intervalSec * 30;
+  // A monthly series can have fewer than 30 candles before the trade.
+  const first = chartBars[0]?.time ?? window_.startSec;
+  const warmupEnd = shiftReplayTime(first, period, 30);
+  const minCursor = typeof period === "number" ? warmupEnd
+    : Math.max(first, Math.min(initialCursor(trade, period), warmupEnd));
   // The range API returns closed candles only, so a trade inside the forming
   // chart candle is reachable through the finer candles alone.
-  const lastChartEnd = chartBars.length > 0 ? chartBars.at(-1)!.time + intervalSec : window_.startSec;
+  const lastChartEnd = chartBars.length > 0 ? shiftReplayTime(chartBars.at(-1)!.time, period) : window_.startSec;
   const lastFineEnd = fineBars && fineBars.length > 0 ? fineBars.at(-1)!.time + stepSec : 0;
   const maxCursor = Math.max(lastChartEnd, lastFineEnd);
   // An incoming absolute time can exceed this chart's own loaded input.
@@ -191,7 +204,7 @@ export default function QuickReplayOverlay({
   const cursor = chartBars.length > 0 && onCursorChange ? Math.min(desiredCursor, maxCursor) : desiredCursor;
   const timeOutsideHistory = chartBars.length > 0 && (desiredCursor > maxCursor || desiredCursor < chartBars[0]!.time);
   const entryCandleOpen = !loading && chartBars.length > 0
-    && initialCursor(trade, intervalSec) + intervalSec > lastChartEnd;
+    && shiftReplayTime(initialCursor(trade, period), period) > lastChartEnd;
   const autoStepRef = useRef(savedStep !== undefined);
   useEffect(() => {
     if (autoStepRef.current || !entryCandleOpen || intervalSec <= 60) return;
@@ -210,8 +223,8 @@ export default function QuickReplayOverlay({
     seriesKey: replaySeriesKey,
   }), [intervalSec, replaySeriesKey]);
   const shown = useMemo(
-    () => visibleBars(chartBars, fineBars, cursor, intervalSec, stepSec),
-    [chartBars, cursor, fineBars, intervalSec, stepSec],
+    () => visibleBars(chartBars, fineBars, cursor, period, stepSec),
+    [chartBars, cursor, fineBars, period, stepSec],
   );
   useEffect(() => {
     store.replace(shown.map((bar) => ({ ...bar, is_closed: true })), { source: "quick-replay" });
@@ -233,7 +246,7 @@ export default function QuickReplayOverlay({
     }),
     bars: ({ visibleThroughMs }) => shown.slice(-MAX_PLUGIN_CHART_BARS).flatMap(bar => {
       const open = bar.time * 1000;
-      const end = (bar.time + intervalSec) * 1000 - 1;
+      const end = shiftReplayTime(bar.time, period) * 1000 - 1;
       return observePluginBar(open, Math.min(end, visibleThroughMs), end < visibleThroughMs, bar);
     }),
   } : null);
@@ -299,20 +312,21 @@ export default function QuickReplayOverlay({
       notes: overlay.notes ? filterJournalNoteMarkers([...notes, ...reviewNotes], overlay, cursor * 1000) : [],
       cursorSec: cursor,
       intervalSec,
+      bucketTime: time => floorTo(time, period),
       lastVisibleSec: lastVisible,
       labels: { buy: t("trading.replay.buy"), sell: t("trading.replay.sell"), note: t("trading.replay.noteMarker"), reviewNote: t("trading.journal.reviewNote") },
       pricePrecision,
     });
-  }, [cursor, notes, reviewNotes, intervalSec, lastVisible, locale, markerSource, overlay, pricePrecision, trade.legs]);
+  }, [cursor, notes, reviewNotes, intervalSec, period, lastVisible, locale, markerSource, overlay, pricePrecision, trade.legs]);
 
   const position = useMemo(() => {
-    const atCursor = positionAt(trade, shown, cursor, intervalSec);
+    const atCursor = positionAt(trade, shown, cursor, period);
     if (!fineBars || stepSec >= intervalSec) return atCursor;
     // Finer candles keep the pre-entry part of the entry candle out of MFE/MAE.
     const fineClosed = fineBars.filter((item) => item.time + stepSec <= cursor);
     const fine = positionAt(trade, fineClosed, cursor, stepSec);
     return { ...atCursor, mfe: fine.mfe, mae: fine.mae };
-  }, [cursor, fineBars, intervalSec, shown, stepSec, trade]);
+  }, [cursor, fineBars, intervalSec, period, shown, stepSec, trade]);
   const entryLineColor = tokenColor("--accent-blue", "royalblue");
   const stopLineColor = tokenColor("--color-danger", "crimson");
   const targetLineColor = tokenColor("--color-success", "seagreen");
@@ -377,24 +391,24 @@ export default function QuickReplayOverlay({
       onCursorChange(next);
     } else setLocalCursor(next);
   }, [desiredCursor, onCursorChange]);
-  const move = useCallback((delta: number) => {
-    if (canNavigate && (delta >= 0 || cursor > minCursor)) seek(clamp(cursor + delta));
-  }, [canNavigate, clamp, cursor, minCursor, seek]);
+  const move = useCallback((steps: number, unit = stepPeriod) => {
+    if (canNavigate && (steps >= 0 || cursor > minCursor)) seek(clamp(shiftReplayTime(cursor, unit, steps)));
+  }, [canNavigate, clamp, cursor, minCursor, seek, stepPeriod]);
   const jumpNext = useCallback(() => {
     if (!canNavigate) return;
-    const next = nextEventCursor(events, cursor, stepSec);
+    const next = nextEventCursor(events, cursor, stepPeriod);
     if (next !== null) seek(clamp(next));
-  }, [canNavigate, clamp, cursor, events, seek, stepSec]);
+  }, [canNavigate, clamp, cursor, events, seek, stepPeriod]);
   const jumpPrevious = useCallback(() => {
     if (!canNavigate) return;
-    const previous = previousEventCursor(events, cursor, stepSec);
-    seek(clamp(previous ?? initialCursor(trade, intervalSec)));
-  }, [canNavigate, clamp, cursor, events, intervalSec, seek, stepSec, trade]);
+    const previous = previousEventCursor(events, cursor, stepPeriod);
+    seek(clamp(previous ?? initialCursor(trade, period)));
+  }, [canNavigate, clamp, cursor, events, period, seek, stepPeriod, trade]);
   // ── go to date (PL-6): moves the cursor, through the same cut as stepping ──
   const [dateOpen, setDateOpen] = useState(false);
   useGoToDateHotkey(active && canNavigate, () => setDateOpen(true));
   const goToTime = useCallback((timeMs: number): Promise<ChartTimeOutcomes> => {
-    const placed = canNavigate ? quickReplayCursorAt(timeMs, { stepSec, minCursor, maxCursor }) : null;
+    const placed = canNavigate ? quickReplayCursorAt(timeMs, { stepSec: stepPeriod, minCursor, maxCursor }) : null;
     if (!placed) {
       return Promise.resolve([{ cellId: DATE_TARGET, result: { status: canNavigate ? "invalid" : "unavailable", requestedTimeMs: timeMs } }]);
     }
@@ -403,16 +417,16 @@ export default function QuickReplayOverlay({
     return Promise.resolve([{ cellId: DATE_TARGET, result: {
       status: "located", requestedTimeMs: timeMs, actualTimeMs: placed.lastStepSec * 1000, exact: !placed.clamped,
     } }]);
-  }, [canNavigate, maxCursor, minCursor, seek, stepSec]);
+  }, [canNavigate, maxCursor, minCursor, seek, stepPeriod]);
   useEffect(() => {
     if (playing === 0 || !canNavigate) return undefined;
     const timer = window.setTimeout(() => {
-      const next = clamp(cursor + stepSec);
+      const next = clamp(shiftReplayTime(cursor, stepPeriod));
       if (next === cursor) setPlaying(0);
       else seek(next);
     }, PLAY_DELAY_MS[playing - 1]);
     return () => window.clearTimeout(timer);
-  }, [canNavigate, clamp, cursor, playing, seek, stepSec]);
+  }, [canNavigate, clamp, cursor, playing, seek, stepPeriod]);
 
   useEffect(() => {
     if (!active) return;
@@ -422,8 +436,8 @@ export default function QuickReplayOverlay({
       if (event.key === "Escape") { event.preventDefault(); onExit(); }
       else if (event.key === "ArrowRight" && event.shiftKey) { event.preventDefault(); jumpNext(); }
       else if (event.key === "ArrowLeft" && event.shiftKey) { event.preventDefault(); jumpPrevious(); }
-      else if (event.key === "ArrowRight") { event.preventDefault(); move(stepSec); }
-      else if (event.key === "ArrowLeft") { event.preventDefault(); move(-stepSec); }
+      else if (event.key === "ArrowRight") { event.preventDefault(); move(1); }
+      else if (event.key === "ArrowLeft") { event.preventDefault(); move(-1); }
       else if (canNavigate && event.key === " ") { event.preventDefault(); setPlaying((value) => (value === 0 ? 1 : 0)); }
       else return;
       // The chart canvas handles arrow keys itself; replay owns them while open.
@@ -431,7 +445,7 @@ export default function QuickReplayOverlay({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [active, canNavigate, jumpNext, jumpPrevious, move, onExit, stepSec]);
+  }, [active, canNavigate, jumpNext, jumpPrevious, move, onExit]);
 
   const stepOptions = useMemo(() => {
     const span = window_.endSec - Math.floor(trade.openedAtMs / 1000);
@@ -442,11 +456,12 @@ export default function QuickReplayOverlay({
     return [request.interval, ...finer.filter((item) => item !== request.interval)];
   }, [intervalSec, request.interval, trade.openedAtMs, window_.endSec]);
 
-  const [captureComment, setCaptureComment] = useState("");
-  const captureAnchor = useRef<number | null>(null);
+  const [capture, setCapture] = useState({ text: "", anchor: null as number | null });
+  const savingNote = useRef<typeof capture | null>(null);
   const saveReviewNote = async () => {
-    const text = captureComment.trim();
-    if (!text) return;
+    const text = capture.text.trim();
+    if (!text || savingNote.current) return;
+    savingNote.current = capture;
     try {
       await api.createEntry(request.accountId, {
         exchange, marketType, symbol,
@@ -454,13 +469,14 @@ export default function QuickReplayOverlay({
         body: text,
         tradeId: trade.id,
         // Just inside the cut so the note is visible where it was written.
-        marketTimeMs: (captureAnchor.current ?? cursor) * 1000 - 1,
+        marketTimeMs: (capture.anchor ?? cursor) * 1000 - 1,
       });
-      setCaptureComment("");
-      captureAnchor.current = null;
+      setCapture(current => current === capture ? { text: "", anchor: null } : current);
       setDetail(await api.trade(request.accountId, trade.id));
     } catch (cause) {
       setError(tradingErrorMessage(cause));
+    } finally {
+      savingNote.current = null;
     }
   };
 
@@ -581,12 +597,12 @@ export default function QuickReplayOverlay({
           <Input
             size="sm"
             aria-label={t("trading.replay.notePlaceholder")}
-            value={captureComment}
+            value={capture.text}
             placeholder={t("trading.replay.notePlaceholder")}
             onChange={(event) => {
               const text = event.target.value;
-              captureAnchor.current = text.trim() ? captureAnchor.current ?? cursor : null;
-              setCaptureComment(text);
+              const anchor = savingNote.current === capture ? cursor : capture.anchor ?? cursor;
+              setCapture({ text, anchor: text.trim() ? anchor : null });
             }}
             onKeyDown={(event) => { if (event.key === "Enter") void saveReviewNote(); }}
           />
@@ -595,13 +611,13 @@ export default function QuickReplayOverlay({
         </aside>
       </div>
       <footer className="quick-replay-controls" role="toolbar" aria-label={t("trading.replay.controls")}>
-        <Button size="sm" disabled={!canNavigate} onClick={() => move(-SETUP_BARS * intervalSec)} title={t("trading.replay.setupHint")}>
+        <Button size="sm" disabled={!canNavigate} onClick={() => move(-SETUP_BARS, period)} title={t("trading.replay.setupHint")}>
           {t("trading.replay.setup")}
         </Button>
         <Button size="sm" disabled={!canNavigate} onClick={jumpPrevious} title={t("trading.replay.prevEventHint")}>
           {t("trading.replay.prevEvent")}
         </Button>
-        <Button size="sm" className="quick-replay-glyph" disabled={!canNavigate} onClick={() => move(-stepSec)} aria-label={t("trading.replay.back")}>◀</Button>
+        <Button size="sm" className="quick-replay-glyph" disabled={!canNavigate} onClick={() => move(-1)} aria-label={t("trading.replay.back")}>◀</Button>
         <Button
           size="sm"
           variant="primary"
@@ -622,7 +638,7 @@ export default function QuickReplayOverlay({
         >
           4×
         </Button>
-        <Button size="sm" className="quick-replay-glyph" disabled={!canNavigate} onClick={() => move(stepSec)} aria-label={t("trading.replay.forward")}>▶|</Button>
+        <Button size="sm" className="quick-replay-glyph" disabled={!canNavigate} onClick={() => move(1)} aria-label={t("trading.replay.forward")}>▶|</Button>
         <Button size="sm" disabled={!canNavigate} onClick={jumpNext} title={t("trading.replay.nextEventHint")}>
           {t("trading.replay.nextEvent")}
         </Button>

@@ -21,7 +21,8 @@ test("chart cells, replay training and both replays share the shortcut (PL-6)", 
   const quick = readFileSync(new URL("../../trading-accounts/QuickReplayOverlay.tsx", import.meta.url), "utf8");
   assert.match(quick, /useGoToDateHotkey\(active && canNavigate, /);
   // Quick replay moves its own cursor through the same seek and cut as stepping.
-  assert.match(quick, /quickReplayCursorAt\(timeMs, \{ stepSec, minCursor, maxCursor \}\)/);
+  assert.match(quick, /const stepPeriod = stepSec === intervalSec \? period : stepSec;/);
+  assert.match(quick, /quickReplayCursorAt\(timeMs, \{ stepSec: stepPeriod, minCursor, maxCursor \}\)/);
   assert.match(quick, /setPlaying\(0\);\s*seek\(placed\.cursor\);/);
   // And says so: it is the replay that moves, not the view.
   assert.match(quick, /hint=\{t\("chartTime\.replayCursorHint"\)\}/);

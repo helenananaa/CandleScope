@@ -207,3 +207,44 @@ test("an explicit screenshot can create an empty note while an untouched close d
   assert.equal(created, 1);
   assert.ok(editor.getSnapshot().note);
 });
+
+test("a rejected journal field can be corrected even after reopening the draft", async () => {
+  const f = fixture();
+  const sent: string[] = [];
+  const options = { ...f.options, save: async (_id: string, fields: Record<string, string>, revision: number) => {
+    sent.push(fields.entryBasis!);
+    if (fields.entryBasis === "too long") throw Object.assign(new Error("too long"), { status: 422, code: "TRADING_INVALID" });
+    return entry(fields, revision + 1);
+  } };
+  const original = entry({ entryBasis: "original" });
+  const editor = new JournalEditor(options);
+  editor.initialize(original);
+  editor.edit({ entryBasis: "too long" });
+  assert.equal(await editor.flush(), false);
+  editor.dispose();
+  const reopened = new JournalEditor(options);
+  reopened.initialize(original);
+  assert.equal(reopened.getSnapshot().fields.entryBasis, "too long");
+  reopened.edit({ entryBasis: "short" });
+  assert.equal(await reopened.flush(), true);
+  assert.deepEqual(sent, ["too long", "short"]);
+  assert.equal(f.values.size, 0);
+});
+
+test("a rejected quick entry releases the old submission without discarding the replacement", async () => {
+  const f = fixture();
+  const sent: string[] = [];
+  const editor = new JournalEditor({ ...f.options, quick: async body => {
+    sent.push(body);
+    if (body === "long") throw Object.assign(new Error("invalid"), { status: 422 });
+  } });
+  editor.initialize(null);
+  editor.editQuick("long");
+  const saving = editor.saveQuick();
+  editor.editQuick("short");
+  assert.equal(await saving, false);
+  assert.equal(editor.getSnapshot().quickText, "short");
+  assert.equal(await editor.saveQuick(), true);
+  assert.deepEqual(sent, ["long", "short"]);
+  assert.equal(f.values.size, 0);
+});
