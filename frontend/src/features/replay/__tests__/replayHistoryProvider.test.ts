@@ -1082,6 +1082,92 @@ test("pages that fill a closed-bar tail target never push the newest rows out of
   }
 });
 
+test("a closed-bar tail fill asks only for the rows the snapshot left out and restarts after a forward reset", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  // The frozen warmup has ten bars before the replay start. The server
+  // honours the limit and stops at the warmup start.
+  const start = BOUNDARY_MS - 60_000;
+  const floor = start - 10 * 60_000;
+  const requests: { before: number; limit: number }[] = [];
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input, "http://fixture.test");
+    const end = Number(url.searchParams.get("before_ms"));
+    const limit = Number(url.searchParams.get("limit"));
+    requests.push({ before: end, limit });
+    const rows: ReturnType<typeof bar>[] = [];
+    for (let time = end - 60_000; time >= floor && rows.length < limit; time -= 60_000) rows.unshift(bar(time));
+    return Response.json(response({ history_boundary_ms: floor, bars: rows, revealed_boundary_ms: start,
+      next_before_ms: rows[0]?.open_time_ms ?? end, has_more: (rows[0]?.open_time_ms ?? floor) > floor }));
+  });
+  const row = (time: number) => ({ time: epochSeconds(time / 1000), open: 100, high: 102, low: 99, close: 101,
+    volume: 10, replayClosed: true });
+  // At the start the snapshot held the last three warmup bars of the ten.
+  const seriesStore = new SeriesWindowStore({ maxBars: 100, intervalSeconds: 60 });
+  seriesStore.replace([3, 2, 1].map(back => row(start - back * 60_000)));
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  const probe: { history?: ReplayHistoryRuntime } = {};
+  function Host({ historyTargetBars }: { historyTargetBars: number }) {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars,
+      replayStartMs: start, virtualTimeMs: start, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    const history = useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    useLayoutEffect(() => { probe.history = history; });
+    return null;
+  }
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+  };
+  try {
+    // One page, before the oldest bar shown rather than the replay start,
+    // for the seven warmup bars the snapshot left out.
+    await act(async () => { root.render(createElement(Host, { historyTargetBars: 10 })); });
+    await settle();
+    assert.deepEqual(requests, [{ before: start - 3 * 60_000, limit: 7 }]);
+    assert.equal(seriesStore.barCount, 10);
+    assert.equal(seriesStore.first()?.time, floor / 1000);
+    assert.equal(probe.history!.hasMore, false);
+
+    // A forward snapshot that starts after these rows replaces them. The
+    // old window's exhausted history does not stop the new fill.
+    requests.length = 0;
+    await act(async () => {
+      seriesStore.replace([row(start - 60_000)], { replayHistoryReset: true });
+    });
+    await settle();
+    assert.equal(probe.history!.hasMore, false);
+    assert.deepEqual(requests, [{ before: start - 60_000, limit: 9 }]);
+    assert.equal(seriesStore.barCount, 10);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 test("history download errors retain retry information and do not poison subsequent loads", async () => {
   let attempts = 0;
   const runtime = provider(async () => {

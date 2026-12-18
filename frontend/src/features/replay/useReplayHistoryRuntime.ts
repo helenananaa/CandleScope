@@ -335,6 +335,13 @@ export function useReplayHistoryRuntime(
       && !viewer.seriesStore.rightTruncated && viewer.seriesStore.barCount < fillTargetBars
       ? viewer.seriesStore.maxBars - viewer.seriesStore.barCount
       : null;
+    // Rows a closed-bar tail snapshot left out are in the frozen dataset.
+    // Ask for exactly those, before the oldest row shown: a longer page can
+    // reach past the frozen warmup into history that must be downloaded.
+    const snapshotMissing = !contiguous && pendingViewportBeforeMs === null
+      && !viewer.seriesStore.rightTruncated
+      ? snapshotTargetBars - viewer.seriesStore.barCount
+      : 0;
     // Context history belongs only to the display store. The frozen base store
     // remains the execution/broker cursor and is never expanded by scrolling.
     const storeBeforeMs = replayHistoryStoreBeforeMs(
@@ -353,7 +360,7 @@ export function useReplayHistoryRuntime(
     // continue from the oldest display-owned row.
     const beforeMs = pendingViewportBeforeMs
       ?? pendingRepairBeforeMs
-      ?? (provider.historyEpoch === null && firstPageBeforeMs !== null
+      ?? (provider.historyEpoch === null && firstPageBeforeMs !== null && snapshotMissing <= 0
         ? firstPageBeforeMs
         : olderCursorRef.current?.oldest === storeBeforeMs ? olderCursorRef.current.next : storeBeforeMs);
     if (beforeMs === null) { recordPage("no-cursor"); return; }
@@ -371,7 +378,7 @@ export function useReplayHistoryRuntime(
         beforeMs,
         revealedBoundaryMs: store.virtualTimeMs,
         dataEpoch: store.dataEpoch,
-        limit: fillRoom === null ? 500 : Math.min(500, fillRoom),
+        limit: Math.min(500, fillRoom ?? 500, snapshotMissing > 0 ? snapshotMissing : 500),
       });
       const latest = storeRef.current;
       if (currentHistoryRef.current.key !== historyKey
@@ -485,6 +492,7 @@ export function useReplayHistoryRuntime(
     provider,
     runtimeGeneration,
     sessionId,
+    snapshotTargetBars,
     usesSourceBucketProjection,
     viewer.seriesStore,
     viewer.historyBootstrapBeforeMs,
