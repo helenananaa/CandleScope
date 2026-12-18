@@ -106,6 +106,10 @@ async def measure(manager, directory, patch, options_cli):
     last_wait = ContextVar("last_ccxt_wait", default=None)
 
     async def timed_throttle(client, cost=None):
+        if options_cli.replay and options_cli.skip_replay_throttle:
+            # No outbound HTTP in this experiment. Keep application admission,
+            # the scheduler and all normal parsing/persistence unchanged.
+            return None
         begin = time.monotonic()
         result = await throttle(client, cost)
         last_wait.set((begin, time.monotonic()))
@@ -238,6 +242,7 @@ async def measure(manager, directory, patch, options_cli):
             ),
             "errors": sum("error" in r for r in calls),
             "mode": "replay" if options_cli.replay else "live",
+            "skippedReplayThrottle": options_cli.skip_replay_throttle,
             "lookaheadRequests": engine._fetcher.metrics.get_counter("lookahead_requests"),
             "lookaheadHits": engine._fetcher.metrics.get_counter("lookahead_hits"),
             "slices": engine._fetcher.metrics.get_counter("lookahead_slices"),
@@ -263,7 +268,13 @@ if __name__ == "__main__":
     mode.add_argument("--replay", type=Path, help="replace CCXT network calls with recorded public responses")
     parser.add_argument("--delay-ms", type=int, nargs="+", default=[90], help="replay delays in route order")
     parser.add_argument("--trace-connections", action="store_true", help="record aiohttp connection timings")
+    parser.add_argument(
+        "--skip-replay-throttle", action="store_true",
+        help="offline only, measure the contribution of CCXT pacing with recorded responses",
+    )
     cli = parser.parse_args()
+    if cli.skip_replay_throttle and not cli.replay:
+        parser.error("--skip-replay-throttle requires --replay and cannot be used with a live request")
     if min(cli.delay_ms) < 0:
         parser.error("--delay-ms must be nonnegative")
     directory = cli.directory.resolve()
