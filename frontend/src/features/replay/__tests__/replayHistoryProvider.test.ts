@@ -24,6 +24,7 @@ import type {
 import { replayUsesAuthoritativeSourceBucketProjection, rebuildReplayViewerSeries } from "../replayViewerProjection.js";
 import { loadReplayReviewPrefix, REVIEW_PREFIX_MAX_BARS } from "../replayReviewPrefix.js";
 import { useReplayHistoryRuntime, type ReplayHistoryRuntime } from "../useReplayHistoryRuntime.js";
+import type { SurfaceViewportSnapshot } from "../../chart-representation/chartRepresentationTypes.js";
 import type { ReplayRuntime } from "../useReplayRuntime.js";
 import type { ReplayViewerRuntime } from "../useReplayViewerRuntime.js";
 
@@ -1318,6 +1319,96 @@ test("a seam repair page is not cut to the rows a tail snapshot left out", async
     for (let minute = 0; minute <= 28; minute += 1) assert.ok(minutes.includes(minute), `minute ${minute}`);
   } finally {
     await act(async () => { root.unmount(); });
+  }
+});
+
+test("the tail fill starts when the chart's first rows arrive and runs before a viewport page", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  // The frozen warmup has 30 bars before the replay start; the chart is
+  // paused there.
+  const start = BOUNDARY_MS - 60_000;
+  const floor = start - 30 * 60_000;
+  const requests: { before: number; limit: number }[] = [];
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input, "http://fixture.test");
+    const end = Number(url.searchParams.get("before_ms"));
+    const limit = Number(url.searchParams.get("limit"));
+    requests.push({ before: end, limit });
+    const rows: ReturnType<typeof bar>[] = [];
+    for (let time = end - 60_000; time >= floor && rows.length < limit; time -= 60_000) rows.unshift(bar(time));
+    return Response.json(response({ history_boundary_ms: floor, bars: rows, revealed_boundary_ms: start,
+      next_before_ms: rows[0]?.open_time_ms ?? end, has_more: (rows[0]?.open_time_ms ?? floor) > floor }));
+  });
+  const row = (time: number) => ({ time: epochSeconds(time / 1000), open: 100, high: 102, low: 99, close: 101,
+    volume: 10, replayClosed: true });
+  const settle = async () => {
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+  };
+  const mount = async (historyTargetBars: number, viewportTransfer: SurfaceViewportSnapshot | null) => {
+    const root = createRoot(container as unknown as Element);
+    const seriesStore = new SeriesWindowStore({ maxBars: 100, intervalSeconds: 60 });
+    const viewer = partialMock<ReplayViewerRuntime>({
+      seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+      viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+        run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+      }),
+    });
+    function Host() {
+      const store = partialMock<ReplayRuntime["store"]>({
+        sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars,
+        replayStartMs: start, virtualTimeMs: start, sourceSequence: 0,
+        sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+          exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+        }),
+      });
+      useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+        store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+      }), viewer, viewportTransfer);
+      return null;
+    }
+    await act(async () => { root.render(createElement(Host)); });
+    await settle();
+    return { root, seriesStore };
+  };
+  const tail = [3, 2, 1].map(back => row(start - back * 60_000));
+  // The chart mounts before its projection installs the tail.
+  const empty = await mount(20, null);
+  try {
+    await act(async () => { empty.seriesStore.replace(tail); });
+    await settle();
+    assert.deepEqual(requests, [{ before: start - 3 * 60_000, limit: 17 }]);
+    assert.equal(empty.seriesStore.barCount, 20);
+  } finally {
+    await act(async () => { empty.root.unmount(); });
+  }
+  // A viewport anchored 25 minutes back waits for the fill. The window
+  // reaches the anchor, so no viewport page is needed and nothing is skipped.
+  requests.length = 0;
+  const transfer = partialMock<SurfaceViewportSnapshot>({
+    datasetKey: "replay-5m", anchorSourceTime: (start - 25 * 60_000) / 1000 });
+  const shifted = await mount(30, transfer);
+  try {
+    await act(async () => { shifted.seriesStore.replace(tail); });
+    await settle();
+    assert.deepEqual(requests, [{ before: start - 3 * 60_000, limit: 27 }]);
+    const minutes = shifted.seriesStore.snapshot().map(item => (Number(item.time) * 1_000 - start) / 60_000);
+    assert.deepEqual(minutes, Array.from({ length: 30 }, (_, index) => index - 30));
+  } finally {
+    await act(async () => { shifted.root.unmount(); });
   }
 });
 

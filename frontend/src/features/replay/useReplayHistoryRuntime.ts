@@ -285,6 +285,9 @@ export function useReplayHistoryRuntime(
     error,
     rightTruncated: viewer.seriesStore.rightTruncated,
   });
+  // An automatic page tried before the chart had a row found no cursor.
+  // Retry when its oldest row appears or moves.
+  const oldestShownTime = viewer.seriesStore.first()?.time ?? null;
   const viewportNeedsLatestRestore = replayHistoryViewportTransferNeedsLatestWindow(
     viewer.seriesStore,
     historyViewportTransfer,
@@ -308,7 +311,12 @@ export function useReplayHistoryRuntime(
           revealedBoundaryMs: store.virtualTimeMs,
         })
       : null;
-    const pendingViewportBeforeMs = !contiguous && targetViewportBeforeMs !== null
+    // Fill the window behind a closed-bar tail first. A viewport page that
+    // ended far before the tail could exhaust history and leave the bars in
+    // between unfetched.
+    const snapshotFillPending = !contiguous && hasMore && !viewer.seriesStore.rightTruncated
+      && snapshotTargetBars > viewer.seriesStore.barCount;
+    const pendingViewportBeforeMs = !contiguous && !snapshotFillPending && targetViewportBeforeMs !== null
       && !viewportAttemptsRef.current.has(targetViewportBeforeMs)
       ? targetViewportBeforeMs
       : null;
@@ -556,6 +564,7 @@ export function useReplayHistoryRuntime(
     revealRepairPending,
     runtime.store.dataEpoch,
     observedTimeMs,
+    oldestShownTime,
     viewportBeforeMs,
     viewportNeedsLatestRestore,
     viewportPagePending,
