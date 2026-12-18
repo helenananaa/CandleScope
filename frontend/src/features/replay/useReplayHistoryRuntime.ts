@@ -348,9 +348,13 @@ export function useReplayHistoryRuntime(
       : null;
     // Rows a closed-bar tail snapshot left out are in the frozen dataset.
     // Ask for exactly those, before the oldest row shown: a longer page can
-    // reach past the frozen warmup into history that must be downloaded.
+    // reach past the frozen warmup into history that must be downloaded. A
+    // seam repair with rows before it bridges that gap instead, whatever its
+    // length.
+    const repairOpensChart = pendingRepairBeforeMs !== null
+      && Number(viewer.seriesStore.first()?.time) * 1_000 === pendingRepairBeforeMs;
     const snapshotMissing = !contiguous && pendingViewportBeforeMs === null
-      && !viewer.seriesStore.rightTruncated
+      && (pendingRepairBeforeMs === null || repairOpensChart) && !viewer.seriesStore.rightTruncated
       ? snapshotTargetBars - viewer.seriesStore.barCount
       : 0;
     // Context history belongs only to the display store. The frozen base store

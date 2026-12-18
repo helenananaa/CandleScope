@@ -1252,6 +1252,75 @@ test("a page still loading when the chart starts over is aborted and the new win
   }
 });
 
+test("a seam repair page is not cut to the rows a tail snapshot left out", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  const start = BOUNDARY_MS - 60 * 60_000;
+  const requests: { before: number; limit: number }[] = [];
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input, "http://fixture.test");
+    const end = Number(url.searchParams.get("before_ms"));
+    const limit = Number(url.searchParams.get("limit"));
+    requests.push({ before: end, limit });
+    const rows: ReturnType<typeof bar>[] = [];
+    for (let time = end - 60_000; time >= start - 100 * 60_000 && rows.length < limit; time -= 60_000) rows.unshift(bar(time));
+    return Response.json(response({ history_boundary_ms: start - 100 * 60_000, bars: rows, revealed_boundary_ms: BOUNDARY_MS,
+      next_before_ms: rows[0]?.open_time_ms ?? end, has_more: true }));
+  });
+  const row = (minute: number, contextRow = false) => ({ time: epochSeconds((start + minute * 60_000) / 1000),
+    open: 100, high: 102, low: 99, close: 101, volume: 10, replayClosed: true,
+    replayCloseTimeMs: start + (minute + 1) * 60_000 - 1, replayLastBaseOpenMs: start + minute * 60_000,
+    ...(contextRow ? { replayContextHistory: true } : {}) });
+  // Several snapshots landed between two chart refreshes: the chart kept
+  // minutes 0..9 and the series now starts at minute 26.
+  const seriesStore = new SeriesWindowStore({ maxBars: 1_000, intervalSeconds: 60 });
+  seriesStore.replace([...Array.from({ length: 10 }, (_, minute) => row(minute, true)),
+    ...[26, 27, 28].map(minute => row(minute))]);
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  function Host() {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars: 15,
+      replayStartMs: start, virtualTimeMs: BOUNDARY_MS, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    return null;
+  }
+  try {
+    await act(async () => { root.render(createElement(Host)); });
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    // The repair bridges all 16 missing minutes, not the two the target lacks.
+    assert.deepEqual(requests[0], { before: start + 26 * 60_000, limit: 500 });
+    const minutes = seriesStore.snapshot().map(item => (Number(item.time) * 1_000 - start) / 60_000);
+    for (let minute = 0; minute <= 28; minute += 1) assert.ok(minutes.includes(minute), `minute ${minute}`);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 test("history download errors retain retry information and do not poison subsequent loads", async () => {
   let attempts = 0;
   const runtime = provider(async () => {
