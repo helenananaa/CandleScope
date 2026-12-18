@@ -7,18 +7,20 @@ owner must still fence its target generation and live overlay before adoption.
 """
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 import threading
+from contextlib import asynccontextmanager
+from dataclasses import replace
 
 from app.core.executors import run_storage
 from app.data_engine.aggregation.blocks import BlockRevisionChanged, BlockUnavailable
 from app.data_engine.aggregation.core import combine
-from app.data_engine.memory_budget import MemoryBudgetExceeded, retained_size
-
-
 from app.data_engine.aggregation.history_prefix import (
-    EmptyHistoryPrefix, HistoryPrefix, MAX_PREFIX_ROWS, PREFIX_BYTES,
+    MAX_PREFIX_ROWS,
+    PREFIX_BYTES,
+    EmptyHistoryPrefix,
+    HistoryPrefix,
 )
+from app.data_engine.memory_budget import MemoryBudgetExceeded, retained_size
 
 
 class HistoryPrefixReader:
@@ -61,6 +63,25 @@ class HistoryPrefixReader:
         if require_complete and not receipt.complete:
             raise BlockUnavailable("history prefix has unavailable coverage or fields")
         return summary, receipt
+
+    def _skip_empty_head(self, storage, cursor, span):
+        """Keep the first page's revision and always read the last page.
+
+        Presence only chooses the next read position. Skipped slots remain
+        uncovered. The next page rejects a changed revision even when every
+        intervening window was empty at probe time.
+        """
+        start = cursor.position_ms
+        count = min(256, (cursor.end_ms - start - 1) // span)
+        with self.memory_budget.reserve("history-query", 4096 + count * 512):
+            windows = tuple((lo, lo + span) for lo in range(start, start + count * span, span))
+            flags = self.engine._probe_canonical_history_ranges(storage, cursor.source, windows)
+            if self.engine.storage is not storage:
+                raise BlockRevisionChanged("history storage changed during prefix probe")
+            if len(flags) != count or any(type(flag) is not bool for flag in flags):
+                raise BlockUnavailable("invalid canonical prefix presence result")
+            skip = next((i for i, present in enumerate(flags) if present), count)
+            return replace(cursor, position_ms=start + skip * span) if skip else cursor
 
     def validate(self, prefix, *, storage, manager, policy, read_scope=None):
         """Worker-side durable fence, also reusable immediately before adoption."""
@@ -146,6 +167,12 @@ class HistoryPrefixReader:
                 cursor = receipt.continuation
                 if cursor is None:
                     break
+                if (pages == 1 and not require_complete and summary is None
+                        and through_ms - cursor.position_ms > page_rows * spec.nominal_ms
+                        and callable(getattr(storage, "query_bars_range_presence", None))):
+                    cursor = await run_storage(
+                        self._skip_empty_head, storage, cursor, page_rows * spec.nominal_ms
+                    )
             if summary is None:
                 raise EmptyHistoryPrefix('history prefix has no canonical components')
             if require_complete and not summary.is_authoritative(start_ms, through_ms):
