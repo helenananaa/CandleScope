@@ -98,6 +98,53 @@ test("same-market cells keep independent history windows while following one sou
   manager.closeAll();
 });
 
+test("a chart cell drops its history rows and tells history when the execution series starts over", async () => {
+  const listeners = new Set<() => void>();
+  const bar = (time: number) => ({ time, open: 10, high: 12, low: 9, close: 11, volume: 1, replayClosed: true,
+    replayCloseTimeMs: time * 1_000 + 59_999, replayLastBaseOpenMs: time * 1_000 });
+  const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-test" });
+  source.replace([bar(600), bar(660)]);
+  let store = { sessionConfig: { source_kind: "bar", base_interval: "1m", symbol: "BTCUSDT", exchange: "binance", market_type: "spot" },
+    virtualTimeMs: 719_999, dataEpoch: "epoch", sessionId: "session", generation: 1, hasAuthoritativeSnapshot: true };
+  const replayStore = { seriesStore: source, historyResets: 0 };
+  const lifecycle = { store: replayStore, getSnapshot: () => ({ store }),
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+  } as unknown as ReplayRuntimeLifecycle;
+  const cell = new ReplayChartProjection(lifecycle, "track-1", "1m");
+  const resets: unknown[] = [];
+  cell.seriesStore.subscribe(delta => { resets.push(delta.replayHistoryReset); });
+  const release = cell.retain();
+  const advance = async (rows: number[], reset: boolean) => {
+    source.replace(rows.map(bar), { preserveRevealedPrefix: !reset });
+    if (reset) replayStore.historyResets += 1;
+    store = { ...store, virtualTimeMs: (rows.at(-1)! + 60) * 1_000 - 1 };
+    listeners.forEach(notify => notify()); await settle();
+    return cell.seriesStore.snapshot().map(row => row.time);
+  };
+  try {
+    await settle();
+    // History restored two rows behind the tail.
+    cell.seriesStore.applyRange([480, 540].map(time => ({ ...bar(time), replayContextHistory: true })));
+    // An ordinary step keeps them in front of the series.
+    assert.deepEqual(await advance([660, 720], false), [480, 540, 600, 660, 720]);
+    assert.equal(resets.at(-1), undefined);
+    // A step that skipped ahead: the old rows would hide the gap before 6000.
+    assert.deepEqual(await advance([6_000, 6_060], true), [6_000, 6_060]);
+    assert.equal(resets.at(-1), true);
+    // The reset is consumed once.
+    assert.deepEqual(await advance([6_060, 6_120], false), [6_000, 6_060, 6_120]);
+    assert.equal(resets.at(-1), undefined);
+    // Several tail snapshots landed before this refresh: each continued the
+    // series, but together they start it after the chart's newest row.
+    store = { ...store, historyTargetBars: 10 } as typeof store;
+    assert.deepEqual(await advance([9_000, 9_060], false), [9_000, 9_060]);
+    assert.equal(resets.at(-1), true);
+    // A series that opens right after the newest closed row continues it.
+    assert.deepEqual(await advance([9_120, 9_180], false), [9_000, 9_060, 9_120, 9_180]);
+    assert.equal(resets.at(-1), undefined);
+  } finally { release(); }
+});
+
 test("shared coarse charts serialize requests, invalidate old epochs and release independently", async () => {
   let notify = () => {};
   let store = { sessionConfig: { source_kind: "bar", base_interval: "1m", symbol: "BTCUSDT", exchange: "binance", market_type: "spot" },

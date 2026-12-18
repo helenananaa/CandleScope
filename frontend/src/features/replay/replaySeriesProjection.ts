@@ -4,6 +4,7 @@ import type { KlineBar } from "../market-data/marketDataTypes.js";
 import type { WindowDelta } from "../market-data/klineContracts.js";
 import { WINDOW_DELTA_TYPES } from "../market-data/window/windowDeltas.js";
 import type { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
+import { replayBarBuilderWritesTail } from "./replayHistoryWarmup.js";
 import type {
   ReplayAnyBarBuilderSnapshot,
   ReplayBarProjectionUpdate,
@@ -123,6 +124,15 @@ export function replaceReplaySeriesFromSnapshot(
       throw new ReplaySeriesProjectionError("replay snapshot chart times are not strictly increasing");
     }
   }
+  // A closed-bar tail (replay-bar-builder-state.v2) holds the last 64 closed
+  // bars. After a long forward step it can start after the newest row this
+  // series holds, and the revealed bars in between are in neither. Keeping
+  // older rows would hide that hole, so the chart starts over from the tail:
+  // viewers drop their history rows and page the window back from history.
+  const last = store.last();
+  const startsAfter = preserveRevealedPrefix && replayBarBuilderWritesTail(builder)
+    && last !== null && bars.length > 0
+    && bars[0]!.open_time_ms > replaySeriesContinuesBeforeMs(last);
   store.seriesKey = asSeriesKey(buildReplayDatasetKey(snapshot));
   store.intervalSeconds = (
     isTradeBuilder(builder) ? builder.bar_builder.display_interval_ms : builder.display_interval_ms
@@ -134,7 +144,8 @@ export function replaceReplaySeriesFromSnapshot(
     publicTimelineEpoch: builder.replay_start_ms,
     sourceSequence: snapshot.cursor.source_sequence,
     publicTimeMs: snapshot.cursor.virtual_time_ms,
-    preserveRevealedPrefix,
+    preserveRevealedPrefix: preserveRevealedPrefix && !startsAfter,
+    ...(startsAfter ? { replayHistoryReset: true } : {}),
   });
 }
 
@@ -151,11 +162,25 @@ export function applyReplayBarUpdate(
   return last;
 }
 
+/**
+ * Latest open time a following row may have to continue a series whose
+ * newest row is this one: right after a closed row's close, or the forming
+ * row's own open (a following series must replace it).
+ */
+export function replaySeriesContinuesBeforeMs(newest: KlineBar): number {
+  return newest.replayClosed === true && Number.isSafeInteger(newest.replayCloseTimeMs)
+    ? Number(newest.replayCloseTimeMs) + 1
+    : Number(newest.time) * 1_000;
+}
+
 export function replaceReplaySeriesFromFinalState(
   store: SeriesWindowStore,
   patch: ReplayFinalStateSeriesPatch,
   publicTimeMs: number,
   sourceSequence: number,
+  maxClosedBars = 0,
+  // The run checkpoints a closed-bar tail, so history restores its window.
+  historyRestoresWindow = false,
 ): WindowDelta {
   for (const bar of patch.bars) assertRevealed(bar, publicTimeMs);
   if (patch.retained_count === 0) {
@@ -174,7 +199,8 @@ export function replaceReplaySeriesFromFinalState(
   if (retainedStart === null || retainedEnd === null || replaceFrom === null) {
     throw new ReplaySeriesProjectionError("final-state series boundaries are incomplete");
   }
-  const prefix = store.snapshot().filter((row) => {
+  const current = store.snapshot();
+  const prefix = current.filter((row) => {
     const openTimeMs = Number(row.time) * 1_000;
     return openTimeMs >= retainedStart && openTimeMs < replaceFrom;
   });
@@ -192,10 +218,36 @@ export function replaceReplaySeriesFromFinalState(
       throw new ReplaySeriesProjectionError("final-state retained series is not strictly increasing");
     }
   }
-  return store.replace(rows, {
+  // Final states come from forward commands only. Their retained range may
+  // start at the 64-bar checkpoint tail while the server window still holds
+  // older rows. Keep the ones this store has, up to that window, so rebuilds
+  // from this store see what a whole-window frame left; viewers keep theirs.
+  // That holds only when the frame continues this store: it replaces from a
+  // row the store holds (the step's anchor), keeps rows the store sent, or
+  // opens right after the store's newest closed row (a step of exactly the
+  // transport tail). A
+  // step that left the server window behind, such as a multi-market advance
+  // with a 16-bar transport tail, replaces the series as before, so no
+  // revealed bars go missing between old rows and the new ones. When history
+  // restores the window, viewers drop their history rows too and history
+  // pages it back from the frame. A whole-window run keeps them as before:
+  // its warmup can begin before what history serves.
+  const newest = current.at(-1);
+  const continues = prefix.length > 0
+    || current.some((row) => Number(row.time) * 1_000 === replaceFrom)
+    || (newest !== undefined && retainedStart <= replaySeriesContinuesBeforeMs(newest));
+  const room = continues
+    ? maxClosedBars - rows.filter((row) => row.replayClosed === true).length
+    : 0;
+  const older = room > 0
+    ? current.filter((row) => Number(row.time) * 1_000 < retainedStart).slice(-room)
+    : [];
+  return store.replace(older.length > 0 ? [...older, ...rows] : rows, {
     source: "replay-final-state",
     sourceSequence,
     publicTimeMs,
+    preserveRevealedPrefix: continues,
+    ...(historyRestoresWindow && !continues && current.length > 0 ? { replayHistoryReset: true } : {}),
   });
 }
 

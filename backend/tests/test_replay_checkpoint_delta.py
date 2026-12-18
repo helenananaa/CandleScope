@@ -17,6 +17,55 @@ def test_delta_patch_round_trip(base, current):
     assert canonical_json_bytes(delta.apply(base, delta.difference(base, current))) == canonical_json_bytes(current)
 
 
+def _rows(start, stop):
+    return [{"open_time_ms": index * 60_000, "close": str(100 + index % 7)} for index in range(start, stop)]
+
+
+@pytest.mark.parametrize("base,current,shift", [
+    (_rows(0, 64), _rows(1, 65), 1),
+    (_rows(0, 64), _rows(5, 70), 5),
+    (_rows(0, 64), _rows(3, 64), 3),
+    (_rows(0, 64), _rows(80, 90), None),
+    (_rows(0, 64), [{"open_time_ms": 0, "close": "999"}, *_rows(1, 64)], None),
+    ({"bars": _rows(0, 64), "n": 1}, {"bars": _rows(2, 66), "n": 2}, 2),
+    ([[1, 2], [3, 4], [5, 6]], [[3, 4], [5, 7]], 1),
+    ([1, 2, 3], [2, 3], 1),
+])
+def test_shift_patch_round_trip(base, current, shift):
+    from app.replay.canonical import canonical_json_bytes
+
+    patch = delta.difference(base, current)
+    assert canonical_json_bytes(delta.apply(base, patch)) == canonical_json_bytes(current)
+    found = patch[2]["bars"] if isinstance(base, dict) else patch
+    assert (found[1] if found[0] == "s" else None) == shift
+
+
+def test_shift_scan_is_bounded_and_a_sliding_tail_stays_small(monkeypatch):
+    from app.replay.canonical import canonical_json_bytes
+
+    base = _rows(0, 3000)
+    current = _rows(1500, 3001)
+    # The new first row sits past the scan bound: positional diff instead.
+    assert delta.difference(base, current)[0] == "l"
+    monkeypatch.setattr(delta, "SHIFT_SCAN", 0)
+    assert delta.difference(_rows(0, 64), _rows(1, 65))[0] == "l"
+    monkeypatch.undo()
+    # A 64-row tail that slid by 16 rows keeps every unchanged row out of the patch.
+    shifted = canonical_json_bytes(delta.difference(_rows(0, 64), _rows(16, 80)))
+    assert len(shifted) < len(canonical_json_bytes(_rows(64, 80))) + 32
+    monkeypatch.setattr(delta, "SHIFT_SCAN", 0)
+    assert len(canonical_json_bytes(delta.difference(_rows(0, 64), _rows(16, 80)))) > 3 * len(shifted)
+
+
+@pytest.mark.parametrize("drop", [0, 4, -1, True, "1", 1.0])
+def test_invalid_shift_is_rejected(drop):
+    from app.replay.checkpoints import CheckpointError
+
+    with pytest.raises(CheckpointError):
+        delta.apply([1, 2, 3], ["s", drop, None])
+    assert delta.apply([1, 2, 3], ["s", 3, ["l", 0, {}, [9]]]) == [9]
+
+
 def test_phase_batch_matches_scalar_across_rotation_rollback_and_damage(monkeypatch):
     import random
     import sqlite3
@@ -345,17 +394,47 @@ async def test_delta_transaction_rollback_and_session_delete(tmp_path, monkeypat
         await service.shutdown(step_timeout=1)
 
 
+def _checkpoint_rows(path):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        return [tuple(row) for row in c.execute(
+            "SELECT checkpoint_id,session_id,payload,payload_sha256,state_hash FROM replay_checkpoint "
+            "ORDER BY checkpoint_id")]
+
+
+def _nested_builder_versions(path, session):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        rows = c.execute("SELECT * FROM replay_checkpoint WHERE session_id=? ORDER BY checkpoint_id",
+                         (session,)).fetchall()
+        return [CheckpointCodec().decode(delta.resolve(c, row))["component_state"]["bar_builder"]["schema_version"]
+                for row in rows]
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("version", [4, 5])
+@pytest.mark.parametrize("version", [4, 5, 6])
 async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, version, monkeypatch):
     import sqlite3
+    from app.replay.bars import builder as builder_module
+    from app.replay.storage.schema import REPLAY_SCHEMA_VERSION
+
     path = tmp_path / "old.db"
-    service, run_id, session = await seed(path)
-    if version == 5:
-        monkeypatch.setattr(delta, "MIN_BYTES", 0)
-        await advance(service, run_id, session, 2)
-    before = await service.get_session_state(session)
-    await service.shutdown(step_timeout=1)
+    with monkeypatch.context() as patch:
+        # Write what the older program wrote: whole-window v1 builder states
+        # and no shift patches.
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        patch.setattr(delta, "SHIFT_SCAN", 0)
+        service, run_id, session = await seed(path)
+        if version >= 5:
+            patch.setattr(delta, "MIN_BYTES", 0)
+            await advance(service, run_id, session, 2)
+        before = await service.get_session_state(session)
+        await service.shutdown(step_timeout=1)
     with sqlite3.connect(path) as c:
         if version == 4:
             c.execute("DROP TABLE replay_checkpoint_delta_ref")
@@ -363,10 +442,29 @@ async def test_old_database_upgrades_without_rewriting_checkpoints(tmp_path, ver
         else:
             assert c.execute("SELECT COUNT(*) FROM replay_checkpoint_delta_ref").fetchone()[0] > 0
         c.execute("UPDATE replay_schema_version SET version=?", (version,))
+    stored = _checkpoint_rows(path)
+    versions = _nested_builder_versions(path, session)
+    assert set(versions) == {"replay-bar-builder-state.v1"}
+    # The upgraded program would write a tail for a new builder of this size.
+    monkeypatch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 1)
     upgraded = await _risk_service(path)
     try:
+        copy = path.with_name(f"{path.name}.pre-replay-v{version}-to-v{REPLAY_SCHEMA_VERSION}.sqlite")
+        with sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro", uri=True) as c:
+            assert c.execute("SELECT version FROM replay_schema_version").fetchone() == (version,)
+        assert _checkpoint_rows(path) == stored
         after = await upgraded.get_session_state(session)
         assert after["state_hash"] == before["state_hash"]
         assert after["cursor"] == before["cursor"]
+        if version == 6:
+            await _send(upgraded, run_id=run_id, session_id=session, command_id="after-upgrade",
+                        command_type=ReplayV2CommandType.ADVANCE,
+                        payload={"basis": "BASE_BAR", "count": 1})
     finally:
         await upgraded.shutdown(step_timeout=1)
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT version FROM replay_schema_version").fetchone() == (REPLAY_SCHEMA_VERSION,)
+    if version == 6:
+        # The session restored from v1 keeps writing v1.
+        assert _checkpoint_rows(path)[:len(stored)] == stored
+        assert set(_nested_builder_versions(path, session)) == {"replay-bar-builder-state.v1"}
