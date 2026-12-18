@@ -363,6 +363,37 @@ def test_folding_large_source_only_window_keeps_summary_and_one_leaf(database):
     assert not klines_repo.query_klines("BTCUSDT", "1m", market_type="futures")
 
 
+def test_fold_checks_only_one_canonical_query_per_source_page_and_rejects_late_conflict(
+    database, monkeypatch
+):
+    from contextlib import closing
+
+    with closing(klines_repo._connect()) as conn, conn:
+        kline_sources._schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        for i in range(259):
+            record(i, conn=conn, quote=1.25 + i * 0.001)
+    tail = kline_sources.latest(DESC, 258 * W)["data"]
+    klines_repo.upsert_klines("BTCUSDT", "1m", [tail], source="backfill", market_type="futures")
+    connect = klines_repo._connect
+    canonical_reads = []
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(lambda sql: canonical_reads.append(sql) if "FROM klines WHERE" in sql else None)
+        return conn
+
+    monkeypatch.setattr(klines_repo, "_connect", traced)
+    summary = fold(259, source=incoming(0, quote=1.25))
+    assert len(canonical_reads) == summary.pages == 3
+    assert summary.parts[0].count == 258
+    assert summary.parts[0].values.trades == 258
+    with closing(connect()) as conn, conn:
+        conn.execute("UPDATE klines SET high=101 WHERE interval='1m' AND open_time=?", (258 * W,))
+    with pytest.raises(BlockRevisionChanged, match="canonical source differs"):
+        fold(259, source=incoming(0, quote=1.25))
+
+
 def test_sparse_closed_runs_merge_interior_forming_hole_in_time_order(database):
     from app.data_engine.bar_aggregator.bar_state import ComponentSnapshotOHLCVMerge
 
@@ -990,9 +1021,10 @@ def test_forming_input_cannot_publish_a_stale_selected_source_summary(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("timing", ["during_fold", "before_adoption"])
 @pytest.mark.parametrize("change", ["same_close", "amend", "delete", "second_race"])
 def test_native_commit_during_source_handoff_can_restage_only_unchanged_content_once(
-    database, monkeypatch, change
+    database, monkeypatch, change, timing
 ):
     import asyncio
 
@@ -1001,11 +1033,13 @@ def test_native_commit_during_source_handoff_can_restage_only_unchanged_content_
         record(1)
         manager = manager_for("3m")
         storage = manager.query_engine.storage
-        original = storage.fold_source_window
+        owner, name = ((kline_sources, "read_source_window_page") if timing == "during_fold"
+                       else (storage, "fold_source_window"))
+        original = getattr(owner, name)
         versions = []
 
-        def race(*args):
-            summary = original(*args)
+        def race(*args, **kwargs):
+            summary = original(*args, **kwargs)
             versions.append(summary.version)
             if len(versions) == 1:
                 row = kline_sources.latest(DESC, W)["data"]
@@ -1019,7 +1053,7 @@ def test_native_commit_during_source_handoff_can_restage_only_unchanged_content_
                 klines_repo.upsert_klines("BTCUSDT", "1m", [row], source="backfill", market_type="futures")
             return summary
 
-        monkeypatch.setattr(storage, "fold_source_window", race)
+        monkeypatch.setattr(owner, name, race)
         reader = manager.bar_aggregator.source_recovery_reader
         try:
             stage = reader.stage(incoming(0), 0, 3 * W, target_interval="3m", is_current=lambda: True)
