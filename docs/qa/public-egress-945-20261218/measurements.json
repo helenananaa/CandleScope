@@ -1,0 +1,885 @@
+{
+  "measured": "2026-12-18",
+  "scope": "Binance USD-M BTCUSDT 10007m, initially empty database, all 128 trusted final opens and nine market fields",
+  "window": {
+    "firstIndex": 2865,
+    "endIndexExclusive": 2993,
+    "stepMs": 600420000,
+    "bars": 128,
+    "allSha256": "04b310d4ce4fe749ceab2624abc81da41e304258e621ddec87b0c7a716841e73"
+  },
+  "stages": {
+    "before": "9119d1ed2330024a8175c5a24571b1f042739a28",
+    "fix": "6a43156feda1adc3d2ffa0af9ac98b5bb34a9040",
+    "tip": "b1f44b7e117a7d0672b1a433e9f66cf3b0215f33",
+    "draft": "2a03ff2435bbecf1692592ad67e437aa4a545123",
+    "queue": "fa60b8c0369d2f446e3c361d0c12eb3440651c7e",
+    "preHandoff": "133a3e9e8f96280263a14d84fd5c5406a09f1ef9",
+    "handoff": "67529a8259fdfc3a1ccadc9bdd0c50b7d170694f",
+    "consumer": "27c7b1eb88fff97a70cd4ab366a167f319ec74a3",
+    "warmup": "136b1ab64b5816607985633beba2c513c77bbcbf",
+    "withWarmup": "63ebe044576548bebdc5b20a751688df84c46ffe",
+    "parent": "ed69aed0392c453b29dec465d876d3872dbbebb7",
+    "scheduler": "c8f92304578aabbd3fac5bc43acdba65d9aea523",
+    "recovery": "328acad8b589eeeb7f57c782ad2bde6e4b53880c",
+    "wake": "9e49cec08d062da613fd7626fb2b5132b78001d3",
+    "hold": "1a783d76d5f685b8de2728ed1c3b39c5b8edcc7f"
+  },
+  "profiles": {
+    "replay": {
+      "cool": {
+        "globalSlots": 2,
+        "perGroup": 2,
+        "latencyMs": [100, 100],
+        "coolSecond": true
+      },
+      "skew": {
+        "globalSlots": 2,
+        "perGroup": 2,
+        "latencyMs": [100, 410],
+        "coolSecond": false
+      },
+      "two": {
+        "globalSlots": 4,
+        "perGroup": 2,
+        "latencyMs": [94, 156],
+        "coolSecond": false
+      },
+      "four": {
+        "globalSlots": 4,
+        "perGroup": 2,
+        "latencyMs": [94, 156, 156, 188],
+        "coolSecond": false
+      },
+      "one": {
+        "globalSlots": 2,
+        "perGroup": 2,
+        "latencyMs": [188],
+        "coolSecond": false
+      },
+      "equalone": {
+        "globalSlots": 2,
+        "perGroup": 2,
+        "latencyMs": [94],
+        "coolSecond": false
+      },
+      "equaltwo": {
+        "globalSlots": 2,
+        "perGroup": 2,
+        "latencyMs": [94, 94],
+        "coolSecond": false
+      },
+      "equalfour": {
+        "globalSlots": 2,
+        "perGroup": 2,
+        "latencyMs": [94, 94, 94, 94],
+        "coolSecond": false
+      },
+      "widetwo": {
+        "globalSlots": 4,
+        "perGroup": 2,
+        "latencyMs": [94, 94],
+        "coolSecond": false
+      },
+      "widefour": {
+        "globalSlots": 4,
+        "perGroup": 2,
+        "latencyMs": [94, 94, 94, 94],
+        "coolSecond": false
+      }
+    },
+    "live": {
+      "tun": {
+        "explicitExits": 0,
+        "globalSlots": 2,
+        "perGroup": 2,
+        "adapter": "system"
+      },
+      "solo": {
+        "explicitExits": 1,
+        "globalSlots": 2,
+        "perGroup": 2,
+        "adapter": "via-tun"
+      },
+      "pair": {
+        "explicitExits": 2,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "via-tun"
+      },
+      "quad": {
+        "explicitExits": 4,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "via-tun"
+      },
+      "fixed1": {
+        "explicitExits": 1,
+        "globalSlots": 2,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "fixed2": {
+        "explicitExits": 2,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "fixed4": {
+        "explicitExits": 4,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "same2": {
+        "explicitExits": 2,
+        "globalSlots": 2,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "review4": {
+        "explicitExits": 4,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "fresh1": {
+        "explicitExits": 1,
+        "globalSlots": 2,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "fresh2": {
+        "explicitExits": 2,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "fresh4": {
+        "explicitExits": 4,
+        "globalSlots": 4,
+        "perGroup": 2,
+        "adapter": "physical"
+      },
+      "cap2": {
+        "explicitExits": 2,
+        "globalSlots": 2,
+        "perGroup": 2,
+        "adapter": "physical"
+      }
+    },
+    "micro": {
+      "direct": "--slots 2 --delay-ms 100",
+      "two": "--slots 4 --delay-ms 94 156",
+      "four": "--slots 4 --delay-ms 94 156 156 188",
+      "shared": "--slots 4 --delay-ms 100 100 --shared",
+      "cold": "--slots 2 --delay-ms 100 100 --cool-second",
+      "tight": "--slots 1 --delay-ms 100"
+    },
+    "poolBackoff": {
+      "egress": 1,
+      "globalSlots": 2,
+      "perGroup": 2,
+      "latencyMs": 94,
+      "transportBackoffMs": 4000
+    }
+  },
+  "replay": {
+    "one": {
+      "before": [
+        {"s": 42.313, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 71.006, "http_s": 41.654, "pacing_s": 22.127, "wall_http_s": 30.827, "wall_pacing_only_s": 6.701, "wall_other_s": 4.785, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0},
+        {"s": 42.297, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 71.15, "http_s": 41.603, "pacing_s": 21.928, "wall_http_s": 30.654, "wall_pacing_only_s": 6.874, "wall_other_s": 4.769, "p50_s": 0.187, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 41.734, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 70.592, "http_s": 41.743, "pacing_s": 21.739, "wall_http_s": 31.053, "wall_pacing_only_s": 6.586, "wall_other_s": 4.095, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0}
+      ],
+      "fix": [
+        {"s": 41.875, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 70.873, "http_s": 41.706, "pacing_s": 21.776, "wall_http_s": 31.016, "wall_pacing_only_s": 6.668, "wall_other_s": 4.191, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0},
+        {"s": 42.359, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 71.422, "http_s": 41.573, "pacing_s": 22.593, "wall_http_s": 31.01, "wall_pacing_only_s": 6.893, "wall_other_s": 4.456, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 42.25, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 71.402, "http_s": 41.602, "pacing_s": 22.198, "wall_http_s": 30.962, "wall_pacing_only_s": 6.614, "wall_other_s": 4.674, "p50_s": 0.187, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "draft": [
+        {"s": 38.796, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.59, "http_s": 41.574, "pacing_s": 27.708, "wall_http_s": 29.743, "wall_pacing_only_s": 5.209, "wall_other_s": 3.844, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 40.9529, "physicalSlot_s": 40.9599},
+        {"s": 39.5, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.783, "http_s": 41.783, "pacing_s": 28.305, "wall_http_s": 29.546, "wall_pacing_only_s": 5.313, "wall_other_s": 4.641, "p50_s": 0.187, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 41.1679, "physicalSlot_s": 41.1747},
+        {"s": 39.75, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.835, "http_s": 41.741, "pacing_s": 27.995, "wall_http_s": 29.437, "wall_pacing_only_s": 5.286, "wall_other_s": 5.027, "p50_s": 0.187, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 41.14, "physicalSlot_s": 41.245}
+      ],
+      "queue": [
+        {"s": 37.235, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.688, "http_s": 41.673, "pacing_s": 28.457, "wall_http_s": 26.407, "wall_pacing_only_s": 4.987, "wall_other_s": 5.841, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0, "physicalHttp_s": 40.9555, "physicalSlot_s": 40.9624},
+        {"s": 36.031, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.834, "http_s": 41.834, "pacing_s": 28.823, "wall_http_s": 26.534, "wall_pacing_only_s": 4.938, "wall_other_s": 4.559, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 41.0318, "physicalSlot_s": 41.0385},
+        {"s": 38.922, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.642, "http_s": 41.627, "pacing_s": 29.394, "wall_http_s": 27.109, "wall_pacing_only_s": 5.029, "wall_other_s": 6.784, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 40.8996, "physicalSlot_s": 40.9084}
+      ],
+      "parent": [
+        {"s": 44.515, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 72.971, "http_s": 41.668, "pacing_s": 22.344, "wall_http_s": 31.788, "wall_pacing_only_s": 6.796, "wall_other_s": 5.931, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0},
+        {"s": 45.234, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 73.778, "http_s": 42.134, "pacing_s": 22.602, "wall_http_s": 31.774, "wall_pacing_only_s": 7.367, "wall_other_s": 6.093, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 42.422, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 71.391, "http_s": 41.797, "pacing_s": 21.985, "wall_http_s": 31.187, "wall_pacing_only_s": 6.692, "wall_other_s": 4.543, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "recovery": [
+        {"s": 40.719, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.906, "http_s": 41.844, "pacing_s": 29.496, "wall_http_s": 27.099, "wall_pacing_only_s": 5.086, "wall_other_s": 8.534, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 41.1009, "physicalSlot_s": 41.111},
+        {"s": 36.875, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.796, "http_s": 41.781, "pacing_s": 29.212, "wall_http_s": 26.643, "wall_pacing_only_s": 5.202, "wall_other_s": 5.03, "p50_s": 0.188, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 41.0684, "physicalSlot_s": 41.0762},
+        {"s": 39.765, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.887, "http_s": 41.872, "pacing_s": 29.273, "wall_http_s": 26.871, "wall_pacing_only_s": 5.236, "wall_other_s": 7.658, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0, "physicalHttp_s": 40.9719, "physicalSlot_s": 40.982}
+      ]
+    },
+    "two": {
+      "before": [
+        {"s": 26.11, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 4, "byExit": [123, 96], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 59.442, "http_s": 26.131, "pacing_s": 22.563, "wall_http_s": 15.053, "wall_pacing_only_s": 4.39, "wall_other_s": 6.667, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0},
+        {"s": 26.141, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 4, "byExit": [124, 95], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 58.794, "http_s": 25.971, "pacing_s": 22.851, "wall_http_s": 15.038, "wall_pacing_only_s": 4.077, "wall_other_s": 7.026, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0},
+        {"s": 26.141, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 4, "byExit": [122, 97], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 59.984, "http_s": 26.263, "pacing_s": 23.281, "wall_http_s": 15.299, "wall_pacing_only_s": 4.25, "wall_other_s": 6.592, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0}
+      ],
+      "fix": [
+        {"s": 26.156, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 4, "byExit": [124, 95], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 59.497, "http_s": 26.08, "pacing_s": 22.816, "wall_http_s": 14.943, "wall_pacing_only_s": 3.999, "wall_other_s": 7.214, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0},
+        {"s": 25.875, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 4, "byExit": [123, 97], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 59.115, "http_s": 26.101, "pacing_s": 22.762, "wall_http_s": 15.317, "wall_pacing_only_s": 3.981, "wall_other_s": 6.577, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0},
+        {"s": 26.64, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 4, "byExit": [125, 95], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 59.451, "http_s": 26.48, "pacing_s": 23.01, "wall_http_s": 15.457, "wall_pacing_only_s": 4.063, "wall_other_s": 7.12, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0}
+      ],
+      "draft": [
+        {"s": 24.906, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [138, 82], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.14, "http_s": 25.14, "pacing_s": 27.104, "wall_http_s": 14.334, "wall_pacing_only_s": 4.279, "wall_other_s": 6.293, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.0671, "physicalSlot_s": 24.0733},
+        {"s": 25.14, "bars": 128, "http": 224, "klines": 221, "weight": 371, "peak": 4, "byExit": [136, 85], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.815, "http_s": 25.815, "pacing_s": 27.164, "wall_http_s": 14.192, "wall_pacing_only_s": 4.09, "wall_other_s": 6.858, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.9392, "physicalSlot_s": 24.9459},
+        {"s": 24.766, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 4, "byExit": [138, 82], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.432, "http_s": 25.432, "pacing_s": 27.262, "wall_http_s": 14.525, "wall_pacing_only_s": 4.073, "wall_other_s": 6.168, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.3876, "physicalSlot_s": 24.3939}
+      ],
+      "queue": [
+        {"s": 24.703, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [141, 79], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.089, "http_s": 25.073, "pacing_s": 27.506, "wall_http_s": 13.993, "wall_pacing_only_s": 4.495, "wall_other_s": 6.215, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.1664, "physicalSlot_s": 24.1727},
+        {"s": 24.438, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [137, 83], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.366, "http_s": 25.366, "pacing_s": 27.406, "wall_http_s": 14.021, "wall_pacing_only_s": 4.119, "wall_other_s": 6.298, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.3511, "physicalSlot_s": 24.3573},
+        {"s": 27.89, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [141, 79], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.513, "http_s": 25.497, "pacing_s": 27.127, "wall_http_s": 14.569, "wall_pacing_only_s": 4.197, "wall_other_s": 9.124, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.5762, "physicalSlot_s": 24.5838}
+      ],
+      "parent": [
+        {"s": 26.0, "bars": 128, "http": 221, "klines": 218, "weight": 369, "peak": 4, "byExit": [123, 95], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 58.54, "http_s": 25.824, "pacing_s": 22.478, "wall_http_s": 14.853, "wall_pacing_only_s": 4.214, "wall_other_s": 6.933, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0},
+        {"s": 30.171, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 4, "byExit": [123, 97], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 65.564, "http_s": 26.388, "pacing_s": 23.296, "wall_http_s": 15.71, "wall_pacing_only_s": 5.045, "wall_other_s": 9.416, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0},
+        {"s": 28.437, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 4, "byExit": [129, 91], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 62.511, "http_s": 25.611, "pacing_s": 22.91, "wall_http_s": 15.172, "wall_pacing_only_s": 4.552, "wall_other_s": 8.713, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0}
+      ],
+      "recovery": [
+        {"s": 25.234, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [139, 81], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.297, "http_s": 25.281, "pacing_s": 27.223, "wall_http_s": 14.258, "wall_pacing_only_s": 4.215, "wall_other_s": 6.761, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.3239, "physicalSlot_s": 24.3299},
+        {"s": 25.734, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [141, 78], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.153, "http_s": 25.153, "pacing_s": 27.556, "wall_http_s": 13.916, "wall_pacing_only_s": 4.351, "wall_other_s": 7.467, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.3361, "physicalSlot_s": 24.3426},
+        {"s": 26.062, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [139, 81], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 25.539, "http_s": 25.524, "pacing_s": 27.444, "wall_http_s": 14.334, "wall_pacing_only_s": 4.31, "wall_other_s": 7.418, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.3908, "physicalSlot_s": 24.3975}
+      ]
+    },
+    "four": {
+      "before": [
+        {"s": 28.688, "bars": 128, "http": 228, "klines": 223, "weight": 374, "peak": 4, "byExit": [75, 55, 57, 36], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 63.556, "http_s": 31.597, "pacing_s": 18.531, "wall_http_s": 16.473, "wall_pacing_only_s": 4.28, "wall_other_s": 7.935, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 28.516, "bars": 128, "http": 229, "klines": 224, "weight": 375, "peak": 4, "byExit": [78, 57, 51, 38], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 62.627, "http_s": 31.358, "pacing_s": 18.6, "wall_http_s": 16.336, "wall_pacing_only_s": 4.448, "wall_other_s": 7.732, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 28.422, "bars": 128, "http": 228, "klines": 223, "weight": 374, "peak": 4, "byExit": [75, 59, 50, 39], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 61.514, "http_s": 31.469, "pacing_s": 18.549, "wall_http_s": 16.584, "wall_pacing_only_s": 4.028, "wall_other_s": 7.81, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "fix": [
+        {"s": 28.375, "bars": 128, "http": 229, "klines": 224, "weight": 375, "peak": 4, "byExit": [76, 61, 51, 36], "perExitPeak": [2, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 62.06, "http_s": 31.368, "pacing_s": 18.83, "wall_http_s": 16.236, "wall_pacing_only_s": 4.436, "wall_other_s": 7.703, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 28.375, "bars": 128, "http": 229, "klines": 224, "weight": 375, "peak": 4, "byExit": [77, 55, 53, 39], "perExitPeak": [2, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 62.655, "http_s": 31.889, "pacing_s": 18.713, "wall_http_s": 16.782, "wall_pacing_only_s": 3.904, "wall_other_s": 7.689, "p50_s": 0.156, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 27.75, "bars": 128, "http": 227, "klines": 222, "weight": 373, "peak": 4, "byExit": [78, 54, 55, 35], "perExitPeak": [2, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 62.054, "http_s": 31.164, "pacing_s": 18.401, "wall_http_s": 15.987, "wall_pacing_only_s": 4.581, "wall_other_s": 7.182, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "draft": [
+        {"s": 27.828, "bars": 128, "http": 225, "klines": 220, "weight": 369, "peak": 4, "byExit": [93, 47, 46, 34], "perExitPeak": [2, 1, 1, 1], "cancelled": 1, "errors": 0, "slot_s": 29.84, "http_s": 29.84, "pacing_s": 18.526, "wall_http_s": 16.29, "wall_pacing_only_s": 3.74, "wall_other_s": 7.798, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 40, "changes": 0, "physicalHttp_s": 29.1999, "physicalSlot_s": 29.2051},
+        {"s": 27.641, "bars": 128, "http": 225, "klines": 220, "weight": 369, "peak": 4, "byExit": [93, 48, 46, 33], "perExitPeak": [2, 1, 1, 1], "cancelled": 1, "errors": 0, "slot_s": 29.606, "http_s": 29.591, "pacing_s": 18.767, "wall_http_s": 15.734, "wall_pacing_only_s": 4.141, "wall_other_s": 7.766, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 40, "changes": 0, "physicalHttp_s": 28.9855, "physicalSlot_s": 28.9917},
+        {"s": 28.25, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [97, 47, 45, 31], "perExitPeak": [2, 1, 1, 1], "cancelled": 1, "errors": 0, "slot_s": 29.409, "http_s": 29.409, "pacing_s": 18.666, "wall_http_s": 15.996, "wall_pacing_only_s": 4.505, "wall_other_s": 7.749, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 43, "changes": 0, "physicalHttp_s": 28.8346, "physicalSlot_s": 28.8401}
+      ],
+      "queue": [
+        {"s": 28.515, "bars": 128, "http": 226, "klines": 221, "weight": 370, "peak": 4, "byExit": [99, 48, 40, 34], "perExitPeak": [2, 1, 1, 1], "cancelled": 1, "errors": 0, "slot_s": 29.552, "http_s": 29.552, "pacing_s": 18.491, "wall_http_s": 15.866, "wall_pacing_only_s": 4.448, "wall_other_s": 8.201, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 47, "changes": 0, "physicalHttp_s": 28.7804, "physicalSlot_s": 28.7864},
+        {"s": 28.765, "bars": 128, "http": 227, "klines": 222, "weight": 371, "peak": 4, "byExit": [95, 47, 47, 33], "perExitPeak": [2, 1, 1, 1], "cancelled": 1, "errors": 0, "slot_s": 29.977, "http_s": 29.977, "pacing_s": 18.571, "wall_http_s": 15.988, "wall_pacing_only_s": 4.418, "wall_other_s": 8.359, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 43, "changes": 0, "physicalHttp_s": 29.2712, "physicalSlot_s": 29.2772},
+        {"s": 30.985, "bars": 128, "http": 227, "klines": 222, "weight": 371, "peak": 4, "byExit": [95, 51, 43, 33], "perExitPeak": [2, 1, 1, 1], "cancelled": 1, "errors": 0, "slot_s": 30.187, "http_s": 30.187, "pacing_s": 18.872, "wall_http_s": 16.541, "wall_pacing_only_s": 4.434, "wall_other_s": 10.01, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 43, "changes": 0, "physicalHttp_s": 29.5182, "physicalSlot_s": 29.5269}
+      ],
+      "parent": [
+        {"s": 29.078, "bars": 128, "http": 228, "klines": 223, "weight": 374, "peak": 4, "byExit": [75, 61, 48, 39], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 63.483, "http_s": 31.476, "pacing_s": 18.729, "wall_http_s": 16.191, "wall_pacing_only_s": 4.247, "wall_other_s": 8.64, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 32.781, "bars": 128, "http": 229, "klines": 224, "weight": 375, "peak": 4, "byExit": [76, 53, 57, 38], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 71.017, "http_s": 31.788, "pacing_s": 18.667, "wall_http_s": 17.048, "wall_pacing_only_s": 5.057, "wall_other_s": 10.676, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0},
+        {"s": 32.641, "bars": 128, "http": 228, "klines": 223, "weight": 374, "peak": 4, "byExit": [74, 56, 53, 40], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 71.137, "http_s": 32.365, "pacing_s": 18.421, "wall_http_s": 17.381, "wall_pacing_only_s": 4.793, "wall_other_s": 10.467, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "recovery": [
+        {"s": 28.766, "bars": 128, "http": 226, "klines": 221, "weight": 370, "peak": 4, "byExit": [98, 45, 47, 31], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 29.488, "http_s": 29.472, "pacing_s": 18.294, "wall_http_s": 15.601, "wall_pacing_only_s": 5.127, "wall_other_s": 8.038, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 52, "changes": 1, "physicalHttp_s": 28.9007, "physicalSlot_s": 28.9076},
+        {"s": 31.984, "bars": 128, "http": 226, "klines": 221, "weight": 370, "peak": 4, "byExit": [96, 43, 49, 33], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 30.031, "http_s": 30.001, "pacing_s": 18.38, "wall_http_s": 16.472, "wall_pacing_only_s": 4.736, "wall_other_s": 10.776, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 50, "changes": 1, "physicalHttp_s": 29.3729, "physicalSlot_s": 29.3797},
+        {"s": 34.89, "bars": 128, "http": 226, "klines": 221, "weight": 371, "peak": 4, "byExit": [98, 42, 45, 36], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 30.226, "http_s": 30.226, "pacing_s": 18.035, "wall_http_s": 16.449, "wall_pacing_only_s": 5.912, "wall_other_s": 12.529, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 51, "changes": 1, "physicalHttp_s": 29.6217, "physicalSlot_s": 29.6307}
+      ]
+    },
+    "cool": {
+      "before": [
+        {"s": 48.125, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 1, "byExit": [219], "perExitPeak": [1], "cancelled": 0, "errors": 0, "slot_s": 85.064, "http_s": 22.218, "pacing_s": 18.284, "wall_http_s": 22.218, "wall_pacing_only_s": 17.799, "wall_other_s": 8.108, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0},
+        {"s": 48.594, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 1, "byExit": [220], "perExitPeak": [1], "cancelled": 0, "errors": 0, "slot_s": 85.511, "http_s": 22.168, "pacing_s": 18.446, "wall_http_s": 22.168, "wall_pacing_only_s": 18.071, "wall_other_s": 8.355, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0},
+        {"s": 48.64, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 1, "byExit": [220], "perExitPeak": [1], "cancelled": 0, "errors": 0, "slot_s": 85.846, "http_s": 22.047, "pacing_s": 18.68, "wall_http_s": 22.047, "wall_pacing_only_s": 18.432, "wall_other_s": 8.161, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0}
+      ],
+      "fix": [
+        {"s": 33.016, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 52.028, "http_s": 21.337, "pacing_s": 23.224, "wall_http_s": 18.946, "wall_pacing_only_s": 8.029, "wall_other_s": 6.041, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0},
+        {"s": 33.594, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 51.688, "http_s": 21.265, "pacing_s": 23.218, "wall_http_s": 18.705, "wall_pacing_only_s": 8.15, "wall_other_s": 6.739, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0},
+        {"s": 32.359, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 51.317, "http_s": 21.347, "pacing_s": 22.883, "wall_http_s": 18.758, "wall_pacing_only_s": 8.131, "wall_other_s": 5.47, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0}
+      ],
+      "draft": [
+        {"s": 30.204, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.216, "http_s": 21.216, "pacing_s": 29.637, "wall_http_s": 17.795, "wall_pacing_only_s": 7.483, "wall_other_s": 4.926, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0, "physicalHttp_s": 20.1294, "physicalSlot_s": 20.1359},
+        {"s": 30.422, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.182, "http_s": 21.182, "pacing_s": 29.398, "wall_http_s": 17.665, "wall_pacing_only_s": 7.551, "wall_other_s": 5.206, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 20.1305, "physicalSlot_s": 20.1369},
+        {"s": 31.11, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.077, "http_s": 21.077, "pacing_s": 30.348, "wall_http_s": 17.546, "wall_pacing_only_s": 7.546, "wall_other_s": 6.018, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.9957, "physicalSlot_s": 20.0027}
+      ],
+      "queue": [
+        {"s": 28.609, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.197, "http_s": 21.182, "pacing_s": 31.216, "wall_http_s": 16.98, "wall_pacing_only_s": 6.127, "wall_other_s": 5.502, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.8536, "physicalSlot_s": 19.8605},
+        {"s": 28.406, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.064, "http_s": 21.064, "pacing_s": 31.072, "wall_http_s": 16.812, "wall_pacing_only_s": 6.22, "wall_other_s": 5.374, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.6917, "physicalSlot_s": 19.6991},
+        {"s": 31.031, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 20.966, "http_s": 20.966, "pacing_s": 31.222, "wall_http_s": 16.978, "wall_pacing_only_s": 6.243, "wall_other_s": 7.81, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.7583, "physicalSlot_s": 19.7662}
+      ],
+      "parent": [
+        {"s": 35.375, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 53.206, "http_s": 21.4, "pacing_s": 22.887, "wall_http_s": 18.744, "wall_pacing_only_s": 8.679, "wall_other_s": 7.952, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0},
+        {"s": 33.157, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 51.298, "http_s": 21.165, "pacing_s": 23.129, "wall_http_s": 18.754, "wall_pacing_only_s": 8.12, "wall_other_s": 6.283, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0},
+        {"s": 34.265, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 52.703, "http_s": 21.484, "pacing_s": 23.247, "wall_http_s": 18.78, "wall_pacing_only_s": 8.455, "wall_other_s": 7.03, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0}
+      ],
+      "recovery": [
+        {"s": 32.062, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 20.972, "http_s": 20.957, "pacing_s": 30.767, "wall_http_s": 16.978, "wall_pacing_only_s": 6.283, "wall_other_s": 8.801, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.7951, "physicalSlot_s": 19.804},
+        {"s": 28.937, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.165, "http_s": 21.165, "pacing_s": 31.388, "wall_http_s": 17.002, "wall_pacing_only_s": 6.123, "wall_other_s": 5.812, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.8777, "physicalSlot_s": 19.885},
+        {"s": 29.266, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 21.012, "http_s": 21.012, "pacing_s": 31.131, "wall_http_s": 16.873, "wall_pacing_only_s": 6.281, "wall_other_s": 6.112, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.7206, "physicalSlot_s": 19.7283}
+      ]
+    },
+    "skew": {
+      "before": [
+        {"s": 44.75, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [160, 59], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 72.722, "http_s": 41.012, "pacing_s": 18.342, "wall_http_s": 30.0, "wall_pacing_only_s": 7.376, "wall_other_s": 7.374, "p50_s": 0.109, "p95_s": 0.422, "rechecks": 0, "changes": 0},
+        {"s": 44.359, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [158, 61], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 72.259, "http_s": 41.371, "pacing_s": 18.249, "wall_http_s": 30.436, "wall_pacing_only_s": 6.629, "wall_other_s": 7.294, "p50_s": 0.109, "p95_s": 0.421, "rechecks": 0, "changes": 0},
+        {"s": 45.094, "bars": 128, "http": 224, "klines": 221, "weight": 372, "peak": 2, "byExit": [158, 63], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 72.383, "http_s": 42.299, "pacing_s": 19.213, "wall_http_s": 30.593, "wall_pacing_only_s": 7.362, "wall_other_s": 7.139, "p50_s": 0.109, "p95_s": 0.422, "rechecks": 0, "changes": 0}
+      ],
+      "fix": [
+        {"s": 42.25, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 2, "byExit": [162, 58], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 67.643, "http_s": 40.361, "pacing_s": 19.083, "wall_http_s": 29.5, "wall_pacing_only_s": 6.032, "wall_other_s": 6.718, "p50_s": 0.109, "p95_s": 0.407, "rechecks": 0, "changes": 0},
+        {"s": 42.984, "bars": 128, "http": 224, "klines": 221, "weight": 372, "peak": 2, "byExit": [158, 63], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 69.564, "http_s": 42.161, "pacing_s": 18.866, "wall_http_s": 30.442, "wall_pacing_only_s": 5.669, "wall_other_s": 6.873, "p50_s": 0.109, "p95_s": 0.421, "rechecks": 0, "changes": 0},
+        {"s": 42.39, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [159, 60], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 67.722, "http_s": 40.637, "pacing_s": 19.048, "wall_http_s": 29.834, "wall_pacing_only_s": 5.966, "wall_other_s": 6.59, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 0, "changes": 0}
+      ],
+      "draft": [
+        {"s": 30.281, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [187, 32], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 31.839, "http_s": 31.823, "pacing_s": 21.201, "wall_http_s": 20.983, "wall_pacing_only_s": 4.33, "wall_other_s": 4.968, "p50_s": 0.094, "p95_s": 0.406, "rechecks": 5, "changes": 0, "physicalHttp_s": 30.9114, "physicalSlot_s": 30.9179},
+        {"s": 30.485, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [186, 33], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 32.0, "http_s": 31.984, "pacing_s": 21.122, "wall_http_s": 20.95, "wall_pacing_only_s": 4.205, "wall_other_s": 5.33, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 4, "changes": 0, "physicalHttp_s": 31.1091, "physicalSlot_s": 31.1154},
+        {"s": 31.047, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [187, 32], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 31.886, "http_s": 31.886, "pacing_s": 21.235, "wall_http_s": 21.079, "wall_pacing_only_s": 4.0, "wall_other_s": 5.968, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 5, "changes": 0, "physicalHttp_s": 30.8731, "physicalSlot_s": 30.8794}
+      ],
+      "queue": [
+        {"s": 30.922, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [178, 41], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 34.539, "http_s": 34.508, "pacing_s": 21.457, "wall_http_s": 22.64, "wall_pacing_only_s": 3.499, "wall_other_s": 4.783, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 4, "changes": 0, "physicalHttp_s": 33.6888, "physicalSlot_s": 33.6951},
+        {"s": 31.062, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [177, 42], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 35.08, "http_s": 35.08, "pacing_s": 21.181, "wall_http_s": 22.892, "wall_pacing_only_s": 3.294, "wall_other_s": 4.876, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 5, "changes": 0, "physicalHttp_s": 34.216, "physicalSlot_s": 34.2223},
+        {"s": 33.906, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [177, 42], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 35.066, "http_s": 35.066, "pacing_s": 21.602, "wall_http_s": 23.186, "wall_pacing_only_s": 3.626, "wall_other_s": 7.094, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 4, "changes": 0, "physicalHttp_s": 34.3085, "physicalSlot_s": 34.3159}
+      ],
+      "parent": [
+        {"s": 45.188, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [153, 66], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 70.857, "http_s": 42.865, "pacing_s": 18.395, "wall_http_s": 30.596, "wall_pacing_only_s": 6.049, "wall_other_s": 8.543, "p50_s": 0.109, "p95_s": 0.407, "rechecks": 0, "changes": 0},
+        {"s": 45.859, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [153, 66], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 72.022, "http_s": 42.949, "pacing_s": 18.329, "wall_http_s": 30.865, "wall_pacing_only_s": 5.901, "wall_other_s": 9.093, "p50_s": 0.109, "p95_s": 0.421, "rechecks": 0, "changes": 0},
+        {"s": 44.375, "bars": 128, "http": 224, "klines": 221, "weight": 372, "peak": 2, "byExit": [155, 66], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 70.612, "http_s": 42.985, "pacing_s": 18.796, "wall_http_s": 30.861, "wall_pacing_only_s": 5.907, "wall_other_s": 7.607, "p50_s": 0.109, "p95_s": 0.407, "rechecks": 0, "changes": 0}
+      ],
+      "recovery": [
+        {"s": 32.688, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [177, 42], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 34.901, "http_s": 34.901, "pacing_s": 20.864, "wall_http_s": 23.158, "wall_pacing_only_s": 3.466, "wall_other_s": 6.064, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 9, "changes": 0, "physicalHttp_s": 34.1221, "physicalSlot_s": 34.1293},
+        {"s": 35.156, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 2, "byExit": [179, 41], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 34.704, "http_s": 34.704, "pacing_s": 21.892, "wall_http_s": 23.347, "wall_pacing_only_s": 3.908, "wall_other_s": 7.901, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 9, "changes": 0, "physicalHttp_s": 33.7981, "physicalSlot_s": 33.8084},
+        {"s": 32.922, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [176, 43], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 35.239, "http_s": 35.239, "pacing_s": 21.31, "wall_http_s": 23.47, "wall_pacing_only_s": 3.469, "wall_other_s": 5.983, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 9, "changes": 0, "physicalHttp_s": 34.4557, "physicalSlot_s": 34.4632}
+      ]
+    }
+  },
+  "matched": {
+    "one": {
+      "before": [
+        {"s": 48.656, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 76.1756, "http_s": 41.738, "pacing_s": 22.49, "wall_http_s": 31.644, "wall_pacing_only_s": 8.345, "wall_other_s": 8.667, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0}
+      ],
+      "parent": [
+        {"s": 48.844, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 76.3113, "http_s": 41.855, "pacing_s": 22.707, "wall_http_s": 31.824, "wall_pacing_only_s": 8.206, "wall_other_s": 8.814, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0}
+      ],
+      "wake": [
+        {"s": 44.719, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 41.2881, "http_s": 41.882, "pacing_s": 29.215, "wall_http_s": 27.855, "wall_pacing_only_s": 5.464, "wall_other_s": 11.4, "p50_s": 0.187, "p95_s": 0.188, "rechecks": 0, "changes": 0, "physicalHttp_s": 41.2701, "physicalSlot_s": 41.2847}
+      ],
+      "hold": [
+        {"s": 36.469, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 40.991, "http_s": 41.814, "pacing_s": 29.049, "wall_http_s": 26.374, "wall_pacing_only_s": 5.172, "wall_other_s": 4.923, "p50_s": 0.188, "p95_s": 0.203, "rechecks": 0, "changes": 0, "physicalHttp_s": 40.9813, "physicalSlot_s": 40.989}
+      ]
+    },
+    "two": {
+      "before": [
+        {"s": 27.359, "bars": 128, "http": 221, "klines": 218, "weight": 369, "peak": 4, "byExit": [126, 92], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 60.1484, "http_s": 25.778, "pacing_s": 22.629, "wall_http_s": 14.852, "wall_pacing_only_s": 4.434, "wall_other_s": 8.073, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0}
+      ],
+      "parent": [
+        {"s": 32.296, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 4, "byExit": [125, 95], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 70.103, "http_s": 26.462, "pacing_s": 23.021, "wall_http_s": 16.363, "wall_pacing_only_s": 5.001, "wall_other_s": 10.932, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0}
+      ],
+      "wake": [
+        {"s": 29.125, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [140, 80], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 24.5591, "http_s": 25.34, "pacing_s": 27.364, "wall_http_s": 14.507, "wall_pacing_only_s": 4.575, "wall_other_s": 10.043, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.5476, "physicalSlot_s": 24.5564}
+      ],
+      "hold": [
+        {"s": 24.938, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [141, 79], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 24.2946, "http_s": 25.309, "pacing_s": 27.085, "wall_http_s": 14.02, "wall_pacing_only_s": 4.216, "wall_other_s": 6.702, "p50_s": 0.094, "p95_s": 0.156, "rechecks": 0, "changes": 0, "physicalHttp_s": 24.2858, "physicalSlot_s": 24.2927}
+      ]
+    },
+    "four": {
+      "before": [
+        {"s": 29.172, "bars": 128, "http": 229, "klines": 224, "weight": 375, "peak": 4, "byExit": [75, 58, 54, 37], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 63.0896, "http_s": 31.732, "pacing_s": 18.401, "wall_http_s": 16.52, "wall_pacing_only_s": 4.172, "wall_other_s": 8.48, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "parent": [
+        {"s": 29.312, "bars": 128, "http": 230, "klines": 225, "weight": 376, "peak": 4, "byExit": [78, 57, 53, 37], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 63.4105, "http_s": 31.839, "pacing_s": 18.605, "wall_http_s": 16.554, "wall_pacing_only_s": 4.37, "wall_other_s": 8.388, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 0, "changes": 0}
+      ],
+      "wake": [
+        {"s": 29.922, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [94, 49, 45, 32], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 29.5114, "http_s": 30.101, "pacing_s": 18.502, "wall_http_s": 16.176, "wall_pacing_only_s": 5.016, "wall_other_s": 8.73, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 59, "changes": 9, "physicalHttp_s": 29.5005, "physicalSlot_s": 29.509}
+      ],
+      "hold": [
+        {"s": 26.906, "bars": 128, "http": 227, "klines": 222, "weight": 372, "peak": 4, "byExit": [78, 53, 55, 36], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 30.4539, "http_s": 31.015, "pacing_s": 18.474, "wall_http_s": 15.71, "wall_pacing_only_s": 4.203, "wall_other_s": 6.993, "p50_s": 0.141, "p95_s": 0.188, "rechecks": 72, "changes": 44, "physicalHttp_s": 30.4455, "physicalSlot_s": 30.4522}
+      ]
+    },
+    "cool": {
+      "before": [
+        {"s": 48.266, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 1, "byExit": [219], "perExitPeak": [1], "cancelled": 0, "errors": 0, "slot_s": 85.4732, "http_s": 22.201, "pacing_s": 18.282, "wall_http_s": 22.201, "wall_pacing_only_s": 17.874, "wall_other_s": 8.191, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0}
+      ],
+      "parent": [
+        {"s": 32.891, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 51.5104, "http_s": 21.428, "pacing_s": 23.392, "wall_http_s": 18.703, "wall_pacing_only_s": 8.207, "wall_other_s": 5.981, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 0, "changes": 0}
+      ],
+      "wake": [
+        {"s": 28.407, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 19.8781, "http_s": 21.19, "pacing_s": 31.556, "wall_http_s": 16.912, "wall_pacing_only_s": 6.152, "wall_other_s": 5.343, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.8692, "physicalSlot_s": 19.8762}
+      ],
+      "hold": [
+        {"s": 28.687, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 19.8483, "http_s": 21.211, "pacing_s": 32.124, "wall_http_s": 16.889, "wall_pacing_only_s": 6.25, "wall_other_s": 5.548, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.8391, "physicalSlot_s": 19.8464}
+      ]
+    },
+    "skew": {
+      "before": [
+        {"s": 45.484, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [161, 58], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 73.8173, "http_s": 40.537, "pacing_s": 18.451, "wall_http_s": 29.888, "wall_pacing_only_s": 7.941, "wall_other_s": 7.655, "p50_s": 0.109, "p95_s": 0.422, "rechecks": 0, "changes": 0}
+      ],
+      "parent": [
+        {"s": 43.015, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 2, "byExit": [154, 66], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 69.6413, "http_s": 42.802, "pacing_s": 18.465, "wall_http_s": 30.582, "wall_pacing_only_s": 5.734, "wall_other_s": 6.699, "p50_s": 0.109, "p95_s": 0.407, "rechecks": 0, "changes": 0}
+      ],
+      "wake": [
+        {"s": 31.531, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [176, 43], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 34.3471, "http_s": 35.288, "pacing_s": 20.994, "wall_http_s": 23.486, "wall_pacing_only_s": 3.01, "wall_other_s": 5.035, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 9, "changes": 0, "physicalHttp_s": 34.3384, "physicalSlot_s": 34.3451}
+      ],
+      "hold": [
+        {"s": 33.875, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 2, "byExit": [178, 41], "perExitPeak": [2, 1], "cancelled": 0, "errors": 0, "slot_s": 33.8596, "http_s": 34.641, "pacing_s": 21.347, "wall_http_s": 23.185, "wall_pacing_only_s": 3.907, "wall_other_s": 6.783, "p50_s": 0.094, "p95_s": 0.407, "rechecks": 10, "changes": 1, "physicalHttp_s": 33.849, "physicalSlot_s": 33.8571}
+      ]
+    }
+  },
+  "equalLatency": {
+    "equalone": {
+      "recovery": [
+        {"s": 29.188, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 20.55, "http_s": 20.55, "pacing_s": 31.13, "wall_http_s": 16.656, "wall_pacing_only_s": 6.372, "wall_other_s": 6.16, "p50_s": 0.094, "p95_s": 0.094, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.1917, "physicalSlot_s": 19.1987},
+        {"s": 33.469, "bars": 128, "http": 222, "klines": 220, "weight": 370, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 20.523, "http_s": 20.523, "pacing_s": 30.575, "wall_http_s": 16.705, "wall_pacing_only_s": 6.82, "wall_other_s": 9.944, "p50_s": 0.094, "p95_s": 0.094, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.3499, "physicalSlot_s": 19.3592},
+        {"s": 34.422, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 20.638, "http_s": 20.575, "pacing_s": 30.956, "wall_http_s": 16.828, "wall_pacing_only_s": 7.155, "wall_other_s": 10.439, "p50_s": 0.094, "p95_s": 0.094, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.5782, "physicalSlot_s": 19.5913}
+      ]
+    },
+    "equaltwo": {
+      "recovery": [
+        {"s": 32.938, "bars": 128, "http": 221, "klines": 218, "weight": 369, "peak": 2, "byExit": [118, 100], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 20.897, "http_s": 20.897, "pacing_s": 18.461, "wall_http_s": 15.732, "wall_pacing_only_s": 8.729, "wall_other_s": 8.477, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 90, "changes": 4, "physicalHttp_s": 20.1705, "physicalSlot_s": 20.1776},
+        {"s": 32.547, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 2, "byExit": [114, 106], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 20.98, "http_s": 20.965, "pacing_s": 18.381, "wall_http_s": 16.473, "wall_pacing_only_s": 8.871, "wall_other_s": 7.203, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 103, "changes": 4, "physicalHttp_s": 20.4649, "physicalSlot_s": 20.4721},
+        {"s": 38.141, "bars": 128, "http": 223, "klines": 220, "weight": 371, "peak": 2, "byExit": [112, 108], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 21.036, "http_s": 21.004, "pacing_s": 18.106, "wall_http_s": 16.078, "wall_pacing_only_s": 9.683, "wall_other_s": 12.38, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 89, "changes": 2, "physicalHttp_s": 20.5364, "physicalSlot_s": 20.5462}
+      ]
+    },
+    "equalfour": {
+      "recovery": [
+        {"s": 32.672, "bars": 128, "http": 225, "klines": 221, "weight": 371, "peak": 2, "byExit": [77, 73, 71], "perExitPeak": [1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 21.192, "http_s": 21.176, "pacing_s": 18.646, "wall_http_s": 15.37, "wall_pacing_only_s": 5.724, "wall_other_s": 11.578, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 3, "changes": 0, "physicalHttp_s": 20.5957, "physicalSlot_s": 20.6044},
+        {"s": 29.187, "bars": 128, "http": 223, "klines": 219, "weight": 369, "peak": 2, "byExit": [71, 77, 71], "perExitPeak": [1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 21.177, "http_s": 21.161, "pacing_s": 18.329, "wall_http_s": 15.035, "wall_pacing_only_s": 5.092, "wall_other_s": 9.06, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 3, "changes": 0, "physicalHttp_s": 20.4972, "physicalSlot_s": 20.5042},
+        {"s": 33.344, "bars": 128, "http": 224, "klines": 220, "weight": 370, "peak": 2, "byExit": [78, 75, 67], "perExitPeak": [1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 21.269, "http_s": 21.239, "pacing_s": 18.634, "wall_http_s": 15.387, "wall_pacing_only_s": 5.922, "wall_other_s": 12.035, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 3, "changes": 0, "physicalHttp_s": 20.6149, "physicalSlot_s": 20.6257}
+      ]
+    },
+    "widetwo": {
+      "recovery": [
+        {"s": 25.953, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [114, 106], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 20.814, "http_s": 20.814, "pacing_s": 27.503, "wall_http_s": 12.552, "wall_pacing_only_s": 4.886, "wall_other_s": 8.515, "p50_s": 0.094, "p95_s": 0.094, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.9031, "physicalSlot_s": 19.9114},
+        {"s": 30.484, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [102, 118], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 20.827, "http_s": 20.827, "pacing_s": 27.608, "wall_http_s": 12.899, "wall_pacing_only_s": 5.527, "wall_other_s": 12.058, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 0, "changes": 0, "physicalHttp_s": 19.9881, "physicalSlot_s": 19.9968},
+        {"s": 33.5, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [115, 105], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 21.213, "http_s": 21.119, "pacing_s": 27.363, "wall_http_s": 13.453, "wall_pacing_only_s": 5.33, "wall_other_s": 14.717, "p50_s": 0.094, "p95_s": 0.094, "rechecks": 0, "changes": 0, "physicalHttp_s": 20.4322, "physicalSlot_s": 20.4439}
+      ]
+    },
+    "widefour": {
+      "recovery": [
+        {"s": 28.078, "bars": 128, "http": 228, "klines": 223, "weight": 372, "peak": 4, "byExit": [62, 63, 50, 48], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 21.927, "http_s": 21.912, "pacing_s": 18.387, "wall_http_s": 11.869, "wall_pacing_only_s": 5.74, "wall_other_s": 10.469, "p50_s": 0.094, "p95_s": 0.109, "rechecks": 37, "changes": 3, "physicalHttp_s": 21.6277, "physicalSlot_s": 21.635},
+        {"s": 30.687, "bars": 128, "http": 226, "klines": 221, "weight": 370, "peak": 4, "byExit": [65, 47, 48, 61], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 21.594, "http_s": 21.594, "pacing_s": 18.322, "wall_http_s": 12.491, "wall_pacing_only_s": 6.154, "wall_other_s": 12.042, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 42, "changes": 5, "physicalHttp_s": 21.1383, "physicalSlot_s": 21.1466},
+        {"s": 35.187, "bars": 128, "http": 227, "klines": 222, "weight": 371, "peak": 4, "byExit": [66, 52, 55, 49], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 22.061, "http_s": 22.046, "pacing_s": 18.384, "wall_http_s": 12.87, "wall_pacing_only_s": 6.481, "wall_other_s": 15.836, "p50_s": 0.094, "p95_s": 0.11, "rechecks": 39, "changes": 8, "physicalHttp_s": 21.6053, "physicalSlot_s": 21.617}
+      ]
+    }
+  },
+  "live": {
+    "tun": {
+      "before": [
+        {"s": 45.375, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 76.329, "http_s": 45.444, "pacing_s": 22.061, "wall_http_s": 33.321, "wall_pacing_only_s": 7.155, "wall_other_s": 4.899, "p50_s": 0.188, "p95_s": 0.313, "rechecks": 0, "changes": 0, "connects": 2, "reused": 219, "maxConnect_s": 0.2278, "maxHttp_s": 0.578, "slowReused": 0, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 6},
+        {"s": 44.0, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 74.562, "http_s": 44.907, "pacing_s": 22.119, "wall_http_s": 33.722, "wall_pacing_only_s": 5.936, "wall_other_s": 4.342, "p50_s": 0.188, "p95_s": 0.281, "rechecks": 0, "changes": 0, "connects": 2, "reused": 220, "maxConnect_s": 0.3277, "maxHttp_s": 0.594, "slowReused": 0, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 6},
+        {"s": 42.704, "bars": 128, "http": 220, "klines": 218, "weight": 369, "peak": 2, "byExit": [218], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 72.723, "http_s": 43.983, "pacing_s": 21.128, "wall_http_s": 33.112, "wall_pacing_only_s": 5.842, "wall_other_s": 3.75, "p50_s": 0.188, "p95_s": 0.25, "rechecks": 0, "changes": 0, "connects": 2, "reused": 218, "maxConnect_s": 0.2369, "maxHttp_s": 0.625, "slowReused": 0, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 6}
+      ],
+      "tip": [
+        {"s": 46.547, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 76.721, "http_s": 44.562, "pacing_s": 22.309, "wall_http_s": 33.795, "wall_pacing_only_s": 6.862, "wall_other_s": 5.89, "p50_s": 0.188, "p95_s": 0.297, "rechecks": 0, "changes": 0, "connects": 2, "reused": 220, "maxConnect_s": 0.2298, "maxHttp_s": 0.453, "slowReused": 0, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 3},
+        {"s": 47.89, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 81.081, "http_s": 49.42, "pacing_s": 22.388, "wall_http_s": 35.655, "wall_pacing_only_s": 6.736, "wall_other_s": 5.499, "p50_s": 0.203, "p95_s": 0.328, "rechecks": 0, "changes": 0, "connects": 2, "reused": 221, "maxConnect_s": 0.1192, "maxHttp_s": 0.531, "slowReused": 0, "perExitP50_s": [0.203], "attemptsBeforeMetadata": 2, "heldForProbe": 3},
+        {"s": 45.187, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 75.274, "http_s": 45.482, "pacing_s": 21.588, "wall_http_s": 34.253, "wall_pacing_only_s": 6.247, "wall_other_s": 4.687, "p50_s": 0.188, "p95_s": 0.313, "rechecks": 0, "changes": 0, "connects": 2, "reused": 219, "maxConnect_s": 0.2371, "maxHttp_s": 0.641, "slowReused": 0, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 6}
+      ],
+      "handoff": [
+        {"s": 40.891, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 47.422, "http_s": 47.422, "pacing_s": 29.307, "wall_http_s": 30.658, "wall_pacing_only_s": 4.502, "wall_other_s": 5.731, "p50_s": 0.188, "p95_s": 0.328, "rechecks": 0, "changes": 0, "physicalHttp_s": 47.6488, "physicalSlot_s": 47.6557, "connects": 2, "reused": 219, "maxConnect_s": 0.3451, "maxHttp_s": 0.532, "slowReused": 0, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 6},
+        {"s": 51.547, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 64.8, "http_s": 64.785, "pacing_s": 29.391, "wall_http_s": 40.724, "wall_pacing_only_s": 4.437, "wall_other_s": 6.386, "p50_s": 0.219, "p95_s": 0.562, "rechecks": 0, "changes": 0, "physicalHttp_s": 64.6763, "physicalSlot_s": 64.6837, "connects": 2, "reused": 221, "maxConnect_s": 0.2875, "maxHttp_s": 1.938, "slowReused": 4, "perExitP50_s": [0.219], "attemptsBeforeMetadata": 2, "heldForProbe": 9},
+        {"s": 46.531, "bars": 128, "http": 224, "klines": 222, "weight": 373, "peak": 2, "byExit": [222], "perExitPeak": [2], "cancelled": 0, "errors": 1, "slot_s": 52.682, "http_s": 52.667, "pacing_s": 30.02, "wall_http_s": 36.692, "wall_pacing_only_s": 4.418, "wall_other_s": 5.421, "p50_s": 0.188, "p95_s": 0.297, "rechecks": 0, "changes": 0, "physicalHttp_s": 52.6769, "physicalSlot_s": 52.684, "connects": 2, "reused": 222, "maxConnect_s": 0.2412, "maxHttp_s": 8.187, "slowReused": 1, "perExitP50_s": [0.188], "attemptsBeforeMetadata": 2, "heldForProbe": 6, "errorTypes": {"RequestTimeout": 1}}
+      ]
+    },
+    "solo": {
+      "before": [
+        {"s": 92.984, "bars": 128, "http": 223, "klines": 221, "weight": 372, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 157.562, "http_s": 128.526, "pacing_s": 20.849, "wall_http_s": 83.012, "wall_pacing_only_s": 3.589, "wall_other_s": 6.383, "p50_s": 0.453, "p95_s": 1.469, "rechecks": 0, "changes": 0, "selections": 239, "allGroupsActive": 194, "connects": 2, "reused": 221, "maxConnect_s": 0.4475, "maxHttp_s": 2.141, "slowReused": 28, "perExitP50_s": [0.453], "attemptsBeforeMetadata": 2, "heldForProbe": 15}
+      ],
+      "tip": [
+        {"s": 106.516, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 172.968, "http_s": 142.758, "pacing_s": 21.666, "wall_http_s": 93.419, "wall_pacing_only_s": 4.675, "wall_other_s": 8.422, "p50_s": 0.4685, "p95_s": 1.594, "rechecks": 0, "changes": 0, "selections": 238, "allGroupsActive": 189, "connects": 2, "reused": 220, "maxConnect_s": 6.8646, "maxHttp_s": 7.078, "slowReused": 36, "perExitP50_s": [0.4685], "attemptsBeforeMetadata": 2, "heldForProbe": 15}
+      ],
+      "handoff": [
+        {"s": 86.906, "bars": 128, "http": 221, "klines": 219, "weight": 370, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 128.159, "http_s": 128.096, "pacing_s": 27.916, "wall_http_s": 76.935, "wall_pacing_only_s": 3.269, "wall_other_s": 6.702, "p50_s": 0.438, "p95_s": 1.515, "rechecks": 0, "changes": 0, "physicalHttp_s": 128.2341, "physicalSlot_s": 128.2428, "selections": 237, "allGroupsActive": 191, "connects": 2, "reused": 219, "maxConnect_s": 0.481, "maxHttp_s": 3.5, "slowReused": 29, "perExitP50_s": [0.438], "attemptsBeforeMetadata": 2, "heldForProbe": 15}
+      ],
+      "consumer": [
+        {"s": 95.937, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 153.707, "http_s": 153.675, "pacing_s": 26.22, "wall_http_s": 88.988, "wall_pacing_only_s": 2.499, "wall_other_s": 4.45, "p50_s": 0.484, "p95_s": 1.641, "rechecks": 0, "changes": 0, "physicalHttp_s": 153.6093, "physicalSlot_s": 153.616, "selections": 282, "allGroupsActive": 197, "connects": 2, "reused": 219, "maxConnect_s": 1.1715, "maxHttp_s": 4.391, "slowReused": 46, "perExitP50_s": [0.484], "attemptsBeforeMetadata": 2, "heldForProbe": 60}
+      ]
+    },
+    "pair": {
+      "before": [
+        {"s": 74.203, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [116, 103], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 172.732, "http_s": 142.742, "pacing_s": 22.549, "wall_http_s": 64.576, "wall_pacing_only_s": 2.234, "wall_other_s": 7.393, "p50_s": 0.469, "p95_s": 1.562, "rechecks": 0, "changes": 0, "selections": 312, "allGroupsActive": 145, "connects": 4, "reused": 218, "maxConnect_s": 0.9059, "maxHttp_s": 3.422, "slowReused": 35, "perExitP50_s": [0.453, 0.515], "attemptsBeforeMetadata": 62, "heldForProbe": 0}
+      ],
+      "tip": [
+        {"s": 83.594, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [113, 107], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 175.449, "http_s": 146.547, "pacing_s": 22.376, "wall_http_s": 72.311, "wall_pacing_only_s": 2.375, "wall_other_s": 8.908, "p50_s": 0.4845, "p95_s": 1.594, "rechecks": 0, "changes": 0, "selections": 340, "allGroupsActive": 144, "connects": 4, "reused": 219, "maxConnect_s": 0.649, "maxHttp_s": 7.484, "slowReused": 32, "perExitP50_s": [0.484, 0.547], "attemptsBeforeMetadata": 80, "heldForProbe": 0}
+      ],
+      "handoff": [
+        {"s": 88.797, "bars": 128, "http": 230, "klines": 227, "weight": 377, "peak": 4, "byExit": [110, 117], "perExitPeak": [2, 2], "cancelled": 2, "errors": 0, "slot_s": 149.272, "http_s": 149.225, "pacing_s": 26.909, "wall_http_s": 73.758, "wall_pacing_only_s": 2.535, "wall_other_s": 12.504, "p50_s": 0.468, "p95_s": 1.453, "rechecks": 0, "changes": 0, "physicalHttp_s": 149.1528, "physicalSlot_s": 149.1628, "selections": 265, "allGroupsActive": 145, "connects": 6, "reused": 224, "maxConnect_s": 8.3514, "maxHttp_s": 9.297, "slowReused": 27, "perExitP50_s": [0.5, 0.438], "attemptsBeforeMetadata": 26, "heldForProbe": 0, "busy": 2}
+      ],
+      "consumer": [
+        {"s": 88.063, "bars": 128, "http": 222, "klines": 219, "weight": 370, "peak": 4, "byExit": [122, 97], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 166.734, "http_s": 166.734, "pacing_s": 26.903, "wall_http_s": 78.533, "wall_pacing_only_s": 2.127, "wall_other_s": 7.403, "p50_s": 0.531, "p95_s": 1.704, "rechecks": 0, "changes": 0, "physicalHttp_s": 166.7862, "physicalSlot_s": 166.7913, "selections": 237, "allGroupsActive": 147, "connects": 4, "reused": 218, "maxConnect_s": 6.4103, "maxHttp_s": 6.969, "slowReused": 42, "perExitP50_s": [0.484, 0.609], "attemptsBeforeMetadata": 12, "heldForProbe": 0}
+      ]
+    },
+    "quad": {
+      "before": [
+        {"s": 89.406, "bars": 128, "http": 226, "klines": 221, "weight": 371, "peak": 4, "byExit": [65, 62, 48, 46], "perExitPeak": [1, 2, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 197.608, "http_s": 164.037, "pacing_s": 18.473, "wall_http_s": 79.363, "wall_pacing_only_s": 2.656, "wall_other_s": 7.387, "p50_s": 0.562, "p95_s": 1.36, "rechecks": 0, "changes": 0, "selections": 435, "allGroupsActive": 0, "connects": 5, "reused": 221, "maxConnect_s": 6.0383, "maxHttp_s": 6.531, "slowReused": 40, "perExitP50_s": [0.5, 0.4375, 0.6875, 0.6325], "attemptsBeforeMetadata": 149, "heldForProbe": 0}
+      ],
+      "tip": [
+        {"s": 91.672, "bars": 128, "http": 226, "klines": 221, "weight": 371, "peak": 4, "byExit": [49, 55, 63, 54], "perExitPeak": [2, 1, 2, 1], "cancelled": 0, "errors": 0, "slot_s": 201.09, "http_s": 175.547, "pacing_s": 18.804, "wall_http_s": 80.718, "wall_pacing_only_s": 2.377, "wall_other_s": 8.577, "p50_s": 0.547, "p95_s": 1.922, "rechecks": 0, "changes": 0, "selections": 352, "allGroupsActive": 0, "connects": 6, "reused": 220, "maxConnect_s": 5.667, "maxHttp_s": 5.937, "slowReused": 45, "perExitP50_s": [0.656, 0.515, 0.5, 0.578], "attemptsBeforeMetadata": 92, "heldForProbe": 0}
+      ],
+      "handoff": [
+        {"s": 98.047, "bars": 128, "http": 227, "klines": 222, "weight": 371, "peak": 4, "byExit": [75, 55, 55, 37], "perExitPeak": [2, 2, 2, 1], "cancelled": 0, "errors": 0, "slot_s": 179.334, "http_s": 179.271, "pacing_s": 18.932, "wall_http_s": 87.356, "wall_pacing_only_s": 2.567, "wall_other_s": 8.124, "p50_s": 0.5465, "p95_s": 2.125, "rechecks": 39, "changes": 6, "physicalHttp_s": 179.3488, "physicalSlot_s": 179.3553, "selections": 336, "allGroupsActive": 43, "connects": 7, "reused": 220, "maxConnect_s": 6.8649, "maxHttp_s": 7.266, "slowReused": 46, "perExitP50_s": [0.484, 0.563, 0.532, 0.797], "attemptsBeforeMetadata": 51, "heldForProbe": 0}
+      ],
+      "consumer": [
+        {"s": 88.25, "bars": 128, "http": 224, "klines": 219, "weight": 369, "peak": 4, "byExit": [68, 72, 43, 36], "perExitPeak": [2, 2, 2, 1], "cancelled": 0, "errors": 0, "slot_s": 147.683, "http_s": 147.651, "pacing_s": 18.409, "wall_http_s": 76.716, "wall_pacing_only_s": 2.441, "wall_other_s": 9.093, "p50_s": 0.484, "p95_s": 1.422, "rechecks": 43, "changes": 4, "physicalHttp_s": 147.6669, "physicalSlot_s": 147.6741, "selections": 295, "allGroupsActive": 46, "connects": 7, "reused": 217, "maxConnect_s": 6.1202, "maxHttp_s": 6.515, "slowReused": 26, "perExitP50_s": [0.383, 0.375, 0.532, 0.5625], "attemptsBeforeMetadata": 23, "heldForProbe": 0}
+      ]
+    },
+    "fixed1": {
+      "before": [
+        {"s": 101.313, "bars": 128, "http": 220, "klines": 218, "weight": 368, "peak": 2, "byExit": [218], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 167.218, "http_s": 140.388, "pacing_s": 21.638, "wall_http_s": 90.593, "wall_pacing_only_s": 4.568, "wall_other_s": 6.152, "p50_s": 0.4765, "p95_s": 1.672, "rechecks": 0, "changes": 0, "selections": 269, "allGroupsActive": 190, "connects": 2, "reused": 218, "maxConnect_s": 1.2339, "maxHttp_s": 4.062, "slowReused": 35, "perExitP50_s": [0.4765], "attemptsBeforeMetadata": 2, "heldForProbe": 48},
+        {"s": 101.344, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 170.234, "http_s": 144.249, "pacing_s": 21.04, "wall_http_s": 91.826, "wall_pacing_only_s": 3.61, "wall_other_s": 5.908, "p50_s": 0.485, "p95_s": 1.531, "rechecks": 0, "changes": 0, "selections": 267, "allGroupsActive": 195, "connects": 2, "reused": 219, "maxConnect_s": 0.9707, "maxHttp_s": 7.032, "slowReused": 33, "perExitP50_s": [0.485], "attemptsBeforeMetadata": 2, "heldForProbe": 45},
+        {"s": 105.468, "bars": 128, "http": 222, "klines": 220, "weight": 370, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 178.837, "http_s": 150.84, "pacing_s": 21.722, "wall_http_s": 94.654, "wall_pacing_only_s": 4.361, "wall_other_s": 6.453, "p50_s": 0.562, "p95_s": 1.562, "rechecks": 0, "changes": 0, "selections": 256, "allGroupsActive": 191, "connects": 2, "reused": 220, "maxConnect_s": 0.5026, "maxHttp_s": 2.781, "slowReused": 36, "perExitP50_s": [0.562], "attemptsBeforeMetadata": 2, "heldForProbe": 33}
+      ],
+      "tip": [
+        {"s": 103.188, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 172.703, "http_s": 143.109, "pacing_s": 21.018, "wall_http_s": 93.485, "wall_pacing_only_s": 4.033, "wall_other_s": 5.67, "p50_s": 0.484, "p95_s": 1.672, "rechecks": 0, "changes": 0, "selections": 235, "allGroupsActive": 197, "connects": 2, "reused": 220, "maxConnect_s": 5.8093, "maxHttp_s": 6.031, "slowReused": 29, "perExitP50_s": [0.484], "attemptsBeforeMetadata": 2, "heldForProbe": 12},
+        {"s": 98.313, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 161.588, "http_s": 133.392, "pacing_s": 21.396, "wall_http_s": 86.402, "wall_pacing_only_s": 3.939, "wall_other_s": 7.972, "p50_s": 0.484, "p95_s": 1.625, "rechecks": 0, "changes": 0, "selections": 261, "allGroupsActive": 190, "connects": 2, "reused": 219, "maxConnect_s": 0.6143, "maxHttp_s": 3.203, "slowReused": 30, "perExitP50_s": [0.484], "attemptsBeforeMetadata": 2, "heldForProbe": 39},
+        {"s": 106.188, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 175.161, "http_s": 147.515, "pacing_s": 21.624, "wall_http_s": 94.342, "wall_pacing_only_s": 4.409, "wall_other_s": 7.437, "p50_s": 0.5, "p95_s": 1.735, "rechecks": 0, "changes": 0, "selections": 267, "allGroupsActive": 188, "connects": 2, "reused": 219, "maxConnect_s": 0.5773, "maxHttp_s": 3.609, "slowReused": 37, "perExitP50_s": [0.5], "attemptsBeforeMetadata": 2, "heldForProbe": 45}
+      ],
+      "handoff": [
+        {"s": 94.438, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 145.701, "http_s": 145.654, "pacing_s": 27.029, "wall_http_s": 87.439, "wall_pacing_only_s": 2.372, "wall_other_s": 4.627, "p50_s": 0.5, "p95_s": 1.61, "rechecks": 0, "changes": 0, "physicalHttp_s": 145.6305, "physicalSlot_s": 145.6381, "selections": 327, "allGroupsActive": 200, "connects": 2, "reused": 219, "maxConnect_s": 0.7287, "maxHttp_s": 6.719, "slowReused": 29, "perExitP50_s": [0.5], "attemptsBeforeMetadata": 2, "heldForProbe": 105}
+      ],
+      "consumer": [
+        {"s": 104.468, "bars": 128, "http": 222, "klines": 220, "weight": 371, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 156.36, "http_s": 156.36, "pacing_s": 28.83, "wall_http_s": 95.858, "wall_pacing_only_s": 2.813, "wall_other_s": 5.797, "p50_s": 0.485, "p95_s": 1.719, "rechecks": 0, "changes": 0, "physicalHttp_s": 156.3468, "physicalSlot_s": 156.3532, "selections": 235, "allGroupsActive": 192, "connects": 2, "reused": 220, "maxConnect_s": 5.8467, "maxHttp_s": 7.781, "slowReused": 31, "perExitP50_s": [0.485], "attemptsBeforeMetadata": 2, "heldForProbe": 12},
+        {"s": 97.719, "bars": 128, "http": 223, "klines": 221, "weight": 371, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 145.671, "http_s": 145.671, "pacing_s": 27.628, "wall_http_s": 88.751, "wall_pacing_only_s": 3.187, "wall_other_s": 5.781, "p50_s": 0.453, "p95_s": 1.469, "rechecks": 0, "changes": 0, "physicalHttp_s": 145.5966, "physicalSlot_s": 145.604, "selections": 245, "allGroupsActive": 193, "connects": 2, "reused": 221, "maxConnect_s": 6.7409, "maxHttp_s": 6.953, "slowReused": 38, "perExitP50_s": [0.453], "attemptsBeforeMetadata": 2, "heldForProbe": 21},
+        {"s": 97.656, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 151.145, "http_s": 151.13, "pacing_s": 27.631, "wall_http_s": 89.0, "wall_pacing_only_s": 2.827, "wall_other_s": 5.829, "p50_s": 0.484, "p95_s": 1.953, "rechecks": 0, "changes": 0, "physicalHttp_s": 151.0428, "physicalSlot_s": 151.0501, "selections": 258, "allGroupsActive": 194, "connects": 2, "reused": 219, "maxConnect_s": 0.4984, "maxHttp_s": 3.61, "slowReused": 36, "perExitP50_s": [0.484], "attemptsBeforeMetadata": 2, "heldForProbe": 36}
+      ]
+    },
+    "fixed2": {
+      "before": [
+        {"s": 81.094, "bars": 128, "http": 221, "klines": 218, "weight": 368, "peak": 4, "byExit": [104, 114], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 180.054, "http_s": 153.982, "pacing_s": 22.207, "wall_http_s": 71.701, "wall_pacing_only_s": 1.997, "wall_other_s": 7.396, "p50_s": 0.4925, "p95_s": 1.609, "rechecks": 0, "changes": 0, "selections": 413, "allGroupsActive": 143, "connects": 4, "reused": 217, "maxConnect_s": 0.9374, "maxHttp_s": 5.922, "slowReused": 43, "perExitP50_s": [0.578, 0.469], "attemptsBeforeMetadata": 130, "heldForProbe": 0},
+        {"s": 81.375, "bars": 128, "http": 220, "klines": 217, "weight": 367, "peak": 4, "byExit": [115, 102], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 187.345, "http_s": 158.135, "pacing_s": 22.387, "wall_http_s": 72.074, "wall_pacing_only_s": 2.223, "wall_other_s": 7.078, "p50_s": 0.531, "p95_s": 1.828, "rechecks": 0, "changes": 0, "selections": 298, "allGroupsActive": 140, "connects": 4, "reused": 216, "maxConnect_s": 7.0058, "maxHttp_s": 7.25, "slowReused": 37, "perExitP50_s": [0.5, 0.6175], "attemptsBeforeMetadata": 54, "heldForProbe": 0},
+        {"s": 80.359, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [106, 114], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 179.223, "http_s": 147.844, "pacing_s": 23.332, "wall_http_s": 68.673, "wall_pacing_only_s": 2.311, "wall_other_s": 9.375, "p50_s": 0.4765, "p95_s": 1.61, "rechecks": 0, "changes": 0, "selections": 376, "allGroupsActive": 145, "connects": 4, "reused": 219, "maxConnect_s": 1.4561, "maxHttp_s": 5.093, "slowReused": 34, "perExitP50_s": [0.5625, 0.453], "attemptsBeforeMetadata": 105, "heldForProbe": 0}
+      ],
+      "tip": [
+        {"s": 76.969, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [112, 108], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 172.26, "http_s": 141.407, "pacing_s": 22.466, "wall_http_s": 66.328, "wall_pacing_only_s": 2.296, "wall_other_s": 8.345, "p50_s": 0.484, "p95_s": 1.468, "rechecks": 0, "changes": 0, "selections": 292, "allGroupsActive": 146, "connects": 4, "reused": 219, "maxConnect_s": 0.5158, "maxHttp_s": 3.532, "slowReused": 30, "perExitP50_s": [0.4925, 0.469], "attemptsBeforeMetadata": 48, "heldForProbe": 0},
+        {"s": 86.094, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [117, 102], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 199.612, "http_s": 169.444, "pacing_s": 22.233, "wall_http_s": 77.407, "wall_pacing_only_s": 2.081, "wall_other_s": 6.606, "p50_s": 0.593, "p95_s": 2.0, "rechecks": 0, "changes": 0, "selections": 270, "allGroupsActive": 145, "connects": 4, "reused": 218, "maxConnect_s": 1.0049, "maxHttp_s": 3.922, "slowReused": 44, "perExitP50_s": [0.516, 0.6795], "attemptsBeforeMetadata": 34, "heldForProbe": 0},
+        {"s": 79.422, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [104, 115], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 168.512, "http_s": 141.405, "pacing_s": 22.629, "wall_http_s": 69.841, "wall_pacing_only_s": 2.312, "wall_other_s": 7.269, "p50_s": 0.437, "p95_s": 1.5, "rechecks": 0, "changes": 0, "selections": 417, "allGroupsActive": 144, "connects": 4, "reused": 218, "maxConnect_s": 5.8489, "maxHttp_s": 6.062, "slowReused": 36, "perExitP50_s": [0.5, 0.422], "attemptsBeforeMetadata": 132, "heldForProbe": 0}
+      ],
+      "handoff": [
+        {"s": 85.25, "bars": 128, "http": 226, "klines": 223, "weight": 372, "peak": 4, "byExit": [101, 122], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 155.748, "http_s": 155.716, "pacing_s": 26.253, "wall_http_s": 75.813, "wall_pacing_only_s": 2.345, "wall_other_s": 7.092, "p50_s": 0.516, "p95_s": 1.641, "rechecks": 0, "changes": 0, "physicalHttp_s": 155.8681, "physicalSlot_s": 155.8756, "selections": 353, "allGroupsActive": 149, "connects": 4, "reused": 222, "maxConnect_s": 5.9961, "maxHttp_s": 6.359, "slowReused": 32, "perExitP50_s": [0.563, 0.485], "attemptsBeforeMetadata": 86, "heldForProbe": 0, "busy": 1}
+      ],
+      "consumer": [
+        {"s": 85.141, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [113, 107], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 157.687, "http_s": 157.623, "pacing_s": 26.954, "wall_http_s": 75.38, "wall_pacing_only_s": 2.515, "wall_other_s": 7.246, "p50_s": 0.516, "p95_s": 1.938, "rechecks": 0, "changes": 0, "physicalHttp_s": 157.8696, "physicalSlot_s": 157.8758, "selections": 256, "allGroupsActive": 144, "connects": 4, "reused": 219, "maxConnect_s": 7.9049, "maxHttp_s": 8.141, "slowReused": 33, "perExitP50_s": [0.5, 0.531], "attemptsBeforeMetadata": 24, "heldForProbe": 0},
+        {"s": 69.75, "bars": 128, "http": 225, "klines": 222, "weight": 371, "peak": 4, "byExit": [125, 97], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 146.912, "http_s": 146.912, "pacing_s": 26.461, "wall_http_s": 61.31, "wall_pacing_only_s": 2.111, "wall_other_s": 6.329, "p50_s": 0.516, "p95_s": 1.469, "rechecks": 0, "changes": 0, "physicalHttp_s": 146.7237, "physicalSlot_s": 146.7296, "selections": 300, "allGroupsActive": 150, "connects": 4, "reused": 221, "maxConnect_s": 1.0917, "maxHttp_s": 2.703, "slowReused": 35, "perExitP50_s": [0.484, 0.547], "attemptsBeforeMetadata": 52, "heldForProbe": 0},
+        {"s": 75.187, "bars": 128, "http": 223, "klines": 220, "weight": 369, "peak": 4, "byExit": [97, 123], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 140.831, "http_s": 140.783, "pacing_s": 26.426, "wall_http_s": 64.28, "wall_pacing_only_s": 2.408, "wall_other_s": 8.499, "p50_s": 0.484, "p95_s": 1.359, "rechecks": 0, "changes": 0, "physicalHttp_s": 140.8584, "physicalSlot_s": 140.8664, "selections": 400, "allGroupsActive": 143, "connects": 4, "reused": 219, "maxConnect_s": 1.6395, "maxHttp_s": 5.344, "slowReused": 32, "perExitP50_s": [0.516, 0.438], "attemptsBeforeMetadata": 120, "heldForProbe": 0}
+      ]
+    },
+    "fixed4": {
+      "before": [
+        {"s": 89.094, "bars": 128, "http": 224, "klines": 219, "weight": 369, "peak": 4, "byExit": [60, 61, 49, 49], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 199.714, "http_s": 172.523, "pacing_s": 18.026, "wall_http_s": 78.031, "wall_pacing_only_s": 1.967, "wall_other_s": 9.096, "p50_s": 0.578, "p95_s": 1.906, "rechecks": 0, "changes": 0, "selections": 276, "allGroupsActive": 0, "connects": 4, "reused": 220, "maxConnect_s": 0.7566, "maxHttp_s": 4.563, "slowReused": 45, "perExitP50_s": [0.5075, 0.532, 0.688, 0.656], "attemptsBeforeMetadata": 40, "heldForProbe": 0},
+        {"s": 81.657, "bars": 128, "http": 226, "klines": 221, "weight": 371, "peak": 4, "byExit": [64, 49, 48, 60], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 189.477, "http_s": 164.003, "pacing_s": 18.362, "wall_http_s": 72.487, "wall_pacing_only_s": 2.126, "wall_other_s": 7.044, "p50_s": 0.563, "p95_s": 1.812, "rechecks": 0, "changes": 0, "selections": 298, "allGroupsActive": 0, "connects": 4, "reused": 222, "maxConnect_s": 0.4945, "maxHttp_s": 3.485, "slowReused": 40, "perExitP50_s": [0.5005, 0.594, 0.703, 0.5465], "attemptsBeforeMetadata": 52, "heldForProbe": 0},
+        {"s": 76.906, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [63, 64, 44, 49], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 184.215, "http_s": 154.445, "pacing_s": 18.433, "wall_http_s": 65.467, "wall_pacing_only_s": 2.622, "wall_other_s": 8.817, "p50_s": 0.5855, "p95_s": 1.391, "rechecks": 0, "changes": 0, "selections": 283, "allGroupsActive": 0, "connects": 4, "reused": 221, "maxConnect_s": 1.4067, "maxHttp_s": 2.672, "slowReused": 41, "perExitP50_s": [0.515, 0.5315, 0.68, 0.656], "attemptsBeforeMetadata": 44, "heldForProbe": 0}
+      ],
+      "tip": [
+        {"s": 102.015, "bars": 128, "http": 224, "klines": 219, "weight": 369, "peak": 4, "byExit": [60, 60, 54, 45], "perExitPeak": [2, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 210.111, "http_s": 183.875, "pacing_s": 18.346, "wall_http_s": 87.483, "wall_pacing_only_s": 2.191, "wall_other_s": 12.341, "p50_s": 0.578, "p95_s": 2.109, "rechecks": 0, "changes": 0, "selections": 326, "allGroupsActive": 0, "connects": 5, "reused": 219, "maxConnect_s": 6.0811, "maxHttp_s": 6.484, "slowReused": 49, "perExitP50_s": [0.5785, 0.523, 0.648, 0.641], "attemptsBeforeMetadata": 73, "heldForProbe": 0},
+        {"s": 84.5, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [66, 40, 62, 52], "perExitPeak": [2, 1, 2, 1], "cancelled": 0, "errors": 0, "slot_s": 191.009, "http_s": 164.174, "pacing_s": 18.533, "wall_http_s": 73.625, "wall_pacing_only_s": 2.438, "wall_other_s": 8.437, "p50_s": 0.562, "p95_s": 1.515, "rechecks": 0, "changes": 0, "selections": 251, "allGroupsActive": 0, "connects": 6, "reused": 219, "maxConnect_s": 6.9121, "maxHttp_s": 7.156, "slowReused": 41, "perExitP50_s": [0.4845, 0.7655, 0.5385, 0.5705], "attemptsBeforeMetadata": 23, "heldForProbe": 0},
+        {"s": 97.625, "bars": 128, "http": 224, "klines": 219, "weight": 369, "peak": 4, "byExit": [70, 77, 24, 48], "perExitPeak": [2, 2, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 209.174, "http_s": 182.393, "pacing_s": 19.23, "wall_http_s": 87.001, "wall_pacing_only_s": 2.047, "wall_other_s": 8.577, "p50_s": 0.562, "p95_s": 1.906, "rechecks": 0, "changes": 0, "selections": 308, "allGroupsActive": 0, "connects": 6, "reused": 218, "maxConnect_s": 6.9375, "maxHttp_s": 7.156, "slowReused": 60, "perExitP50_s": [0.4455, 0.422, 1.0775, 0.797], "attemptsBeforeMetadata": 60, "heldForProbe": 0}
+      ],
+      "handoff": [
+        {"s": 89.437, "bars": 128, "http": 226, "klines": 221, "weight": 370, "peak": 4, "byExit": [65, 73, 41, 42], "perExitPeak": [2, 2, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 161.892, "http_s": 161.86, "pacing_s": 18.206, "wall_http_s": 78.076, "wall_pacing_only_s": 2.385, "wall_other_s": 8.976, "p50_s": 0.516, "p95_s": 1.594, "rechecks": 36, "changes": 3, "physicalHttp_s": 161.9892, "physicalSlot_s": 161.9948, "selections": 429, "allGroupsActive": 40, "connects": 6, "reused": 220, "maxConnect_s": 7.6356, "maxHttp_s": 8.218, "slowReused": 36, "perExitP50_s": [0.484, 0.437, 0.703, 0.742], "attemptsBeforeMetadata": 116, "heldForProbe": 0}
+      ],
+      "consumer": [
+        {"s": 88.813, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [69, 64, 43, 44], "perExitPeak": [2, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 166.111, "http_s": 166.111, "pacing_s": 18.187, "wall_http_s": 78.894, "wall_pacing_only_s": 2.562, "wall_other_s": 7.357, "p50_s": 0.5855, "p95_s": 1.86, "rechecks": 45, "changes": 6, "physicalHttp_s": 166.0994, "physicalSlot_s": 166.1049, "selections": 358, "allGroupsActive": 45, "connects": 5, "reused": 220, "maxConnect_s": 1.0644, "maxHttp_s": 3.906, "slowReused": 40, "perExitP50_s": [0.516, 0.516, 0.61, 0.7345], "attemptsBeforeMetadata": 64, "heldForProbe": 0},
+        {"s": 94.578, "bars": 128, "http": 232, "klines": 227, "weight": 377, "peak": 4, "byExit": [62, 62, 48, 55], "perExitPeak": [2, 1, 1, 2], "cancelled": 1, "errors": 0, "slot_s": 162.993, "http_s": 162.978, "pacing_s": 18.846, "wall_http_s": 83.167, "wall_pacing_only_s": 2.784, "wall_other_s": 8.627, "p50_s": 0.531, "p95_s": 1.422, "rechecks": 37, "changes": 5, "physicalHttp_s": 163.0439, "physicalSlot_s": 163.0506, "selections": 306, "allGroupsActive": 37, "connects": 7, "reused": 225, "maxConnect_s": 6.5392, "maxHttp_s": 7.391, "slowReused": 37, "perExitP50_s": [0.485, 0.523, 0.5785, 0.515], "attemptsBeforeMetadata": 30, "heldForProbe": 0},
+        {"s": 91.25, "bars": 128, "http": 226, "klines": 221, "weight": 370, "peak": 4, "byExit": [62, 34, 67, 58], "perExitPeak": [2, 1, 2, 2], "cancelled": 0, "errors": 0, "slot_s": 161.428, "http_s": 161.413, "pacing_s": 18.823, "wall_http_s": 81.145, "wall_pacing_only_s": 1.981, "wall_other_s": 8.124, "p50_s": 0.516, "p95_s": 1.875, "rechecks": 37, "changes": 4, "physicalHttp_s": 161.3581, "physicalSlot_s": 161.3649, "selections": 376, "allGroupsActive": 40, "connects": 7, "reused": 219, "maxConnect_s": 5.8756, "maxHttp_s": 6.828, "slowReused": 30, "perExitP50_s": [0.4925, 0.672, 0.484, 0.5075], "attemptsBeforeMetadata": 82, "heldForProbe": 0}
+      ]
+    },
+    "same2": {
+      "withWarmup": [
+        {"s": 99.547, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [114, 105], "perExitPeak": [1, 2], "cancelled": 0, "errors": 0, "slot_s": 129.004, "http_s": 128.988, "pacing_s": 18.443, "wall_http_s": 87.994, "wall_pacing_only_s": 5.645, "wall_other_s": 5.908, "p50_s": 0.437, "p95_s": 1.562, "rechecks": 101, "changes": 5, "physicalHttp_s": 129.0229, "physicalSlot_s": 129.0305, "selections": 449, "allGroupsActive": 103, "connects": 3, "reused": 219, "maxConnect_s": 2.6158, "maxHttp_s": 4.032, "slowReused": 22, "perExitP50_s": [0.437, 0.438], "attemptsBeforeMetadata": 86, "heldForProbe": 0},
+        {"s": 113.703, "bars": 128, "http": 221, "klines": 218, "weight": 368, "peak": 2, "byExit": [103, 115], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 149.913, "http_s": 149.897, "pacing_s": 18.338, "wall_http_s": 103.281, "wall_pacing_only_s": 4.813, "wall_other_s": 5.609, "p50_s": 0.516, "p95_s": 1.64, "rechecks": 110, "changes": 7, "physicalHttp_s": 150.0157, "physicalSlot_s": 150.0224, "selections": 586, "allGroupsActive": 110, "connects": 2, "reused": 219, "maxConnect_s": 1.3224, "maxHttp_s": 6.813, "slowReused": 35, "perExitP50_s": [0.532, 0.484], "attemptsBeforeMetadata": 172, "heldForProbe": 0}
+      ]
+    },
+    "review4": {
+      "before": [
+        {"s": 84.829, "bars": 128, "http": 224, "klines": 219, "weight": 369, "peak": 4, "byExit": [61, 53, 48, 57], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 189.713, "http_s": 164.962, "pacing_s": 18.131, "wall_http_s": 74.078, "wall_pacing_only_s": 2.346, "wall_other_s": 8.405, "p50_s": 0.563, "p95_s": 1.687, "rechecks": 0, "changes": 0, "selections": 353, "allGroupsActive": 0, "connects": 4, "reused": 220, "maxConnect_s": 0.6651, "maxHttp_s": 4.219, "slowReused": 43, "perExitP50_s": [0.5, 0.625, 0.703, 0.516], "attemptsBeforeMetadata": 90, "heldForProbe": 0},
+        {"s": 81.719, "bars": 128, "http": 226, "klines": 221, "weight": 371, "peak": 4, "byExit": [62, 52, 52, 55], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 180.382, "http_s": 155.717, "pacing_s": 18.302, "wall_http_s": 70.732, "wall_pacing_only_s": 2.3, "wall_other_s": 8.687, "p50_s": 0.547, "p95_s": 1.36, "rechecks": 0, "changes": 0, "selections": 398, "allGroupsActive": 0, "connects": 4, "reused": 222, "maxConnect_s": 1.0241, "maxHttp_s": 5.203, "slowReused": 43, "perExitP50_s": [0.5, 0.485, 0.664, 0.594], "attemptsBeforeMetadata": 119, "heldForProbe": 0}
+      ],
+      "warmup": [
+        {"s": 78.437, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [51, 69, 56, 44], "perExitPeak": [1, 1, 2, 1], "cancelled": 0, "errors": 0, "slot_s": 173.188, "http_s": 143.607, "pacing_s": 18.718, "wall_http_s": 67.546, "wall_pacing_only_s": 2.349, "wall_other_s": 8.542, "p50_s": 0.5075, "p95_s": 1.453, "rechecks": 0, "changes": 0, "selections": 247, "allGroupsActive": 0, "connects": 5, "reused": 220, "maxConnect_s": 5.6712, "maxHttp_s": 6.188, "slowReused": 34, "perExitP50_s": [0.531, 0.406, 0.508, 0.6015], "attemptsBeforeMetadata": 19, "heldForProbe": 0},
+        {"s": 156.86, "bars": 128, "http": 232, "klines": 227, "weight": 381, "peak": 4, "byExit": [82, 38, 66, 41], "perExitPeak": [2, 1, 2, 2], "cancelled": 0, "errors": 9, "slot_s": 282.687, "http_s": 258.079, "pacing_s": 19.934, "wall_http_s": 146.676, "wall_pacing_only_s": 2.58, "wall_other_s": 7.604, "p50_s": 0.547, "p95_s": 5.0, "rechecks": 0, "changes": 0, "selections": 412, "allGroupsActive": 0, "connects": 13, "reused": 219, "maxConnect_s": 8.3479, "maxHttp_s": 10.454, "slowReused": 45, "perExitP50_s": [0.4845, 0.515, 0.617, 0.672], "attemptsBeforeMetadata": 124, "heldForProbe": 0, "errorTypes": {"RequestTimeout": 3, "ExchangeNotAvailable": 6}}
+      ],
+      "withWarmup": [
+        {"s": 96.609, "bars": 128, "http": 228, "klines": 223, "weight": 374, "peak": 4, "byExit": [67, 72, 30, 54], "perExitPeak": [2, 2, 1, 2], "cancelled": 0, "errors": 0, "slot_s": 176.545, "http_s": 176.513, "pacing_s": 19.485, "wall_http_s": 86.987, "wall_pacing_only_s": 2.449, "wall_other_s": 7.173, "p50_s": 0.515, "p95_s": 1.813, "rechecks": 33, "changes": 3, "physicalHttp_s": 176.5236, "physicalSlot_s": 176.5318, "selections": 361, "allGroupsActive": 35, "connects": 7, "reused": 221, "maxConnect_s": 6.8223, "maxHttp_s": 7.422, "slowReused": 40, "perExitP50_s": [0.453, 0.422, 0.867, 0.523], "attemptsBeforeMetadata": 72, "heldForProbe": 0},
+        {"s": 98.453, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [53, 64, 46, 57], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 167.658, "http_s": 167.533, "pacing_s": 18.379, "wall_http_s": 84.189, "wall_pacing_only_s": 2.719, "wall_other_s": 11.545, "p50_s": 0.562, "p95_s": 1.937, "rechecks": 42, "changes": 6, "physicalHttp_s": 167.7727, "physicalSlot_s": 167.8721, "selections": 427, "allGroupsActive": 41, "connects": 4, "reused": 221, "maxConnect_s": 1.0269, "maxHttp_s": 4.735, "slowReused": 38, "perExitP50_s": [0.578, 0.531, 0.6485, 0.531], "attemptsBeforeMetadata": 111, "heldForProbe": 0}
+      ]
+    },
+    "fresh1": {
+      "before": [
+        {"s": 625.141, "bars": 128, "http": 369, "klines": 367, "weight": 521, "peak": 2, "byExit": [367], "perExitPeak": [2], "cancelled": 0, "errors": 10, "slot_s": 368.744, "http_s": 322.269, "pacing_s": 35.078, "wall_http_s": 239.75, "wall_pacing_only_s": 10.362, "wall_other_s": 375.029, "p50_s": 0.437, "p95_s": 2.125, "rechecks": 0, "changes": 0, "selections": 3449, "allGroupsActive": 246, "connects": 12, "reused": 357, "maxConnect_s": 5.8345, "maxHttp_s": 10.719, "slowReused": 53, "perExitP50_s": [0.437], "attemptsBeforeMetadata": 2, "heldForProbe": 21, "errorTypes": {"RequestTimeout": 2, "ExchangeNotAvailable": 8}, "busy": 3058},
+        {"s": 108.703, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 178.193, "http_s": 151.228, "pacing_s": 20.885, "wall_http_s": 98.875, "wall_pacing_only_s": 3.626, "wall_other_s": 6.202, "p50_s": 0.485, "p95_s": 1.688, "rechecks": 0, "changes": 0, "selections": 267, "allGroupsActive": 194, "connects": 2, "reused": 219, "maxConnect_s": 7.029, "maxHttp_s": 7.235, "slowReused": 37, "perExitP50_s": [0.485], "attemptsBeforeMetadata": 2, "heldForProbe": 45},
+        {"s": 107.25, "bars": 128, "http": 223, "klines": 221, "weight": 371, "peak": 2, "byExit": [221], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 178.203, "http_s": 153.961, "pacing_s": 21.495, "wall_http_s": 96.533, "wall_pacing_only_s": 3.971, "wall_other_s": 6.746, "p50_s": 0.516, "p95_s": 1.578, "rechecks": 0, "changes": 0, "selections": 323, "allGroupsActive": 193, "connects": 2, "reused": 221, "maxConnect_s": 1.3672, "maxHttp_s": 6.032, "slowReused": 34, "perExitP50_s": [0.516], "attemptsBeforeMetadata": 2, "heldForProbe": 99}
+      ],
+      "parent": [
+        {"s": 113.188, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 191.174, "http_s": 162.705, "pacing_s": 21.336, "wall_http_s": 101.45, "wall_pacing_only_s": 4.02, "wall_other_s": 7.718, "p50_s": 0.594, "p95_s": 1.75, "rechecks": 0, "changes": 0, "selections": 273, "allGroupsActive": 193, "connects": 2, "reused": 219, "maxConnect_s": 0.39, "maxHttp_s": 3.734, "slowReused": 50, "perExitP50_s": [0.594], "attemptsBeforeMetadata": 2, "heldForProbe": 51},
+        {"s": 103.734, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 168.155, "http_s": 141.133, "pacing_s": 20.693, "wall_http_s": 93.359, "wall_pacing_only_s": 3.959, "wall_other_s": 6.416, "p50_s": 0.453, "p95_s": 1.469, "rechecks": 0, "changes": 0, "selections": 273, "allGroupsActive": 196, "connects": 2, "reused": 219, "maxConnect_s": 0.4996, "maxHttp_s": 7.922, "slowReused": 36, "perExitP50_s": [0.453], "attemptsBeforeMetadata": 2, "heldForProbe": 51},
+        {"s": 114.11, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 187.581, "http_s": 162.767, "pacing_s": 20.661, "wall_http_s": 105.812, "wall_pacing_only_s": 3.016, "wall_other_s": 5.282, "p50_s": 0.516, "p95_s": 2.0, "rechecks": 0, "changes": 0, "selections": 279, "allGroupsActive": 197, "connects": 2, "reused": 219, "maxConnect_s": 5.7665, "maxHttp_s": 5.953, "slowReused": 44, "perExitP50_s": [0.516], "attemptsBeforeMetadata": 2, "heldForProbe": 57}
+      ],
+      "scheduler": [
+        {"s": 102.641, "bars": 128, "http": 221, "klines": 219, "weight": 369, "peak": 2, "byExit": [219], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 157.655, "http_s": 157.623, "pacing_s": 27.147, "wall_http_s": 94.689, "wall_pacing_only_s": 2.685, "wall_other_s": 5.267, "p50_s": 0.532, "p95_s": 1.5, "rechecks": 0, "changes": 0, "physicalHttp_s": 157.6216, "physicalSlot_s": 157.6282, "selections": 267, "allGroupsActive": 195, "connects": 2, "reused": 219, "maxConnect_s": 5.9965, "maxHttp_s": 6.203, "slowReused": 40, "perExitP50_s": [0.532], "attemptsBeforeMetadata": 3, "heldForProbe": 45},
+        {"s": 101.64, "bars": 128, "http": 219, "klines": 217, "weight": 367, "peak": 2, "byExit": [217], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 149.922, "http_s": 149.906, "pacing_s": 26.988, "wall_http_s": 92.796, "wall_pacing_only_s": 2.344, "wall_other_s": 6.5, "p50_s": 0.5, "p95_s": 1.734, "rechecks": 0, "changes": 0, "physicalHttp_s": 149.8519, "physicalSlot_s": 149.8605, "selections": 256, "allGroupsActive": 194, "connects": 2, "reused": 217, "maxConnect_s": 1.0785, "maxHttp_s": 3.547, "slowReused": 33, "perExitP50_s": [0.5], "attemptsBeforeMetadata": 2, "heldForProbe": 36},
+        {"s": 94.937, "bars": 128, "http": 222, "klines": 220, "weight": 370, "peak": 2, "byExit": [220], "perExitPeak": [2], "cancelled": 0, "errors": 0, "slot_s": 142.726, "http_s": 142.678, "pacing_s": 27.83, "wall_http_s": 84.968, "wall_pacing_only_s": 3.232, "wall_other_s": 6.737, "p50_s": 0.4845, "p95_s": 1.516, "rechecks": 0, "changes": 0, "physicalHttp_s": 142.6519, "physicalSlot_s": 142.6608, "selections": 262, "allGroupsActive": 190, "connects": 2, "reused": 220, "maxConnect_s": 0.8114, "maxHttp_s": 3.063, "slowReused": 36, "perExitP50_s": [0.4845], "attemptsBeforeMetadata": 2, "heldForProbe": 39}
+      ]
+    },
+    "fresh2": {
+      "before": [
+        {"s": 89.812, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [113, 106], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 198.065, "http_s": 166.972, "pacing_s": 22.491, "wall_http_s": 79.267, "wall_pacing_only_s": 2.11, "wall_other_s": 8.435, "p50_s": 0.547, "p95_s": 1.937, "rechecks": 0, "changes": 0, "selections": 342, "allGroupsActive": 142, "connects": 4, "reused": 218, "maxConnect_s": 5.8832, "maxHttp_s": 6.922, "slowReused": 41, "perExitP50_s": [0.516, 0.594], "attemptsBeforeMetadata": 82, "heldForProbe": 0},
+        {"s": 80.828, "bars": 128, "http": 221, "klines": 218, "weight": 368, "peak": 4, "byExit": [116, 102], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 180.08, "http_s": 152.546, "pacing_s": 22.775, "wall_http_s": 70.817, "wall_pacing_only_s": 2.373, "wall_other_s": 7.638, "p50_s": 0.5, "p95_s": 1.75, "rechecks": 0, "changes": 0, "selections": 359, "allGroupsActive": 143, "connects": 4, "reused": 217, "maxConnect_s": 0.9527, "maxHttp_s": 4.203, "slowReused": 40, "perExitP50_s": [0.453, 0.563], "attemptsBeforeMetadata": 94, "heldForProbe": 0},
+        {"s": 103.531, "bars": 128, "http": 224, "klines": 221, "weight": 372, "peak": 4, "byExit": [113, 108], "perExitPeak": [2, 2], "cancelled": 0, "errors": 1, "slot_s": 208.855, "http_s": 177.892, "pacing_s": 22.161, "wall_http_s": 90.784, "wall_pacing_only_s": 2.922, "wall_other_s": 9.825, "p50_s": 0.563, "p95_s": 1.844, "rechecks": 0, "changes": 0, "selections": 437, "allGroupsActive": 147, "connects": 5, "reused": 219, "maxConnect_s": 5.6155, "maxHttp_s": 7.953, "slowReused": 41, "perExitP50_s": [0.531, 0.586], "attemptsBeforeMetadata": 145, "heldForProbe": 0, "errorTypes": {"ExchangeNotAvailable": 1}}
+      ],
+      "parent": [
+        {"s": 82.078, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [114, 105], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 189.614, "http_s": 158.411, "pacing_s": 22.416, "wall_http_s": 71.344, "wall_pacing_only_s": 2.156, "wall_other_s": 8.578, "p50_s": 0.563, "p95_s": 1.922, "rechecks": 0, "changes": 0, "selections": 318, "allGroupsActive": 143, "connects": 4, "reused": 218, "maxConnect_s": 0.6176, "maxHttp_s": 3.406, "slowReused": 38, "perExitP50_s": [0.562, 0.578], "attemptsBeforeMetadata": 66, "heldForProbe": 0},
+        {"s": 93.656, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [117, 102], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 197.744, "http_s": 170.65, "pacing_s": 22.741, "wall_http_s": 81.676, "wall_pacing_only_s": 2.448, "wall_other_s": 9.532, "p50_s": 0.562, "p95_s": 1.75, "rechecks": 0, "changes": 0, "selections": 480, "allGroupsActive": 142, "connects": 4, "reused": 218, "maxConnect_s": 6.1174, "maxHttp_s": 8.453, "slowReused": 37, "perExitP50_s": [0.547, 0.5785], "attemptsBeforeMetadata": 174, "heldForProbe": 0},
+        {"s": 89.39, "bars": 128, "http": 223, "klines": 220, "weight": 370, "peak": 4, "byExit": [111, 109], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 195.581, "http_s": 161.034, "pacing_s": 22.905, "wall_http_s": 76.014, "wall_pacing_only_s": 2.484, "wall_other_s": 10.892, "p50_s": 0.531, "p95_s": 1.687, "rechecks": 0, "changes": 0, "selections": 298, "allGroupsActive": 143, "connects": 4, "reused": 219, "maxConnect_s": 0.6127, "maxHttp_s": 3.578, "slowReused": 43, "perExitP50_s": [0.516, 0.547], "attemptsBeforeMetadata": 52, "heldForProbe": 0}
+      ],
+      "scheduler": [
+        {"s": 77.5, "bars": 128, "http": 223, "klines": 220, "weight": 369, "peak": 4, "byExit": [115, 105], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 150.502, "http_s": 150.486, "pacing_s": 26.346, "wall_http_s": 66.334, "wall_pacing_only_s": 2.182, "wall_other_s": 8.984, "p50_s": 0.531, "p95_s": 1.5, "rechecks": 0, "changes": 0, "physicalHttp_s": 150.404, "physicalSlot_s": 150.4115, "selections": 361, "allGroupsActive": 147, "connects": 4, "reused": 219, "maxConnect_s": 0.6315, "maxHttp_s": 4.281, "slowReused": 33, "perExitP50_s": [0.484, 0.562], "attemptsBeforeMetadata": 94, "heldForProbe": 0},
+        {"s": 87.125, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 4, "byExit": [124, 95], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 172.3, "http_s": 172.3, "pacing_s": 26.713, "wall_http_s": 77.137, "wall_pacing_only_s": 2.424, "wall_other_s": 7.564, "p50_s": 0.594, "p95_s": 2.093, "rechecks": 0, "changes": 0, "physicalHttp_s": 172.2133, "physicalSlot_s": 172.221, "selections": 264, "allGroupsActive": 144, "connects": 4, "reused": 218, "maxConnect_s": 0.6363, "maxHttp_s": 4.109, "slowReused": 49, "perExitP50_s": [0.5235, 0.688], "attemptsBeforeMetadata": 30, "heldForProbe": 0},
+        {"s": 76.547, "bars": 128, "http": 225, "klines": 222, "weight": 371, "peak": 4, "byExit": [109, 113], "perExitPeak": [2, 2], "cancelled": 0, "errors": 0, "slot_s": 141.297, "http_s": 141.234, "pacing_s": 25.465, "wall_http_s": 64.623, "wall_pacing_only_s": 2.263, "wall_other_s": 9.661, "p50_s": 0.5, "p95_s": 1.343, "rechecks": 0, "changes": 0, "physicalHttp_s": 141.2824, "physicalSlot_s": 141.2905, "selections": 324, "allGroupsActive": 145, "connects": 4, "reused": 221, "maxConnect_s": 6.0943, "maxHttp_s": 6.5, "slowReused": 24, "perExitP50_s": [0.516, 0.484], "attemptsBeforeMetadata": 68, "heldForProbe": 0}
+      ]
+    },
+    "fresh4": {
+      "before": [
+        {"s": 91.235, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [46, 54, 71, 49], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 201.887, "http_s": 169.842, "pacing_s": 18.308, "wall_http_s": 78.92, "wall_pacing_only_s": 2.422, "wall_other_s": 9.893, "p50_s": 0.6175, "p95_s": 1.797, "rechecks": 0, "changes": 0, "selections": 327, "allGroupsActive": 0, "connects": 4, "reused": 221, "maxConnect_s": 1.6333, "maxHttp_s": 3.531, "slowReused": 45, "perExitP50_s": [0.7265, 0.609, 0.437, 0.75], "attemptsBeforeMetadata": 72, "heldForProbe": 0},
+        {"s": 90.562, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [64, 51, 57, 48], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 196.33, "http_s": 169.906, "pacing_s": 18.329, "wall_http_s": 80.045, "wall_pacing_only_s": 2.374, "wall_other_s": 8.143, "p50_s": 0.562, "p95_s": 1.609, "rechecks": 0, "changes": 0, "selections": 415, "allGroupsActive": 0, "connects": 4, "reused": 221, "maxConnect_s": 1.2916, "maxHttp_s": 5.406, "slowReused": 41, "perExitP50_s": [0.516, 0.625, 0.563, 0.5775], "attemptsBeforeMetadata": 131, "heldForProbe": 0},
+        {"s": 84.485, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [61, 63, 48, 48], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 204.022, "http_s": 176.732, "pacing_s": 18.278, "wall_http_s": 75.468, "wall_pacing_only_s": 2.033, "wall_other_s": 6.984, "p50_s": 0.5315, "p95_s": 1.875, "rechecks": 0, "changes": 0, "selections": 279, "allGroupsActive": 0, "connects": 4, "reused": 221, "maxConnect_s": 1.0449, "maxHttp_s": 6.406, "slowReused": 52, "perExitP50_s": [0.484, 0.5, 0.5, 0.7115], "attemptsBeforeMetadata": 41, "heldForProbe": 0}
+      ],
+      "parent": [
+        {"s": 81.578, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [59, 49, 52, 60], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 185.856, "http_s": 159.655, "pacing_s": 18.461, "wall_http_s": 71.046, "wall_pacing_only_s": 2.235, "wall_other_s": 8.297, "p50_s": 0.531, "p95_s": 1.703, "rechecks": 0, "changes": 0, "selections": 337, "allGroupsActive": 0, "connects": 4, "reused": 221, "maxConnect_s": 0.4349, "maxHttp_s": 3.719, "slowReused": 42, "perExitP50_s": [0.531, 0.578, 0.641, 0.5155], "attemptsBeforeMetadata": 79, "heldForProbe": 0},
+        {"s": 86.156, "bars": 128, "http": 226, "klines": 221, "weight": 371, "peak": 4, "byExit": [63, 53, 61, 44], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 204.331, "http_s": 179.331, "pacing_s": 18.238, "wall_http_s": 77.293, "wall_pacing_only_s": 2.063, "wall_other_s": 6.8, "p50_s": 0.609, "p95_s": 1.969, "rechecks": 0, "changes": 0, "selections": 296, "allGroupsActive": 0, "connects": 4, "reused": 222, "maxConnect_s": 0.6216, "maxHttp_s": 3.297, "slowReused": 51, "perExitP50_s": [0.593, 0.672, 0.594, 0.695], "attemptsBeforeMetadata": 51, "heldForProbe": 0},
+        {"s": 83.468, "bars": 128, "http": 225, "klines": 220, "weight": 370, "peak": 4, "byExit": [62, 52, 48, 58], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 190.065, "http_s": 163.812, "pacing_s": 18.341, "wall_http_s": 72.934, "wall_pacing_only_s": 1.938, "wall_other_s": 8.596, "p50_s": 0.5545, "p95_s": 1.64, "rechecks": 0, "changes": 0, "selections": 368, "allGroupsActive": 0, "connects": 4, "reused": 221, "maxConnect_s": 0.7, "maxHttp_s": 4.485, "slowReused": 43, "perExitP50_s": [0.492, 0.6015, 0.664, 0.531], "attemptsBeforeMetadata": 100, "heldForProbe": 0}
+      ],
+      "scheduler": [
+        {"s": 106.25, "bars": 128, "http": 224, "klines": 219, "weight": 368, "peak": 4, "byExit": [57, 60, 51, 51], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 178.712, "http_s": 178.664, "pacing_s": 18.154, "wall_http_s": 90.655, "wall_pacing_only_s": 2.97, "wall_other_s": 12.625, "p50_s": 0.609, "p95_s": 2.125, "rechecks": 41, "changes": 5, "physicalHttp_s": 178.7174, "physicalSlot_s": 178.7241, "selections": 353, "allGroupsActive": 40, "connects": 4, "reused": 220, "maxConnect_s": 1.1761, "maxHttp_s": 3.516, "slowReused": 47, "perExitP50_s": [0.593, 0.5475, 0.766, 0.578], "attemptsBeforeMetadata": 64, "heldForProbe": 0},
+        {"s": 99.422, "bars": 128, "http": 224, "klines": 219, "weight": 369, "peak": 4, "byExit": [71, 54, 35, 59], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 178.695, "http_s": 178.679, "pacing_s": 17.956, "wall_http_s": 87.11, "wall_pacing_only_s": 2.596, "wall_other_s": 9.716, "p50_s": 0.625, "p95_s": 1.875, "rechecks": 46, "changes": 4, "physicalHttp_s": 178.6576, "physicalSlot_s": 178.6649, "selections": 364, "allGroupsActive": 45, "connects": 4, "reused": 220, "maxConnect_s": 1.1506, "maxHttp_s": 7.765, "slowReused": 56, "perExitP50_s": [0.484, 0.68, 0.906, 0.656], "attemptsBeforeMetadata": 67, "heldForProbe": 0},
+        {"s": 98.516, "bars": 128, "http": 223, "klines": 218, "weight": 368, "peak": 4, "byExit": [54, 59, 46, 59], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 176.161, "http_s": 176.146, "pacing_s": 18.272, "wall_http_s": 85.201, "wall_pacing_only_s": 2.8, "wall_other_s": 10.515, "p50_s": 0.61, "p95_s": 2.125, "rechecks": 38, "changes": 6, "physicalHttp_s": 176.2365, "physicalSlot_s": 176.2433, "selections": 355, "allGroupsActive": 37, "connects": 4, "reused": 219, "maxConnect_s": 0.6549, "maxHttp_s": 4.109, "slowReused": 50, "perExitP50_s": [0.617, 0.609, 0.719, 0.594], "attemptsBeforeMetadata": 67, "heldForProbe": 0}
+      ],
+      "wake": [
+        {"s": 83.984, "bars": 128, "http": 231, "klines": 226, "weight": 376, "peak": 4, "byExit": [55, 58, 63, 50], "perExitPeak": [1, 1, 1, 1], "cancelled": 0, "errors": 0, "slot_s": 156.703, "http_s": 156.703, "pacing_s": 18.593, "wall_http_s": 73.207, "wall_pacing_only_s": 2.87, "wall_other_s": 7.907, "p50_s": 0.532, "p95_s": 1.61, "rechecks": 38, "changes": 3, "physicalHttp_s": 156.7079, "physicalSlot_s": 156.7133, "selections": 399, "allGroupsActive": 72, "connects": 4, "reused": 227, "maxConnect_s": 0.5053, "maxHttp_s": 3.922, "slowReused": 34, "perExitP50_s": [0.515, 0.547, 0.5, 0.6795], "attemptsBeforeMetadata": 92, "heldForProbe": 0},
+        {"s": 153.781, "bars": 128, "http": 238, "klines": 233, "weight": 394, "peak": 4, "byExit": [117, 86, 13, 17], "perExitPeak": [2, 2, 2, 2], "cancelled": 0, "errors": 13, "slot_s": 296.576, "http_s": 296.545, "pacing_s": 25.991, "wall_http_s": 142.593, "wall_pacing_only_s": 2.782, "wall_other_s": 8.406, "p50_s": 0.562, "p95_s": 7.203, "rechecks": 6, "changes": 1, "physicalHttp_s": 296.6238, "physicalSlot_s": 296.6314, "selections": 530, "allGroupsActive": 13, "connects": 17, "reused": 221, "maxConnect_s": 6.6005, "maxHttp_s": 10.875, "slowReused": 50, "perExitP50_s": [0.485, 0.6405, 2.031, 0.578], "attemptsBeforeMetadata": 195, "heldForProbe": 0, "errorTypes": {"ExchangeNotAvailable": 11, "RequestTimeout": 2}}
+      ]
+    },
+    "cap2": {
+      "scheduler": [
+        {"s": 111.438, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [108, 111], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 144.227, "http_s": 144.18, "pacing_s": 18.255, "wall_http_s": 98.252, "wall_pacing_only_s": 5.374, "wall_other_s": 7.812, "p50_s": 0.5, "p95_s": 1.657, "rechecks": 105, "changes": 8, "physicalHttp_s": 144.2686, "physicalSlot_s": 144.2801, "selections": 381, "allGroupsActive": 104, "connects": 2, "reused": 220, "maxConnect_s": 1.1135, "maxHttp_s": 3.063, "slowReused": 30, "perExitP50_s": [0.531, 0.5], "attemptsBeforeMetadata": 38, "heldForProbe": 0},
+        {"s": 133.172, "bars": 128, "http": 224, "klines": 221, "weight": 375, "peak": 2, "byExit": [102, 119], "perExitPeak": [2, 1], "cancelled": 0, "errors": 1, "slot_s": 176.076, "http_s": 176.013, "pacing_s": 18.487, "wall_http_s": 119.978, "wall_pacing_only_s": 4.879, "wall_other_s": 8.315, "p50_s": 0.531, "p95_s": 1.781, "rechecks": 108, "changes": 7, "physicalHttp_s": 175.9512, "physicalSlot_s": 175.9631, "selections": 401, "allGroupsActive": 108, "connects": 4, "reused": 220, "maxConnect_s": 7.1384, "maxHttp_s": 10.047, "slowReused": 37, "perExitP50_s": [0.5625, 0.5], "attemptsBeforeMetadata": 48, "heldForProbe": 0, "errorTypes": {"RequestTimeout": 1}},
+        {"s": 127.485, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [115, 104], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 174.892, "http_s": 174.845, "pacing_s": 18.424, "wall_http_s": 115.858, "wall_pacing_only_s": 5.564, "wall_other_s": 6.063, "p50_s": 0.594, "p95_s": 2.094, "rechecks": 102, "changes": 8, "physicalHttp_s": 174.8708, "physicalSlot_s": 174.88, "selections": 462, "allGroupsActive": 101, "connects": 2, "reused": 220, "maxConnect_s": 0.3842, "maxHttp_s": 4.782, "slowReused": 55, "perExitP50_s": [0.485, 0.625], "attemptsBeforeMetadata": 94, "heldForProbe": 0}
+      ],
+      "wake": [
+        {"s": 124.203, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [104, 115], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 175.649, "http_s": 175.649, "pacing_s": 18.237, "wall_http_s": 114.405, "wall_pacing_only_s": 4.467, "wall_other_s": 5.331, "p50_s": 0.625, "p95_s": 1.937, "rechecks": 106, "changes": 1, "physicalHttp_s": 175.4811, "physicalSlot_s": 175.4876, "selections": 445, "allGroupsActive": 211, "connects": 2, "reused": 220, "maxConnect_s": 0.9135, "maxHttp_s": 3.89, "slowReused": 50, "perExitP50_s": [0.6715, 0.563], "attemptsBeforeMetadata": 80, "heldForProbe": 0},
+        {"s": 111.156, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [102, 117], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 153.583, "http_s": 153.568, "pacing_s": 18.494, "wall_http_s": 99.951, "wall_pacing_only_s": 5.705, "wall_other_s": 5.5, "p50_s": 0.516, "p95_s": 1.671, "rechecks": 105, "changes": 0, "physicalHttp_s": 153.6115, "physicalSlot_s": 153.6182, "selections": 396, "allGroupsActive": 209, "connects": 2, "reused": 220, "maxConnect_s": 0.4021, "maxHttp_s": 3.406, "slowReused": 42, "perExitP50_s": [0.547, 0.485], "attemptsBeforeMetadata": 48, "heldForProbe": 0}
+      ],
+      "hold": [
+        {"s": 100.672, "bars": 128, "http": 222, "klines": 219, "weight": 369, "peak": 2, "byExit": [109, 110], "perExitPeak": [1, 1], "cancelled": 0, "errors": 0, "slot_s": 148.11, "http_s": 148.094, "pacing_s": 18.168, "wall_http_s": 93.204, "wall_pacing_only_s": 2.637, "wall_other_s": 4.831, "p50_s": 0.484, "p95_s": 1.531, "rechecks": 156, "changes": 88, "physicalHttp_s": 147.9745, "physicalSlot_s": 147.9814, "selections": 579, "allGroupsActive": 156, "connects": 2, "reused": 220, "maxConnect_s": 1.2647, "maxHttp_s": 5.468, "slowReused": 39, "perExitP50_s": [0.484, 0.484], "attemptsBeforeMetadata": 136, "heldForProbe": 0}
+      ]
+    }
+  },
+  "micro": {
+    "direct": {
+      "tip": [
+        {"s": 1.8819, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "preHandoff": [
+        {"s": 1.3124, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "handoff": [
+        {"s": 1.3166, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "parent": [
+        {"s": 1.8334, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.8396, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.8467, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "wake": [
+        {"s": 1.3675, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3164, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3159, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "hold": [
+        {"s": 1.3517, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3785, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3567, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ]
+    },
+    "two": {
+      "tip": [
+        {"s": 1.0498, "peak": 4, "pages": [14, 10], "maxPerGroup": 2}
+      ],
+      "preHandoff": [
+        {"s": 0.9297, "peak": 4, "pages": [15, 9], "maxPerGroup": 2}
+      ],
+      "handoff": [
+        {"s": 0.977, "peak": 4, "pages": [15, 9], "maxPerGroup": 2}
+      ],
+      "parent": [
+        {"s": 1.0392, "peak": 4, "pages": [14, 10], "maxPerGroup": 2},
+        {"s": 1.068, "peak": 4, "pages": [14, 10], "maxPerGroup": 2},
+        {"s": 1.0445, "peak": 4, "pages": [14, 10], "maxPerGroup": 2}
+      ],
+      "wake": [
+        {"s": 1.05, "peak": 4, "pages": [14, 10], "maxPerGroup": 2},
+        {"s": 0.9809, "peak": 4, "pages": [14, 10], "maxPerGroup": 2},
+        {"s": 1.042, "peak": 4, "pages": [14, 10], "maxPerGroup": 2}
+      ],
+      "hold": [
+        {"s": 0.9672, "peak": 4, "pages": [15, 9], "maxPerGroup": 2},
+        {"s": 0.9557, "peak": 4, "pages": [14, 10], "maxPerGroup": 2},
+        {"s": 1.0408, "peak": 4, "pages": [14, 10], "maxPerGroup": 2}
+      ]
+    },
+    "four": {
+      "tip": [
+        {"s": 1.1979, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1},
+        {"s": 1.2411, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2636, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2614, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1}
+      ],
+      "preHandoff": [
+        {"s": 1.8886, "peak": 4, "pages": [13, 4, 4, 3], "maxPerGroup": 1},
+        {"s": 1.2149, "peak": 4, "pages": [8, 5, 6, 5], "maxPerGroup": 1},
+        {"s": 1.3175, "peak": 4, "pages": [9, 5, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2425, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1}
+      ],
+      "handoff": [
+        {"s": 1.3218, "peak": 4, "pages": [9, 5, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2887, "peak": 4, "pages": [9, 5, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2088, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2274, "peak": 4, "pages": [8, 5, 6, 5], "maxPerGroup": 1},
+        {"s": 1.2625, "peak": 4, "pages": [9, 5, 5, 5], "maxPerGroup": 1}
+      ],
+      "parent": [
+        {"s": 1.2151, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1},
+        {"s": 1.217, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1},
+        {"s": 1.2554, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1}
+      ],
+      "wake": [
+        {"s": 1.2044, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1},
+        {"s": 1.2233, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1},
+        {"s": 1.2191, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1}
+      ],
+      "hold": [
+        {"s": 1.2008, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1},
+        {"s": 1.2217, "peak": 4, "pages": [8, 6, 5, 5], "maxPerGroup": 1},
+        {"s": 1.2015, "peak": 4, "pages": [7, 6, 6, 5], "maxPerGroup": 1}
+      ]
+    },
+    "shared": {
+      "tip": [
+        {"s": 1.8442, "peak": 2, "pages": [3, 21], "maxPerGroup": 2}
+      ],
+      "preHandoff": [
+        {"s": 1.2761, "peak": 2, "pages": [15, 9], "maxPerGroup": 2}
+      ],
+      "handoff": [
+        {"s": 1.2781, "peak": 2, "pages": [14, 10], "maxPerGroup": 2}
+      ],
+      "parent": [
+        {"s": 1.8261, "peak": 2, "pages": [13, 11], "maxPerGroup": 2},
+        {"s": 1.8402, "peak": 2, "pages": [19, 5], "maxPerGroup": 2},
+        {"s": 1.8446, "peak": 2, "pages": [21, 3], "maxPerGroup": 2}
+      ],
+      "wake": [
+        {"s": 1.3116, "peak": 2, "pages": [14, 10], "maxPerGroup": 2},
+        {"s": 1.3039, "peak": 2, "pages": [12, 12], "maxPerGroup": 2},
+        {"s": 1.2956, "peak": 2, "pages": [14, 10], "maxPerGroup": 2}
+      ],
+      "hold": [
+        {"s": 1.2624, "peak": 2, "pages": [13, 11], "maxPerGroup": 2},
+        {"s": 1.2912, "peak": 2, "pages": [16, 8], "maxPerGroup": 2},
+        {"s": 1.3039, "peak": 2, "pages": [14, 10], "maxPerGroup": 2}
+      ]
+    },
+    "cold": {
+      "tip": [
+        {"s": 1.8383, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "preHandoff": [
+        {"s": 1.3199, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "handoff": [
+        {"s": 1.3115, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "parent": [
+        {"s": 1.838, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.8408, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.8434, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "wake": [
+        {"s": 1.376, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.313, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3275, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ],
+      "hold": [
+        {"s": 1.3102, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3947, "peak": 2, "pages": [24], "maxPerGroup": 2},
+        {"s": 1.3177, "peak": 2, "pages": [24], "maxPerGroup": 2}
+      ]
+    },
+    "tight": {
+      "tip": [
+        {"s": 3.6635, "peak": 1, "pages": [24], "maxPerGroup": 1}
+      ],
+      "preHandoff": [
+        {"s": 3.6721, "peak": 1, "pages": [24], "maxPerGroup": 1}
+      ],
+      "handoff": [
+        {"s": 3.6635, "peak": 1, "pages": [24], "maxPerGroup": 1}
+      ],
+      "parent": [
+        {"s": 3.6658, "peak": 1, "pages": [24], "maxPerGroup": 1},
+        {"s": 3.6673, "peak": 1, "pages": [24], "maxPerGroup": 1},
+        {"s": 3.6671, "peak": 1, "pages": [24], "maxPerGroup": 1}
+      ],
+      "wake": [
+        {"s": 3.6688, "peak": 1, "pages": [24], "maxPerGroup": 1},
+        {"s": 3.6708, "peak": 1, "pages": [24], "maxPerGroup": 1},
+        {"s": 3.6729, "peak": 1, "pages": [24], "maxPerGroup": 1}
+      ],
+      "hold": [
+        {"s": 3.6485, "peak": 1, "pages": [24], "maxPerGroup": 1},
+        {"s": 3.6477, "peak": 1, "pages": [24], "maxPerGroup": 1},
+        {"s": 3.6516, "peak": 1, "pages": [24], "maxPerGroup": 1}
+      ]
+    }
+  },
+  "totals": {
+    "replay": {
+      "windows": 90,
+      "http": 20077,
+      "klines": 19807,
+      "cancelled": 6,
+      "errors": 0
+    },
+    "matched": {
+      "windows": 20,
+      "http": 4464,
+      "klines": 4404,
+      "cancelled": 0,
+      "errors": 0
+    },
+    "equalLatency": {
+      "windows": 15,
+      "http": 3355,
+      "klines": 3304,
+      "cancelled": 0,
+      "errors": 0
+    },
+    "live": {
+      "windows": 94,
+      "http": 21153,
+      "klines": 20841,
+      "cancelled": 3,
+      "errors": 35
+    }
+  },
+  "poolBackoff": {
+    "scheduler": [
+      {"s": 53.687, "first_s": 4.047, "requests": 309, "http": 311, "errors": 1, "cancelled": 1, "runs": 174, "hits": 39, "slot_s": 27.7405, "weight": 467},
+      {"s": 51.078, "first_s": 4.015, "requests": 307, "http": 309, "errors": 0, "cancelled": 0, "runs": 171, "hits": 45, "slot_s": 27.5741, "weight": 463}
+    ],
+    "recovery": [
+      {"s": 34.859, "first_s": 4.062, "requests": 219, "http": 221, "errors": 0, "cancelled": 0, "runs": 49, "hits": 114, "slot_s": 19.1463, "weight": 370},
+      {"s": 31.782, "first_s": 4.047, "requests": 218, "http": 220, "errors": 0, "cancelled": 0, "runs": 49, "hits": 116, "slot_s": 18.9484, "weight": 369},
+      {"s": 36.109, "first_s": 4.063, "requests": 220, "http": 222, "errors": 0, "cancelled": 0, "runs": 49, "hits": 111, "slot_s": 19.3961, "weight": 371}
+    ],
+    "wake": [
+      {"s": 34.438, "first_s": 4.063, "requests": 219, "http": 221, "errors": 0, "cancelled": 0, "runs": 49, "hits": 114, "slot_s": 19.3698, "weight": 369},
+      {"s": 32.344, "first_s": 4.047, "requests": 218, "http": 220, "errors": 0, "cancelled": 0, "runs": 49, "hits": 115, "slot_s": 19.2671, "weight": 369}
+    ],
+    "hold": [
+      {"s": 35.25, "first_s": 4.063, "requests": 219, "http": 221, "errors": 0, "cancelled": 0, "runs": 49, "hits": 113, "slot_s": 19.056, "weight": 370}
+    ]
+  },
+  "browser": {}
+}
