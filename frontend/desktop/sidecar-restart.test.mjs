@@ -275,3 +275,57 @@ test("backend status payloads accept only known phases and bounded fields", () =
   supervisor.emit("status", { phase: "running" });
   assert.deepEqual(sent.map(({ phase, error }) => [phase, error]), [["failed", "port in use"]]);
 });
+
+
+test("a live but unresponsive backend can be restarted once on the same port", async context => {
+  let offline = false;
+  const { supervisor, starts } = await createSidecar(context, {
+    healthIntervalMs: 20, probeTimeoutMs: 40, healthFailureLimit: 2,
+    fetchImpl: (url, init) => offline
+      ? new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)))
+      : fetch(url, init),
+  });
+  const started = await supervisor.start();
+  offline = true;
+  await waitFor(() => supervisor.status().phase === "unresponsive", 1500);
+  assert.ok(supervisor.running);
+  assert.equal(await starts(), 1);
+  assert.equal(backendStatusPayload(supervisor.status()).phase, "unresponsive");
+  offline = false;
+  await Promise.all([supervisor.restart(), supervisor.restart()]);
+  assert.equal(await starts(), 2);
+  assert.equal(supervisor.status().phase, "running");
+  assert.equal(supervisor.status().generation, 2);
+  assert.equal(supervisor.diagnostics().healthUrl, started.healthUrl);
+});
+
+
+test("probes recover in place and a stale health result cannot revive a stopped backend", async context => {
+  let mode = "healthy";
+  let finish;
+  const { supervisor, starts } = await createSidecar(context, {
+    healthIntervalMs: 20, healthFailureLimit: 2,
+    fetchImpl: async (url, init) => {
+      if (mode === "wrong") return Response.json({ desktop_instance_id: "another process" });
+      const response = await fetch(url, init);
+      if (mode === "late") {
+        const data = await response.json();
+        return new Promise(resolve => { finish = () => resolve(Response.json(data)); });
+      }
+      return response;
+    },
+  });
+  await supervisor.start();
+  mode = "wrong";
+  await waitFor(() => supervisor.status().phase === "unresponsive", 1500);
+  mode = "healthy";
+  await waitFor(() => supervisor.status().phase === "running", 1500);
+  assert.equal(await starts(), 1);
+  mode = "late";
+  await waitFor(() => finish, 1500);
+  await supervisor.stop();
+  finish();
+  await sleep(70);
+  assert.equal(supervisor.status().phase, "stopped");
+  assert.equal(await starts(), 1);
+});

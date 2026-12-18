@@ -2,7 +2,7 @@
  * The backend state every renderer sees. Only these fields cross IPC: no
  * command line, path, pid or log location reaches a page.
  */
-const PHASES = new Set(["running", "restarting", "failed", "stopped"]);
+const PHASES = new Set(["running", "restarting", "unresponsive", "failed", "stopped"]);
 
 function finiteOrNull(value) {
   return Number.isFinite(value) ? value : null;

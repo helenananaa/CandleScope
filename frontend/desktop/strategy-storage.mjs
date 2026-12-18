@@ -31,6 +31,7 @@ export class DesktopStrategyStorage {
   constructor(filePath) {
     this.filePath = filePath;
     this.values = {};
+    this.pending = new Map();
     this.writeQueue = Promise.resolve();
   }
   async load() {
@@ -51,27 +52,33 @@ export class DesktopStrategyStorage {
   }
   getItem(key) {
     if (!valueLimit(key)) throw new TypeError("Unsupported strategy storage key");
-    return this.values[key] ?? null;
+    return this.pending.get(key)?.value ?? this.values[key] ?? null;
   }
   setItem(key, value) {
     const limit = valueLimit(key);
     if (!limit || typeof value !== "string" || Buffer.byteLength(value) > limit) {
       throw new TypeError("Invalid strategy storage value");
     }
-    // Update memory immediately so concurrent reads/updates cannot overwrite a pending change.
-    this.values[key] = value;
-    pruneResearchReturns(this.values);
-    const serialized = JSON.stringify({ schemaVersion: 1, values: this.values });
+    // Reads see the most recent intent immediately. Each queued write
+    // starts from committed values so it cannot resurrect a failed save.
+    const intent = { value };
+    this.pending.set(key, intent);
     const operation = this.writeQueue.catch(() => {}).then(async () => {
+      const values = { ...this.values, [key]: value };
+      pruneResearchReturns(values);
+      const serialized = JSON.stringify({ schemaVersion: 1, values });
       await mkdir(dirname(this.filePath), { recursive: true });
       const temporary = `${this.filePath}.${randomUUID()}.tmp`;
       try {
         await writeFile(temporary, serialized, "utf8");
         await rename(temporary, this.filePath);
+        this.values = values;
       } catch (error) {
         await unlink(temporary).catch(() => {});
         throw error;
       }
+    }).finally(() => {
+      if (this.pending.get(key) === intent) this.pending.delete(key);
     });
     this.writeQueue = operation;
     return operation;

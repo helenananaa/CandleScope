@@ -16,6 +16,7 @@ export class ElectronWindowManager {
     this.closingApproved = new Set();
     this.boundTimers = new Map();
     this.quitting = false;
+    this.reopening = null;
     this.reconcileQueue = Promise.resolve();
     // Native fill shown before the page paints and while resizing; follows the app theme.
     this.backgroundColor = options.backgroundColor ?? "#0d0e10";
@@ -82,8 +83,20 @@ export class ElectronWindowManager {
     const target = new URL(value, this.options.appUrl);
     if (!isTrustedAppUrl(target.href, this.options.appUrl)) throw new Error("Untrusted application page");
     if (this.isLivePage(target.href)) {
-      const live = this.windows.get("main-window") ?? this.windows.values().next().value;
-      if (!live || live.isDestroyed()) throw new Error("Live workspace window is unavailable");
+      if (this.quitting) throw new Error("Desktop is quitting");
+      let live = this.windows.get("main-window");
+      if (!live || live.isDestroyed() || this.reopening) {
+        // A replay or research page can outlive the workspace. Share one
+        // load, including any placement write queued by the close event.
+        this.reopening ??= this.reconcileQueue.then(async () => {
+          if (this.quitting) throw new Error("Desktop is quitting");
+          const state = this.options.store.snapshot();
+          return this.createWindow(state.workspaceId || "workspace-default",
+            state.windows["main-window"] ?? { id: "main-window", windowState: "normal" });
+        }).finally(() => { this.reopening = null; });
+        live = await this.reopening;
+      }
+      if (this.quitting || live.isDestroyed()) throw new Error("Live workspace window is unavailable");
       if (live.isMinimized()) live.restore();
       live.show();
       live.focus();
@@ -142,22 +155,37 @@ export class ElectronWindowManager {
   }
 
   schedulePlacement(windowId) {
+    const window = this.windows.get(windowId);
+    if (this.quitting || !window || window.isDestroyed() || window.isMinimized()) return;
     const previous = this.boundTimers.get(windowId);
     if (previous) clearTimeout(previous);
-    const timer = setTimeout(() => {
-      this.boundTimers.delete(windowId);
-      const window = this.windows.get(windowId);
-      if (!window || window.isDestroyed() || window.isMinimized()) return;
-      const display = this.options.screen.getDisplayMatching(window.getBounds());
-      this.sendAll(this.options.channels.placement, {
-        windowId,
-        boundsDip: window.getNormalBounds(),
-        monitorFingerprint: snapshotDisplay(display).fingerprint,
-        dpiScale: display.scaleFactor,
-        windowState: window.isMaximized() ? "maximized" : "normal",
-      });
-    }, 150);
+    const timer = setTimeout(() => this.flushPlacement(windowId), 150);
     this.boundTimers.set(windowId, timer);
+  }
+
+  flushPlacement(windowId) {
+    if (!this.boundTimers.has(windowId)) return;
+    clearTimeout(this.boundTimers.get(windowId));
+    this.boundTimers.delete(windowId);
+    const window = this.windows.get(windowId);
+    if (!window || window.isDestroyed()) return;
+    const display = this.options.screen.getDisplayMatching(window.getNormalBounds());
+    const placement = {
+      boundsDip: window.getNormalBounds(),
+      monitorFingerprint: snapshotDisplay(display).fingerprint,
+      dpiScale: display.scaleFactor,
+      windowState: window.isMaximized() ? "maximized" : "normal",
+    };
+    if (!this.options.multiWindowEnabled && windowId === "main-window") {
+      // Single-window builds never submit workspace topology from the renderer.
+      // Update only native placement, preserving the document and hidden peers.
+      this.reconcileQueue = this.reconcileQueue.then(async () => {
+        const state = this.options.store.snapshot();
+        state.windows[windowId] = { ...state.windows[windowId], id: windowId, ...placement };
+        await this.options.store.compareAndSwap(state.shellRevision, state);
+      }).catch(error => console.error("Could not save main window placement", error));
+    }
+    if (!this.quitting) this.sendAll(this.options.channels.placement, { windowId, ...placement });
   }
 
   async createWindow(workspaceId, saved) {
@@ -197,12 +225,14 @@ export class ElectronWindowManager {
     window.on("hide", () => this.lifecycle(saved.id, "hidden"));
     window.on("move", () => this.schedulePlacement(saved.id));
     window.on("resize", () => this.schedulePlacement(saved.id));
+    window.on("maximize", () => this.schedulePlacement(saved.id));
+    window.on("unmaximize", () => this.schedulePlacement(saved.id));
     window.on("close", (event) => {
-      if (this.quitting || this.closingApproved.has(saved.id)) return;
       if (saved.id === "main-window") {
-        this.quitting = true;
+        this.flushPlacement(saved.id);
         return;
       }
+      if (this.quitting || this.closingApproved.has(saved.id) || !this.windows.has("main-window")) return;
       event.preventDefault();
       this.sendAll(this.options.channels.closeRequested, { windowId: saved.id });
     });
@@ -213,7 +243,13 @@ export class ElectronWindowManager {
     const target = new URL(this.options.appUrl);
     target.searchParams.set("workspaceId", workspaceId);
     target.searchParams.set("windowId", saved.id);
-    await window.loadURL(target.href);
+    try {
+      await window.loadURL(target.href);
+    } catch (error) {
+      this.closingApproved.add(saved.id);
+      window.close();
+      throw error;
+    }
     if (saved.windowState === "maximized") window.maximize();
     else if (saved.windowState === "minimized") window.minimize();
     return window;
@@ -310,6 +346,7 @@ export class ElectronWindowManager {
 
   approveQuit() {
     this.quitting = true;
+    this.flushPlacement("main-window");
     for (const timer of this.boundTimers.values()) clearTimeout(timer);
     this.boundTimers.clear();
   }
