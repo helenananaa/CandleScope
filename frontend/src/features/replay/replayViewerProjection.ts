@@ -185,15 +185,17 @@ export function isReplayContextHistoryBar(
 
 /**
  * Chart rows that get public time labels: the replay projection, plus the
- * newest restoredBars rows. History restores the rows a closed-bar tail
- * snapshot left out as context rows; a whole-window snapshot carried them,
- * so they keep their labels. Other history rows stay out.
+ * newest restoredBars rows while the chart holds its newest row. History
+ * restores the rows a closed-bar tail snapshot left out as context rows; a
+ * whole-window snapshot carried them, so they keep their labels. Other
+ * history rows stay out.
  */
 export function replayPublicTimelineRows(
-  rows: readonly KlineBar[],
+  store: SeriesWindowStore,
   restoredBars: number,
 ): KlineBar[] {
-  const firstRestored = rows.length - restoredBars;
+  const rows = store.snapshot();
+  const firstRestored = store.rightTruncated ? rows.length : rows.length - restoredBars;
   return rows.filter((row, index) => index >= firstRestored || !isReplayContextHistoryBar(row));
 }
 

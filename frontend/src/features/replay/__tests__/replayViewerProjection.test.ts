@@ -530,16 +530,20 @@ test("a history reset replacement drops the viewer's history rows and survives c
 });
 
 test("history rows restored after a closed-bar tail keep their public time labels", () => {
-  const rows = [
-    ...[5, 6, 7, 8].map(index => ({ ...baseBar(index), replayContextHistory: true })),
-    ...[9, 10].map(index => baseBar(index)),
-  ];
-  const minutes = (restored: number) => replayPublicTimelineRows(rows, restored)
+  const store = new SeriesWindowStore({ intervalSeconds: 60, maxBars: 7 });
+  store.replace([9, 10].map(index => baseBar(index)));
+  store.applyRange([5, 6, 7, 8].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+  const minutes = (restored: number) => replayPublicTimelineRows(store, restored)
     .map(row => (Number(row.time) - HOUR_START) / 60);
   // A whole-window snapshot: only the projection is labelled, as before.
   assert.deepEqual(minutes(0), [9, 10]);
   // The snapshot window held four bars; two came back from history.
   assert.deepEqual(minutes(4), [7, 8, 9, 10]);
+  // Scrolled back so far that the newest rows left the chart: the rows at
+  // its right edge are older history, not the snapshot window.
+  store.applyRange([3, 4].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+  assert.equal(store.rightTruncated, true);
+  assert.deepEqual(minutes(4), [9]);
 });
 
 test("backward final-state replacement drops display history beyond the new public cursor", () => {

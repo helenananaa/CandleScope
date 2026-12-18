@@ -327,7 +327,7 @@ export default function ReplayTrainingPageShell({
     const restoredBars = replayUsesAuthoritativeSourceBucketProjection(
       config?.source_kind, config?.base_interval, viewer.viewerState?.display_interval,
     ) ? 0 : runtime.store.historyTargetBars;
-    const values = replayPublicTimelineRows(viewer.seriesStore.snapshot(), restoredBars)
+    const values = replayPublicTimelineRows(viewer.seriesStore, restoredBars)
       .map((bar) => Number(bar.time) * 1_000);
     if (runtime.store.virtualTimeMs !== null) values.push(runtime.store.virtualTimeMs);
     const noteCutoff = review?.projection.cursor.virtual_time_ms ?? runtime.store.virtualTimeMs ?? -1;
