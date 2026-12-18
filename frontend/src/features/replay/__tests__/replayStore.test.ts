@@ -160,6 +160,34 @@ test("a closed-bar tail snapshot sets the history target until authority resets"
   assert.equal(store.getSnapshot().historyTargetBars, 0);
 });
 
+test("a final state after a closed-bar tail keeps the window's older rows and raises the target", () => {
+  const tailSnapshot = (maxClosedBars: number) => {
+    const response = replaySessionResponse();
+    Object.assign(response.snapshot.components.bar_builder, {
+      schema_version: "replay-bar-builder-state.v2", max_closed_bars: maxClosedBars,
+      closed_count: 200, closed_prefix_count: 199,
+    });
+    return parseReplaySessionResponse(response).snapshot;
+  };
+  const run = (maxClosedBars: number) => {
+    const store = new ReplayStore();
+    store.beginGeneration(1, { resetAuthoritativeState: true, connectionState: "connecting" });
+    store.applyAtomicSnapshot(1, tailSnapshot(maxClosedBars));
+    assert.equal(store.getSnapshot().historyTargetBars, Math.min(200, maxClosedBars));
+    // The frame retains from the checkpoint tail, after the row the store holds.
+    assert.equal(store.applyEvent(1, parseReplayEvent(replayFinalStateEvent({ retainedFrom: 1 }))), true);
+    return store;
+  };
+  const store = run(2_048);
+  assert.deepEqual(store.seriesStore.snapshot().map(row => row.close), [100, 101, 102]);
+  // 199 rows the snapshot left out plus the 3 the execution store holds.
+  assert.equal(store.getSnapshot().historyTargetBars, 202);
+  // The server window bounds what the store keeps.
+  const bounded = run(2);
+  assert.deepEqual(bounded.seriesStore.snapshot().map(row => row.close), [101, 102]);
+  assert.equal(bounded.getSnapshot().historyTargetBars, 2);
+});
+
 test("a non-convergent compact suffix changes neither store authority nor chart", () => {
   const store = new ReplayStore();
   store.beginGeneration(1, { resetAuthoritativeState: true, connectionState: "connecting" });

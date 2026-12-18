@@ -18,16 +18,22 @@ export function replayHistoryWarmupTarget(indicators: readonly IndicatorDefiniti
 }
 
 /**
- * Closed BAR rows the chart showed after a snapshot before checkpoints carried
- * only a closed-bar tail. A replay-bar-builder-state.v2 snapshot holds the last
- * 64 closed bars while the server window keeps max_closed_bars of them; history
- * pages fill the rest. Tape builders and v1 snapshots still carry the window.
+ * BAR rows the chart would show if snapshots still carried the whole window.
+ * A replay-bar-builder-state.v2 snapshot holds the last 64 closed bars while
+ * the server window keeps max_closed_bars of them. The rows it left out (its
+ * closed prefix) plus the rows the execution store holds now, up to that
+ * window, is what a whole-window snapshot and the frames after it would have
+ * left in that store. History pages fill the difference. Tape charts read
+ * their own projection, and v1 snapshots carry the window.
  */
-export function replaySnapshotHistoryTarget(builder: ReplayAnyBarBuilderSnapshot): number {
+export function replaySnapshotHistoryTarget(
+  builder: ReplayAnyBarBuilderSnapshot,
+  storedBars: number,
+): number {
   if ("public_projection" in builder
     || builder.schema_version !== "replay-bar-builder-state.v2"
     || builder.closed_prefix_count === 0) return 0;
-  return Math.min(builder.closed_count, builder.max_closed_bars, MAX_SERIES_BARS);
+  return Math.min(builder.closed_prefix_count + storedBars, builder.max_closed_bars, MAX_SERIES_BARS);
 }
 
 export function replayHistoryNeedsWarmup(input: {

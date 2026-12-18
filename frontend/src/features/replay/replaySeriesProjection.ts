@@ -156,6 +156,7 @@ export function replaceReplaySeriesFromFinalState(
   patch: ReplayFinalStateSeriesPatch,
   publicTimeMs: number,
   sourceSequence: number,
+  maxClosedBars = 0,
 ): WindowDelta {
   for (const bar of patch.bars) assertRevealed(bar, publicTimeMs);
   if (patch.retained_count === 0) {
@@ -174,7 +175,8 @@ export function replaceReplaySeriesFromFinalState(
   if (retainedStart === null || retainedEnd === null || replaceFrom === null) {
     throw new ReplaySeriesProjectionError("final-state series boundaries are incomplete");
   }
-  const prefix = store.snapshot().filter((row) => {
+  const current = store.snapshot();
+  const prefix = current.filter((row) => {
     const openTimeMs = Number(row.time) * 1_000;
     return openTimeMs >= retainedStart && openTimeMs < replaceFrom;
   });
@@ -192,12 +194,18 @@ export function replaceReplaySeriesFromFinalState(
       throw new ReplaySeriesProjectionError("final-state retained series is not strictly increasing");
     }
   }
-  return store.replace(rows, {
+  // Final states come from forward commands only. Their retained range may
+  // start at the 64-bar checkpoint tail while the server window still holds
+  // older rows. Keep the ones this store has, up to that window, so rebuilds
+  // from this store see what a whole-window frame left; viewers keep theirs.
+  const room = maxClosedBars - rows.filter((row) => row.replayClosed === true).length;
+  const older = room > 0
+    ? current.filter((row) => Number(row.time) * 1_000 < retainedStart).slice(-room)
+    : [];
+  return store.replace(older.length > 0 ? [...older, ...rows] : rows, {
     source: "replay-final-state",
     sourceSequence,
     publicTimeMs,
-    // Final states come from forward commands only. Their retained range may
-    // start at the 64-bar checkpoint tail, so viewers keep earlier rows.
     preserveRevealedPrefix: true,
   });
 }
