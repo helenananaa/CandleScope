@@ -1358,9 +1358,9 @@ test("the tail fill starts when the chart's first rows arrive and runs before a 
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     }
   };
-  const mount = async (historyTargetBars: number, viewportTransfer: SurfaceViewportSnapshot | null) => {
+  const mount = async (historyTargetBars: number, viewportTransfer: SurfaceViewportSnapshot | null, maxBars = 100) => {
     const root = createRoot(container as unknown as Element);
-    const seriesStore = new SeriesWindowStore({ maxBars: 100, intervalSeconds: 60 });
+    const seriesStore = new SeriesWindowStore({ maxBars, intervalSeconds: 60 });
     const viewer = partialMock<ReplayViewerRuntime>({
       seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
       viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
@@ -1409,6 +1409,16 @@ test("the tail fill starts when the chart's first rows arrive and runs before a 
     assert.deepEqual(minutes, Array.from({ length: 30 }, (_, index) => index - 30));
   } finally {
     await act(async () => { shifted.root.unmount(); });
+  }
+  // A long window is restored in pages of the /history maximum.
+  requests.length = 0;
+  const long = await mount(1_500, null, 2_000);
+  try {
+    await act(async () => { long.seriesStore.replace(tail); });
+    await settle();
+    assert.deepEqual(requests[0], { before: start - 3 * 60_000, limit: 1_000 });
+  } finally {
+    await act(async () => { long.root.unmount(); });
   }
 });
 

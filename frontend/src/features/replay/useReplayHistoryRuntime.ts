@@ -65,6 +65,11 @@ interface ReplayHistoryState {
   readonly viewportTransferUnavailable: boolean;
 }
 
+// The /history maximum. Each page of a fixed-lookback run rebuilds the
+// frozen window on the server, so restoring a long snapshot window takes as
+// few pages as it can.
+const SNAPSHOT_FILL_PAGE_BARS = 1_000;
+
 function initialReplayHistoryState(key: string | null): ReplayHistoryState {
   return {
     key,
@@ -402,7 +407,9 @@ export function useReplayHistoryRuntime(
         beforeMs,
         revealedBoundaryMs: store.virtualTimeMs,
         dataEpoch: store.dataEpoch,
-        limit: Math.min(500, fillRoom ?? 500, snapshotMissing > 0 ? snapshotMissing : 500),
+        limit: snapshotMissing > 0
+          ? Math.min(SNAPSHOT_FILL_PAGE_BARS, fillRoom ?? SNAPSHOT_FILL_PAGE_BARS, snapshotMissing)
+          : Math.min(500, fillRoom ?? 500),
       });
       const latest = storeRef.current;
       if (currentHistoryRef.current.key !== historyKey
