@@ -4,7 +4,10 @@ import asyncio
 import copy
 import json
 import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from threading import Barrier
 
 import ccxt.async_support as ccxt
 import pytest
@@ -18,20 +21,20 @@ from app.data_engine.ingestion.models import (
 )
 from app.data_engine.ingestion.normalize import NormalizeLayer
 from app.data_engine.storage import (
-    klines_repo,
     kline_sources,
+    klines_repo,
     market_sources,
-    source_retention,
     source_enrichment,
+    source_retention,
 )
 from app.exchanges.ccxt_ext.fork_kline import (
     normalize_fork_kline,
     prepare_source_messages,
 )
 from app.exchanges.ccxt_ext.source_capture import (
+    RAW_ONLY,
     REST_CAPTURE,
     RestSourceCaptureMixin,
-    RAW_ONLY,
 )
 
 ROW = [
@@ -288,6 +291,58 @@ def test_archive_preserves_heads_history_and_rejects_corruption(database):
         conn.execute("UPDATE source_log_archives SET sha256='invalid'")
     with pytest.raises(RuntimeError, match="checksum"):
         kline_sources.observations(desc, int(ROW[0]))
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_concurrent_first_market_captures_keep_both_payloads(
+    database, monkeypatch, legacy
+):
+    desc, msg = okx_message(ws=True)
+    if legacy:
+        with closing(klines_repo._connect()) as conn, conn:
+            conn.execute("""CREATE TABLE market_source_observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, stream_key TEXT NOT NULL,
+                transport TEXT NOT NULL, received_at INTEGER NOT NULL, endpoint TEXT NOT NULL,
+                payload_json TEXT NOT NULL, sha256 TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)""")
+            conn.execute(
+                "INSERT INTO market_source_observations VALUES (1,?,'rest',0,'old','[]','old',0)",
+                (desc.key,),
+            )
+
+    # Both connections finish their initial read before either can migrate.
+    checked = Barrier(2, timeout=10)
+
+    class ConcurrentOpen(sqlite3.Connection):
+        def execute(self, sql, *args):
+            cursor = super().execute(sql, *args)
+            if not self.in_transaction and sql.startswith(
+                "PRAGMA table_info(market_source_observations)"
+            ):
+                columns = cursor.fetchall()
+                checked.wait()
+                return columns
+            return cursor
+
+    def connect():
+        return sqlite3.connect(klines_repo.KLINES_DB_PATH, factory=ConcurrentOpen)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor(max_workers=2) as workers:
+        patch.setattr(klines_repo, "_connect", connect)
+        rest = workers.submit(
+            market_sources.record_rest,
+            desc,
+            [{"received_at": 1, "endpoint": "public", "payload": ROW}],
+        )
+        ws = workers.submit(market_sources.record_ws, desc, msg)
+        rest.result()
+        ws.result()
+
+    rows = market_sources.observations(desc)
+    if legacy:
+        first = rows.pop(0)
+        assert first["payload_json"] == "[]" and first["provenance_json"] is None
+    assert sorted(row["transport"] for row in rows) == ["rest", "ws"]
+    assert all(row["provenance_json"] for row in rows)
 
 
 def test_archive_rollback_preserves_hot_payload(database, monkeypatch):
