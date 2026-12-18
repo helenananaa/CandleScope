@@ -336,6 +336,41 @@ def test_planning_walks_again_when_a_parent_moves_during_the_walk(archive, tmp_p
     assert archive._planned_receipts[str(symbol)] == {}
 
 
+def test_a_day_checked_during_a_walk_keeps_the_parents_it_was_read_through(archive, tmp_path, monkeypatch):
+    # The symbol directory starts as a link out of the archive root, so its days fail.
+    symbol = _partition(archive, DAYS[0]).parent
+    outside = tmp_path / "outside"
+    shutil.move(symbol, outside)
+    symbol.symlink_to(outside, target_is_directory=True)
+    assert _plan(archive) == ()
+    planned = archive._planned_receipt
+    swapped = []
+
+    def swap_during_walk(partition, *args, **kwargs):
+        if partition.name == f"date={DAYS[1]}" and not swapped:
+            # A restore moves the link aside and the real directory in for
+            # this day's check...
+            aside = symbol.with_name("symbol=aside")
+            symbol.rename(aside)
+            outside.rename(symbol)
+            try:
+                return planned(partition, *args, **kwargs)
+            finally:
+                # ...and the same link (same inode) back before the walk ends.
+                symbol.rename(outside)
+                aside.rename(symbol)
+                swapped.append(partition.name)
+        return planned(partition, *args, **kwargs)
+
+    monkeypatch.setattr(archive, "_planned_receipt", swap_during_walk)
+    _plan(archive)
+    assert swapped
+    monkeypatch.undo()
+    # The day checked through the real directory was stamped with it, so the
+    # link makes the next walk check it again, and it fails as before.
+    assert _plan(archive) == _full(archive) == ()
+
+
 def test_planning_lists_a_receipt_only_under_the_name_the_glob_matched(archive):
     receipt = _partition(archive, DAYS[1]) / "_verified_import.json"
     renamed = receipt.with_name("_VERIFIED_IMPORT.JSON")

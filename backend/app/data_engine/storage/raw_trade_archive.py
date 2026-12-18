@@ -3514,7 +3514,9 @@ class ParquetRawAggTradeArchive:
         try:
             # Stamp each file before reading it. A file replaced in between then
             # fails the next comparison instead of hiding behind this result.
-            directories = _planning_directory_stamp(partition, parents)
+            # The parents are stamped again here too: the walk's stamp, taken
+            # at its start, only serves to compare the results it reuses.
+            directories = _planning_directory_stamp(partition)
             receipt_path = partition / "_verified_import.json"
             receipt_stamp = _file_stamp(receipt_path)
             receipt = self._read_verified_receipt(receipt_path)
