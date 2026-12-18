@@ -312,6 +312,11 @@ class BackfillConfig:
         default_factory=lambda: _env_bool("BACKFILL_MIXED_CUSTOM_HISTORY", True),
     )
 
+    # Speculative raw reads only. The next turn still plans and commits normally.
+    mixed_history_lookahead: bool = field(
+        default_factory=lambda: _env_bool("BACKFILL_MIXED_HISTORY_LOOKAHEAD", True),
+    )
+
     @property
     def fetch_binance_futures_kline_concurrency(self) -> int:
         override = self.fetch_binance_futures_concurrency

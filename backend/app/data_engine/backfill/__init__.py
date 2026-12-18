@@ -495,6 +495,8 @@ class BackfillEngine:
                          and self.reconciler._custom_aggregator is None)
             page_options = {'on_native_page':consume_native_page} if page_mode else {}
             if page_mode:
+                if plan.mixed_binding and metadata.get("mixed_cold_candidates"):
+                    page_options["cold_batch"] = (self, plan)
                 self.fetcher.memory_budget = getattr(self,'memory_budget',None)
                 page_binding = ((self._storage,self._cfg,self._reconciler,self._fetcher,
                     getattr(self,'memory_budget',None),self._reconciler._custom_dedup_fn,

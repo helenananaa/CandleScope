@@ -43,6 +43,10 @@ class BackfillExecution:
         series = registry.series_key(exchange=request.exchange, market_type=request.market_type,
                                      symbol=request.symbol, interval=request.interval)
         group = request._cold_group
+        from app.data_engine.backfill.lookahead import current_turn
+        turn = current_turn.get()
+        if turn is not None:
+            turn.prepare = self._history_planner.prepare
         # D126 checks the target series across sibling chunks. A late
         # readback of a deferred sibling would otherwise invalidate the
         # next acquisition, repeating the conflict down the entire page.

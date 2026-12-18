@@ -127,6 +127,7 @@ class _FetchChunk:
     defer_count: int = 0
     public_demand: PublicDemand | None = None
     dispatch_bypasses: int = 0
+    read_ahead: Any = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -875,10 +876,15 @@ class BackfillScheduler:
     async def shutdown(self) -> None:
         self._shutdown = True
         self._cancel_drain_timer()
+        # A just-dispatched owner can be cancelled before _run_chunk starts.
+        # Its done callback requests cancellation, but shutdown must drain it.
+        unclaimed = [chunk.read_ahead for chunk in self._chunks.values() if chunk.read_ahead is not None]
         for task in list(self._tasks.values()):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        for read in unclaimed:
+            await read.close()
 
         for state in list(self._requests.values()):
             if state.future.done():
@@ -1818,6 +1824,17 @@ class BackfillScheduler:
             return None
         return max(0, int((self._next_drain_at - loop.time()) * 1000))
 
+    def _competing_chart(self, chunk: _FetchChunk) -> bool:
+        """Apply the same chart priority to grouping and optional next-page reads."""
+        return any(
+            peer.parent_id != chunk.parent_id
+            and peer.request.priority <= chunk.request.priority
+            and self._is_interactive(peer.request)
+            and (owner := self._requests.get(peer.parent_id)) is not None
+            and not owner.stale and not owner.cancel_requested and owner.failed is None
+            for peer in self._chunks.values()
+        )
+
     def _cold_group(self, chunk: _FetchChunk) -> RepairRequest | None:
         """Offer adjacent, untouched candles from the same cold viewport.
 
@@ -1852,11 +1869,7 @@ class BackfillScheduler:
         # visible page of equal or higher priority still needs the lane.
         # A warm tail can share just one chunk with the visible page.
         # Its parent retains that rank after the visible chunk has finished.
-        if any(peer.parent_id != chunk.parent_id and peer.request.priority <= request.priority
-               and self._is_interactive(peer.request)
-               and (owner := self._requests.get(peer.parent_id)) is not None
-               and not owner.stale and not owner.cancel_requested and owner.failed is None
-               for peer in self._chunks.values()):
+        if self._competing_chart(chunk):
             return None
         start = request.start_ms
         now = time.monotonic()
@@ -1877,7 +1890,42 @@ class BackfillScheduler:
                     source_padding_bars=padding - count + 1)
         return replace(request, start_ms=start, metadata={**metadata, "interval_work_plan": work})
 
+    def _lookahead_successor(self, chunk, first):
+        request = chunk.request
+        width = parse_interval_ms(request.interval)
+        if (not width or (request.start_ms - first) % width or request.start_ms < first
+                or request.metadata.get("interval_work_plan", {}).get("source_factor", 0) <= MAX_PIECE_BARS):
+            return None
+        offset = (request.start_ms - first) // width + 1
+        peer = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
+        if (peer is None or peer.request.end_ms != first - width
+                or peer.request.start_ms != peer.request.end_ms or peer.defer_count
+                or peer.request.metadata.get("resume_cold_cover")
+                or peer.request.priority != request.priority or peer.request.reason != request.reason):
+            return None
+
+        def live():
+            state = self._requests.get(chunk.parent_id)
+            return (state is not None and state.completed and not state.cancel_requested
+                    and not state.stale and state.failed is None and not self._shutdown
+                    and self._chunks.get(peer.chunk_id) is peer and len(self._tasks) == 1
+                    and peer.eligible_at_monotonic <= time.monotonic()
+                    and not self._competing_chart(peer))
+
+        return (peer, self._cold_group(peer), live) if live() else None
+
     async def _run_chunk(self, chunk: _FetchChunk) -> None:
+        from app.data_engine.backfill.lookahead import ColdTurn, current_turn
+        turn = None
+        request = chunk.request
+        if (self._max_concurrency == 1 and request.exchange == "binance" and request.market_type == "futures"
+                and request.metadata.get("required_history_composition")
+                and request.metadata.get("query_reason") == "query_empty"
+                and "initial_history" in self._reasons(request)):
+            turn = ColdTurn(chunk.read_ahead, lambda first: self._lookahead_successor(chunk, first))
+            chunk.read_ahead = None
+        token = current_turn.set(turn)
+        verified = False
         foreground_chunk = not self._is_background(chunk.request)
         if foreground_chunk:
             self._active_foreground_chunks.add(chunk.chunk_id)
@@ -1948,7 +1996,9 @@ class BackfillScheduler:
                     error=str(exc),
                 )
             await self._finish_chunk(chunk, outcome)
+            verified = outcome.verified_contiguous is True and not outcome.retryable
         finally:
+            current_turn.reset(token)
             if foreground_chunk or not self._is_background(chunk.request):
                 self._last_foreground_activity_at = time.monotonic()
             self._active_foreground_chunks.discard(chunk.chunk_id)
@@ -1956,7 +2006,14 @@ class BackfillScheduler:
             self._tasks.pop(chunk.chunk_id, None)
             if chunk.public_demand is not None and not chunk.public_demand.alive():
                 get_public_admission().forget(chunk.public_demand)
-            self._drain()
+            try:
+                self._drain()
+            finally:
+                if turn is not None:
+                    peer = turn.peer
+                    owner = (self._tasks.get(peer.chunk_id) if verified and peer is not None
+                             and self._chunks.get(peer.chunk_id) is peer else None)
+                    await turn.finish(owner)
 
     def _hold_older_history(self, chunk: _FetchChunk, until: float) -> None:
         """Give a visible edge its short admission recheck before older work.

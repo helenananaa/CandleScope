@@ -329,6 +329,12 @@ class RawMessage:
 
 
 @dataclass(slots=True)
+class StagedHistoryPage:
+    """Raw, unjournalled USD-M reads retain their original pre-I/O watermark."""
+    watermark: int | None = None
+
+
+@dataclass(slots=True)
 class TransportRequest:
     """A request descriptor for L1 Transport to execute."""
 
@@ -353,6 +359,7 @@ class TransportRequest:
     # Backfill owns projection/completion; startup market replay must not emit
     # partially fetched historical pages as a sequence of live closes.
     history_projection: bool = False
+    staged_page: StagedHistoryPage | None = None
 
     # Convenience properties for backward compat
     @property

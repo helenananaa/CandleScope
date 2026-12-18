@@ -128,7 +128,7 @@ def canonical_pages(storage):
     return scope() if callable(scope) else nullcontext(storage.query_canonical_page)
 
 
-async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold_group=False):
+async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold_group=False, preview=False):
     cfg, storage = engine._cfg, engine._storage
     if (not getattr(cfg, "mixed_custom_history", False) or not cfg.reconcile_generate_custom or len(gaps) != 1
             or cfg.custom_alignment_mode != "epoch" or cfg.alignment_epoch_ms
@@ -201,7 +201,8 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
     diagnostics.update(mixed_plan_attempted=True, mixed_plan_contract=policy.contract_id,
         mixed_plan_probe_reads=0, mixed_plan_probe_rows=0, mixed_plan_input_pages=0,
         mixed_plan_input_rows=0, mixed_plan_refinements=0, mixed_plan_positions=0)
-    planner.metrics.inc("mixed_proposals")
+    if not preview:
+        planner.metrics.inc("mixed_proposals")
     count = await storage.count_bars(target.symbol, base.canonical, first, stop - 1,
         exchange=target.exchange, market_type=target.market_type)
     if count >= (stop - first) // base.nominal_ms and not required_contract:
@@ -228,6 +229,8 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
     try:
         with work:
             cold = all(change is None or change['start_ms'] >= stop for change in changes)
+            if preview and (not cold or count):
+                return None
             if cold_group:
                 if not required_contract or count or not 2 <= (stop - first) // spec.nominal_ms <= 4:
                     raise _DeclineMixed("group_requires_empty_cover")
@@ -295,7 +298,7 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
                     batch = covers[offset:offset + 32]
                     await builder.prefetch(batch)
                     for cover in batch:
-                        await builder.refine(cover, read_page)
+                        await builder.refine(cover, None if preview else read_page)
             tasks = planner._deduplicate_tasks(builder.tasks)
             windows = planner._deduplicate_tasks(builder.windows)
             if cold_group:
@@ -324,9 +327,10 @@ async def build_mixed_backfill_plan(engine, gaps, metadata, diagnostics, *, cold
                 composition_policy=policy, composition_target_range=(first, stop))
             diagnostics.update(mixed_history=True, mixed_source_rows=builder.rows,
                 mixed_estimated_rest_requests=requests, single_base_estimated_rest_requests=baseline_requests)
-            planner.metrics.inc("mixed_adopted_plans")
-            planner.metrics.set("last_mixed_source_rows", builder.rows)
-            planner.metrics.set("last_mixed_estimated_requests", requests)
+            if not preview:
+                planner.metrics.inc("mixed_adopted_plans")
+                planner.metrics.set("last_mixed_source_rows", builder.rows)
+                planner.metrics.set("last_mixed_estimated_requests", requests)
             return BackfillPlan(gaps=gaps, decompositions=[decomp], tasks=tasks,
                 estimated_requests=requests, estimated_bars=sum(t.estimated_bars for t in tasks),
                 custom_intervals=[target.interval], metadata=dict(diagnostics), derived_source_windows=windows, mixed_binding=binding)
@@ -525,7 +529,10 @@ class _MixedBackfillBuilder:
                     self.positions(span.rows)
                     pending.extendleft(reversed(runs))
                     continue
-            bad, trusted = (False, set()) if rejected else await self.known_inputs(span, read_page)
+            # Preview can only predict downloads before the first recorded
+            # mutation. The real plan rechecks every canonical page.
+            bad, trusted = ((False, set()) if rejected or read_page is None
+                            else await self.known_inputs(span, read_page))
             if rejected or bad:
                 if not finer:
                     raise _DeclineMixed("finest_input_not_composition_qualified")
