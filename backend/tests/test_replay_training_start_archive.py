@@ -242,7 +242,10 @@ def test_identity_listing_reads_one_good_receipt_per_directory(archive, monkeypa
         return read(path)
 
     monkeypatch.setattr(ParquetRawAggTradeArchive, "_read_verified_receipt", staticmethod(counted))
-    # The listing walks each directory level in name order on every file system.
+    # Directory listing order differs between file systems; fix it here.
+    listed = raw._child_directories
+    monkeypatch.setattr(raw, "_child_directories",
+                        lambda parent, prefix, *, ordered=True: listed(parent, prefix, ordered=True))
     expected = [dict(IDENTITY), {**IDENTITY, "symbol": "ETHUSDT"}]
     assert archive.list_selection_candidates() == expected
     # BTC stops at its first day; ETH reads its broken day and the next one.
@@ -279,6 +282,43 @@ def test_name_match_is_the_python_312_glob_match():
     for pattern in ("exchange=*", "date=*", "_verified_import.json"):
         for name in names:
             assert bool(raw._glob_part(pattern)(name)) == bool(compile_pattern(pattern, sensitive)(name))
+
+
+def test_identity_discovery_stops_before_checking_later_entries(archive, monkeypatch):
+    # The receipt glob checked each entry's type as it reached it, so the
+    # first usable day ends the availability check without touching the rest.
+    for day in ("2026-06-03", "2026-06-04"):
+        _import_day(archive, day, 1_000 + 7 * int(day[-1]))
+    symbol = _partition(archive, DAYS[0]).parent
+    order = sorted(entry.name for entry in os.scandir(symbol))
+    checked = []
+    real_scandir = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self._entry, self.name = entry, entry.name
+
+        def is_dir(self):
+            checked.append(self.name)
+            return self._entry.is_dir()
+
+    class Listing:
+        def __init__(self, path):
+            self._listing = real_scandir(path)
+            self._listed = path
+
+        def __enter__(self):
+            entries = list(self._listing)
+            if os.fspath(self._listed) == str(symbol):
+                entries.sort(key=lambda entry: order.index(entry.name))
+            return iter(Entry(entry) for entry in entries)
+
+        def __exit__(self, *exc):
+            self._listing.close()
+
+    monkeypatch.setattr(raw.os, "scandir", Listing)
+    assert archive.has_verified_identity()
+    assert [name for name in checked if name.startswith("date=")] == ["date=2026-06-01"]
 
 
 def test_planning_stamps_the_parent_directories_once_per_walk(archive, tmp_path, monkeypatch):

@@ -1779,17 +1779,19 @@ class ParquetRawAggTradeArchive:
         # instead of listing nothing.
         if not self.root.is_dir():
             return
-        for exchange in _child_directories(self.root, "exchange="):
+        # Listing order, as the receipt glob walked it: callers sort the
+        # identities, and has_verified_identity stops at the first one.
+        for exchange in _child_directories(self.root, "exchange=", ordered=False):
             exchange_root = self.root / exchange
-            for market in _child_directories(exchange_root, "market_type="):
+            for market in _child_directories(exchange_root, "market_type=", ordered=False):
                 market_root = exchange_root / market
-                for symbol in _child_directories(market_root, "symbol="):
+                for symbol in _child_directories(market_root, "symbol=", ordered=False):
                     yield market_root / symbol
 
     def _first_receipt_identity(
         self, identity_root: Path, seen: set[tuple[str, str, str]], verify_objects: bool,
     ) -> tuple[str, str, str] | None:
-        for name in _child_directories(identity_root, "date="):
+        for name in _child_directories(identity_root, "date=", ordered=False):
             receipt_path = identity_root / name / "_verified_import.json"
             if not _lists_receipt(receipt_path.parent):
                 continue
@@ -4568,25 +4570,33 @@ def _lists_receipt(partition: Path) -> bool:
         return False
 
 
-def _child_directories(parent: Path, prefix: str) -> list[str]:
-    """Sorted names of PARENT's subdirectories that PREFIX* matches, as the receipt glob matched them."""
+def _child_directories(parent: Path, prefix: str, *, ordered: bool = True) -> Iterable[str]:
+    """Names of PARENT's subdirectories that PREFIX* matches, as the receipt glob matched them.
+
+    ORDERED sorts them, as the date range walk sorted the glob's results.
+    Otherwise they come lazily in listing order, as the glob yielded them, so
+    a caller that stops early checks the type of no later entry.
+    """
+    names = _matching_directories(parent, prefix)
+    return sorted(names) if ordered else names
+
+
+def _matching_directories(parent: Path, prefix: str) -> Iterator[str]:
     match = _glob_part(prefix + "*")
     try:
         with os.scandir(parent) as listing:
             entries = list(listing)
     except OSError:
-        return []
-    names = []
+        return
     for entry in entries:
         if not match(entry.name):
             continue
         try:
-            if entry.is_dir():
-                names.append(entry.name)
+            if not entry.is_dir():
+                continue
         except OSError:
             continue
-    names.sort()
-    return names
+        yield entry.name
 
 
 def _estimated_matching_rows(
