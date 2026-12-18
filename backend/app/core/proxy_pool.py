@@ -460,15 +460,6 @@ class ProxyPool:
         return self._health.setdefault((route.url, exchange, kind), _Health())
 
     @_http_locked
-    def healthy_egress_count(self, config, exchange: str) -> int:
-        """Alias ports share one group. Ignore routes still in connection backoff."""
-        now = time.monotonic()
-        return len({
-            route.egress_group for route in self.routes(config, exchange)
-            if self.health(route, exchange).retry_at <= now
-        })
-
-    @_http_locked
     def _history_load(self, routes, exchange, now):
         load: dict[str, int] = {}
         seconds = {}
@@ -483,26 +474,31 @@ class ProxyPool:
 
     async def select_rest(
         self, config: Any, request: Any, rule: Any, manager: Any, *, spread_egress: bool = False,
+        preferred_groups: set[str] | None = None,
     ) -> ProxyRoute | None:
         from app.exchanges.rate_limits import scope_rate_limit_rule
 
         routes = self.routes(config, request.exchange)
         if not routes:
             return None
-        now = time.monotonic()
-        choices = []
-        if spread_egress:
-            group_load, seconds = self._history_load(routes, request.exchange, now)
-            fastest = min(seconds.values(), default=0.0)
-        for index, route in enumerate(routes):
+        candidates = []
+        for route in routes:
             scoped = scope_rate_limit_rule(rule, route.egress_group)
             admission = await manager.inspect(scoped, request)
             health = self.health(route, request.exchange)
             active = self._active.get(route.url, 0)
             wait = max(admission.retry_after_seconds if not admission.allowed else 0.0,
-                       health.retry_at - now, 0.0)
+                       health.retry_at - time.monotonic(), 0.0)
             if active >= route.max_concurrency:
                 wait = max(wait, 0.05)
+            candidates.append((route, scoped, health, active, wait))
+
+        choices = []
+        if spread_egress:
+            group_load, seconds = self._history_load(routes, request.exchange, time.monotonic())
+            fastest = min((seconds[r.url] for r, _, _, _, wait in candidates
+                           if not wait and r.url in seconds), default=0.0)
+        for index, (route, scoped, health, active, wait) in enumerate(candidates):
             delay = (active + 1) * health.latency_ms / 1000.0 + health.failures * 0.25
             if getattr(config, "proxy_strategy", "failover") == "failover":
                 score = (wait > 0, wait, index)
@@ -520,10 +516,16 @@ class ProxyPool:
                     # unless a warm route is persistently >3x slower.
                     load = group_load[route.egress_group]
                     saturated = load >= max(1, rule.max_concurrency or 1)
+                    slow = False
                     if route.url in seconds:
                         latency = seconds[route.url]
                         delay = latency * (1 + load) + health.failures * 0.25
-                        load += int(latency > 3 * fastest)
+                        slow = latency > 3 * fastest
+                        load += int(slow)
+                    # The single-tunnel preference must use the same snapshot
+                    # as placement, including this request's cost and cooldown.
+                    if not slow and preferred_groups is not None:
+                        preferred_groups.add(route.egress_group)
                 score = (wait > 0, saturated, load, wait + delay + scarcity, index)
             choices.append((score, route))
         return min(choices, key=lambda item: item[0])[1]

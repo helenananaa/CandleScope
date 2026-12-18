@@ -468,12 +468,12 @@ class HistoricalFetcher:
         # consuming admission happens after the gate so a request
         # queued behind an in-flight 418 cannot slip through with
         # a stale reservation.
-        await self._rate_limit_admission(task, req)
+        reuse = await self._rate_limit_admission(task, req)
         physical = (callable(getattr(self._transport, "manages_physical_admission", None))
                     and self._transport.manages_physical_admission(req))
         exchange_semaphore = nullcontext() if physical else self._get_exchange_semaphore(task, req)
         gate = self._sibling_gate(task, req) if self._route_before_gate(task) else nullcontext()
-        async with gate, exchange_semaphore:
+        async with reuse, gate, exchange_semaphore:
             quota_reservation: RateLimitReservation | None = None
             if self._custom_rate_limiter is None and not physical:
                 quota_reservation = await self._rate_limit(task, req)
@@ -1238,15 +1238,16 @@ class HistoricalFetcher:
         self,
         task: BackfillTask,
         request: TransportRequest | None = None,
-    ) -> None:
-        """Preflight quota without reserving tokens or holding concurrency."""
+    ):
+        """Preflight quota and return this page's optional connection reuse gate."""
 
         if self._custom_rate_limiter is not None:
             await self._custom_rate_limiter()
-            return
+            return nullcontext()
         historical_request = self._historical_request(task, request)
         rule = self._rate_limit_rule(task, historical_request)
         config = getattr(self._transport, "config", None)
+        preferred_groups = set()
         if (
             request is not None
             and getattr(config, "proxy_mode", None) == "pool"
@@ -1257,12 +1258,22 @@ class HistoricalFetcher:
             request.proxy_route = await get_proxy_pool().select_rest(
                 config, historical_request, rule, self._rate_limit_manager,
                 spread_egress=self._route_before_gate(task),
+                preferred_groups=preferred_groups,
             )
             historical_request.egress_group = request.proxy_route.egress_group
             rule = scope_rate_limit_rule(rule, historical_request.egress_group)
         admission = await self._rate_limit_manager.inspect(rule, historical_request)
         if not admission.allowed:
             raise RateLimitDeferred(admission)
+        gates = _SIBLING_GATES.get()
+        if gates is not None and len(preferred_groups) >= self._global_fetch_concurrency():
+            # Keep this soft preference separate from the hard bucket limit:
+            # a later sibling may find another exit cooling or persistently slow.
+            key = "reuse:" + rule.bucket_key
+            if key not in gates:
+                gates[key] = asyncio.Semaphore(1)
+            return gates[key]
+        return nullcontext()
 
     def _get_exchange_semaphore(
         self,
@@ -1303,15 +1314,6 @@ class HistoricalFetcher:
             return nullcontext()  # No known endpoint limit: keep the old behaviour.
         gate = gates.get(rule.bucket_key)
         if gate is None:
-            if request is not None and request.proxy_route is not None and self._route_before_gate(task):
-                from app.core.proxy_pool import get_proxy_pool
-
-                # Two siblings can pick the same warm route before other
-                # clients finish market discovery. If different exits can
-                # already fill the global slots, reuse one connection each.
-                groups = get_proxy_pool().healthy_egress_count(self._transport.config, task.exchange)
-                if groups >= self._global_fetch_concurrency():
-                    limit = 1
             gate = gates[rule.bucket_key] = asyncio.Semaphore(max(1, int(limit)))
         return gate
 
