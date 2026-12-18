@@ -10,7 +10,7 @@ import asyncio
 import re
 import threading
 from functools import wraps
-from statistics import median
+from statistics import quantiles
 import time
 import weakref
 import uuid
@@ -469,7 +469,7 @@ class ProxyPool:
             samples = [elapsed for stamp, elapsed in self.health(route, exchange).history_times
                        if now - stamp <= 60]
             if len(samples) >= 3:
-                seconds[route.url] = median(samples)
+                seconds[route.url] = quantiles(samples, n=4, method="inclusive")
         return load, seconds
 
     async def select_rest(
@@ -503,8 +503,8 @@ class ProxyPool:
         choices = []
         if spread_egress:
             group_load, seconds = self._history_load(routes, request.exchange, time.monotonic())
-            fastest = min((seconds[r.url] for r, _, _, _, wait in candidates
-                           if not wait and r.url in seconds), default=0.0)
+            fastest_upper = min((seconds[r.url][2] for r, _, _, _, wait in candidates
+                                 if not wait and r.url in seconds), default=0.0)
         for index, (route, scoped, health, active, wait) in enumerate(candidates):
             delay = (active + 1) * health.latency_ms / 1000.0 + health.failures * 0.25
             if getattr(config, "proxy_strategy", "failover") == "failover":
@@ -525,9 +525,11 @@ class ProxyPool:
                     saturated = load >= max(1, rule.max_concurrency or 1)
                     slow = False
                     if route.url in seconds:
-                        latency = seconds[route.url]
+                        lower, latency, _ = seconds[route.url]
                         delay = latency * (1 + load) + health.failures * 0.25
-                        slow = latency > 3 * fastest
+                        # Score by the median. Open another tunnel only for
+                        # sustained separation, not a short burst of jitter.
+                        slow = lower > 3 * fastest_upper
                         load += int(slow)
                     # The single-tunnel preference must use the same snapshot
                     # as placement, including this request's cost and cooldown.
