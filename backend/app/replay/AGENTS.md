@@ -82,7 +82,11 @@ leaderboard or requirement to prevent a user from editing their own local data.
   the live row after them equals the restored tail's first row; a fresh restore
   starts at the tail and refills as bars close. Charts read older rows from
   history, BAR pages up to the snapshot's window and tape seeds from the live
-  window. SQL deltas diff a sliding list with the shift op. The final-state
+  window. A BAR fill asks only for the rows still missing, before the oldest
+  row shown (they are in the frozen dataset; more could need a download), and
+  restored rows keep their public time labels. A forward tail snapshot that
+  starts after the browser's newest row leaves revealed bars in neither, so the
+  chart starts over from the tail and pages the window back. SQL deltas diff a sliding list with the shift op. The final-state
   frame keeps its suffix from the in-memory window and starts its retained range
   at the tail or the suffix, whichever is earlier; the browser keeps its older
   rows only when the frame continues its series (it replaces from a row the
