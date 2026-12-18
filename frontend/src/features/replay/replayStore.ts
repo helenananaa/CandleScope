@@ -5,6 +5,7 @@ import {
   replaceReplaySeriesFromFinalState,
   replaceReplaySeriesFromSnapshot,
 } from "./replaySeriesProjection.js";
+import type { WindowDelta } from "../market-data/klineContracts.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
 import { replaySnapshotHistoryTarget } from "./replayHistoryWarmup.js";
 import type {
@@ -128,6 +129,7 @@ export class ReplayStore {
   private cursorAtEnd = false;
   private replayStartMs: number | null = null;
   private barBuilder: ReplayAnyBarBuilderSnapshot | null = null;
+  private historyResetCount = 0;
   private revealed = false;
   private ordersById = new Map<string, ReplayOrder>();
   private fillsById = new Map<string, ReplayFill>();
@@ -188,6 +190,20 @@ export class ReplayStore {
     this.flushNow();
   }
 
+  /**
+   * How often the execution series started over after a gap it could not
+   * bridge (a replacement marked replayHistoryReset). Chart cells rebuild
+   * from the series on their own schedule and compare this count, so a
+   * reset is not lost between their refreshes.
+   */
+  get historyResets(): number {
+    return this.historyResetCount;
+  }
+
+  private countHistoryReset(delta: WindowDelta): void {
+    if (delta.replayHistoryReset === true) this.historyResetCount += 1;
+  }
+
   applyAtomicSnapshot(generation: number, snapshot: ReplaySessionSnapshot): boolean {
     if (generation !== this.generation) return false;
     const preserveRevealedPrefix = this.hasAuthoritativeSnapshot
@@ -196,9 +212,9 @@ export class ReplayStore {
       && snapshot.cursor.source_sequence >= this.sourceSequence
       && (this.virtualTimeMs === null
         || snapshot.cursor.virtual_time_ms >= this.virtualTimeMs);
-    replaceReplaySeriesFromSnapshot(this.seriesStore, snapshot, {
+    this.countHistoryReset(replaceReplaySeriesFromSnapshot(this.seriesStore, snapshot, {
       preserveRevealedPrefix,
-    });
+    }));
     this.hasAuthoritativeSnapshot = true;
     this.connectionState = "connected";
     this.sessionId = snapshot.session_id;
@@ -237,13 +253,13 @@ export class ReplayStore {
       // Validate and replace the chart suffix before mutating any authority or
       // account maps. A malformed patch therefore leaves one coherent old
       // state and lets the stream controller trigger a full snapshot resync.
-      replaceReplaySeriesFromFinalState(
+      this.countHistoryReset(replaceReplaySeriesFromFinalState(
         this.seriesStore,
         data.projection.series,
         event.virtual_time_ms,
         data.source_sequence_to,
         this.barBuilder?.max_closed_bars ?? 0,
-      );
+      ));
       this.ordersById = new Map(data.projection.orders.map((order) => [order.order_id, order]));
       this.fillsById = new Map(data.projection.fills.map((fill) => [fill.fill_id, fill]));
       this.closedTradesById = new Map(data.projection.closed_trades.map((trade) => [trade.trade_id, trade]));

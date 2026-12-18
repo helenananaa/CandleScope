@@ -37,6 +37,7 @@ export class ReplayChartProjection {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private leases = 0;
   private tape: ReplayTapeViewer | null = null;
+  private historyResets = 0;
 
   constructor(
     private readonly lifecycle: ReplayRuntimeLifecycle,
@@ -169,9 +170,16 @@ export class ReplayChartProjection {
       return;
     }
     if (!sourceBucketProjection) {
+      // The execution series started over after a gap it could not bridge.
+      // This chart's history rows belong to the old window; history pages
+      // the new one back from the tail.
+      const resets = this.lifecycle.store.historyResets;
+      const restarted = resets !== this.historyResets && !this.seriesStore.isEmpty();
       try {
         rebuildReplayViewerSeries(this.seriesStore, source, config.base_interval, this.interval,
-          { preserveContextHistory: !this.seriesStore.isEmpty(), publicTimeMs: boundary });
+          { preserveContextHistory: !restarted && !this.seriesStore.isEmpty(), publicTimeMs: boundary,
+            historyReset: restarted });
+        this.historyResets = resets;
         this.completedKey = key;
         this.publish({ loading: false, error: null, boundaryMs: boundary });
       } catch (error) {

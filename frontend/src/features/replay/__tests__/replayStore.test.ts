@@ -225,14 +225,18 @@ test("a forward closed-bar tail snapshot that starts after the series replaces i
     return store;
   };
   // The tail overlaps the newest row: the series continues, viewers keep theirs.
-  const overlap = apply(opened(), snapshot([2, 3, 4], 2));
+  const continued = opened();
+  const overlap = apply(continued, snapshot([2, 3, 4], 2));
   assert.equal(overlap.preserveRevealedPrefix, true);
   assert.equal(overlap.replayHistoryReset, undefined);
+  assert.equal(continued.historyResets, 0);
   // A long step: minutes 3..19 are in neither the series nor the tail.
+  // Chart cells read the count when they next rebuild.
   const jumped = opened();
   const reset = apply(jumped, snapshot([20, 21, 22], 2));
   assert.equal(reset.preserveRevealedPrefix, false);
   assert.equal(reset.replayHistoryReset, true);
+  assert.equal(jumped.historyResets, 1);
   assert.deepEqual(jumped.seriesStore.snapshot().map(row => row.close), [120, 121, 122]);
   // A whole-window (v1) snapshot keeps the earlier behaviour.
   const whole = apply(opened(), snapshot([20, 21, 22], 2, "replay-bar-builder-state.v1"));

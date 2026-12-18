@@ -387,9 +387,12 @@ export function rebuildReplayViewerSeries(
   {
     preserveContextHistory = false,
     publicTimeMs = null,
+    historyReset = false,
   }: {
     readonly preserveContextHistory?: boolean;
     readonly publicTimeMs?: number | null;
+    /** The source started over (replayHistoryReset); pass it on to history. */
+    readonly historyReset?: boolean;
   } = {},
 ): void {
   const projectedRows = aggregateReplayBaseBars(
@@ -425,11 +428,12 @@ export function rebuildReplayViewerSeries(
   // A historical window can converge back to the authoritative row set while
   // retaining SeriesWindowStore's right-truncated flag. Rebuilding the latest
   // window must still replace once so that flag reaches its terminal state.
-  if (sameProjectedRows(previousRows, rows) && !target.rightTruncated) return;
+  if (!historyReset && sameProjectedRows(previousRows, rows) && !target.rightTruncated) return;
   target.replace(rows, {
     source: "replay-viewer-rebuild",
     baseInterval,
     displayInterval,
+    ...(historyReset ? { replayHistoryReset: true } : {}),
   });
 }
 
