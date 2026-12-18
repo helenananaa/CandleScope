@@ -501,6 +501,33 @@ test("a final state that left the server window behind replaces the series and t
   assert.deepEqual(jumped.viewer, [30, 31, 32]);
 });
 
+test("a history reset replacement drops the viewer's history rows and survives coalescing", () => {
+  const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+  source.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 10)),
+    { publicTimeMs: (HOUR_START + 13 * 60) * 1_000 - 1 });
+  const run = (reset: boolean) => {
+    const viewer = new SeriesWindowStore({ maxBars: 100 });
+    rebuildReplayViewerSeries(viewer, source, "1m", "1m");
+    // Two history rows before the projection.
+    viewer.applyRange([8, 9].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+    const next = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    const replaced = next.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 40)), {
+      preserveRevealedPrefix: false, publicTimeMs: (HOUR_START + 43 * 60) * 1_000 - 1,
+      ...(reset ? { replayHistoryReset: true } : {}),
+    });
+    const appended = next.applyRange([baseBar(43)], { publicTimeMs: (HOUR_START + 44 * 60) * 1_000 - 1 });
+    const delta = coalesceReplayViewerSourceDeltas([replaced, appended])!;
+    const projected = applyReplayViewerSeriesDelta(viewer, next, "1m", "1m", delta);
+    return { delta, projected, minutes: viewer.snapshot().map(row => (Number(row.time) - HOUR_START) / 60) };
+  };
+  // An ordinary authoritative replacement keeps revealed history rows.
+  assert.deepEqual(run(false).minutes, [8, 9, 40, 41, 42, 43]);
+  const reset = run(true);
+  assert.equal(reset.delta.replayHistoryReset, true);
+  assert.equal(reset.projected.replayHistoryReset, true);
+  assert.deepEqual(reset.minutes, [40, 41, 42, 43]);
+});
+
 test("backward final-state replacement drops display history beyond the new public cursor", () => {
   const source = new SeriesWindowStore({
     intervalSeconds: 60,

@@ -219,10 +219,11 @@ export function useReplayHistoryRuntime(
           ...(reset ? { hasMore: delta.hasMore === true, notice: null, viewportTransferUnavailable: false } : {}),
         } : current);
       }
-      if (delta.type === "clear" && sourceKind === "bar") {
-        // A rewind or a new dataset empties the chart. What earlier pages
-        // learned about older history (exhausted, a failed request, repaired
-        // seams) belonged to the old window, so page again from the new one.
+      if ((delta.type === "clear" || delta.replayHistoryReset === true) && sourceKind === "bar") {
+        // A rewind or a new dataset empties the chart, and a forward snapshot
+        // that starts after it replaces it. What earlier pages learned about
+        // older history (exhausted, a failed request, repaired seams)
+        // belonged to the old window, so page again from the new one.
         repairAttemptsRef.current.clear();
         olderCursorRef.current = null;
         setHistoryState(current => current.key === historyKey

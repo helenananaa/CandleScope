@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { WindowDelta } from "../../market-data/klineContracts.js";
 import { parseReplayEvent, parseReplaySessionResponse } from "../replayParser.js";
 import { ReplayStore } from "../replayStore.js";
 import type { ReplayStoreScheduler } from "../replayStore.js";
@@ -194,6 +195,49 @@ test("a final state after a closed-bar tail keeps the window's older rows and ra
   // revealed bars missing in between, so the series is replaced as before.
   const jumped = run(2_048, 1);
   assert.deepEqual(jumped.seriesStore.snapshot().map(row => row.close), [101, 102]);
+});
+
+test("a forward closed-bar tail snapshot that starts after the series replaces it and its history", () => {
+  const snapshot = (
+    minutes: readonly number[], sourceSequence: number, schemaVersion = "replay-bar-builder-state.v2",
+  ) => {
+    const last = minutes.at(-1)!;
+    const response = replaySessionResponse({ sourceSequence, virtualTimeMs: BASE_TIME_MS + (last + 1) * 60_000 - 1 });
+    Object.assign(response.snapshot.components.bar_builder, {
+      schema_version: schemaVersion, max_closed_bars: 2_048,
+      closed_count: 300 + last, closed_prefix_count: 300 + last - minutes.length,
+      closed_bars: minutes.map(minute => replayBar(BASE_TIME_MS + minute * 60_000, String(100 + minute))),
+    });
+    response.snapshot.cursor.last_base_bar_open_ms = BASE_TIME_MS + last * 60_000;
+    return parseReplaySessionResponse(response).snapshot;
+  };
+  const apply = (store: ReplayStore, next: ReturnType<typeof snapshot>) => {
+    const deltas: WindowDelta[] = [];
+    const unsubscribe = store.seriesStore.subscribe(delta => { deltas.push(delta); });
+    store.applyAtomicSnapshot(1, next);
+    unsubscribe();
+    return deltas.at(-1)!;
+  };
+  const opened = () => {
+    const store = new ReplayStore();
+    store.beginGeneration(1, { resetAuthoritativeState: true, connectionState: "connecting" });
+    store.applyAtomicSnapshot(1, snapshot([0, 1, 2], 1));
+    return store;
+  };
+  // The tail overlaps the newest row: the series continues, viewers keep theirs.
+  const overlap = apply(opened(), snapshot([2, 3, 4], 2));
+  assert.equal(overlap.preserveRevealedPrefix, true);
+  assert.equal(overlap.replayHistoryReset, undefined);
+  // A long step: minutes 3..19 are in neither the series nor the tail.
+  const jumped = opened();
+  const reset = apply(jumped, snapshot([20, 21, 22], 2));
+  assert.equal(reset.preserveRevealedPrefix, false);
+  assert.equal(reset.replayHistoryReset, true);
+  assert.deepEqual(jumped.seriesStore.snapshot().map(row => row.close), [120, 121, 122]);
+  // A whole-window (v1) snapshot keeps the earlier behaviour.
+  const whole = apply(opened(), snapshot([20, 21, 22], 2, "replay-bar-builder-state.v1"));
+  assert.equal(whole.preserveRevealedPrefix, true);
+  assert.equal(whole.replayHistoryReset, undefined);
 });
 
 test("a non-convergent compact suffix changes neither store authority nor chart", () => {

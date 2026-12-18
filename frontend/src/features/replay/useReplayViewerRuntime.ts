@@ -337,6 +337,9 @@ export function coalesceReplayViewerSourceDeltas(
           )),
         }
       : {}),
+    ...(changed.some((delta) => delta.replayHistoryReset === true)
+      ? { replayHistoryReset: true }
+      : {}),
     source: "replay-viewer-source-burst",
   };
 }

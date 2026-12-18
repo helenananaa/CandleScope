@@ -701,11 +701,15 @@ export function applyReplayViewerSeriesDelta(
   const sourceRows = source.snapshot();
   const displaySeconds = nominalSeconds(displayInterval, "display interval");
   const sourceDeltaType = sourceDelta.type;
+  // The source series started over after a gap it could not bridge. Earlier
+  // history rows belong to the old window; history pages the new one back.
+  const resetHistory = sourceDelta.replayHistoryReset === true;
   const meta = {
     source: `replay-viewer-${sourceDeltaType}`,
     sourceDeltaType,
     baseInterval,
     displayInterval,
+    ...(resetHistory ? { replayHistoryReset: true } : {}),
   };
   target.intervalSeconds = displaySeconds;
   target.seriesKey = buildReplayViewerSeriesKey(source, displayInterval);
@@ -748,7 +752,7 @@ export function applyReplayViewerSeriesDelta(
   );
   const preserveRevealedPrefix = sourceDeltaType !== WINDOW_DELTA_TYPES.REPLACE
     || sourceDelta.preserveRevealedPrefix === true;
-  const contextRows = revealedContextRows(previousRows, publicTimeMs);
+  const contextRows = resetHistory ? [] : revealedContextRows(previousRows, publicTimeMs);
   if (preserveRevealedPrefix) {
     contextRows.push(...carriedRevealedProjectionRows(
       previousRows,

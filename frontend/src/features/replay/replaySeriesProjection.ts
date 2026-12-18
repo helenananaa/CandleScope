@@ -123,6 +123,16 @@ export function replaceReplaySeriesFromSnapshot(
       throw new ReplaySeriesProjectionError("replay snapshot chart times are not strictly increasing");
     }
   }
+  // A closed-bar tail (replay-bar-builder-state.v2) holds the last 64 closed
+  // bars. After a long forward step it can start after the newest row this
+  // series holds, and the revealed bars in between are in neither. Keeping
+  // older rows would hide that hole, so the chart starts over from the tail:
+  // viewers drop their history rows and page the window back from history.
+  const last = store.last();
+  const startsAfter = preserveRevealedPrefix && !isTradeBuilder(builder)
+    && builder.schema_version === "replay-bar-builder-state.v2"
+    && last !== null && bars.length > 0
+    && bars[0]!.open_time_ms > Number(last.time) * 1_000;
   store.seriesKey = asSeriesKey(buildReplayDatasetKey(snapshot));
   store.intervalSeconds = (
     isTradeBuilder(builder) ? builder.bar_builder.display_interval_ms : builder.display_interval_ms
@@ -134,7 +144,8 @@ export function replaceReplaySeriesFromSnapshot(
     publicTimelineEpoch: builder.replay_start_ms,
     sourceSequence: snapshot.cursor.source_sequence,
     publicTimeMs: snapshot.cursor.virtual_time_ms,
-    preserveRevealedPrefix,
+    preserveRevealedPrefix: preserveRevealedPrefix && !startsAfter,
+    ...(startsAfter ? { replayHistoryReset: true } : {}),
   });
 }
 
