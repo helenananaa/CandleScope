@@ -747,6 +747,12 @@ def test_storage_gc_execution_cannot_expand_the_preview(monkeypatch):
     assert [s["symbol"] for s in preview["series"]] == ["ETHUSDT"]
     storage.counts.update(BTCUSDT=12, ETHUSDT=20)
     body = {**policy, "confirm": True, "plan_id": preview.get("plan_id")}
+    # Changed limits cannot expand a confirmed plan, even before the new
+    # settings reach the manager. The original preview remains usable.
+    changed = {**body, "db_limits": {"minutes": 1}}
+    before = storage.counts.copy()
+    assert client.post(root + "run", json=changed).status_code == 409
+    assert storage.counts == before
     response = client.post(root + "run", json=body)
     assert storage.counts["BTCUSDT"] == 12
     assert storage.counts["ETHUSDT"] == 16

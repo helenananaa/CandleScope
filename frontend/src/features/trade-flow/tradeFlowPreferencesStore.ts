@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type {
   TradeFlowDockView,
   TradeFlowIndicatorId,
@@ -12,10 +12,10 @@ import { tradeFlowIndicatorKey } from "./tradeFlowTypes.js";
 const STORAGE_KEY = "candlescope-trade-flow-preferences-v1";
 
 export const TRADE_FLOW_NOTIONAL_OPTIONS = [
-  0, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000,
+  0, 0.01, 0.1, 1, 10, 100, 1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000,
 ] as const;
 export const TRADE_FLOW_BUBBLE_OPTIONS = [
-  0, 50_000, 100_000, 250_000, 500_000, 1_000_000,
+  0, 0.01, 0.1, 1, 10, 100, 1_000, 10_000, 50_000, 100_000, 250_000, 500_000, 1_000_000,
 ] as const;
 
 export const DEFAULT_TRADE_FLOW_PREFERENCES: TradeFlowPreferences = Object.freeze({
@@ -108,20 +108,37 @@ export function loadTradeFlowPreferences(
   }
 }
 
+function createPreferenceStore(target: StorageLike | null) {
+  let current = loadTradeFlowPreferences(target);
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(updater: (value: TradeFlowPreferences) => TradeFlowPreferences) {
+      current = updater(current);
+      try { target?.setItem(STORAGE_KEY, JSON.stringify(current)); } catch { /* keep the shared in-memory value */ }
+      listeners.forEach(listener => listener());
+    },
+  };
+}
+
+// A storage event does not fire in the document that made the change.
+let pageStore: ReturnType<typeof createPreferenceStore> | undefined;
+function preferencesForPage() {
+  if (typeof window === "undefined") return createPreferenceStore(null);
+  return pageStore ??= createPreferenceStore(storage());
+}
+
 export function useTradeFlowPreferences(): {
   preferences: TradeFlowPreferences;
   actions: TradeFlowPreferenceActions;
 } {
-  const [target] = useState(storage);
-  const [preferences, setPreferences] = useState(() => loadTradeFlowPreferences(target));
-
-  const update = useCallback((updater: (current: TradeFlowPreferences) => TradeFlowPreferences) => {
-    setPreferences((current) => {
-      const next = updater(current);
-      try { target?.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* memory state remains valid */ }
-      return next;
-    });
-  }, [target]);
+  const [store] = useState(preferencesForPage);
+  const preferences = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const { update } = store;
 
   const setDockView = useCallback((dockView: TradeFlowDockView) => update((current) => ({
     ...current,

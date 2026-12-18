@@ -17,7 +17,7 @@ import {
 } from "./fundingRateSemantics.js";
 import { canonicalizeIntervalValue } from "../../utils/intervals.js";
 
-const MAX_METRIC_RECORDS = 20_000;
+export const MAX_METRIC_RECORDS = 20_000;
 const MAX_FUNDING_REALTIME_RECORDS = 36_000;
 const MAX_IDENTITY_STATES = 16;
 

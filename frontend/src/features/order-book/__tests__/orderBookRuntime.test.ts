@@ -244,6 +244,32 @@ function flushableStore(): { store: OrderBookExternalStore; flush(): void } {
   };
 }
 
+test("visibility changes during a full subscription are applied on acknowledgement", () => {
+  for (const initiallyVisible of [true, false]) {
+    const socket = new FakeSocket();
+    const { store } = flushableStore();
+    const controller = new OrderBookStreamController({
+      url: "ws://example/full-order-book", identity: { exchange: "binance", marketType: "futures", symbol: "BTCUSDT" },
+      mode: "full", partialDepth: 20, updateIntervalMs: 250, fullOutputLimit: 100,
+      fullPriceGrouping: "auto", store, socketFactory: () => socket,
+    });
+    try {
+      controller.setDisplayActive(initiallyVisible);
+      controller.start();
+      socket.open();
+      socket.message({ type: "connected", protocol: "orderbook.full.v1", display_visibility_control: true });
+      const subscribe = JSON.parse(socket.sent[0]!) as { request_id: string; streams: [{ params: Record<string, unknown> }] };
+      const stream = subscribe.streams[0];
+      delete stream.params.output_limit;
+      delete stream.params.price_grouping;
+      controller.setDisplayActive(!initiallyVisible);
+      socket.message({ type: "subscribed", request_id: subscribe.request_id,
+        streams: [{ ...stream, output_limit: 100, price_grouping: "auto" }] });
+      assert.deepEqual(JSON.parse(socket.sent.at(-1)!), { action: "set_display_active", active: !initiallyVisible });
+    } finally { controller.close(); }
+  }
+});
+
 test("hidden full-book views pause delivery without closing their source lease", () => {
   const socket = new FakeSocket();
   const { store } = flushableStore();
