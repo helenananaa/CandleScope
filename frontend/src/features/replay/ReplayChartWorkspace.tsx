@@ -40,7 +40,7 @@ import { createReplayChartWorkspaceRepository } from "./replayChartWorkspaceRepo
 import { useSharedReplayChartRuntime } from "./replayChartRuntimePool.js";
 import type { ReplayChartResourcePool } from "./replayChartRuntimePool.js";
 import type { ReplayRuntime, ReplayRuntimeLifecycle } from "./useReplayRuntime.js";
-import type { ReplayViewerRuntime } from "./useReplayViewerRuntime.js";
+import { replayCommandAdvancesCursor, type ReplayViewerRuntime } from "./useReplayViewerRuntime.js";
 import { useReplayChartProjection } from "./replayChartProjection.js";
 import { useReplaySharedIndicatorRuntime } from "./useReplaySharedIndicatorRuntime.js";
 import { useReplayIntegrityRuntime } from "./useReplayIntegrityRuntime.js";
@@ -106,7 +106,8 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
   const runtime = useSharedReplayChartRuntime(pool, track.adapter_session_id!);
   // Only the selected adapter receives the reveal event.
   const runRevealed = integrity.integrity?.run_id === runId && integrity.integrity.revealed;
-  const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId, runRevealed);
+  const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId, runRevealed,
+    replayCommandAdvancesCursor(controller.controlPending?.type));
   const active = workspace.view.activeCellId === cell.id;
   const scope = `replay:${runId}:${workspace.view.activeWorkspaceId}:${cell.id}`;
   const surface = useChartSurfaceRuntime();

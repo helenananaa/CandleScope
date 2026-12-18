@@ -971,12 +971,15 @@ async def replay_v2_trade_flow_page(
     after_sequence: int | None = Query(default=None, ge=0, le=MAX_COUNTER),
     limit: int = Query(default=200, ge=1, le=1_000),
 ) -> dict[str, object]:
-    return await _training_service(request).trade_flow_page(
+    # The panel aborts a page it no longer needs. Stop it here as well so a
+    # queued read does not wait for, and then occupy, a busy actor.
+    from app.replay.training.indicator_http import compute_for_observer
+    return await compute_for_observer(request, _training_service(request).trade_flow_page(
         run_id,
         track_id=track_id,
         after_sequence=after_sequence,
         limit=limit,
-    )
+    ))
 
 
 @router.get("/runs/{run_id}/advances/{command_id}")

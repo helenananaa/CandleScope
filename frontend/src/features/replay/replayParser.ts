@@ -308,6 +308,26 @@ export function parseReplayDisplayBar(value: unknown, path = "$"): ReplayDisplay
   return parsed;
 }
 
+/** Closed bars already validated on this connection, keyed by their wire object. */
+export type ReplayDisplayBarCache = WeakMap<object, ReplayDisplayBar>;
+let displayBarCache: ReplayDisplayBarCache | null = null;
+
+/** A compact tape frame reuses the previous frame's closed bar objects, so a
+ * closed bar is checked once per connection rather than once per frame. The
+ * forming bar and every new bar are still checked in full, and the caller
+ * still scans every bar against the public time on every frame. */
+function displayBars(value: unknown, path: string): ReplayDisplayBar[] {
+  if (!Array.isArray(value)) return fail(path, "expected array");
+  const cache = displayBarCache;
+  return value.map((item: unknown, index) => {
+    const known = cache !== null && item !== null && typeof item === "object" ? cache.get(item) : undefined;
+    if (known !== undefined) return known;
+    const parsed = parseReplayDisplayBar(item, `${path}[${index}]`);
+    if (cache !== null && parsed.is_closed) cache.set(item as object, parsed);
+    return parsed;
+  });
+}
+
 function parseSourceBar(value: unknown, path: string): ReplaySourceBar {
   const source = record(value, path);
   exact(source, [
@@ -751,7 +771,7 @@ function parseBarBuilder(value: unknown, path: string): ReplayBarBuilderSnapshot
     replay_events_applied: integer(source.replay_events_applied, `${path}.replay_events_applied`),
     last_base_open_ms: nullableTimestamp(source.last_base_open_ms, `${path}.last_base_open_ms`),
     active_bar: source.active_bar === null ? null : parseReplayDisplayBar(source.active_bar, `${path}.active_bar`),
-    closed_bars: array(source.closed_bars, `${path}.closed_bars`, parseReplayDisplayBar),
+    closed_bars: displayBars(source.closed_bars, `${path}.closed_bars`),
     closed_count: integer(source.closed_count, `${path}.closed_count`),
     closed_prefix_count: integer(source.closed_prefix_count, `${path}.closed_prefix_count`),
     closed_prefix_hash: digest(source.closed_prefix_hash, `${path}.closed_prefix_hash`),
@@ -796,7 +816,7 @@ function parseTradePublicProjection(value: unknown, path: string): ReplayBarRepl
   if (closedPrefixCount > closedCount) fail(path, "closed prefix exceeds closed count");
   return {
     action: "replace",
-    bars: array(source.bars, `${path}.bars`, parseReplayDisplayBar),
+    bars: displayBars(source.bars, `${path}.bars`),
     closed_count: closedCount,
     closed_prefix_count: closedPrefixCount,
     replay_events_applied: integer(source.replay_events_applied, `${path}.replay_events_applied`),
@@ -1579,7 +1599,18 @@ function parseEventData(type: string, value: unknown, path: string, virtualTime:
   }
 }
 
-export function parseReplayEvent(value: unknown, path = "$"): ReplayParsedEvent {
+/** A stream connection passes its own closed-bar cache; see displayBars(). */
+export function parseReplayEvent(value: unknown, path = "$", cache?: ReplayDisplayBarCache): ReplayParsedEvent {
+  const previous = displayBarCache;
+  displayBarCache = cache ?? null;
+  try {
+    return parseEventEnvelope(value, path);
+  } finally {
+    displayBarCache = previous;
+  }
+}
+
+function parseEventEnvelope(value: unknown, path: string): ReplayParsedEvent {
   const source = record(value, path);
   const hasSequenceFrom = Object.hasOwn(source, "sequence_from");
   const hasSequenceTo = Object.hasOwn(source, "sequence_to");

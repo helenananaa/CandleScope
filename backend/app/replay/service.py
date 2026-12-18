@@ -1792,16 +1792,20 @@ class ReplayService:
     ) -> Mapping[str, object] | None:
         # Read the actor's published ring on its event loop. Pending candidates
         # are private until the full group commits, including on rollback.
+        # Only a snapshot at exactly the selected sequence and no later than
+        # the selected time qualifies, even when the actor has moved on. A
+        # quiet track can publish one sequence at several times, so skip the
+        # later ones rather than stopping at them.
         handle = self._sessions.get(session_id)
         if handle is None:
             return None
-        event = handle.actor._events.recent_snapshot()
-        if event is None or event.data_epoch != epoch or event.virtual_time_ms > boundary:
+        event = handle.actor._events.recent_snapshot(
+            lambda event: event.data_epoch == epoch and event.virtual_time_ms <= boundary
+            and event.data["snapshot"]["cursor"]["source_sequence"] == sequence
+        )
+        if event is None:
             return None
-        snapshot = event.data["snapshot"]
-        if snapshot["cursor"]["source_sequence"] != sequence:
-            return None
-        builder = snapshot["components"].get("bar_builder")
+        builder = event.data["snapshot"]["components"].get("bar_builder")
         if builder is None or builder.get("schema_version") != "replay-trade-bar-builder-state.v1":
             return None
         return self._with_published_head(handle, epoch, builder)

@@ -247,22 +247,38 @@ class TapeChartBuilder:
             self._feed(bar, end - self.base, count)
             self.next_base = end
 
-    def seed_published(self, state, last, *, max_rows):
-        """Fold a complete, committed base-grid window before reading raw rows.
+    def seed_published(self, state, last, *, max_rows, published_id=None):
+        """Fold a complete, committed base-grid window instead of raw rows.
 
-        Only closed execution minutes in this viewport are eligible. History
-        and warmup were prepared separately. Keep the forming minute editable
-        so a following trade at the same time still extends this projection.
+        A new window takes every closed execution minute from its start.
+        A window that already folded part of the tape takes the minutes from
+        its own forming minute on: the published bar of that minute holds
+        every one of its trades up to the selected one, so it replaces the
+        partial bar. History and warmup were prepared separately. Keep the
+        forming minute editable so a following trade at the same time still
+        extends this projection.
+
+        ``published_id`` is the id the session published for ``last``. A
+        blind session counts its trades from one, while ``last`` keeps the
+        archive id that the next raw page continues from.
         """
-        if (self.last_trade is not None or state["base_interval"] != self.base_interval
+        if (state["base_interval"] != self.base_interval
                 or state["display_interval"] != self.base_interval
                 or state["finalized"] or state["forming"] is None
                 or state["last_trade_time_ms"] != last.trade_time_ms
-                or state["last_agg_trade_id"] != last.agg_trade_id
+                or state["last_agg_trade_id"] != (last.agg_trade_id if published_id is None else published_id)
                 or not self.start <= last.trade_time_ms <= self.terminal):
             return False
+        if self.last_trade is None:
+            first = self.start
+        elif (self.forming is not None and self.next_base == self.forming.open_time_ms
+                and self.last_trade.agg_trade_id < last.agg_trade_id
+                and self.forming.open_time_ms <= self.last_trade.trade_time_ms <= last.trade_time_ms):
+            first = self.forming.open_time_ms
+        else:
+            return False
         at = state["next_base_open_ms"]
-        count, extra = divmod(at - self.start, self.base)
+        count, extra = divmod(at - first, self.base)
         closed = state["bar_builder"]["closed_bars"]
         # A published prefix replaces one bounded page of work. Count the
         # forming minute too, even when the final trade is the only input.
@@ -271,7 +287,7 @@ class TapeChartBuilder:
                 or at != state["forming"]["open_time_ms"]):
             return False
         rows = closed[len(closed) - count:]
-        if any(row["open_time_ms"] != self.start + i * self.base
+        if any(row["open_time_ms"] != first + i * self.base
                or row["close_time_ms"] != row["open_time_ms"] + self.base - 1
                or not row["is_closed"] for i, row in enumerate(rows)):
             return False

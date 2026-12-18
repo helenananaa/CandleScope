@@ -312,7 +312,8 @@ test("cursor commits do not fan out invariant and order-advisory HTTP work", () 
   assert.doesNotMatch(integrity, /setInterval\(\(\) => \{ void refresh\(\); \}, 750\)/);
   assert.match(integrity, /void refreshEquity\(\)/);
   assert.match(integrity, /void refreshReport\(\)/);
-  assert.match(viewer, /const cursorAdvance = type === "advance"/);
+  assert.match(viewer, /if \(replayCommandAdvancesCursor\(type\)\)/);
+  assert.match(viewer, /function replayCommandAdvancesCursor[\s\S]*return type === "advance"/);
   assert.match(viewer, /v2-cursor-advance-ack-timeout/);
   assert.doesNotMatch(previewKey, /store\.(revision|sourceSequence|virtualTimeMs)/);
   assert.doesNotMatch(previewKey, /\bquantity\b/);

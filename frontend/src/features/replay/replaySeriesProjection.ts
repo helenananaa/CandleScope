@@ -97,6 +97,20 @@ function isTradeBuilder(
   return "public_projection" in builder;
 }
 
+// A stream keeps one parsed object per closed bar across tape snapshots (see
+// the parser's closed-bar cache), so each closed bar becomes a chart row once.
+// The rows are inputs only: the store copies every row it keeps.
+const snapshotRows = new WeakMap<ReplayDisplayBar, KlineBar>();
+
+function snapshotRow(bar: ReplayDisplayBar): KlineBar {
+  let row = snapshotRows.get(bar);
+  if (row === undefined) {
+    row = replayDisplayBarToKline(bar);
+    if (bar.is_closed) snapshotRows.set(bar, row);
+  }
+  return row;
+}
+
 export function replaceReplaySeriesFromSnapshot(
   store: SeriesWindowStore,
   snapshot: ReplaySessionSnapshot,
@@ -118,7 +132,7 @@ export function replaceReplaySeriesFromSnapshot(
     }
     previousOpenTimeMs = bar.open_time_ms;
   }
-  const rows = bars.map(replayDisplayBarToKline);
+  const rows = bars.map(snapshotRow);
   for (let index = 1; index < rows.length; index += 1) {
     if (rows[index]!.time <= rows[index - 1]!.time) {
       throw new ReplaySeriesProjectionError("replay snapshot chart times are not strictly increasing");

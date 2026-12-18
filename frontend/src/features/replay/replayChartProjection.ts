@@ -39,6 +39,7 @@ export class ReplayChartProjection {
   private leases = 0;
   private tape: ReplayTapeViewer | null = null;
   private historyResets = 0;
+  private advancePending = false;
 
   constructor(
     private readonly lifecycle: ReplayRuntimeLifecycle,
@@ -156,6 +157,7 @@ export class ReplayChartProjection {
         request: this.data.request.bind(this.data),
         ...(this.fetcher ? { fetcher: this.fetcher } : {}),
       });
+      this.tape.hold(this.advancePending);
       this.tape.update();
       return;
     }
@@ -231,6 +233,12 @@ export class ReplayChartProjection {
     });
   };
 
+  /** A running cursor command (fast-forward, step) slows tape progress loads. */
+  setAdvancePending = (pending: boolean) => {
+    this.advancePending = pending;
+    this.tape?.hold(pending);
+  };
+
   setRunRevealed = (revealed: boolean) => {
     this.runRevealed = revealed;
     this.refresh();
@@ -245,13 +253,15 @@ export class ReplayChartProjection {
   restoreLatest = () => this.tape?.restoreLatest() ?? Promise.resolve(false);
 }
 
-export function useReplayChartProjection(runtime: ReplayRuntime, trackId: string, interval: string, runId = "standalone", runRevealed = false) {
+export function useReplayChartProjection(runtime: ReplayRuntime, trackId: string, interval: string, runId = "standalone",
+  runRevealed = false, advancePending = false) {
   const dataManager = useReplayDataManager();
   // Only the source connection is pooled. Sharing a mutable paged SeriesWindowStore
   // would let one chart scrolling into history replace another chart's live edge.
   const projection = useMemo(() => new ReplayChartProjection(runtime.lifecycle, trackId, interval,
     undefined, undefined, dataManager?.replay, runId), [runtime.lifecycle, trackId, interval, dataManager, runId]);
   useEffect(() => { projection.setRunRevealed(runRevealed); }, [projection, runRevealed]);
+  useEffect(() => { projection.setAdvancePending(advancePending); }, [projection, advancePending]);
   useEffect(() => projection.retain(), [projection]);
   const state = useSyncExternalStore(projection.subscribe, projection.getSnapshot, projection.getSnapshot);
   const subscribeSeries = useCallback((notify: () => void) => {

@@ -475,16 +475,26 @@ class TapeDisplayProjection:
                 self._append_warmup(key, window)
             if window.next_sequence == window.target_sequence:
                 break
+            fresh = window.builder.last_trade is None
+            gap = window.target_sequence - window.next_sequence
+            # A new window takes the published minutes when they replace at
+            # least one page of trades. A window forked from an earlier
+            # observation takes them whenever they are fewer than the trades
+            # still to fold, which is what a fast-forward leaves behind.
             if (
                 published is not None
                 and window.last is not None
                 and window.target_sequence == source_sequence == published["replay_events_applied"]
-                and window.target_sequence - window.next_sequence >= self.page_rows
-                and window.builder.last_trade is None
+                and (gap >= self.page_rows or not fresh)
             ):
                 candidate = window.builder.fork()
+                last = window.last.with_time_offset(window.offset_ms)
                 if candidate.seed_published(
-                    published, window.last.with_time_offset(window.offset_ms), max_rows=self.page_rows
+                    published,
+                    last,
+                    max_rows=self.page_rows if fresh else min(self.page_rows, gap),
+                    # A blind session publishes the trade at sequence N as id N.
+                    published_id=window.target_sequence if config.blind_mode else last.agg_trade_id,
                 ):
                     window.builder = candidate
                     window.next_sequence = window.target_sequence
