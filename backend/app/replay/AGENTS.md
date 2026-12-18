@@ -85,8 +85,9 @@ leaderboard or requirement to prevent a user from editing their own local data.
   BAR pages up to the snapshot's window and tape seeds from the live window. A
   BAR fill asks only for the rows still missing, before the oldest row shown
   (they are in the frozen dataset; more could need a download), and restored
-  rows keep their public time labels. A forward tail snapshot that starts
-  after the browser's newest row leaves revealed bars in neither, so the chart
+  rows keep their public time labels. The fill starts once a chart has rows
+  and runs before viewport pages. A forward tail snapshot that starts after
+  the browser's newest row leaves revealed bars in neither, so the chart
   starts over from the tail and pages the window back, as it does after a
   final state that does not continue the series (tail runs only: a
   whole-window run keeps its rows, whose warmup history may not serve). A tail
@@ -98,9 +99,10 @@ leaderboard or requirement to prevent a user from editing their own local data.
   sliding list with the shift op. The final-state frame keeps its suffix from
   the in-memory window and starts its retained range at the tail or the
   suffix, whichever is earlier; the browser keeps its older rows only when the
-  frame continues its series (it replaces from a row the series holds, or
-  retains rows it holds). A step past the whole server window, as with the
-  16-bar multi-market transport tail, replaces the series as before.
+  frame continues its series (it replaces from a row the series holds, retains
+  rows it holds, or opens right after its newest closed row). A step past the
+  whole server window, as with the 16-bar multi-market transport tail,
+  replaces the series as before.
 - Legacy BAR preparation reads market rows once and defers builder and account
   work until advance or query. Old per-event chain bytes stay on an explicit
   compatibility path; new archives use range hashes.
