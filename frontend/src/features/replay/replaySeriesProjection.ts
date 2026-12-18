@@ -129,16 +129,10 @@ export function replaceReplaySeriesFromSnapshot(
   // series holds, and the revealed bars in between are in neither. Keeping
   // older rows would hide that hole, so the chart starts over from the tail:
   // viewers drop their history rows and page the window back from history.
-  // A tail that opens right after the newest closed row continues it; a
-  // forming row must be one the tail replaces.
   const last = store.last();
-  const continuesBeforeMs = last === null ? null
-    : last.replayClosed === true && Number.isSafeInteger(last.replayCloseTimeMs)
-      ? Number(last.replayCloseTimeMs) + 1
-      : Number(last.time) * 1_000;
   const startsAfter = preserveRevealedPrefix && replayBarBuilderWritesTail(builder)
-    && continuesBeforeMs !== null && bars.length > 0
-    && bars[0]!.open_time_ms > continuesBeforeMs;
+    && last !== null && bars.length > 0
+    && bars[0]!.open_time_ms > replaySeriesContinuesBeforeMs(last);
   store.seriesKey = asSeriesKey(buildReplayDatasetKey(snapshot));
   store.intervalSeconds = (
     isTradeBuilder(builder) ? builder.bar_builder.display_interval_ms : builder.display_interval_ms
@@ -166,6 +160,17 @@ export function applyReplayBarUpdate(
   for (const item of planned) last = applyPlannedReplayBarUpdate(store, item);
   if (last === null) throw new ReplaySeriesProjectionError("replay update batch is empty");
   return last;
+}
+
+/**
+ * Latest open time a following row may have to continue a series whose
+ * newest row is this one: right after a closed row's close, or the forming
+ * row's own open (a following series must replace it).
+ */
+export function replaySeriesContinuesBeforeMs(newest: KlineBar): number {
+  return newest.replayClosed === true && Number.isSafeInteger(newest.replayCloseTimeMs)
+    ? Number(newest.replayCloseTimeMs) + 1
+    : Number(newest.time) * 1_000;
 }
 
 export function replaceReplaySeriesFromFinalState(

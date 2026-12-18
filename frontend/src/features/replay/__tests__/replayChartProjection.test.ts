@@ -134,6 +134,14 @@ test("a chart cell drops its history rows and tells history when the execution s
     // The reset is consumed once.
     assert.deepEqual(await advance([6_060, 6_120], false), [6_000, 6_060, 6_120]);
     assert.equal(resets.at(-1), undefined);
+    // Several tail snapshots landed before this refresh: each continued the
+    // series, but together they start it after the chart's newest row.
+    store = { ...store, historyTargetBars: 10 } as typeof store;
+    assert.deepEqual(await advance([9_000, 9_060], false), [9_000, 9_060]);
+    assert.equal(resets.at(-1), true);
+    // A series that opens right after the newest closed row continues it.
+    assert.deepEqual(await advance([9_120, 9_180], false), [9_000, 9_060, 9_120, 9_180]);
+    assert.equal(resets.at(-1), undefined);
   } finally { release(); }
 });
 

@@ -11,6 +11,7 @@ import {
 } from "./replayViewerProjection.js";
 import type { ReplayRuntime, ReplayRuntimeLifecycle } from "./useReplayRuntime.js";
 import { ReplayTapeViewer, type ReplayTapeViewerObservation } from "./replayTapeViewer.js";
+import { replaySeriesContinuesBeforeMs } from "./replaySeriesProjection.js";
 
 interface ProjectionState {
   readonly loading: boolean;
@@ -172,9 +173,15 @@ export class ReplayChartProjection {
     if (!sourceBucketProjection) {
       // The execution series started over after a gap it could not bridge.
       // This chart's history rows belong to the old window; history pages
-      // the new one back from the tail.
+      // the new one back from the tail. Several closed-bar tail snapshots
+      // can also land between two refreshes, each continuing the series but
+      // together starting it after this chart's newest row.
       const resets = this.lifecycle.store.historyResets;
-      const restarted = resets !== this.historyResets && !this.seriesStore.isEmpty();
+      const newest = this.seriesStore.last();
+      const first = source.first();
+      const skipped = store.historyTargetBars > 0 && newest !== null && first !== null
+        && Number(first.time) * 1_000 > replaySeriesContinuesBeforeMs(newest);
+      const restarted = !this.seriesStore.isEmpty() && (resets !== this.historyResets || skipped);
       try {
         rebuildReplayViewerSeries(this.seriesStore, source, config.base_interval, this.interval,
           { preserveContextHistory: !restarted && !this.seriesStore.isEmpty(), publicTimeMs: boundary,
