@@ -1322,6 +1322,77 @@ test("a seam repair page is not cut to the rows a tail snapshot left out", async
   }
 });
 
+test("a repair that opens the chart keeps the newest rows when playback adds bars during the page", async (context) => {
+  const scope = globalThis as Record<string, unknown>;
+  const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };
+  for (const [name, value] of Object.entries(shims)) {
+    const previous = scope[name];
+    scope[name] = value;
+    context.after(() => { if (previous === undefined) delete scope[name]; else scope[name] = previous; });
+  }
+  const noop = () => {};
+  const document: Record<string, unknown> = { nodeType: 9, nodeName: "#document", activeElement: null,
+    addEventListener: noop, removeEventListener: noop };
+  const container = { nodeType: 1, nodeName: "DIV", tagName: "DIV", namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document, addEventListener: noop, removeEventListener: noop };
+  document.documentElement = document.body = container;
+  const root = createRoot(container as unknown as Element);
+  const start = BOUNDARY_MS - 60 * 60_000;
+  const row = (minute: number) => ({ time: epochSeconds((start + minute * 60_000) / 1000),
+    open: 100, high: 102, low: 99, close: 101, volume: 10, replayClosed: true,
+    replayCloseTimeMs: start + (minute + 1) * 60_000 - 1, replayLastBaseOpenMs: start + minute * 60_000 });
+  // A closed-bar tail that opens after the replay start: the first page is a
+  // seam repair at the chart's oldest row that also fills the snapshot target.
+  const seriesStore = new SeriesWindowStore({ maxBars: 6, intervalSeconds: 60 });
+  seriesStore.replace([26, 27, 28].map(row));
+  const requests: { before: number; limit: number }[] = [];
+  context.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input, "http://fixture.test");
+    const end = Number(url.searchParams.get("before_ms"));
+    const limit = Number(url.searchParams.get("limit"));
+    requests.push({ before: end, limit });
+    // Playback reveals two more bars while the first page is in flight.
+    if (requests.length === 1) for (const minute of [29, 30]) seriesStore.applyTick(row(minute));
+    const rows: ReturnType<typeof bar>[] = [];
+    for (let time = end - 60_000; time >= start && rows.length < limit; time -= 60_000) rows.unshift(bar(time));
+    return Response.json(response({ history_boundary_ms: start, bars: rows, revealed_boundary_ms: BOUNDARY_MS,
+      next_before_ms: rows[0]?.open_time_ms ?? end, has_more: true }));
+  });
+  const viewer = partialMock<ReplayViewerRuntime>({
+    seriesStore, actions: partialMock<ReplayViewerRuntime["actions"]>({}),
+    viewerState: partialMock<NonNullable<ReplayViewerRuntime["viewerState"]>>({
+      run_id: "run-1", selected_track_id: "track-1", display_interval: "1m",
+    }),
+  });
+  function Host() {
+    const store = partialMock<ReplayRuntime["store"]>({
+      sessionId: "adapter-1", dataEpoch: DATA_EPOCH, generation: 1, revealed: true, historyTargetBars: 6,
+      replayStartMs: start, virtualTimeMs: BOUNDARY_MS, sourceSequence: 0,
+      sessionConfig: partialMock<NonNullable<ReplayRuntime["store"]["sessionConfig"]>>({
+        exchange: "binance", market_type: "spot", symbol: "BTCUSDT", source_kind: "bar", base_interval: "1m",
+      }),
+    });
+    useReplayHistoryRuntime(partialMock<ReplayRuntime>({
+      store, replayStore: partialMock<ReplayRuntime["replayStore"]>({ seriesStore }),
+    }), viewer);
+    return null;
+  }
+  try {
+    await act(async () => { root.render(createElement(Host)); });
+    for (let turn = 0; turn < 20; turn += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    assert.deepEqual(requests[0], { before: start + 26 * 60_000, limit: 3 });
+    // Only the page's newest row still fit; the live edge stays in the chart.
+    assert.equal(seriesStore.barCount, 6);
+    assert.equal(seriesStore.rightTruncated, false);
+    const minutes = seriesStore.snapshot().map(item => (Number(item.time) * 1_000 - start) / 60_000);
+    assert.deepEqual(minutes, [25, 26, 27, 28, 29, 30]);
+  } finally {
+    await act(async () => { root.unmount(); });
+  }
+});
+
 test("the tail fill starts when the chart's first rows arrive and runs before a viewport page", async (context) => {
   const scope = globalThis as Record<string, unknown>;
   const shims = { window: globalThis, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true };

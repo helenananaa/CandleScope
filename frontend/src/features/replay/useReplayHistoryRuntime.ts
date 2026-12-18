@@ -370,6 +370,12 @@ export function useReplayHistoryRuntime(
       && (pendingRepairBeforeMs === null || repairOpensChart) && !viewer.seriesStore.rightTruncated
       ? snapshotTargetBars - viewer.seriesStore.barCount
       : 0;
+    // A repair that opens the chart has no rows before it, so it is a fill
+    // page from the oldest row and stays inside the store budget the same way.
+    const openingRoom = repairOpensChart && snapshotMissing > 0
+      ? viewer.seriesStore.maxBars - viewer.seriesStore.barCount
+      : 0;
+    const pageRoom = fillRoom ?? (openingRoom > 0 ? openingRoom : null);
     // Context history belongs only to the display store. The frozen base store
     // remains the execution/broker cursor and is never expanded by scrolling.
     const storeBeforeMs = replayHistoryStoreBeforeMs(
@@ -408,7 +414,7 @@ export function useReplayHistoryRuntime(
         revealedBoundaryMs: store.virtualTimeMs,
         dataEpoch: store.dataEpoch,
         limit: snapshotMissing > 0
-          ? Math.min(SNAPSHOT_FILL_PAGE_BARS, fillRoom ?? SNAPSHOT_FILL_PAGE_BARS, snapshotMissing)
+          ? Math.min(SNAPSHOT_FILL_PAGE_BARS, pageRoom ?? SNAPSHOT_FILL_PAGE_BARS, snapshotMissing)
           : Math.min(500, fillRoom ?? 500),
       });
       const latest = storeRef.current;
@@ -447,7 +453,7 @@ export function useReplayHistoryRuntime(
       }
       // Live rows may have arrived during the request. Keep the newest rows
       // of a fill page that still fit; older history stays one scroll away.
-      const room = fillRoom === null ? null : Math.max(0, viewer.seriesStore.maxBars - viewer.seriesStore.barCount);
+      const room = pageRoom === null ? null : Math.max(0, viewer.seriesStore.maxBars - viewer.seriesStore.barCount);
       const fitted = room !== null && page.bars.length > room;
       applyReplayHistoryPage(viewer.seriesStore, fitted ? { ...page, bars: page.bars.slice(page.bars.length - room) } : page, {
         expectedBeforeMs: beforeMs,
