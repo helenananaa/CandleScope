@@ -10,7 +10,11 @@ import pytest
 
 from app.core.proxy_pool import ProxyPool
 from app.data_engine.backfill.config import BackfillConfig
-from app.data_engine.backfill.fetcher import _SIBLING_GATES, HistoricalFetcher
+from app.data_engine.backfill.fetcher import (
+    _SIBLING_GATES,
+    HistoricalFetcher,
+    _SiblingGates,
+)
 from app.data_engine.backfill.lookahead import ColdTurn, _ReadAhead, current_turn
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.metrics import LayerMetrics
@@ -426,7 +430,7 @@ async def test_inflight_lookahead_shares_physical_limit_only_with_its_consumer(
         mixed_binding=SimpleNamespace(validate=lambda: None),
         metadata={"mixed_cold_candidates": True},
     )
-    gates = _SIBLING_GATES.set({})
+    gates = _SIBLING_GATES.set(_SiblingGates())
     try:
         incoming = _ReadAhead(engine, None, lambda: True, None)
         incoming.job = asyncio.create_task(incoming.read(task()))
@@ -612,6 +616,88 @@ async def test_balanced_rest_reselects_on_capacity_change_without_corrupting_a_r
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("limit", [1, 4])
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_balanced_batch_wakes_on_other_tunnel_return(monkeypatch, limit, cancel):
+    cfg, pool = config(), ProxyPool()
+    for route in cfg.proxy_routes:
+        route["max_concurrency"] = limit
+    monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+    transport = TransportLayer(cfg)
+    fetcher = HistoricalFetcher(
+        BackfillConfig(fetch_global_concurrency=2, history_archive_enabled=False),
+        transport,
+        cfg,
+    )
+    manager = fetcher._rate_limit_manager = RateLimitManager()
+    fetcher.memory_budget = MemoryBudget()
+    fetcher.memory_budget.register(
+        "history-backfill", limit_bytes=64 * 1024 * 1024, usage=dict
+    )
+    clients = {k: Exchange(manager) for k in "ab"}
+    for client in clients.values():
+        client.ready.set()
+    sent = []
+    waiting = asyncio.Event()
+    select = pool.select_rest
+    selections = []
+
+    async def choose(*args, **kwargs):
+        route = await select(*args, **kwargs)
+        selections.append(route.id)
+        if len(selections) == 3:
+            waiting.set()
+        return route
+
+    async def page(req, config):
+        name = req.proxy_route.id
+        sent.append(name)
+        return await clients[name].page()
+
+    monkeypatch.setattr(pool, "select_rest", choose)
+    binding = SimpleNamespace(
+        manages_physical_admission=True,
+        supports_download_window=True,
+        fetch_history_with_config=page,
+    )
+    transport._registry = SimpleNamespace(get_plugin=lambda _: binding)
+    work = asyncio.create_task(
+        fetcher.fetch(
+            [task(i * 6_000_000) for i in range(3)],
+            on_native_page=lambda _: pytest.fail("no data"),
+        )
+    )
+    try:
+        await asyncio.wait_for(waiting.wait(), 2)
+        assert selections == ["a", "b", "a"] and sent == ["a", "b"]
+        if cancel:
+            work.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(work, 2)
+            stats = get_public_admission(manager).snapshot()
+            assert (
+                stats["pending"] == stats["in_flight"] == fetcher._reserved_pages == 0
+            )
+            assert stats["counts"]["attempts"] == 2 and sent == ["a", "b"]
+            assert not any(pool._active.values())
+            assert not any(client.active for client in clients.values())
+            return
+        clients["b"].finish.set()
+        async with asyncio.timeout(1):
+            while len(sent) < 3 and not work.done():
+                await asyncio.sleep(0)
+        assert sent == ["a", "b", "b"] and clients["a"].active == 1
+        clients["a"].finish.set()
+        await asyncio.wait_for(work, 2)
+        assert get_public_admission(manager).snapshot()["counts"]["completed"] == 3
+        assert fetcher.metrics.get_counter("route_changes") == 1
+    finally:
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
+    assert not any(pool._active.values())
+
+
+@pytest.mark.anyio
 async def test_connection_handoff_does_not_send_new_arrivals_behind_the_woken_sibling(
     monkeypatch,
 ):
@@ -629,10 +715,9 @@ async def test_connection_handoff_does_not_send_new_arrivals_behind_the_woken_si
     )
     req = TransportRequest(desc, limit=83)
     quota = fetcher._rate_limit_rule(work, fetcher._historical_request(work, req))
-    gate = asyncio.Semaphore(0)
-    token = _SIBLING_GATES.set(
-        {"reuse:" + scope_rate_limit_rule(quota, "a").bucket_key: gate}
-    )
+    batch = _SiblingGates()
+    gate = batch.gate("reuse:" + scope_rate_limit_rule(quota, "a").bucket_key, 0)
+    token = _SIBLING_GATES.set(batch)
     pending = asyncio.create_task(gate.acquire())
     try:
         await asyncio.sleep(0)
@@ -669,19 +754,15 @@ async def test_queued_history_reselects_once_before_spending_or_sending(
     work = task()
     quota = fetcher._rate_limit_rule(work, fetcher._historical_request(work, req))
     scoped = scope_rate_limit_rule(quota, "a")
-    busy = asyncio.Semaphore(0)
+    batch = _SiblingGates()
     key = (
         "reuse:" + scoped.bucket_key
         if queued_on == "reuse"
         else "proxy:" + pool.routes(cfg, "binance")[0].url
     )
-    other = asyncio.Semaphore(0)
-    token = _SIBLING_GATES.set(
-        {
-            key: busy,
-            "reuse:" + scope_rate_limit_rule(quota, "b").bucket_key: other,
-        }
-    )
+    busy = batch.gate(key, 0)
+    other = batch.gate("reuse:" + scope_rate_limit_rule(quota, "b").bucket_key, 0)
+    token = _SIBLING_GATES.set(batch)
     seen = []
 
     async def physical(req):

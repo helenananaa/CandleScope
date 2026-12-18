@@ -85,12 +85,37 @@ ProgressCallback = Callable[
 ErrorCallback = Callable[[BackfillTask, str], Awaitable[None]]  # task, error_msg
 RateLimiter = Callable[[], Awaitable[None]]  # async sleep / token-bucket
 
+
+class _SiblingGate(asyncio.Semaphore):
+    """Wake undecided placements even if a holder releases during cancellation."""
+
+    def __init__(self, slots: int, returned: asyncio.Event):
+        super().__init__(slots)
+        self._returned = returned
+
+    def release(self) -> None:
+        super().release()
+        self._returned.set()
+        self._returned.clear()
+
+
+class _SiblingGates(dict[str, asyncio.Semaphore]):
+    def __init__(self):
+        super().__init__()
+        self.returned = asyncio.Event()
+
+    def gate(self, key: str, slots: int) -> asyncio.Semaphore:
+        if key not in self:
+            self[key] = _SiblingGate(slots, self.returned)
+        return self[key]
+
+
 # Per fetch() call: one gate per rate-limit bucket, sized to the endpoint's
 # concurrency. A call's tasks and archive-routed REST pieces (tails, fallback
 # ranges) share one deferrable chunk demand. Without the gate, a piece that met
 # its own sibling on a one-slot endpoint deferred the whole chunk and discarded
 # the sibling's rows, and every retry raced the same way (RC item 23, #446).
-_SIBLING_GATES: contextvars.ContextVar[dict[str, asyncio.Semaphore] | None] = (
+_SIBLING_GATES: contextvars.ContextVar[_SiblingGates | None] = (
     contextvars.ContextVar("backfill_fetch_sibling_gates", default=None)
 )
 
@@ -345,7 +370,7 @@ class HistoricalFetcher:
             connections = history_batch_connections()
         # Only a validated, still-running preview joins the batch. Independent
         # callers get their own gates and still meet in public admission.
-        gates = _SIBLING_GATES.set(incoming_gates if incoming_gates is not None else {})
+        gates = _SIBLING_GATES.set(incoming_gates if incoming_gates is not None else _SiblingGates())
         try:
             with connections:
                 if turn is not None:
@@ -512,17 +537,21 @@ class HistoricalFetcher:
             gate = self._sibling_gate(task, req) if pipeline or balanced else nullcontext()
             local = nullcontext() if pipeline else gate
             tunnel = self._tunnel_gate(req)
-            queued = (balanced and previous is None and req.proxy_route is not None
-                      and req.quota_reservation is None and
-                      any(isinstance(s, asyncio.Semaphore) and s.locked() for s in (reuse, local, tunnel)))
+            gates = _SIBLING_GATES.get()
+            if (balanced and gates is not None and previous is None and req.proxy_route is not None
+                    and req.quota_reservation is None
+                    and any(isinstance(s, asyncio.Semaphore) and s.locked() for s in (reuse, local, tunnel))):
+                # No await between checking the gates and registering the waiter.
+                # Take no slots until the first sibling returns, then choose once
+                # and queue normally so repeated arrivals cannot starve this page.
+                await gates.returned.wait()
+                if not self._route_before_gate(task):
+                    raise TransportError("Proxy policy changed while waiting for a history page")
+                previous = req.proxy_route
+                req.proxy_route = None
+                self._metrics.inc("route_rechecks")
+                continue
             async with (reuse or nullcontext()), local, tunnel:
-                if queued:
-                    if not self._route_before_gate(task):
-                        raise TransportError("Proxy policy changed while waiting for a history page")
-                    previous = req.proxy_route
-                    req.proxy_route = None
-                    self._metrics.inc("route_rechecks")
-                    continue
                 if previous is not None and req.proxy_route != previous:
                     self._metrics.inc("route_changes")
                 siblings = gate if isinstance(gate, asyncio.Semaphore) else None
@@ -1341,10 +1370,7 @@ class HistoricalFetcher:
         if gates is not None and len(preferred_groups) >= self._global_fetch_concurrency():
             # Keep this soft preference separate from the hard bucket limit:
             # a later sibling may find another exit cooling or persistently slow.
-            key = "reuse:" + rule.bucket_key
-            if key not in gates:
-                gates[key] = asyncio.Semaphore(1)
-            return gates[key]
+            return gates.gate("reuse:" + rule.bucket_key, 1)
         return None
 
     def _get_exchange_semaphore(
@@ -1375,10 +1401,7 @@ class HistoricalFetcher:
         route = request.proxy_route
         if gates is None or route is None:
             return nullcontext()
-        key = "proxy:" + route.url
-        if key not in gates:
-            gates[key] = asyncio.Semaphore(route.max_concurrency)
-        return gates[key]
+        return gates.gate("proxy:" + route.url, route.max_concurrency)
 
     def _sibling_gate(self, task: BackfillTask, request: TransportRequest | None = None):
         """Queue one fetch's REST work behind its own siblings on an endpoint.
@@ -1397,10 +1420,7 @@ class HistoricalFetcher:
             limit = rule.max_concurrency or self._rate_limit_policy(task).concurrency_for(task.market_type)
         except Exception:
             return nullcontext()  # No known endpoint limit: keep the old behaviour.
-        gate = gates.get(rule.bucket_key)
-        if gate is None:
-            gate = gates[rule.bucket_key] = asyncio.Semaphore(max(1, int(limit)))
-        return gate
+        return gates.gate(rule.bucket_key, max(1, int(limit)))
 
     def _global_fetch_concurrency(self) -> int:
         configured = getattr(self._cfg, "fetch_global_concurrency", None)
