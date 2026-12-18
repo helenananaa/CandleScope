@@ -205,6 +205,8 @@ class DualClockSimulationKernel:
         end_time_ms: int | None = None,
         combined_callbacks: bool = False,
     ) -> SimulationResult:
+        from app.market_dataset.trades import trade_source_sequence
+
         if tick_callback is not None and fill_callback is not None and not combined_callbacks:
             raise MarketDatasetError("tick and fill callbacks must use one strategy clock", code="FIDELITY_UNSUPPORTED")
         if self.process_orders_on_close and close_callback is None:
@@ -348,9 +350,7 @@ class DualClockSimulationKernel:
                     "dual-clock kernel received unsupported role",
                     code="FIDELITY_MISLABEL",
                 )
-            source_sequence = int(
-                trade.payload.get("source_sequence") or trade.sequence
-            )
+            source_sequence = trade_source_sequence(trade)
             if self._last_source_sequence is not None:
                 if source_sequence <= self._last_source_sequence:
                     raise MarketDatasetError(
