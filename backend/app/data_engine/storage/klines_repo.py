@@ -4,7 +4,8 @@ import sqlite3
 import time
 import logging
 import threading
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable
@@ -187,6 +188,58 @@ def _connect(
         ),
         logger=logger,
     )
+
+
+_history_batch = ContextVar("kline_history_batch", default=None)
+
+
+@contextmanager
+def history_batch_connections():
+    """Keep up to two idle SQLite handles only for one cold fetch.
+
+    run_storage propagates this scope to worker threads. A late lookahead
+    can outlive its producer, so closing the scope must never close a busy
+    handle or let a returning worker put one back after shutdown.
+    """
+    idle: list[sqlite3.Connection] = []
+    lock = threading.Lock()
+    path = KLINES_DB_PATH
+    closed = False
+
+    @contextmanager
+    def borrow():
+        with lock:
+            eligible = not closed and path == KLINES_DB_PATH
+            conn = idle.pop() if eligible and idle else None
+        if conn is None:
+            conn = _connect()
+        try:
+            yield conn
+            with lock:
+                if eligible and not closed and not conn.in_transaction and len(idle) < 2:
+                    idle.append(conn)
+                    conn = None
+        finally:
+            if conn is not None:
+                conn.close()
+
+    token = _history_batch.set(borrow)
+    try:
+        yield
+    finally:
+        _history_batch.reset(token)
+        with lock:
+            closed = True
+            while idle:
+                idle.pop().close()
+
+
+@contextmanager
+def history_connection():
+    """A lease ends with the transaction. Never keep a cursor across I/O."""
+    borrow = _history_batch.get()
+    with (borrow() if borrow else closing(_connect())) as conn, conn:
+        yield conn
 
 
 def _migrate_kline_series_identity(conn: sqlite3.Connection) -> None:
@@ -480,7 +533,8 @@ def upsert_klines(
         else nullcontext()
     )
     with write_guard:
-        with (nullcontext(_connection) if _connection is not None else _connect()) as conn:
+        connect = history_connection if _history_batch.get() is not None else _connect
+        with (nullcontext(_connection) if _connection is not None else connect()) as conn:
             with guarded_write(conn, series_values(symbol, interval, exchange, market_type, identity),
                                commit=_connection is None, native_rows=rows, source=source):
                 if source in {"backfill_aggregated", "data_manager_composite_closed", "settings_manual_repair", "repair_derived_verified", "manual_history_derived"}:

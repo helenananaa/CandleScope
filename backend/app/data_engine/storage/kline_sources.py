@@ -12,6 +12,7 @@ import json
 import sqlite3
 from contextlib import closing, nullcontext
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 from app.data_engine.ingestion.models import (
@@ -117,7 +118,7 @@ def _schema(conn) -> None:
 
 
 def rest_watermark() -> int:
-    with closing(klines_repo._connect()) as conn, conn:
+    with klines_repo.history_connection() as conn:
         _schema(conn)
         return int(
             conn.execute(
@@ -217,16 +218,30 @@ def _decision(previous, event, value_hash, watermark):
     return "selected"
 
 
+def _journal_revision(conn):
+    from .revisions import current_revision
+
+    try:
+        return current_revision(conn)
+    except sqlite3.OperationalError as error:
+        if 'no such table: kline_revision_clock' not in str(error):
+            raise
+        # Standalone legacy journals have no D126 permission owner.
+        return 0
+
+
 def record(
     event: MarketEvent,
     descriptor: StreamDescriptor,
     *,
     rest_watermark: int | None = None,
     _connection=None,
+    _empty_page=None,
 ) -> dict:
     envelope = dict(event.data["source_candle"])
     envelope.pop("_source_receipt", None)
-    key, opened = series(descriptor), event.data["open_time"]
+    key = series(descriptor) if _empty_page is None else _empty_page[0]
+    opened = event.data["open_time"]
     semantic = {name: _decimal_identity(envelope[name]) for name in _DECIMALS}
     semantic.update(
         timestamp=opened,
@@ -241,7 +256,7 @@ def record(
         if name in envelope:
             semantic[name] = envelope[name]
     value_hash = hashlib.sha256(_json(semantic).encode()).hexdigest()
-    from .revisions import acquisition_delete_floor, current_revision, StaleAcquisition
+    from .revisions import acquisition_delete_floor, StaleAcquisition
     requested_permission = acquisition_delete_floor(None)
     observation_identity = [envelope, event.source.value, rest_watermark]
     if event.source != DataSource.WEBSOCKET and requested_permission is not None:
@@ -261,14 +276,8 @@ def record(
             if _connection is None:
                 _schema(conn)
                 conn.execute("BEGIN IMMEDIATE")
-            previous = _head(conn, key, opened)
-            try:
-                head_revision = current_revision(conn)
-            except sqlite3.OperationalError as error:
-                if 'no such table: kline_revision_clock' not in str(error):
-                    raise
-                # Standalone legacy journals have no D126 permission owner.
-                head_revision = 0
+            previous = _head(conn, key, opened) if _empty_page is None else None
+            head_revision = _journal_revision(conn) if _empty_page is None else _empty_page[1]
             permission = (requested_permission if requested_permission is not None else
                           head_revision if event.source == DataSource.WEBSOCKET else 0)
             if type(permission) is not int or not 0 <= permission <= head_revision:
@@ -282,7 +291,7 @@ def record(
                 conn.execute('UPDATE kline_source_heads SET permission_floor=MAX(permission_floor,?) '
                              'WHERE series=? AND open_time=? AND value_hash=?',
                              (permission,key,opened,value_hash))
-            existing = conn.execute(
+            existing = None if _empty_page is not None else conn.execute(
                 "SELECT * FROM kline_source_observations WHERE series=? AND open_time=? AND observation_hash=?",
                 (key, opened, observation_hash),
             ).fetchone()
@@ -376,12 +385,36 @@ def record(
             }
 
 
+def _empty_history_page(conn, events, descriptor):
+    """Prove a whole page unused under the batch's existing writer lock.
+
+    Journal inserts do not advance the canonical revision clock. Duplicate
+    opens and any previous observation (even unselected) need per-row checks.
+    """
+    if not isinstance(events, (list, tuple)) or not 2 <= len(events) <= 1000:
+        return None
+    if not all(event.data["source_candle"].get("_source_delivery_owner") == "history" for event in events):
+        return None
+    opens = [event.data["open_time"] for event in events]
+    if any(type(t) is not int for t in opens) or any(a >= b for a, b in pairwise(opens)):
+        return None
+    key = series(descriptor)
+    args = (key, opens[0], opens[-1])
+    if conn.execute("SELECT 1 FROM kline_source_heads WHERE series=? AND open_time BETWEEN ? AND ? LIMIT 1",
+                    args).fetchone() or conn.execute(
+                        "SELECT 1 FROM kline_source_observations WHERE series=? AND open_time BETWEEN ? AND ? LIMIT 1",
+                        args).fetchone():
+        return None
+    return key, _journal_revision(conn)
+
+
 def record_batch(events, descriptor, watermark):
-    with closing(klines_repo._connect()) as conn, conn:
+    with klines_repo.history_connection() as conn:
         _schema(conn)
         conn.execute("BEGIN IMMEDIATE")
+        empty = _empty_history_page(conn, events, descriptor)
         return [
-            record(event, descriptor, rest_watermark=watermark, _connection=conn)
+            record(event, descriptor, rest_watermark=watermark, _connection=conn, _empty_page=empty)
             for event in events
         ]
 
@@ -688,9 +721,10 @@ def filter_projection_rows(
             if not source_window_verified:
                 continue
         refs = row.get("source_refs", [])
-        if refs and not references_current(conn, refs):
-            continue
         head = _head(conn, key, row["open_time"]) if native_identity else None
+        # A single native receipt is already covered by this exact head read.
+        if refs and not (head is not None and refs == [_ref(head)]) and not references_current(conn, refs):
+            continue
         if head is not None:
             data = json.loads(head["data_json"])
             if not head["is_closed"] or any(row.get(k) != data[k] for k in _VALUES):
@@ -717,14 +751,16 @@ def acknowledge_history_projection(conn, rows: list[dict]) -> None:
     replay. A rollback must leave both the projection and receipt uncommitted.
     Derived writes and websocket receipts retain their market-delivery ack.
     """
-    for row in rows:
-        ref = row.get("_history_source_ref")
-        if ref is not None:
-            conn.execute(
-                "UPDATE kline_source_heads SET delivered_revision=? "
-                "WHERE series=? AND open_time=? AND revision=?",
-                (ref["revision"], ref["series"], ref["open_time"], ref["revision"]),
-            )
+    receipts = [
+        (ref["revision"], ref["series"], ref["open_time"], ref["revision"])
+        for row in rows if (ref := row.get("_history_source_ref")) is not None
+    ]
+    if receipts:
+        conn.executemany(
+            "UPDATE kline_source_heads SET delivered_revision=? "
+            "WHERE series=? AND open_time=? AND revision=?",
+            receipts,
+        )
 
 
 # Selected source values have their own revision domain. Do not use the global
