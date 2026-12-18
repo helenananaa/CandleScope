@@ -12,6 +12,7 @@ def test_cold_range_worker_needs_no_http_imports(tmp_path):
         import asyncio
         import importlib.abc
         import json
+        import multiprocessing
         import os
         import sys
 
@@ -31,6 +32,7 @@ def test_cold_range_worker_needs_no_http_imports(tmp_path):
         sys.meta_path.insert(0, NoHTTP())
         from app.data_engine.data_manager.models import BarData
         from app.indicator.history_worker import BuiltinHistoryExecutor
+        from app.indicator.range_projection import replace_range_from_snapshot
 
         async def main():
             executor = BuiltinHistoryExecutor()
@@ -46,9 +48,14 @@ def test_cold_range_worker_needs_no_http_imports(tmp_path):
                 result = await executor.run(request, len(bars))
                 pid = executor.snapshot()['worker']['pid']
                 assert pid != os.getpid()
+                worker, = (p for p in multiprocessing.active_children() if p.pid == pid)
+                assert worker.is_alive()
                 assert result['type'] == 'indicator.replace_range'
                 assert result['range'] == {{'start': 480, 'end': 600}}
                 assert result['warmupBars'] == 4 and result['targetBars'] == 5
+                child = replace_range_from_snapshot(result, reason='cached', start_s=540, end_s=600)
+                assert child['seed'] == {{'state': 'converged', 'warmupBars': 4, 'seedBars': 8}}
+                assert child['targetBars'] == 2 and '_targetTimes' not in child
                 assert result['lines'][0]['data'] == [
                     {{'time': 480, 'value': 105.0}},
                     {{'time': 540, 'value': 106.0}},
@@ -68,12 +75,9 @@ def test_cold_range_worker_needs_no_http_imports(tmp_path):
                                for name in sys.modules)
             finally:
                 await asyncio.to_thread(executor.close)
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                raise AssertionError('Owned range worker survived close')
+            # Process.close() retires the handle after join. Check the same
+            # child object without sending a signal to a possibly reused PID.
+            assert worker not in multiprocessing.active_children(), 'Owned range worker survived close'
             print(json.dumps({{'workerPid': pid, 'range': result['range'],
                               'workerExited': True, 'httpImportsBlocked': True}}))
 

@@ -7,6 +7,7 @@ Three outputs: DIF, DEA (signal), HIST (histogram).
 """
 from __future__ import annotations
 
+from collections import deque
 from typing import Any
 
 from app.data_engine.data_manager.models import BarData
@@ -48,7 +49,11 @@ class MACDIndicator(Indicator):
         self._slow_sum: float = 0.0
         self._signal_count: int = 0
         self._signal_sum: float = 0.0
-        self._hist_color_data: list[dict] = []
+        self._hist_color_data: deque[dict] = deque()
+
+    def retain_outputs(self, limit: int) -> None:
+        super().retain_outputs(limit)
+        self._hist_color_data = deque(self._hist_color_data, maxlen=self._output_limit)
 
     def _reset_state(self) -> None:
         self._fast_ema = None
@@ -59,7 +64,7 @@ class MACDIndicator(Indicator):
         self._slow_sum = 0.0
         self._signal_count = 0
         self._signal_sum = 0.0
-        self._hist_color_data = []
+        self._hist_color_data = deque(maxlen=self._output_limit)
 
     def init(self, bars: list[BarData]) -> None:
         self._reset_state()
@@ -191,7 +196,7 @@ class MACDIndicator(Indicator):
                 "color": self._hist_up_color,
                 "series_type": SeriesType.HISTOGRAM,
                 "pane": PaneType.SEPARATE,
-                "color_data": self._hist_color_data,
+                "color_data": list(self._hist_color_data),
             },
         }
 

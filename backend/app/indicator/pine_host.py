@@ -8,6 +8,8 @@ from candlescope_plugin_sdk import AnalyzeRequest, ExecuteBatchResult, Diagnosti
 from app.core.executors import run_indicator
 from app.data_engine.interval_policy import parse_interval_spec
 from app.exchanges.symbol_catalog import get_cached_symbol_metadata
+from app.backtest.pine_ticker import venue_storage_symbol
+from .pine_host_inputs import requested_contexts, requested_market
 
 
 def pine_interval(value):
@@ -35,7 +37,7 @@ def pine_timeframe(interval):
 
 def symbol_metadata(exchange, market_type, symbol):
     market_type = {"usdm": "futures", "swap": "futures"}.get(market_type, market_type)
-    row = get_cached_symbol_metadata(exchange, market_type, symbol.removesuffix(".P"))
+    row = get_cached_symbol_metadata(exchange, market_type, venue_storage_symbol(exchange, market_type, symbol))
     if market_type == "coinm" or (row and row.get("inverseContract")):
         raise ValueError("PINE_INVERSE_CONTRACT_UNSUPPORTED: inverse contract accounting is unavailable")
     if not row or not row.get("priceTickSize"):
@@ -146,7 +148,9 @@ class PineHostInputs:
             if not supplied:
                 return replace(request, params=params, options=common_options), None
             metadata = symbol_metadata(request.exchange, request.market_type, request.symbol)
-            if metadata and not supplied.get("chartMetadata"):
+            # The SDK already supplies the exact decimal catalog grid. Sending
+            # its rational spelling as a second override can conflict (0.10 vs 0.1).
+            if metadata and not sdk.options.get("pineChartMetadata") and not supplied.get("chartMetadata"):
                 supplied["chartMetadata"] = metadata
             options = {**sdk.options, **common_options, "pineHost": supplied,
                        "pineAlerts": request.params.get("__pineAlerts") is True,
@@ -162,13 +166,21 @@ class PineHostInputs:
             pairs = compiled_contexts(requirements, symbol, timeframe, contexts)
             owner = request.options.get("pineLeaseId") if request.transport.startswith("websocket.") else None
             known = {(item["symbol"], item["timeframe"]) for item in contexts}
-            wanted = set()
+            providers = {}
+            declared = {}
+            if "pineRequestContexts" in sdk.options:
+                declared = {(s, tf): market for s, tf, market in requested_contexts(sdk, [])}
             for requested_symbol, requested_timeframe in pairs:
-                if (requested_symbol, requested_timeframe) not in known:
-                    exchange, raw_symbol = (requested_symbol.split(":", 1) if ":" in requested_symbol else (request.exchange, requested_symbol))
-                    wanted.add((raw_symbol.removesuffix(".P"), pine_interval(requested_timeframe), exchange.lower(), request.market_type))
+                if (requested_symbol, requested_timeframe) in known:
+                    continue
+                exchange, market, ticker = requested_market(
+                    sdk.context, requested_symbol, declared.get((requested_symbol, requested_timeframe)),
+                )
+                providers[requested_symbol, requested_timeframe] = (
+                    ticker, pine_interval(requested_timeframe), exchange, market,
+                )
             if owner:
-                await self.reconcile(owner, wanted)
+                await self.reconcile(owner, set(providers.values()))
             from app.data_preparation.native_plan import requested_lookbacks
             lookbacks = requested_lookbacks("\n".join([request.source, *supplied.get("libraries", {}).values()]),
                 symbol=symbol, interval=request.interval, explicit=True)
@@ -182,33 +194,28 @@ class PineHostInputs:
                 now = revealed if revealed is not None else int(time.time() * 1000)
                 if (requirements.get("execution") or {}).get("clock") == "explicitTimestampWhenEvaluated" and "executionTimes" not in supplied:
                     supplied["executionTimes"] = [min(spec.next_ms(t) - 1, now) if revealed is not None else spec.next_ms(t) - 1 if bar.is_closed else now for t, bar in zip(times, bars)]
-                known = {(item["symbol"], item["timeframe"]) for item in contexts}
                 manager = self.data_manager()
-                for requested_symbol, requested_timeframe in pairs:
-                    if (requested_symbol, requested_timeframe) in known:
-                        continue
+                chart_close = spec.next_ms(times[-1]) - 1
+                end = chart_close if bars[-1].is_closed and revealed is None else min(now, chart_close)
+                for (requested_symbol, requested_timeframe), provider in providers.items():
+                    raw_symbol, interval, exchange, market = provider
                     if manager is None:
                         raise ValueError("PINE_REQUEST_DATA_MISSING: market data service is unavailable")
-                    exchange, raw_symbol = (requested_symbol.split(":", 1) if ":" in requested_symbol else (request.exchange, requested_symbol))
-                    interval = pine_interval(requested_timeframe)
                     requested_spec = parse_interval_spec(interval)
                     if requested_spec is None:
                         raise ValueError("PINE_REQUEST_INTERVAL_INVALID: unsupported requested interval")
-                    if owner:
-                        await self.subscribe(owner, manager, raw_symbol.removesuffix(".P"), interval, exchange.lower(), request.market_type)
                     warmup = (supplied.get("requestWarmupBars") or {}).get(f"{requested_symbol}:{requested_timeframe}",
                         lookbacks.get((requested_symbol, requested_timeframe)))
                     if type(warmup) is not int or not 0 <= warmup <= 5000:
                         raise ValueError(f"PINE_REQUEST_WARMUP_REQUIRED: declare requestWarmupBars for {requested_symbol}:{requested_timeframe}")
+                    if owner:
+                        await self.subscribe(owner, manager, *provider)
                     start = requested_spec.floor_ms(times[0])
                     for _ in range(max(1, warmup)):
                         start = requested_spec.previous_ms(start)
-                    end = spec.next_ms(times[-1]) - 1 if bars[-1].is_closed else min(now, spec.next_ms(times[-1]) - 1)
-                    if revealed is not None:
-                        end = min(end, revealed)
-                    result = await run_indicator(manager.query, raw_symbol.removesuffix(".P"), interval,
-                        start_ms=start, end_ms=end, limit=100_000, exchange=exchange.lower(),
-                        market_type=request.market_type, auto_backfill=revealed is None, backfill_reason="pine_request")
+                    result = await run_indicator(manager.query, raw_symbol, interval,
+                        start_ms=start, end_ms=end, limit=100_000, exchange=exchange,
+                        market_type=market, auto_backfill=revealed is None, backfill_reason="pine_request")
                     if result.missing_ranges or result.history_state == "pending":
                         raise ValueError(f"PINE_REQUEST_DATA_PENDING: requested history has gaps for {requested_symbol} {requested_timeframe}")
                     rows = []
@@ -216,19 +223,31 @@ class PineHostInputs:
                     for bar in result.bars:
                         stamp = int(bar.time)
                         millis = stamp * 1000 if stamp < 100_000_000_000 else stamp
-                        if millis <= end and (not bars[-1].is_closed or requested_spec.next_ms(millis) - 1 <= end):
-                            rows.append({"time": millis // 1000, **{k: float(getattr(bar, k)) for k in ("open", "high", "low", "close", "volume")}})
-                            provider_forming = not bool(getattr(bar, "is_closed", True))
+                        forming = not bool(getattr(bar, "is_closed", True))
+                        if millis > end:
+                            continue
+                        if forming and (bars[-1].is_closed or revealed is not None):
+                            continue
+                        # Replay clips every context together below, including
+                        # explicit host rows. Live data may preview a forming bar.
+                        if revealed is None and not forming and requested_spec.next_ms(millis) - 1 > end:
+                            continue
+                        rows.append({"time": millis // 1000, **{k: float(getattr(bar, k)) for k in ("open", "high", "low", "close", "volume")}})
+                        provider_forming = forming
                     if not rows:
                         raise ValueError(f"PINE_REQUEST_DATA_MISSING: waiting for {requested_symbol} {requested_timeframe}")
                     contexts.append({"symbol": requested_symbol, "timeframe": requested_timeframe, "bars": rows, "forming": provider_forming})
-                    remote_metadata = symbol_metadata(exchange.lower(), request.market_type, raw_symbol)
+                    remote_metadata = symbol_metadata(exchange, market, raw_symbol)
                     if remote_metadata:
                         supplied.setdefault("symbolMetadata", {})[requested_symbol] = remote_metadata
                 if revealed is not None:
                     for context in contexts:
                         requested_spec = parse_interval_spec(pine_interval(context["timeframe"]))
-                        context["bars"] = [row for row in context["bars"] if requested_spec.next_ms(row["time"] * 1000) - 1 <= revealed]
+                        confirmed = context["bars"][:-1] if context.get("forming") else context["bars"]
+                        context["bars"] = [
+                            row for row in confirmed
+                            if requested_spec.next_ms(row["time"] * 1000) - 1 <= end
+                        ]
                         context["forming"] = False
                 supplied["contexts"] = contexts
             if "executionTimes" in supplied:

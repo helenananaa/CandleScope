@@ -21,6 +21,7 @@ import hashlib
 import json
 import threading
 import time
+from bisect import bisect_left
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -29,8 +30,10 @@ from app.core import config
 from app.data_engine.interval_policy import is_monthly_interval, parse_interval_ms
 from app.data_engine.kline_quality import incoming_source_can_replace
 from app.indicator.events import IndicatorEvent, IndicatorEventType
+from app.indicator.range_projection import filter_payload_to_range
 from app.indicator.serialization import build_indicator_snapshot_payload
 from app.indicator.series_revision import SeriesRevisionRegistry
+from app.indicator.warmup import indicator_warmup_bars
 
 
 class IndicatorRangeRevisionChangedError(RuntimeError):
@@ -904,15 +907,13 @@ class IndicatorRangeResultService:
         interval_ms = parse_interval_ms(interval)
         if interval_ms is None or interval_ms <= 0:
             return list(earlier)
-        step_seconds = max(1, interval_ms // 1000)
-        lower_bound = max(0, int(start) - max(0, int(warmup_bars)) * step_seconds)
         selected: dict[int, Any] = {}
         for bar in [*later, *earlier]:
             try:
                 bar_time = int(bar.time)
             except (AttributeError, TypeError, ValueError):
                 continue
-            if bar_time < lower_bound or bar_time > int(end):
+            if bar_time > int(end):
                 continue
             existing = selected.get(bar_time)
             if existing is None or incoming_source_can_replace(
@@ -920,7 +921,11 @@ class IndicatorRangeResultService:
                 getattr(bar, "source", None),
             ):
                 selected[bar_time] = bar
-        return [selected[item] for item in sorted(selected)]
+        # The query already followed the exchange calendar. Preserve actual
+        # predecessor bars over weekends, holidays and session breaks.
+        times = sorted(selected)
+        first = bisect_left(times, int(start))
+        return [selected[t] for t in times[max(0, first - max(0, int(warmup_bars))):]]
 
     @staticmethod
     def _bars_are_strictly_contiguous(
@@ -1254,10 +1259,7 @@ class IndicatorRangeResultService:
             return
         meta = {
             "kind": "builtin",
-            "exchange": event.key.exchange,
-            "market_type": event.key.market_type,
-            "symbol": event.key.symbol,
-            "interval": event.key.interval,
+            **meta_from_key(event.key),
             "name": event.key.indicator_name,
             "params": dict(event.key.params),
             "indicatorId": event.key.uid,
@@ -1272,6 +1274,16 @@ class IndicatorRangeResultService:
                 return
             if revision_token != self.revision_token_for_meta(meta):
                 return
+        # The input span of a live seed includes its warmup. Only the
+        # converged suffix can answer a history request; absent or transient
+        # values before that boundary must never displace warmed history.
+        warmup = indicator_warmup_bars(meta["name"], meta["params"])
+        points = next((output.data for output in event.full_result.outputs.values() if output.data), ())
+        if len(points) <= warmup:
+            return
+        start = max(start, points[warmup].timestamp)
+        if end < start:
+            return
         snapshot = build_indicator_snapshot_payload(
             client_id="__indicator_range_cache__",
             indicator_id=event.key.uid,
@@ -1283,6 +1295,17 @@ class IndicatorRangeResultService:
             params=dict(event.key.params),
             result=event.full_result,
         )
+        times = [p.timestamp for p in points if start <= p.timestamp <= end]
+        if not times:
+            return
+        if warmup:
+            snapshot = filter_payload_to_range(snapshot, start, end, ordered_times=True)
+        snapshot.update({
+            "_targetTimes": times,
+            "targetBars": len(times),
+            "warmupBars": warmup,
+            "seed": {"state": "converged", "warmupBars": warmup, "seedBars": warmup},
+        })
         self.put_payload(
             meta,
             snapshot,

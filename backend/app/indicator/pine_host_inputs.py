@@ -147,6 +147,27 @@ def requested_data(request, requirements, data_manager):
         **({"pineRequestSymbolProfiles": symbol_profiles} if symbol_profiles else {})}
 
 
+def requested_market(context, symbol, declared=None):
+    """Resolve a venue-defined perpetual alias before inheriting the chart market."""
+    venue, sep, ticker = symbol.partition(":")
+    if not sep:
+        venue, ticker = context.exchange, symbol
+    if not venue or not ticker:
+        raise ValueError("PINE_REQUEST_SYMBOL_INVALID: expected exchange and instrument")
+    venue = venue.lower()
+    market = declared or context.market_type
+    storage = venue_storage_symbol(venue, market.lower(), ticker)
+    # Only the venue can authorize removal of a ticker suffix. In particular
+    # a literal .P in another venue's instrument id must survive unchanged.
+    if storage == ticker:
+        contract = venue_storage_symbol(venue, "futures", ticker)
+        if contract != ticker and venue_pine_ticker(venue, "futures", contract) == ticker:
+            if declared is not None:
+                raise ValueError("PINE_REQUEST_MARKET_CONFLICT: ticker contradicts marketType")
+            market, storage = "futures", contract
+    return venue, market, storage
+
+
 def requested_contexts(request, requirements):
     """Resolve finite provider keys, never evaluate source or guess a dynamic key.
 
@@ -171,6 +192,7 @@ def requested_contexts(request, requirements):
         if item.get("metadata") is not None:
             from app.backtest.native_contracts import PineChartMetadata
             PineChartMetadata.model_validate(item["metadata"])
+        _, market, _ = requested_market(request.context, symbol, item.get("marketType"))
         key = symbol, timeframe
         if key in contexts and contexts[key] != market:
             raise ValueError("A Pine provider key cannot name two market types.")
@@ -184,7 +206,7 @@ def requested_contexts(request, requirements):
         resolved = []
         for field, inherited, kinds in (
             ("symbol", chart_symbol, {"currentContextSymbol", "rootChartSymbol"}),
-            ("timeframe", chart_timeframe, {"currentContextTimeframe"}),
+            ("timeframe", chart_timeframe, {"currentContextTimeframe", "rootChartTimeframe"}),
         ):
             argument = item.get(field, {})
             if argument.get("kind") == "literal":
@@ -194,8 +216,9 @@ def requested_contexts(request, requirements):
             else:
                 unresolved = True
                 resolved.append(None)
-        if None not in resolved:
-            contexts.setdefault(tuple(resolved), request.context.market_type)
+        if None not in resolved and tuple(resolved) not in contexts:
+            _, market, _ = requested_market(request.context, resolved[0])
+            contexts[tuple(resolved)] = market
     if unresolved and not explicit:
         raise ValueError("Dynamic Pine requests need explicit symbol/timeframe contexts in the indicator's data settings.")
     if len(contexts) > 16:
@@ -204,8 +227,11 @@ def requested_contexts(request, requirements):
 
 
 def host_pine_timeframe(value):
-    interval = parse_interval_spec(value).canonical
-    match = re.fullmatch(r"(\d+)([smhdwM])", interval)
+    spec = parse_interval_spec(value)
+    # Pine binds the duration; chart clocks and barBasis still use the
+    # complete qualified interval (including the anchor or time zone).
+    duration = spec.canonical.split("~", 1)[0] if spec is not None else ""
+    match = re.fullmatch(r"(\d+)([smhdwM])", duration)
     if match is None:
         raise ValueError("Unsupported chart timeframe for Pine requests.")
     amount, unit = match.groups()

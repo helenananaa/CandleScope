@@ -130,6 +130,12 @@ class CalculationRegistry:
     async def _collect(self):
         while True:
             await asyncio.sleep(self.sweep_seconds)
+            # Disable can revoke an activation before it finishes draining.
+            # Retry failed releases on the sweep, never on every admission.
+            # _begin_close keeps the slot pinned and coalesces active closes.
+            for entry in tuple(self._entries.values()):
+                if entry.retired and entry.closing is not None and entry.closing.done():
+                    self._begin_close(entry)
             self._expire_idle()
 
     @asynccontextmanager
