@@ -6,6 +6,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+
 from app.data_engine.backfill.fetcher import HistoricalFetcher
 from app.data_engine.backfill.lookahead import ColdTurn, _ReadAhead
 from app.data_engine.backfill.models import BackfillTask
@@ -31,7 +32,6 @@ from app.exchanges.ccxt_ext.venue_history import (
     _fetch_binance_raw,
 )
 from app.exchanges.rate_limits import RateLimitManager
-
 from tests.test_binance_backfill_fetcher import _make_binance_rows
 from tests.test_ccxt_fork_kline import MARKET, fork_exchange
 from tests.test_mixed_backfill_composed_admission import (
