@@ -69,6 +69,17 @@ model state and credentials. The SDK retires model instances whose Host sessions
 are no longer active. Idle delivery polling reads a consistent snapshot and only
 renews a lease when needed, instead of taking a SQLite writer on every poll.
 
+If an HTTP reply ends before its declared length, the SDK reconnects and
+retries the pending result without running the model again. When the Host
+rejects a decision, the receipt binds the submitted result digest to the
+recorded validation failure. Only that model session ends. Use the updated
+SDK and Host together for this rejection handling.
+
+Model snapshots must fit within 29 JSON levels, counting the state object
+and the deepest value. The next poll needs three more levels for the response,
+call and bootstrap objects. Finished smoke checks keep the audit digests and
+release unpinned private snapshots. Run checkpoints keep their recovery state.
+
 Wire JSON sorts object keys, uses compact separators, ASCII escaping and UTF-8,
 rejects duplicate keys, non-finite values and oversized/deep structures, and
 uses SHA-256. Host computes state/output hashes. No model may write an account,

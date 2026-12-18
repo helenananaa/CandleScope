@@ -214,15 +214,18 @@ class ExternalCallJournal:
                 return self._record(row)
             if session["status"] != "ACTIVE" or cursor != session["last_completed"] + 1:
                 _fail("external response is out of Host order")
-            if validated.state_json is not None:
-                self._save_state(connection, run_id, validated.state_hash, validated.state_json)
             status = "FAILED" if "error" in validated.recorded else ("CLOSED" if row["operation"] == "close" else "ACTIVE")
+            # Smoke probes have no resume path. Keep their audit digests and
+            # retry fences, but release the private state on success or failure.
+            terminal_smoke = run_id.startswith("smoke_") and status != "ACTIVE"
+            if validated.state_json is not None and not terminal_smoke:
+                self._save_state(connection, run_id, validated.state_hash, validated.state_json)
             state_hash = validated.state_hash or session["state_hash"]
             connection.execute(
                 "UPDATE external_provider_sessions SET last_completed = ?, state_hash = ?, status = ? WHERE run_id = ?",
                 (cursor, state_hash, status, run_id),
             )
-            self._collect_states(connection, run_id, state_hash)
+            self._collect_states(connection, run_id, None if terminal_smoke else state_hash)
             self._reserve(connection, len(reply_json.encode("utf-8")) + 128)
             connection.execute(
                 """UPDATE external_provider_calls SET reply_json = ?, reply_hash = ?, state_after_hash = ?
@@ -277,6 +280,8 @@ class ExternalCallJournal:
                 "UPDATE external_provider_sessions SET status = 'INTERRUPTED' WHERE run_id = ? AND status = 'ACTIVE'",
                 (run_id,),
             )
+            if run_id.startswith("smoke_"):
+                self._collect_states(connection, run_id, None)
 
     def audit(self, run_id: str, cursor: int, *, host_generation: int) -> dict[str, Any]:
         """Public provenance contains digests and decisions, never model state."""

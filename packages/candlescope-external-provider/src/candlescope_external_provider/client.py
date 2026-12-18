@@ -98,10 +98,15 @@ class ExternalClient:
 
     def _response(self, maximum: int = MAX_MESSAGE_BYTES) -> tuple[int, dict[str, Any]]:
         response = self._http.getresponse()
+        # HTTPResponse.read(amt) can return a short body without raising
+        # IncompleteRead. Check framing before interpreting even valid JSON.
+        expected = response.length
         raw = response.read(maximum + 1)
-        if len(raw) > maximum:
+        if len(raw) > maximum or (expected is not None and expected > maximum):
             self._disconnect()
             _fail("Host response exceeds its byte budget")
+        if expected is not None and len(raw) < expected:
+            raise http.client.IncompleteRead(raw, expected - len(raw))
         payload = decode(raw, max_bytes=maximum)
         if type(payload) is not dict:
             _fail("Host response must be an object")
@@ -207,7 +212,7 @@ class ExternalClient:
                 state = model.snapshot()
             if type(state) is not dict:
                 _fail("model snapshot must be an object")
-            encode(state, max_bytes=8_388_608)
+            encode(state, max_bytes=8_388_608, model_state=True)
             result = {"decision": decision, "model_state": state}
             # Detach model-owned mutable state before any network retry.
             return decode(encode(result))
@@ -243,15 +248,7 @@ class ExternalClient:
                     receipt = self._post("reply", {"client_id": self.client_id, "client_generation": self._generation,
                                                     **{key: packet[key] for key in ("run_id", "host_generation", "cursor", "call_id", "input_hash")},
                                                     "result": result})
-                    state_hash = digest(result["model_state"]) if "model_state" in result else None
-                    recorded = ({"decision": result["decision"], "model_state_hash": state_hash} if state_hash else result)
-                    if receipt.get("call_id") != packet["call_id"] or receipt.get("reply_hash") != digest(recorded) or receipt.get("committed") is not True:
-                        _fail("Host did not acknowledge the same external response")
-                    entry = self._models.get(packet["run_id"])
-                    if entry is not None:
-                        entry["state_hash"] = state_hash
-                    if packet["operation"] == "close" or "error" in result:
-                        self._models.pop(packet["run_id"], None)
+                    self._acknowledge(packet, result, receipt)
                     self._pending = None
                 except (OSError, http.client.HTTPException):
                     self._disconnect()
@@ -271,6 +268,31 @@ class ExternalClient:
         finally:
             self._disconnect()
             self._drop_models()
+
+    def _acknowledge(self, packet: dict[str, Any], result: dict[str, Any], receipt: dict[str, Any]) -> None:
+        if receipt.get("call_id") != packet["call_id"] or receipt.get("committed") is not True:
+            _fail("Host did not acknowledge the same external response")
+        # A rejected decision commits a redacted failure, not a model state.
+        # Verify both the submitted result and the actual journal record.
+        if "rejection" in receipt:
+            recorded = receipt["rejection"]
+            if (type(recorded) is not dict or set(recorded) != {"error", "rejected_reply_hash"}
+                    or type(recorded["error"]) is not dict or recorded["rejected_reply_hash"] != digest(result)):
+                _fail("Host rejected a different external response")
+        elif "model_state" in result:
+            recorded = {"decision": result["decision"], "model_state_hash": digest(result["model_state"])}
+        else:
+            recorded = result
+        if receipt.get("reply_hash") != digest(recorded):
+            _fail("Host did not acknowledge the same external response")
+        run_id = packet["run_id"]
+        if packet["operation"] == "close" or "error" in recorded:
+            entry = self._models.pop(run_id, None)
+            if entry is not None and packet["operation"] != "close":
+                with suppress(Exception):
+                    entry["model"].close()
+        elif run_id in self._models:
+            self._models[run_id]["state_hash"] = recorded["model_state_hash"]
 
     def _drop_models(self) -> None:
         for entry in self._models.values():
