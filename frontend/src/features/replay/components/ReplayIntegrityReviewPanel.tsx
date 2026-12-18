@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { confirmAction } from "../../../components/ui/overlay/overlayApi.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
@@ -41,6 +41,7 @@ export default function ReplayIntegrityReviewPanel({
   const [fixedFundingRate, setFixedFundingRate] = useState("0.0001");
   const [fundingIntervalMs, setFundingIntervalMs] = useState("28800000");
   const [markerText, setMarkerText] = useState("");
+  const markerEdit = useRef(0);
   const [playbackRate, setPlaybackRate] = useState<"0.25" | "0.5" | "1" | "2" | "4" | "8">("1");
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const integrity = integrityRuntime.integrity;
@@ -393,12 +394,16 @@ export default function ReplayIntegrityReviewPanel({
               {review === null && (
                 <form className="replay-drawer-form" onSubmit={(event) => {
                   event.preventDefault();
+                  const submittedEdit = markerEdit.current;
                   void integrityRuntime.actions.addMarker(markerText).then(() => {
-                    setMarkerText("");
+                    if (markerEdit.current === submittedEdit) setMarkerText("");
                   }).catch(() => undefined);
                 }}>
                   <Field label={t("replay.integrity.marker")}>
-                    <Input value={markerText} maxLength={500} placeholder={t("replay.integrity.markerPh")} onChange={(event) => setMarkerText(event.target.value)} />
+                    <Input value={markerText} maxLength={500} placeholder={t("replay.integrity.markerPh")} onChange={(event) => {
+                      markerEdit.current += 1;
+                      setMarkerText(event.target.value);
+                    }} />
                   </Field>
                   <Button type="submit" disabled={busy || markerText.trim().length === 0}>{t("replay.integrity.record")}</Button>
                 </form>

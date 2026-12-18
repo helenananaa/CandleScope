@@ -1002,7 +1002,7 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
     const targetPositionSide: "LONG" | "SHORT" = reduceOnly
       ? nextSide === "BUY" ? "SHORT" : "LONG"
       : nextSide === "BUY" ? "LONG" : "SHORT";
-    let order: ReplayOrderRequest = {
+    const order: ReplayOrderRequest = {
       client_order_id: clientOrderId,
       side: nextSide,
       order_type: orderType,
@@ -1097,12 +1097,8 @@ export function ReplayPaperTradingDock({ runtime, viewer }: Pick<ReplayRightRail
         leverage,
       });
       setSide(nextSide);
-      if (sizeShareIntent !== null && planForSide === null) {
-        const freshQuantity = replayQuantityForShare(
-          sideCapacity.max_quantity, sizeShareIntent, quantityStep,
-        );
-        if (freshQuantity !== null) order = { ...order, quantity: freshQuantity };
-      }
+      // The slider has already sized the displayed ticket. A fresh limit can
+      // reject that quantity, but must never silently resize a submitted order.
       const requestedQuantity = finiteNumber(order.quantity);
       const maximumQuantity = finiteNumber(sideCapacity.max_quantity);
       if (
@@ -2280,7 +2276,9 @@ export function ReplayMarketDataDock({ runtime, viewer, indicatorStatus, formatT
     runId: viewer.viewerState?.run_id ?? null,
     trackId: selectedTrackId,
     sourceKind: config?.source_kind ?? null,
-    revealedSequence: store.sourceSequence,
+    revealedSequence: viewer.tapeObservation === undefined ? store.sourceSequence
+      : Math.min(store.sourceSequence, viewer.tapeObservation?.sourceSequence ?? 0),
+    projectionKey: JSON.stringify([store.generation, store.dataEpoch, viewer.tapeObservation?.historyEpoch]),
   });
   const time = (value: number) => formatTime?.(value)
     ?? formatReplayPublicTime(value, { blindMode: config?.blind_mode ?? true, originMs: store.replayStartMs });

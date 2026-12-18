@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { drawingDocumentSessionRegistry as registry } from "../drawings/core/drawingDocumentStore.js";
+import { drawingDocumentRepository } from "../drawings/persistence/drawingDocumentRepository.js";
 import { chartCellDrawingScopeBase } from "../chart-workspace/chartWorkspaceDrawingLink.js";
 import type { ChartWorkspaceDocument } from "../chart-workspace/chartWorkspaceTypes.js";
 import type { ReplayIntegrityRuntime } from "./useReplayIntegrityRuntime.js";
@@ -22,7 +23,10 @@ export function replayWorkspaceDrawingCharts(
   if (!runId || typeof value?.scopeKey !== "string") return charts;
   const originalRun = value.scopeKey.slice("replay-run:".length);
   return Object.fromEntries(Object.entries(charts).map(([scope, chart]) => [
-    scope.replace(`replay:${originalRun}:`, `replay:${runId}:`),
+    scope.startsWith("workspace-link:")
+      ? scope.replace(`workspace-link:${encodeURIComponent(`replay:${originalRun}:`)}`,
+        `workspace-link:${encodeURIComponent(`replay:${runId}:`)}`)
+      : scope.replace(`workspace:replay:${originalRun}:`, `workspace:replay:${runId}:`),
     { ...chart, scopeKey: `replay-run:${runId}` },
   ]));
 }
@@ -87,33 +91,52 @@ export function useReplayWorkspaceDrawings(runId: string, workspaceId: string,
     const existing = integrity.currentDrawing.document;
     const stored = replayWorkspaceDrawingCharts(existing, runId);
     charts.current = { ...stored, ...charts.current };
-    let captureLoadedPane = false;
-    for (const scope of scopes) {
-      if (loaded.current.has(scope)) continue;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; flush(); }, 500);
+    };
+    const restore = async (scope: string) => {
+      if (loaded.current.has(scope)) return;
       const store = registry.getStore(scope);
       const record = charts.current[scope] ?? (existing?.documentSchemaVersion === 1
         && scope === scopes.find(candidate => candidate.endsWith("__main")) ? existing : null);
-      if (record && !store.dirty) {
-        const result = store.loadDocument(replayReviewDrawingDocument(record, scope));
-        if (!result.ok) { setError(result.error); continue; }
+      if (record) {
+        // The local save and the run's evidence write are independent. Do not
+        // mark the editor loaded from evidence before checking its own disk copy.
+        const disk = registry.shouldLoadFromPersistence(scope, store)
+          ? await drawingDocumentRepository.load(scope) : null;
+        if (disposed) return;
+        const remote = replayReviewDrawingDocument(record, scope);
+        const local = registry.isLoaded(scope) || store.dirty ? store.getSnapshot()
+          : disk?.status === "found" ? disk.document : null;
+        // A filtered-out drawing can have the same document revision as the
+        // accepted subset. A newer empty local revision is a deletion, too.
+        const keepLocal = local !== null && (store.dirty || local.documentRevision > remote.documentRevision
+          || (local.documentRevision === remote.documentRevision
+            && local.zOrder.some(id => !remote.entities.has(id))));
+        if (!store.dirty) {
+          const result = store.loadDocument(keepLocal ? local : remote);
+          if (!result.ok) throw new Error(result.error);
+        }
         registry.markLoaded(scope, store);
-        charts.current[scope] = { ...record, scopeKey: `replay-run:${runId}` };
-      }
-      // A pane restored from local persistence may already contain drawings
-      // when its first review subscription is installed (including upgrades).
-      if (registry.isLoaded(scope) && ((!record && store.getSnapshot().entities.size > 0)
-        || (store.dirty && record?.documentRevision !== store.getSnapshot().documentRevision))) {
-        captureLoadedPane = true;
+        charts.current[scope] = keepLocal ? replayReviewDrawingRecord(store.getSnapshot(), runId)
+          : { ...record, scopeKey: `replay-run:${runId}` };
+        if (keepLocal) schedule();
+      } else if (registry.isLoaded(scope) && store.getSnapshot().entities.size > 0) {
+        schedule();
       }
       loaded.current.add(scope);
-    }
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const unsubscribe = scopes.map((scope) => registry.getStore(scope).subscribe(() => {
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => { timer = null; flush(); }, 500);
-    }));
-    if (captureLoadedPane) timer = setTimeout(() => { timer = null; flush(); }, 500);
+    };
+    const unsubscribe = scopes.map(scope => {
+      void restore(scope).catch(cause => { if (!disposed) setError(String(cause)); });
+      return registry.getStore(scope).subscribe(() => {
+        if (loaded.current.has(scope) || registry.getStore(scope).dirty) schedule();
+      });
+    });
     return () => {
+      disposed = true;
       unsubscribe.forEach((release) => release());
       if (timer !== null) { clearTimeout(timer); flush(); }
     };
