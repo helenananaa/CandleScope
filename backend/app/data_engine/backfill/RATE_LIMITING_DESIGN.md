@@ -146,7 +146,7 @@ The rate-limit structure separates local concurrency protection from exchange qu
 | Setting | Meaning |
 |---|---|
 | `BACKFILL_FETCH_CONCURRENCY` | legacy generic REST concurrency fallback |
-| `BACKFILL_FETCH_GLOBAL_CONCURRENCY` | process-wide REST fetch concurrency; local resource protection |
+| `BACKFILL_FETCH_GLOBAL_CONCURRENCY` | maximum simultaneous REST downloads across exits in the historical fetcher |
 | `BACKFILL_FETCH_BINANCE_SPOT_CONCURRENCY` | Binance spot endpoint concurrency |
 | `BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY` | Binance futures endpoint concurrency |
 | `BACKFILL_FETCH_OKX_CONCURRENCY` | OKX endpoint concurrency |
@@ -160,6 +160,18 @@ The rate-limit structure separates local concurrency protection from exchange qu
 `BACKFILL_FETCH_RATE_LIMIT_DELAY`, `BACKFILL_FETCH_BINANCE_FUTURES_RATE_LIMIT_DELAY`, and `BACKFILL_FETCH_OKX_RATE_LIMIT_DELAY` remain as legacy fallbacks for exchanges without endpoint rules or for custom limiters.
 
 Concurrency values are normalized to at least `1` inside exchange policies. Negative cooldown values are normalized to `0`; OKX endpoint rules still keep a minimum `2s` cooldown because that is the documented request window.
+
+### History download capacity
+
+When a CCXT binding admits every physical call and the consumer accepts bounded pages, the fetcher can prepare one extra page within its memory budget. Lookahead shares this queue. A page retains its memory reservation through the last write. Other transports and whole-result jobs retain their task gate.
+
+Vendor pacing precedes the download gates. A physical request waits for its batch endpoint and fetcher slots outside the public scheduler lock. The scheduler then checks priority, shared endpoint occupancy and quota before charging. A deferred attempt releases both slots. Each retry and metadata call obtains its own permit. The final permit releases the slots before local persistence.
+
+When a validated cold-history preview is still running, the receiving batch shares the existing endpoint and tunnel gates. This keeps a slow preview from racing the next batch for the same slot. A completed or invalid preview contributes no gates. Independent callers continue to meet at public admission.
+
+Balanced selection considers endpoint occupancy alongside proxy and quota availability. When the initial choice is busy, an unreserved history page waits for the first sibling to release capacity in the batch, even on another route. It can reselect once and then joins the selected queue in order. For streaming CCXT history this wait precedes download admission. Ordinary balanced REST callers without a binding can also reselect after a wait. A supplied route or reservation stays pinned. Routes with the same public IP must use the same `egress_group`. A local interface or a proxy label alone cannot establish independent capacity.
+
+Cold-start probes can reserve a place in the connection reuse decision without granting a physical request. Median latency still affects placement. A route is demoted only if its lower quartile is more than three times the smallest upper quartile among available routes. When all eligible proxies are idle and backing off after transport failures, the visible edge and untouched older candles in the same cold viewport wait until the earliest recovery. One busy proxy never establishes a pool-wide backoff.
 
 ## 5. Runtime Feedback
 
@@ -179,6 +191,8 @@ Handling rules:
 This means Binance spot cooldown does not affect OKX, and OKX history-candles cooldown does not affect OKX market-candles.
 
 ## 6. Diagnostics
+
+`PublicAdmission.snapshot()` reports `waiting_for_download` and `downloading` for requests using history download slots. Fetcher counters include `physical_attempts`, `ccxt_throttle_us`, `transfer_queue_us`, `transfer_slot_us`, `physical_http_us`, `route_rechecks` and `route_changes`. Times accumulate across tasks. Slot time includes admission and HTTP, and concurrent intervals overlap. Use the [offline and full-window benchmarks](../../../../docs/qa/public-egress-945-20261218/README.md) for elapsed time.
 
 ### Backfill Engine Snapshot
 

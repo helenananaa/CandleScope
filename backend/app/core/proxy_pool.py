@@ -475,12 +475,19 @@ class ProxyPool:
     async def select_rest(
         self, config: Any, request: Any, rule: Any, manager: Any, *, spread_egress: bool = False,
         preferred_groups: set[str] | None = None,
+        busy_connections: set[str] | None = None,
     ) -> ProxyRoute | None:
-        from app.exchanges.rate_limits import scope_rate_limit_rule
+        from app.exchanges.public_admission import get_public_admission
+        from app.exchanges.rate_limits import (
+            RateLimitAdmission,
+            RateLimitDeferred,
+            scope_rate_limit_rule,
+        )
 
         routes = self.routes(config, request.exchange)
         if not routes:
             return None
+        scheduler = get_public_admission(manager)
         candidates = []
         for route in routes:
             scoped = scope_rate_limit_rule(rule, route.egress_group)
@@ -496,13 +503,23 @@ class ProxyPool:
             if (spread_egress and preferred_groups is not None and admission.initial_probe_wait
                     and health.retry_at <= now and active < route.max_concurrency):
                 preferred_groups.add(route.egress_group)
-            if active >= route.max_concurrency:
+            if active >= route.max_concurrency or scheduler.endpoint_full(scoped):
                 wait = max(wait, 0.05)
             candidates.append((route, scoped, health, active, wait))
 
         choices = []
         if spread_egress:
-            group_load, seconds = self._history_load(routes, request.exchange, time.monotonic())
+            # A busy tunnel is local to the chosen route. Only a transport
+            # backoff on every idle exit can defer the rest of a cold window.
+            now = time.monotonic()
+            retry_at = min(health.retry_at for _, _, health, _, _ in candidates)
+            if retry_at > now and not any(active for _, _, _, active, _ in candidates):
+                delay = retry_at - now
+                raise RateLimitDeferred(RateLimitAdmission(
+                    False, f"proxy:rest:{request.exchange}", 1, "proxy_pool_cooldown", delay,
+                    retry_at, int((time.time() + delay) * 1000), "proxy_route",
+                ))
+            group_load, seconds = self._history_load(routes, request.exchange, now)
             fastest_upper = min((seconds[r.url][2] for r, _, _, _, wait in candidates
                                  if not wait and r.url in seconds), default=0.0)
         for index, (route, scoped, health, active, wait) in enumerate(candidates):
@@ -522,6 +539,11 @@ class ProxyPool:
                     # tunnel can cost seconds, so keep least-loaded placement
                     # unless a warm route is persistently >3x slower.
                     load = group_load[route.egress_group]
+                    # Between pool.end and the woken sibling's pool.begin the
+                    # connection can already be promised while active is zero.
+                    # Floor at one, never double-count the in-flight owner.
+                    if busy_connections and scoped.bucket_key in busy_connections:
+                        load = max(1, load)
                     saturated = load >= max(1, rule.max_concurrency or 1)
                     slow = False
                     if route.url in seconds:

@@ -397,6 +397,43 @@ class TransportLayer:
         return bool(getattr(self._registry.get_plugin(req.descriptor.exchange),
                             "manages_physical_admission", False))
 
+    def supports_download_window(self, exchange: str) -> bool:
+        # A replacement transport can do its own I/O. It cannot inherit the
+        # registry provider's guarantee of a permit at every physical attempt.
+        if (getattr(self.http_fetch, "__func__", None) is not TransportLayer.http_fetch
+                or getattr(self._http_fetch, "__func__", None) is not TransportLayer._http_fetch):
+            return False
+        plugin = self._registry.get_plugin(exchange)
+        return bool(getattr(plugin, "manages_physical_admission", False)
+                    and getattr(plugin, "supports_download_window", False))
+
+    async def _enter_proxy(self, pool, req: TransportRequest, *, movable: bool):
+        admission = await self.http_admission(req) if req.proxy_route is None else None
+        while True:
+            if admission is not None and not admission.allowed and req.defer_on_rate_limit:
+                raise RateLimitDeferred(admission)
+            if movable and admission is not None and not admission.allowed:
+                delay = admission.retry_after_seconds
+            else:
+                try:
+                    pool.begin(req.proxy_route, req.descriptor.exchange)
+                    return req.proxy_route
+                except RateLimitDeferred as exc:
+                    if req.defer_on_rate_limit:
+                        raise
+                    delay = exc.retry_after_seconds
+            if not movable:
+                await asyncio.sleep(delay)
+                continue
+            await self._rate_limits.wait_for_change(min(1.0, delay))
+            if self._cfg.proxy_mode != "pool":
+                raise TransportError("Proxy mode changed while waiting for public REST capacity")
+            previous = req.proxy_route
+            admission = await self.http_admission(req)
+            self._metrics.inc("route_rechecks")
+            if req.proxy_route != previous:
+                self._metrics.inc("route_changes")
+
     async def http_fetch(self, req: TransportRequest) -> list[RawMessage]:
         from app.core.proxy_pool import get_proxy_pool
 
@@ -414,24 +451,20 @@ class TransportLayer:
         reservation = req.quota_reservation
         if reservation is not None and reservation.proxy_route is not None:
             req.proxy_route = reservation.proxy_route
-        if req.proxy_route is None:
-            admission = await self.http_admission(req)
-            if req.defer_on_rate_limit and not admission.allowed:
-                raise RateLimitDeferred(admission)
-        route = req.proxy_route
-        started = time.monotonic()
-        entered = False
+        # A supplied route or reservation already names its quota owner and client.
+        movable = (reservation is None and req.proxy_route is None
+                   and self._cfg.proxy_strategy == "balanced")
+        route = None
         try:
-            while not entered:
-                try:
-                    pool.begin(route, req.descriptor.exchange)
-                    entered = True
-                except RateLimitDeferred as exc:
-                    if req.defer_on_rate_limit:
-                        raise
-                    await asyncio.sleep(exc.retry_after_seconds)
+            route = await self._enter_proxy(pool, req, movable=movable)
+            started = time.monotonic()
             result = await self._http_fetch(req)
-            pool.record(route, req.descriptor.exchange, elapsed=time.monotonic() - started,
+            from app.exchanges.public_download import current_download
+
+            window = current_download.get()
+            elapsed = (window.kline_seconds if window is not None and window.kline_seconds is not None
+                       else time.monotonic() - started)
+            pool.record(route, req.descriptor.exchange, elapsed=elapsed,
                         history=req.history_projection and req.descriptor.market_type == "futures")
             return result
         except RateLimitDeferred:
@@ -446,8 +479,12 @@ class TransportLayer:
             pool.record(route, req.descriptor.exchange, error=exc)
             raise
         finally:
-            if entered:
+            if route is not None:
                 pool.end(route)
+            elif movable:
+                # Deferred before taking the connection. Retrying this request
+                # must not turn a tentative candidate into a caller binding.
+                req.proxy_route = None
 
     async def _http_fetch(self, req: TransportRequest) -> list[RawMessage]:
         """Fetch data via REST API for any stream type.
@@ -925,6 +962,12 @@ class TransportLayer:
                 raise TransportError(str(exc)) from exc
             quota_request.egress_group = req.proxy_route.egress_group
             quota_rule = scope_rate_limit_rule(quota_rule, quota_request.egress_group)
+            if self._cfg.proxy_strategy == "balanced":
+                # All exits may have free tunnels but occupied public HTTP
+                # endpoints. Wait before binding a client so any exit can win.
+                from app.exchanges.public_admission import get_public_admission
+
+                return await get_public_admission(self._rate_limits).inspect_endpoint(quota_rule, quota_request)
         return await self._rate_limits.inspect(quota_rule, quota_request)
 
     async def _wait_for_http_admission(

@@ -24,7 +24,7 @@ from .fetch_stream import PAGE_BYTES_PER_ROW, stream_grid
 
 logger = logging.getLogger("backfill.lookahead")
 
-# Fresh scheduler tasks do not inherit the preceding acquisition or its gates.
+# Fresh scheduler tasks do not inherit the preceding acquisition.
 current_turn: ContextVar[ColdTurn | None] = ContextVar("cold_turn", default=None)
 _MAX_ROWS = 1024
 _MAX_PAGES = 2
@@ -72,6 +72,11 @@ class ColdTurn:
         plan.mixed_binding.validate()
         self.pages = incoming.reads
         self.binding = plan.mixed_binding
+        # An in-flight preview is part of the batch that consumes it. Keep
+        # its endpoint counts, without waiting for slow pages or copying the
+        # previous acquisition, demand, or chain of turns.
+        if not incoming.job.done():
+            return incoming.sibling_gates
 
     async def take(self, fetcher, task):
         owner = self.incoming
@@ -185,6 +190,9 @@ class ColdTurn:
 
 class _ReadAhead:
     def __init__(self, engine, floor, live, edge):
+        from .fetcher import _SIBLING_GATES
+
+        self.sibling_gates = _SIBLING_GATES.get()
         self.edge = edge
         self.shared = None
         self.engine = engine
@@ -339,13 +347,15 @@ class _ReadAhead:
             return None
         request.history_projection = True
         request.staged_page = StagedHistoryPage()
-        gate = nullcontext() if fetcher._route_before_gate(task) else fetcher._sibling_gate(task)
+        pipeline = fetcher._pipeline_page(task)
+        gate = nullcontext() if pipeline or fetcher._route_before_gate(task) else fetcher._sibling_gate(task)
         try:
-            async with gate, fetcher._semaphore:
+            # The lookahead already owns its full memory reservation.
+            async with gate, (fetcher._preparations if pipeline else fetcher._semaphore):
                 if not self.live() or not self.matches(fetcher):
                     return None
                 fetcher.metrics.inc("lookahead_requests")
-                messages = await fetcher._request_page(task, request)
+                messages = await fetcher._request_page(task, request, pipeline=pipeline)
         except (RateLimitDeferred, TransportError):
             # No speculative retry or absence proof. The admitted repair will
             # check the physical bucket/circuit again before requesting data.

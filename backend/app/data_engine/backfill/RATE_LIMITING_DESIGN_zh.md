@@ -146,7 +146,7 @@ OKX 返回 body code `50011` 时，会被视为限流信号，只冷却匹配的
 | 配置 | 语义 |
 |---|---|
 | `BACKFILL_FETCH_CONCURRENCY` | 兼容保留的通用 REST 并发 fallback |
-| `BACKFILL_FETCH_GLOBAL_CONCURRENCY` | 进程级 REST fetch 总并发，本机资源保护 |
+| `BACKFILL_FETCH_GLOBAL_CONCURRENCY` | 历史下载器内所有出口共用的 REST 下载上限 |
 | `BACKFILL_FETCH_BINANCE_SPOT_CONCURRENCY` | Binance spot endpoint 并发 |
 | `BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY` | Binance futures endpoint 并发 |
 | `BACKFILL_FETCH_OKX_CONCURRENCY` | OKX endpoint 并发 |
@@ -161,6 +161,18 @@ OKX 返回 body code `50011` 时，会被视为限流信号，只冷却匹配的
 
 并发配置会在 exchange policy 内归一化到至少 `1`。负数 cooldown 会归一化为 `0`；
 OKX endpoint 规则仍会保留最小 `2s` cooldown，因为这是该 endpoint 的请求窗口。
+
+### 历史下载位
+
+对每次物理请求都经过公共准入、且调用方逐页消费的 CCXT 历史请求，下载器可在内存预算内多准备一页。预读也共用这条队列。页面保留内存预留直到最后一次写入完成。其他传输实现和须返回完整结果的任务沿用原来的任务并发限制。
+
+CCXT 节流结束后，请求在公共调度锁外等待同批端点位和全局下载位。调度器复查优先级、共享端点占用与配额后才扣费。发生延后时归还两个位置。每次重试和元数据请求都要单独申请许可，下载位在本地持久化前释放。
+
+通过校验的冷启动预读仍在下载时，接收预读的下一批沿用它的端点和线路并发计数，避免两批争抢同一个下载位。已完成或失效的预读不传递计数，独立调用仍在公共准入层协调。
+
+均衡选路同时参考共享端点占用、代理容量和配额。历史页首次选中繁忙线路且尚未取得配额时，等待同批任一线路归还容量。唤醒后允许重选一次，之后在选定线路上按顺序排队。逐页消费的 CCXT 历史请求在这段等待期间不占物理下载位。普通均衡 REST 请求尚未绑定时也可以在等待后重选。调用方指定的线路及已持有的配额保持原绑定。经过同一公网 IP 的线路必须共用 `egress_group`，本机接口和代理名称不足以证明出口独立。
+
+首次配额探测可以保留连接复用偏好，但不会授予发送许可。响应时间中位数仍参与选路。只有线路的下四分位数超过可用线路中最小上四分位数的三倍，才按持续慢线路降权。当所有候选代理都因传输故障处于退避期，且没有仍在途的请求时，同一冷窗口的最新分块与尚未开始的旧分块一起等到最早恢复时间。单条代理繁忙不会导致整个窗口等待。
 
 ## 5. 运行时反馈
 
@@ -180,6 +192,8 @@ OKX endpoint 规则仍会保留最小 `2s` cooldown，因为这是该 endpoint �
 这样 Binance spot cooldown 不会影响 OKX，OKX history-candles cooldown 也不会影响 OKX market-candles。
 
 ## 6. 诊断
+
+`PublicAdmission.snapshot()` 的 `waiting_for_download` 和 `downloading` 分别表示等待和使用历史下载位的请求数。下载器计数包含 `physical_attempts`、`ccxt_throttle_us`、`transfer_queue_us`、`transfer_slot_us`、`physical_http_us`、`route_rechecks` 和 `route_changes`。耗时按任务累计，下载位占用包含准入和 HTTP，并发区间会重叠。实际完成耗时见[离线基准与完整窗口对照](../../../../docs/qa/public-egress-945-20261218/README.md)。
 
 ### Backfill engine snapshot
 

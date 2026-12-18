@@ -81,6 +81,50 @@ class PublicResponses:
             raise ValueError("Unexpected endpoint in public recording")
 
 
+def meter_slots(patch, gate):
+    """Measure total slot-seconds for both the original and physical download gates."""
+    acquire, release = gate.acquire, gate.release
+    started = []
+    totals = {"seconds": 0.0, "peak": 0}
+
+    async def enter():
+        result = await acquire()
+        started.append(time.perf_counter())
+        totals["peak"] = max(totals["peak"], len(started))
+        return result
+
+    def leave():
+        # The sum is independent of the order in which owners release.
+        totals["seconds"] += time.perf_counter() - started.pop()
+        return release()
+
+    patch.setattr(gate, "acquire", enter)
+    patch.setattr(gate, "release", leave)
+    return totals
+
+
+def wall_times(calls, elapsed):
+    """Use disjoint wall intervals even when downloads overlap each other and pacing."""
+
+    def covered(spans):
+        total = end = 0
+        for start, stop in sorted(spans):
+            stop = min(stop, elapsed)
+            total += max(0, stop - max(start, end))
+            end = max(end, stop)
+        return total
+
+    http = [(r["start"], r["end"]) for r in calls if "end" in r]
+    pacing = [tuple(r["throttleSpan"]) for r in calls if r.get("throttleSpan")]
+    busy = covered(http)
+    combined = covered(http + pacing)
+    return {
+        "wallHttpSeconds": round(busy, 4),
+        "wallPacingOnlySeconds": round(combined - busy, 4),
+        "wallOtherSeconds": round(elapsed - combined, 4),
+    }
+
+
 async def measure(manager, directory, patch, options_cli):
     from app.core.config import BACKFILL_COORDINATOR_MAX_CONCURRENCY
     from app.data_engine.backfill.fetcher import HistoricalFetcher
@@ -98,6 +142,16 @@ async def measure(manager, directory, patch, options_cli):
     engine = engine_for(manager.query_engine)
     engine._fetcher = HistoricalFetcher(engine._cfg, transport, cfg)
     engine._fetcher.memory_budget = engine.memory_budget
+    slots = meter_slots(patch, engine._fetcher._semaphore)
+    if options_cli.cool_second:
+        from app.exchanges.plugins.binance.plugin import BinancePlugin
+        from app.exchanges.rate_limits import HistoricalRequest, scope_rate_limit_rule
+
+        request = HistoricalRequest("binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=83)
+        quota = BinancePlugin._rate_limit_policy(engine._cfg).rule_for(request)
+        engine._fetcher._rate_limit_manager.record_response(
+            scope_rate_limit_rule(quota, "exit1"), status_code=429, retry_after=300
+        )
     calls = []
     raw = binanceusdm.fetch
     responses = PublicResponses(options_cli)
@@ -194,6 +248,12 @@ async def measure(manager, directory, patch, options_cli):
     await transport.start()
     start = time.monotonic()
     try:
+        if options_cli.pool_backoff_ms:
+            from app.core.proxy_pool import get_proxy_pool
+
+            pool = get_proxy_pool()
+            for route in pool.routes(cfg, "binance"):
+                pool.health(route, "binance").retry_at = start + options_cli.pool_backoff_ms / 1000
         query = manager.query_composed(
             "BTCUSDT",
             "10007m",
@@ -228,7 +288,13 @@ async def measure(manager, directory, patch, options_cli):
         ]
         klines = [r for r in calls if r["endpoint"] == "klines"]
         assert klines, "no physical kline requests observed"
+        if options_cli.cool_second and "exit1" in routes:
+            raise AssertionError("Replay used the cooling egress")
         summary = {
+            **wall_times(calls, elapsed),
+            "scheduler": engine._fetcher.metrics.snapshot()["counters"],
+            "slotSeconds": round(slots["seconds"], 4),
+            "slotPeak": slots["peak"],
             "elapsed": elapsed,
             "closed": len(rows),
             "sha256": hashlib.sha256(json.dumps(rows).encode()).hexdigest(),
@@ -241,6 +307,7 @@ async def measure(manager, directory, patch, options_cli):
                 for r in klines
             ),
             "errors": sum("error" in r for r in calls),
+            "cancelled": sum(r.get("error") == "CancelledError" for r in calls),
             "mode": "replay" if options_cli.replay else "live",
             "skippedReplayThrottle": options_cli.skip_replay_throttle,
             "lookaheadRequests": engine._fetcher.metrics.get_counter("lookahead_requests"),
@@ -251,6 +318,10 @@ async def measure(manager, directory, patch, options_cli):
             (directory / "public.json").write_text(json.dumps(responses.records), encoding="utf-8")
         print(json.dumps(summary), flush=True)
         (directory / "summary.json").write_text(json.dumps(summary))
+        if options_cli.replay and summary["errors"] != summary["cancelled"]:
+            raise AssertionError("A recorded response failed even though a later fetch completed the window")
+        if options_cli.expect_sha256 and options_cli.expect_sha256 != summary["sha256"]:
+            raise AssertionError("Unexpected time or market field in the closed window")
     finally:
         try:
             await coordinator.shutdown()
@@ -269,7 +340,16 @@ if __name__ == "__main__":
     parser.add_argument("--delay-ms", type=int, nargs="+", default=[90], help="replay delays in route order")
     parser.add_argument("--trace-connections", action="store_true", help="record aiohttp connection timings")
     parser.add_argument(
-        "--skip-replay-throttle", action="store_true",
+        "--expect-sha256", help="fail unless all expected closed times and market fields match"
+    )
+    parser.add_argument("--replay-pool", action="store_true", help="one simulated egress per replay delay")
+    parser.add_argument("--cool-second", action="store_true", help="simulate a 300s quota cooldown on exit1")
+    parser.add_argument(
+        "--pool-backoff-ms", type=int, default=0, help="start every simulated proxy in transport backoff"
+    )
+    parser.add_argument(
+        "--skip-replay-throttle",
+        action="store_true",
         help="offline only, measure the contribution of CCXT pacing with recorded responses",
     )
     cli = parser.parse_args()
@@ -277,9 +357,22 @@ if __name__ == "__main__":
         parser.error("--skip-replay-throttle requires --replay and cannot be used with a live request")
     if min(cli.delay_ms) < 0:
         parser.error("--delay-ms must be nonnegative")
+    if cli.replay_pool and not cli.replay:
+        parser.error("--replay-pool requires an offline --replay file")
+    if cli.cool_second and (not cli.replay_pool or len(cli.delay_ms) < 2):
+        parser.error("--cool-second requires --replay-pool with at least two delays")
+    if cli.pool_backoff_ms < 0 or (cli.pool_backoff_ms and not cli.replay_pool):
+        parser.error("--pool-backoff-ms needs a nonnegative delay and --replay-pool")
     directory = cli.directory.resolve()
     if not directory.is_dir() or any(p.name != "proxy_settings.json" for p in directory.iterdir()):
         raise ValueError("Provide a fresh directory containing at most proxy_settings.json")
+    if cli.replay_pool:
+        routes = [
+            {"id": f"r{i}", "egress_group": f"exit{i}", "url": f"http://127.0.0.1:{31820 + i}"}
+            for i in range(len(cli.delay_ms))
+        ]
+        with (directory / "proxy_settings.json").open("x", encoding="utf-8") as fp:
+            json.dump({"mode": "pool", "strategy": "balanced", "routes": routes}, fp)
     sys.path[:0] = [
         str(root / "backend"),
         *(str(root / "packages" / p / "src") for p in ("candlescope-backtest-sdk", "candlescope-plugin-sdk")),

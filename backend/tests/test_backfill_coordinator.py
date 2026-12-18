@@ -5496,6 +5496,41 @@ def test_composed_history_retries_visible_edge_before_planning_older_candles(rea
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("reason", ["proxy_pool_cooldown", "route_busy"])
+def test_only_pool_wide_backoff_holds_untouched_cold_candles(reason):
+    async def run():
+        starts = []
+        width = 10007 * 60_000
+
+        class Engine:
+            async def run(self, **kwargs):
+                starts.append(kwargs["range_start_ms"])
+                if len(starts) == 1:
+                    # Longer than the ordinary short probe hold.
+                    raise RateLimitDeferred(RateLimitAdmission(
+                        False, "proxy:rest:binance", 1, reason, 0.5,
+                        time.monotonic() + 0.5, int(time.time() * 1000) + 500, "proxy_route"))
+                return _RepairReport(status="completed")
+
+        dm = _DataManager()
+        coord = BackfillCoordinator(storage=_Storage(), bars_backfilled=dm.on_bars_backfilled,
+            emit_event=dm.event_bus.emit, engine=Engine(), loop=asyncio.get_running_loop(), chunk_bars=1000)
+        request = RepairRequest(symbol="BTCUSDT", interval="10007m", start_ms=0, end_ms=2 * width,
+            exchange="binance", market_type="futures", reason="initial_history", priority=10,
+            metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                      "query_reason": "query_empty", "history_calendar_id": "crypto.24x7.utc"})
+        try:
+            outcome = await asyncio.wait_for(coord.request_and_wait(request), 3)
+            assert outcome.status == "completed"
+            assert starts == ([2 * width, 2 * width, width, 0] if reason == "proxy_pool_cooldown"
+                              else [2 * width, width, 0, 2 * width])
+            assert coord.snapshot()["deferred_chunks"] == 0
+        finally:
+            await coord.shutdown()
+
+    asyncio.run(run())
+
+
 def test_deferred_chunk_cannot_fence_metadata_needed_by_its_active_sibling() -> None:
     """A queued chunk cannot use quota priority to lock its own series lane."""
     from app.exchanges.public_admission import (
