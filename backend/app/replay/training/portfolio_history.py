@@ -62,6 +62,23 @@ async def capture(owner, run_id):
         return await owner.store.base_store.run_extension_read(read)
 
 
+_SUMMARY_VALUES = ("first", "last", "peak", "trough", "max_drawdown")
+
+
+def _recorded_summary(recorded, rebuilt):
+    """The committed summary, unless its values contradict the rebuilt walk.
+
+    Before #931 the integer walk could drop the moves of a small weight on a
+    track with coarse prices. A row passed the endpoint check when that track
+    ended at its starting price, but kept a wrong peak, trough and drawdown.
+    The curve samples come from the corrected walk, so its statistics must
+    too. Rows that agree keep their recorded spelling.
+    """
+    if all(Decimal(recorded[k]) == Decimal(rebuilt[k]) for k in _SUMMARY_VALUES):
+        return recorded
+    return {k: v for k, v in rebuilt.items() if k != "points"}
+
+
 def curve(snapshot, *, input_root, limit=1000, bucket_ms=3600000):
     if (
         type(limit) is not int
@@ -86,13 +103,14 @@ def curve(snapshot, *, input_root, limit=1000, bucket_ms=3600000):
     )
     if not rows:
         return result
-    buckets, included = {}, []
+    buckets, included, summaries = {}, [], []
     for row in reversed(rows):
         basis = json.loads(row[4])
         rebuilt = reconstruct_portfolio_interval(
             basis, input_root=input_root, limit=limit, bucket_ms=bucket_ms
         )
         included.append(row)
+        summaries.append(_recorded_summary(json.loads(row[3]), rebuilt))
         observations = rebuilt["points"] or [(row[2], rebuilt["last"])]
         for at, equity in observations:
             bucket = at // bucket_ms
@@ -109,9 +127,7 @@ def curve(snapshot, *, input_root, limit=1000, bucket_ms=3600000):
             dict(offset_ms=at - start, equity=format(Decimal(value), "f"))
             for at, value in ordered
         ],
-        summary=combine_equity_summaries(
-            [json.loads(row[3]) for row in reversed(included)]
-        ),
+        summary=combine_equity_summaries(reversed(summaries)),
         span_ms=max(row[2] for row in included) - start,
         truncated=len(included) < len(rows) or len(buckets) > limit,
     )
@@ -127,6 +143,8 @@ def export_intervals(snapshot, *, input_root):
 
     This is a complete export of the recorded portfolio-curve coverage, not a
     portable archive of an entire training run. The footer detects truncation.
+    Summaries are the committed records. A row recorded before #931 can keep
+    statistics its own inputs contradict; curve() rebuilds those, this does not.
     """
     root = Path(input_root).resolve()
     rows = snapshot["rows"]
