@@ -10,6 +10,7 @@ import pytest
 from app.core.proxy_pool import ProxyPool
 from app.data_engine.backfill.config import BackfillConfig
 from app.data_engine.backfill.fetcher import _SIBLING_GATES, HistoricalFetcher
+from app.data_engine.backfill.lookahead import ColdTurn, _ReadAhead, current_turn
 from app.data_engine.ingestion.config import IngestionConfig
 from app.data_engine.ingestion.metrics import LayerMetrics
 from app.data_engine.ingestion.models import (
@@ -384,6 +385,98 @@ def config():
             for i, g in enumerate("ab")
         ],
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["successor", "independent", "cancel"])
+async def test_inflight_lookahead_shares_physical_limit_only_with_its_consumer(
+    mode,
+):
+    successor = mode != "independent"
+    cfg = IngestionConfig(proxy_mode="none", ccxt_fork_kline_enabled=True)
+    transport = TransportLayer(cfg)
+    manager = RateLimitManager()
+    client = Exchange(manager)
+    client.ready.set()
+
+    async def page(req, config):
+        return await client.page()
+
+    binding = SimpleNamespace(
+        manages_physical_admission=True,
+        supports_download_window=True,
+        fetch_history_with_config=page,
+    )
+    transport._registry = SimpleNamespace(get_plugin=lambda _: binding)
+    settings = BackfillConfig(
+        fetch_global_concurrency=3,
+        fetch_binance_futures_concurrency=2,
+        mixed_history_lookahead=True,
+        history_archive_enabled=False,
+    )
+    fetcher = HistoricalFetcher(settings, transport, cfg)
+    fetcher.memory_budget = MemoryBudget()
+    fetcher.memory_budget.register(
+        "history-backfill", limit_bytes=64 * 1024 * 1024, usage=dict
+    )
+    fetcher._rate_limit_manager = manager
+    engine = SimpleNamespace(fetcher=fetcher, _storage=object(), _cfg=settings)
+    plan = SimpleNamespace(
+        mixed_binding=SimpleNamespace(validate=lambda: None),
+        metadata={"mixed_cold_candidates": True},
+    )
+    gates = _SIBLING_GATES.set({})
+    try:
+        incoming = _ReadAhead(engine, None, lambda: True, None)
+        incoming.job = asyncio.create_task(incoming.read(task()))
+        incoming.ready.set()
+    finally:
+        _SIBLING_GATES.reset(gates)
+    token = current_turn.set(ColdTurn(incoming, None) if successor else None)
+    jobs = None
+    try:
+        await asyncio.wait_for(client.sending.wait(), 2)
+        jobs = asyncio.create_task(
+            fetcher.fetch(
+                [task(6_000_000), task(12_000_000)],
+                cold_batch=(engine, plan),
+                on_native_page=lambda _: pytest.fail("no data"),
+            )
+        )
+        async with asyncio.timeout(3):
+            while client.started < 3 and not jobs.done():
+                await asyncio.sleep(0)
+        scheduler = get_public_admission(manager)
+        assert client.started == 3 and client.active == 2
+        assert scheduler.snapshot()["counts"].get(
+            "deferred_endpoint_concurrency", 0
+        ) == int(not successor)
+        if mode == "cancel":
+            assert scheduler.snapshot()["waiting_for_download"] == 1
+            jobs.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await jobs
+            assert scheduler.snapshot()["pending"] == 0
+            assert client.active == 1 and not incoming.job.done()
+        elif successor:
+            client.finish.set()
+            await asyncio.wait_for(jobs, 2)
+            assert scheduler.snapshot()["counts"]["completed"] == 3
+        else:
+            client.finish.set()
+            with pytest.raises(RateLimitDeferred):
+                await asyncio.wait_for(jobs, 2)
+        assert client.peak == 2
+    finally:
+        client.finish.set()
+        current_turn.reset(token)
+        if jobs is not None:
+            jobs.cancel()
+            await asyncio.gather(jobs, return_exceptions=True)
+        await incoming.close()
+    assert scheduler.snapshot()["in_flight"] == scheduler.snapshot()["pending"] == 0
+    assert not any(gate.locked() for gate in incoming.sibling_gates.values())
+    assert fetcher.memory_budget.snapshot()["reserved_bytes"] == 0
 
 
 @pytest.mark.anyio

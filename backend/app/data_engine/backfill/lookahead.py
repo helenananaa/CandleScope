@@ -24,7 +24,7 @@ from .fetch_stream import PAGE_BYTES_PER_ROW, stream_grid
 
 logger = logging.getLogger("backfill.lookahead")
 
-# Fresh scheduler tasks do not inherit the preceding acquisition or its gates.
+# Fresh scheduler tasks do not inherit the preceding acquisition.
 current_turn: ContextVar[ColdTurn | None] = ContextVar("cold_turn", default=None)
 _MAX_ROWS = 1024
 _MAX_PAGES = 2
@@ -72,6 +72,11 @@ class ColdTurn:
         plan.mixed_binding.validate()
         self.pages = incoming.reads
         self.binding = plan.mixed_binding
+        # An in-flight preview is part of the batch that consumes it. Keep
+        # its endpoint counts, without waiting for slow pages or copying the
+        # previous acquisition, demand, or chain of turns.
+        if not incoming.job.done():
+            return incoming.sibling_gates
 
     async def take(self, fetcher, task):
         owner = self.incoming
@@ -185,6 +190,9 @@ class ColdTurn:
 
 class _ReadAhead:
     def __init__(self, engine, floor, live, edge):
+        from .fetcher import _SIBLING_GATES
+
+        self.sibling_gates = _SIBLING_GATES.get()
         self.edge = edge
         self.shared = None
         self.engine = engine

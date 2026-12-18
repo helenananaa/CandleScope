@@ -338,13 +338,14 @@ class HistoricalFetcher:
             from .lookahead import current_turn
             turn = current_turn.get()
         connections = nullcontext()
+        incoming_gates = None
         if turn is not None:
             from app.data_engine.storage.klines_repo import history_batch_connections
-            await turn.receive(*cold_batch)
+            incoming_gates = await turn.receive(*cold_batch)
             connections = history_batch_connections()
-        # Tasks created below inherit this call's gates; concurrent calls
-        # (other chunks) get their own and still meet in public admission.
-        gates = _SIBLING_GATES.set({})
+        # Only a validated, still-running preview joins the batch. Independent
+        # callers get their own gates and still meet in public admission.
+        gates = _SIBLING_GATES.set(incoming_gates if incoming_gates is not None else {})
         try:
             with connections:
                 if turn is not None:
