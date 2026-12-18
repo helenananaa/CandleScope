@@ -87,9 +87,10 @@ leaderboard or requirement to prevent a user from editing their own local data.
   restored rows keep their public time labels. A forward tail snapshot that
   starts after the browser's newest row leaves revealed bars in neither, so the
   chart starts over from the tail and pages the window back, as it does after
-  a final state that does not continue the series. A restart aborts pages
-  still loading, and cached charts of other intervals start over when shown
-  again. SQL deltas diff a sliding list with the shift op. The final-state
+  a final state that does not continue the series. Workspace chart cells
+  rebuild from the series and see the restart in `ReplayStore.historyResets`.
+  A restart aborts pages still loading, and cached charts of other intervals
+  start over when shown again. SQL deltas diff a sliding list with the shift op. The final-state
   frame keeps its suffix from the in-memory window and starts its retained range
   at the tail or the suffix, whichever is earlier; the browser keeps its older
   rows only when the frame continues its series (it replaces from a row the
