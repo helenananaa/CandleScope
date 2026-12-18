@@ -213,7 +213,8 @@ export function replaceReplaySeriesFromFinalState(
   // row the store holds (the step's anchor) or keeps rows the store sent. A
   // step that left the server window behind, such as a multi-market advance
   // with a 16-bar transport tail, replaces the series as before, so no
-  // revealed bars go missing between old rows and the new ones.
+  // revealed bars go missing between old rows and the new ones. Viewers drop
+  // their history rows too, and history pages the window back from the frame.
   const continues = prefix.length > 0
     || current.some((row) => Number(row.time) * 1_000 === replaceFrom);
   const room = continues
@@ -227,6 +228,7 @@ export function replaceReplaySeriesFromFinalState(
     sourceSequence,
     publicTimeMs,
     preserveRevealedPrefix: continues,
+    ...(!continues && current.length > 0 ? { replayHistoryReset: true } : {}),
   });
 }
 
