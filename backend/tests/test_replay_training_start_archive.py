@@ -243,14 +243,241 @@ def test_identity_listing_reads_one_good_receipt_per_directory(archive, monkeypa
 
     monkeypatch.setattr(ParquetRawAggTradeArchive, "_read_verified_receipt", staticmethod(counted))
     # Directory listing order differs between file systems; fix it here.
-    paths = sorted(archive._verified_receipt_paths())
-    monkeypatch.setattr(archive, "_verified_receipt_paths", lambda: iter(paths))
+    listed = raw._child_directories
+    monkeypatch.setattr(raw, "_child_directories",
+                        lambda parent, prefix, *, ordered=True: listed(parent, prefix, ordered=True))
     expected = [dict(IDENTITY), {**IDENTITY, "symbol": "ETHUSDT"}]
     assert archive.list_selection_candidates() == expected
     # BTC stops at its first day; ETH reads its broken day and the next one.
     assert reads == ["date=2026-06-01", "date=2026-06-01", "date=2026-06-02"]
     assert archive.list_verified_identities() == expected
     assert archive.has_verified_identity()
+
+
+def test_directory_listing_selects_what_the_receipt_glob_selected(tmp_path):
+    root = tmp_path / "symbol=BTCUSDT"
+    for name in ("date=2026-06-02", "date=2026-06-01", "other", ".retired-date=2026-05-31"):
+        (root / name).mkdir(parents=True)
+    (root / "date=2026-06-03").write_text("not a directory", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "date=2026-06-04").symlink_to(outside, target_is_directory=True)
+    (root / "date=2026-06-05").symlink_to(tmp_path / "missing", target_is_directory=True)
+    for day in ("2026-06-01", "2026-06-02", "2026-06-04"):
+        (root / f"date={day}" / "_verified_import.json").write_text("{}", encoding="utf-8")
+    globbed = [path.parent.name for path in sorted(root.glob("date=*/_verified_import.json"))]
+    assert globbed == ["date=2026-06-01", "date=2026-06-02", "date=2026-06-04"]
+    assert raw._child_directories(root, "date=") == ["date=2026-06-01", "date=2026-06-02", "date=2026-06-04"]
+    assert raw._child_directories(tmp_path / "missing", "date=") == []
+
+
+def test_name_match_is_the_python_312_glob_match():
+    import pathlib
+    compile_pattern = getattr(pathlib, "_compile_pattern", None)
+    if compile_pattern is None:
+        pytest.skip("compares with Python 3.12's pathlib internals")
+    sensitive = os.path.normcase("Aa") == "Aa"
+    names = ("date=2026-06-01", "DATE=2026-06-01", "date=", "xdate=1", "date=\n", "_verified_import.json",
+             "_VERIFIED_IMPORT.JSON", "_verified_import.jsonx", "x_verified_import.json")
+    for pattern in ("exchange=*", "date=*", "_verified_import.json"):
+        for name in names:
+            assert bool(raw._glob_part(pattern)(name)) == bool(compile_pattern(pattern, sensitive)(name))
+
+
+def test_identity_discovery_stops_before_checking_later_entries(archive, monkeypatch):
+    # The receipt glob checked each entry's type as it reached it, so the
+    # first usable day ends the availability check without touching the rest.
+    for day in ("2026-06-03", "2026-06-04"):
+        _import_day(archive, day, 1_000 + 7 * int(day[-1]))
+    symbol = _partition(archive, DAYS[0]).parent
+    order = sorted(entry.name for entry in os.scandir(symbol))
+    checked = []
+    real_scandir = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self._entry, self.name = entry, entry.name
+
+        def is_dir(self):
+            checked.append(self.name)
+            return self._entry.is_dir()
+
+    class Listing:
+        def __init__(self, path):
+            self._listing = real_scandir(path)
+            self._listed = path
+
+        def __enter__(self):
+            entries = list(self._listing)
+            if os.fspath(self._listed) == str(symbol):
+                entries.sort(key=lambda entry: order.index(entry.name))
+            return iter(Entry(entry) for entry in entries)
+
+        def __exit__(self, *exc):
+            self._listing.close()
+
+    monkeypatch.setattr(raw.os, "scandir", Listing)
+    assert archive.has_verified_identity()
+    assert [name for name in checked if name.startswith("date=")] == ["date=2026-06-01"]
+
+
+def test_planning_stamps_the_parent_directories_once_per_walk(archive, tmp_path, monkeypatch):
+    _import_day(archive, "2026-06-03", 1_014)
+    assert _plan(archive) == _full(archive)
+    stamps = []
+    parents = raw._planning_parent_stamps
+
+    def counted(identity_root):
+        stamps.append(identity_root.name)
+        return parents(identity_root)
+
+    monkeypatch.setattr(raw, "_planning_parent_stamps", counted)
+    checks = _count_object_checks(archive, monkeypatch)
+    planned = _plan(archive)
+    # Once before the first receipt and once after the walk, not once per day.
+    assert stamps == ["symbol=BTCUSDT"] * 2 and checks == []
+    assert planned == _full(archive)
+    # The walk still stamps them: a parent swapped for a link rechecks every day.
+    symbol = _partition(archive, DAYS[0]).parent
+    moved = tmp_path / "moved"
+    shutil.move(symbol, moved)
+    symbol.symlink_to(moved, target_is_directory=True)
+    checks.clear()
+    windows = _plan(archive)
+    assert sorted(checks) == [("date=2026-06-01", False), ("date=2026-06-02", False), ("date=2026-06-03", False)]
+    assert windows == _full(archive)
+
+
+def test_planning_walks_again_when_a_parent_moves_during_the_walk(archive, tmp_path, monkeypatch):
+    _import_day(archive, "2026-06-03", 1_014)
+    assert _plan(archive) == _full(archive)
+    symbol = _partition(archive, DAYS[0]).parent
+    planned = archive._planned_receipt
+    moved = []
+
+    def move_during_walk(partition, *args, **kwargs):
+        if partition.name == "date=2026-06-02" and not moved:
+            # The same days behind a link: every later file stamp is unchanged.
+            shutil.move(symbol, tmp_path / "moved")
+            symbol.symlink_to(tmp_path / "moved", target_is_directory=True)
+            moved.append(partition.name)
+        return planned(partition, *args, **kwargs)
+
+    monkeypatch.setattr(archive, "_planned_receipt", move_during_walk)
+    checks = _count_object_checks(archive, monkeypatch)
+    windows = _plan(archive)
+    # The walk ran again with per-day stamps, so no day kept the old parents.
+    assert moved and sorted(checks) == [
+        ("date=2026-06-01", False), ("date=2026-06-02", False), ("date=2026-06-03", False),
+    ]
+    # Days behind a link out of the archive root fail, as in the full check,
+    # including the day compared before the move.
+    assert windows == _full(archive) == ()
+    assert archive._planned_receipts[str(symbol)] == {}
+
+
+def test_a_day_checked_during_a_walk_keeps_the_parents_it_was_read_through(archive, tmp_path, monkeypatch):
+    # The symbol directory starts as a link out of the archive root, so its days fail.
+    symbol = _partition(archive, DAYS[0]).parent
+    outside = tmp_path / "outside"
+    shutil.move(symbol, outside)
+    symbol.symlink_to(outside, target_is_directory=True)
+    assert _plan(archive) == ()
+    planned = archive._planned_receipt
+    swapped = []
+
+    def swap_during_walk(partition, *args, **kwargs):
+        if partition.name == f"date={DAYS[1]}" and not swapped:
+            # A restore moves the link aside and the real directory in for
+            # this day's check...
+            aside = symbol.with_name("symbol=aside")
+            symbol.rename(aside)
+            outside.rename(symbol)
+            try:
+                return planned(partition, *args, **kwargs)
+            finally:
+                # ...and the same link (same inode) back before the walk ends.
+                symbol.rename(outside)
+                aside.rename(symbol)
+                swapped.append(partition.name)
+        return planned(partition, *args, **kwargs)
+
+    monkeypatch.setattr(archive, "_planned_receipt", swap_during_walk)
+    _plan(archive)
+    assert swapped
+    monkeypatch.undo()
+    # The day checked through the real directory was stamped with it, so the
+    # link makes the next walk check it again, and it fails as before.
+    assert _plan(archive) == _full(archive) == ()
+
+
+def test_planning_lists_a_receipt_only_under_the_name_the_glob_matched(archive):
+    receipt = _partition(archive, DAYS[1]) / "_verified_import.json"
+    renamed = receipt.with_name("_VERIFIED_IMPORT.JSON")
+    receipt.rename(renamed)
+    # Python 3.12's glob matched the name in the day's listing, ignoring case
+    # only where the platform's paths do, whatever the volume does.
+    days = 1 if os.path.normcase("Aa") == "Aa" else 2
+    windows = _plan(archive)
+    assert windows == _full(archive)
+    assert sum(item.partition_count for item in windows) == days
+    assert [item["symbol"] for item in archive.list_selection_candidates()] == ["BTCUSDT"]
+
+
+def test_planning_still_raises_when_the_quarantine_check_fails(archive, monkeypatch):
+    conflict = str(_partition(archive, DAYS[1]) / "_verified_import_conflict.json")
+    stat = os.stat
+
+    def denied(path, *args, **kwargs):
+        if os.fspath(path) == conflict:
+            raise PermissionError(13, "denied", conflict)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denied)
+    with pytest.raises(PermissionError):
+        _plan(archive)
+
+
+@pytest.mark.parametrize("level", ["archive", "symbol"])
+def test_planning_still_raises_when_the_walk_root_cannot_be_checked(archive, monkeypatch, level):
+    root = archive.root if level == "archive" else _partition(archive, DAYS[0]).parent
+    stat = os.stat
+
+    def denied(path, *args, **kwargs):
+        if os.fspath(path) == str(root):
+            raise PermissionError(13, "denied", str(root))
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denied)
+    # Python 3.12's receipt glob raised here too, rather than reporting no history.
+    with pytest.raises(PermissionError):
+        if level == "archive":
+            archive.list_selection_candidates()
+        else:
+            _plan(archive)
+
+
+@pytest.mark.parametrize("value", [
+    "2026-06-01", "2024-02-29", "0001-01-01", "9999-12-31", "2026-02-30", "2025-02-29", "0000-01-01",
+    "2026-6-01", "2026-06-1", "20260601", "2026-W22-1", "2026-06-01 ", " 2026-06-01", "2026-13-01",
+    "２０２６-06-01", "2026-06-01T00:00", "",
+])
+def test_date_fast_path_keeps_every_verdict(value):
+    def before(text):
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%d").date()
+        except ValueError:
+            return "must use YYYY-MM-DD"
+        return None if parsed.isoformat() == text else "must use canonical YYYY-MM-DD"
+
+    expected = before(value)
+    if expected is None:
+        raw._validate_utc_date(value)
+        assert raw._utc_day_start_ms(value) == int(
+            datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1_000)
+    else:
+        with pytest.raises(ValueError, match=f"^archive date {expected}$"):
+            raw._validate_utc_date(value)
 
 
 def test_object_paths_follow_a_moved_root_link(tmp_path):
