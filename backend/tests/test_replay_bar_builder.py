@@ -4,11 +4,16 @@ from copy import deepcopy
 
 import pytest
 
+from app.replay.bars import builder as builder_module
 from app.replay.bars.builder import (
+    BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
     BAR_BUILDER_STATE_SCHEMA_VERSION,
+    BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION,
+    CHECKPOINT_TAIL_BARS,
     BarProjectionAction,
     ReplayBarBuilder,
 )
+from app.replay.canonical import canonical_sha256
 from app.replay.errors import ReplayDomainError, ReplayErrorCode
 from app.replay.market_halts import (
     MAINTENANCE_NOTICE,
@@ -389,3 +394,218 @@ def test_snapshot_restore_binds_the_exact_warmup_prefix() -> None:
     with pytest.raises(ReplayDomainError) as mismatch:
         _builder(warmup=wrong_warmup).restore(checkpoint)
     assert mismatch.value.code is ReplayErrorCode.DATASET_MISMATCH
+
+
+def _tail_run(display_interval="1m", *, max_closed_bars=500, warmup_count=100, count=900):
+    warmup = [
+        make_replay_bar(REPLAY_START_MS - (warmup_count - index) * INTERVAL_MS, 90 + index % 7)
+        for index in range(warmup_count)
+    ]
+    bars = [
+        make_replay_bar(REPLAY_START_MS + index * INTERVAL_MS, 100 + index % 13)
+        for index in range(count)
+    ]
+
+    def make():
+        return _builder(
+            display_interval=display_interval, warmup=warmup, max_closed_bars=max_closed_bars,
+        )
+
+    return make, bars
+
+
+def _rehash(state):
+    payload = {key: value for key, value in state.items() if key != "state_hash"}
+    return {**payload, "state_hash": canonical_sha256(
+        {"schema_version": BAR_BUILDER_STATE_HASH_SCHEMA_VERSION, "state": payload}
+    )}
+
+
+@pytest.mark.parametrize("display_interval", ["1m", "5m"])
+def test_new_builder_writes_a_closed_tail_and_keeps_its_window(display_interval) -> None:
+    make, bars = _tail_run(display_interval)
+    builder = make()
+    for count, bar in enumerate(bars, start=1):
+        builder.apply_bar(bar)
+        if count % 97 and count != len(bars):
+            continue
+        state = builder.snapshot()
+        assert state["schema_version"] == BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+        assert state["max_closed_bars"] == 500
+        assert len(state["closed_bars"]) == min(state["closed_count"], CHECKPOINT_TAIL_BARS)
+        assert state["closed_prefix_count"] + len(state["closed_bars"]) == state["closed_count"]
+        # The in-memory window keeps its size for display.
+        window = builder.closed_bars
+        assert len(window) == min(state["closed_count"], 500)
+        assert [bar.to_dict() for bar in window[-len(state["closed_bars"]):]] == state["closed_bars"]
+        projection = builder.replace_projection()
+        assert projection["closed_prefix_count"] == state["closed_prefix_count"]
+        assert projection["bars"][:len(state["closed_bars"])] == state["closed_bars"]
+    # Links cover only the serialized tail.
+    assert len(builder._prepared_closed_hashes) <= CHECKPOINT_TAIL_BARS
+
+
+def test_tail_and_whole_window_states_share_the_closed_chain(monkeypatch) -> None:
+    make, bars = _tail_run()
+    tail = make()
+    with monkeypatch.context() as patch:
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        whole = make()
+        for bar in bars:
+            whole.apply_bar(bar)
+        whole_state = whole.snapshot()
+    for bar in bars:
+        tail.apply_bar(bar)
+    tail_state = tail.snapshot()
+    assert whole_state["schema_version"] == BAR_BUILDER_STATE_SCHEMA_VERSION
+    assert len(whole_state["closed_bars"]) == 500
+    for key in ("closed_count", "closed_chain_hash", "active_bar", "replay_events_applied"):
+        assert tail_state[key] == whole_state[key]
+    assert tail_state["closed_bars"] == whole_state["closed_bars"][-CHECKPOINT_TAIL_BARS:]
+    assert tail.closed_bars == whole.closed_bars
+
+
+@pytest.mark.parametrize("display_interval", ["1m", "5m"])
+def test_tail_restore_reproduces_every_later_hash(display_interval) -> None:
+    make, bars = _tail_run(display_interval)
+    reference = make()
+    states, windows = [], []
+    for bar in bars:
+        reference.apply_bar(bar)
+        states.append(reference.snapshot())
+        windows.append(reference.closed_bars)
+    for at in (0, 40, 63, 64, 65, 333):
+        # A fresh builder (restart, fork) starts its window at the tail.
+        fresh = make()
+        fresh.restore(states[at])
+        assert fresh.snapshot() == states[at]
+        assert fresh.closed_bars == windows[at][-len(fresh.closed_bars):]
+        for index in range(at + 1, at + 450):
+            fresh.apply_bar(bars[index])
+            assert fresh.snapshot() == states[index]
+        # It refills as bars close, up to the full window.
+        assert fresh.closed_bars == windows[at + 449][-len(fresh.closed_bars):]
+        if display_interval == "1m":
+            assert fresh.closed_bars == windows[at + 449]
+    # Before eviction a live builder keeps its rows on a backward restore.
+    live = make()
+    for bar in bars[:350]:
+        live.apply_bar(bar)
+    live.restore(states[200])
+    assert live.snapshot() == states[200]
+    assert live.closed_bars == windows[200]
+
+
+def test_live_restore_after_eviction_keeps_the_live_rows_before_the_tail() -> None:
+    make, bars = _tail_run()
+    reference = make()
+    states, windows = [], []
+    for bar in bars:
+        reference.apply_bar(bar)
+        states.append(reference.snapshot())
+        windows.append(reference.closed_bars)
+    live = make()
+    for bar in bars[:800]:
+        live.apply_bar(bar)
+    first_live = live.closed_bars[0].open_time_ms
+    live.restore(states[700])
+    assert live.snapshot() == states[700]
+    # The window holds the live rows up to the tail, a contiguous suffix of
+    # the uninterrupted window, and grows back as bars close.
+    window = live.closed_bars
+    assert window[0].open_time_ms == first_live
+    assert window == windows[700][-len(window):]
+    assert len(window) < 500
+    for index in range(701, 860):
+        live.apply_bar(bars[index])
+        assert live.snapshot() == states[index]
+    assert live.closed_bars == windows[859]
+
+
+def test_restore_keeps_only_the_tail_when_the_live_row_differs() -> None:
+    make, bars = _tail_run()
+    reference = make()
+    for bar in bars[:400]:
+        reference.apply_bar(bar)
+    state = reference.snapshot()
+    other = make()
+    for index, bar in enumerate(bars[:420]):
+        # Same times, different prices: a different lineage.
+        other.apply_bar(make_replay_bar(bar.open_time_ms, 300 + index % 5))
+    other.restore(state)
+    assert other.snapshot() == state
+    assert [bar.to_dict() for bar in other.closed_bars] == state["closed_bars"]
+    # A window that ends exactly before the tail must agree on the prefix hash.
+    ahead = make()
+    for bar in bars[:400 - CHECKPOINT_TAIL_BARS]:
+        ahead.apply_bar(bar)
+    ahead.restore(state)
+    assert ahead.closed_bars == reference.closed_bars
+
+
+def test_tail_state_is_rejected_by_a_short_window_or_a_wrong_length() -> None:
+    make, bars = _tail_run()
+    builder = make()
+    for bar in bars[:300]:
+        builder.apply_bar(bar)
+    state = builder.snapshot()
+    short = _builder(display_interval="1m", warmup=make()._warmup_bars, max_closed_bars=64)
+    with pytest.raises(ReplayDomainError, match="(different configuration|longer window)"):
+        short.restore(_rehash({**state, "max_closed_bars": 64}))
+    trimmed = _rehash({
+        **state,
+        "closed_bars": state["closed_bars"][1:],
+        "closed_prefix_count": state["closed_prefix_count"] + 1,
+        "closed_prefix_hash": builder._next_closed_chain_hash(
+            state["closed_prefix_hash"], state["closed_prefix_count"] + 1,
+            builder.closed_bars[-CHECKPOINT_TAIL_BARS],
+        ),
+    })
+    with pytest.raises(ReplayDomainError, match="closed-bar tail"):
+        make().restore(trimmed)
+    # The same rows are a valid v2 state, but not a v1 state of this window.
+    with pytest.raises(ReplayDomainError, match="closed-bar tail"):
+        make().restore(_rehash({**state, "schema_version": BAR_BUILDER_STATE_SCHEMA_VERSION}))
+
+
+def test_short_window_keeps_writing_v1_byte_for_byte(monkeypatch) -> None:
+    make, bars = _tail_run(max_closed_bars=CHECKPOINT_TAIL_BARS)
+    current = make()
+    with monkeypatch.context() as patch:
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        legacy = make()
+        for bar in bars[:300]:
+            legacy.apply_bar(bar)
+        expected = legacy.snapshot()
+    for bar in bars[:300]:
+        current.apply_bar(bar)
+    assert expected["schema_version"] == BAR_BUILDER_STATE_SCHEMA_VERSION
+    assert current.snapshot() == expected
+
+
+def test_builder_restored_from_v1_writes_v1_for_its_whole_life(monkeypatch) -> None:
+    make, bars = _tail_run()
+    with monkeypatch.context() as patch:
+        patch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 10**9)
+        old = make()
+        for bar in bars[:300]:
+            old.apply_bar(bar)
+        v1 = old.snapshot()
+        reset_v1 = make().snapshot()
+        hashes = []
+        for bar in bars[300:400]:
+            old.apply_bar(bar)
+            hashes.append(old.state_hash)
+    assert v1["schema_version"] == BAR_BUILDER_STATE_SCHEMA_VERSION
+    builder = make()
+    builder.restore(v1)
+    assert builder.snapshot() == v1
+    for bar, expected in zip(bars[300:400], hashes, strict=True):
+        builder.apply_bar(bar)
+        assert builder.state_hash == expected
+    # A replayed old command may reset the builder. It still writes v1.
+    builder.reset()
+    assert builder.snapshot() == reset_v1
+    assert builder.rebuild_for_display_interval("5m", bars[:200]).snapshot()["schema_version"] == (
+        BAR_BUILDER_STATE_SCHEMA_VERSION
+    )

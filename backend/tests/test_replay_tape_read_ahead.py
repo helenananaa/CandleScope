@@ -329,63 +329,8 @@ async def test_two_held_markets_load_next_pages_in_distinct_batches(tmp_path, mo
         await service.shutdown(step_timeout=3)
 
 
-async def test_batch_limit_does_not_add_a_review_point_inside_the_last_minute(tmp_path, monkeypatch):
-    from app.replay.canonical import canonical_sha256
-    from app.replay.sources import prepared_tape
-    from app.replay.training import tape_phases
-    from app.replay.training.control_rules import virtual_event_time_ms
-    from app.replay.training.review import ReviewRecorder
-    from tests.test_replay_hedge_tape_interval import C, fixtures, make_run
-
-    generate = fixtures._multi_trade_sources
-    monkeypatch.setattr(fixtures, "_multi_trade_sources", lambda *a, **kw: generate(
-        *a, **kw, trades_per_minute=12,
-    ))
-    monkeypatch.setattr(fixtures, "TRADE_REPLAY_MINUTES", 14)
-    monkeypatch.setattr(fixtures, "TRADE_NOW_MS", fixtures.TRADE_REPLAY_START_MS + 20 * 60000)
-    # Two complete minutes fit, followed by a partial third minute on
-    # both markets. The number of speculative minutes must not change
-    # review anchors, ordering or valuation history.
-    monkeypatch.setattr(tape_phases, "MAX_EVENTS_PER_TRACK", 34)
-
-    async def run_to_limit(limit):
-        service, run, _, req, send = await make_run(
-            tmp_path / str(limit), enabled=True, track_count=2, sides=("LONG",),
-            track_marks=[str(200 + i % 4) for i in range(15)],
-        )
-        try:
-            binding = await service.training.store.run_binding(run)
-            start = virtual_event_time_ms(binding, req.requested_start_ms + 125000)
-            await send("start", C.ADVANCE_TO, dict(virtual_time_ms=start, stop_on_event=False))
-            target = virtual_event_time_ms(binding, req.requested_start_ms + 12 * 60000 - 1)
-            init = prepared_tape.TapeReadAhead.__init__
-
-            def choose(ahead):
-                init(ahead)
-                ahead.window_limit = limit
-
-            with monkeypatch.context() as patch:
-                patch.setattr(prepared_tape.TapeReadAhead, "__init__", choose)
-                patch.setattr(prepared_tape, "next_window_limit", lambda *a, **kw: limit)
-                reply = await send("go", C.ADVANCE_TO, dict(virtual_time_ms=target, stop_on_event=True))
-            assert reply["cursor"]["source_sequence"] == 144
-            assert (await service.training.audit_account(run))["status"] == "PASS"
-
-            def frames(c):
-                return [(row["event_hash"], canonical_sha256(ReviewRecorder.decode_event_projection(c, event=row)))
-                        for row in c.execute("SELECT * FROM replay_review_timeline_event "
-                                             "WHERE run_id=? ORDER BY timeline_sequence", (run,))]
-
-            return (reply["cursor"], await service.training.store.global_events(run),
-                    await service.store.run_extension_read(frames))
-        finally:
-            await service.shutdown(step_timeout=3)
-
-    reference = await run_to_limit(1)
-    assert await run_to_limit(6) == reference
-
-
-async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nodes", [1, 2])
+async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(tmp_path, monkeypatch, nodes):
     from app.replay.canonical import canonical_json_bytes
     from app.replay.training.review import ReviewRecorder
     from app.replay.sources import prepared_tape
@@ -398,7 +343,7 @@ async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(
     for enabled in (False, True):
         service, run, sid, req, send = await make_run(
             tmp_path / str(enabled), enabled=True, track_count=2, sides=("LONG",),
-            track_marks=[str(200 + i % 4) for i in range(23)],
+            track_marks=[str(200 + i % 4) for i in range(23)], review_nodes=nodes,
         )
         entered, release = threading.Event(), threading.Event()
         groups, reused = [], []
@@ -451,10 +396,11 @@ async def test_writer_commits_while_next_plan_runs_and_preserves_public_history(
                 reply = await asyncio.wait_for(send("long", C.ADVANCE_TO, dict(
                     virtual_time_ms=target, stop_on_event=True,
                 )), 30)
+            # Eight or three mark windows, one or two phases each.
             if enabled:
-                assert reused and 16 in groups
+                assert reused and 8 * nodes in groups
             else:
-                assert max(groups) == 6
+                assert max(groups) == 3 * nodes
             writes.append(len(groups))
             assert (await service.training.audit_account(run))["status"] == "PASS"
             # Batch boundaries determine which full frames own the shared

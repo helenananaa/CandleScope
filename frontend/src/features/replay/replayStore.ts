@@ -5,9 +5,12 @@ import {
   replaceReplaySeriesFromFinalState,
   replaceReplaySeriesFromSnapshot,
 } from "./replaySeriesProjection.js";
+import type { WindowDelta } from "../market-data/klineContracts.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
+import { replayBarBuilderWritesTail, replaySnapshotHistoryTarget } from "./replayHistoryWarmup.js";
 import type {
   ReplayAccount,
+  ReplayAnyBarBuilderSnapshot,
   ReplayClosedTrade,
   ReplayDigest,
   ReplayFill,
@@ -51,6 +54,8 @@ export interface ReplayStoreSnapshot {
   readonly controllerClientId: string | null;
   readonly cursorAtEnd: boolean;
   readonly replayStartMs: number | null;
+  /** BAR rows history should restore after a snapshot with a closed-bar tail. */
+  readonly historyTargetBars: number;
   readonly revealed: boolean;
   readonly orders: readonly ReplayOrder[];
   readonly fills: readonly ReplayFill[];
@@ -123,6 +128,8 @@ export class ReplayStore {
   private controllerClientId: string | null = null;
   private cursorAtEnd = false;
   private replayStartMs: number | null = null;
+  private barBuilder: ReplayAnyBarBuilderSnapshot | null = null;
+  private historyResetCount = 0;
   private revealed = false;
   private ordersById = new Map<string, ReplayOrder>();
   private fillsById = new Map<string, ReplayFill>();
@@ -183,6 +190,20 @@ export class ReplayStore {
     this.flushNow();
   }
 
+  /**
+   * How often the execution series started over after a gap it could not
+   * bridge (a replacement marked replayHistoryReset). Chart cells rebuild
+   * from the series on their own schedule and compare this count, so a
+   * reset is not lost between their refreshes.
+   */
+  get historyResets(): number {
+    return this.historyResetCount;
+  }
+
+  private countHistoryReset(delta: WindowDelta): void {
+    if (delta.replayHistoryReset === true) this.historyResetCount += 1;
+  }
+
   applyAtomicSnapshot(generation: number, snapshot: ReplaySessionSnapshot): boolean {
     if (generation !== this.generation) return false;
     const preserveRevealedPrefix = this.hasAuthoritativeSnapshot
@@ -191,9 +212,9 @@ export class ReplayStore {
       && snapshot.cursor.source_sequence >= this.sourceSequence
       && (this.virtualTimeMs === null
         || snapshot.cursor.virtual_time_ms >= this.virtualTimeMs);
-    replaceReplaySeriesFromSnapshot(this.seriesStore, snapshot, {
+    this.countHistoryReset(replaceReplaySeriesFromSnapshot(this.seriesStore, snapshot, {
       preserveRevealedPrefix,
-    });
+    }));
     this.hasAuthoritativeSnapshot = true;
     this.connectionState = "connected";
     this.sessionId = snapshot.session_id;
@@ -210,6 +231,7 @@ export class ReplayStore {
     this.controllerClientId = snapshot.controller_client_id;
     this.cursorAtEnd = snapshot.cursor.at_end;
     this.replayStartMs = snapshot.components.bar_builder.replay_start_ms;
+    this.barBuilder = snapshot.components.bar_builder;
     this.revealed = snapshot.revealed;
     this.ordersById = new Map(snapshot.components.orders.map((order) => [order.order_id, order]));
     this.fillsById = new Map(snapshot.components.fills.map((fill) => [fill.fill_id, fill]));
@@ -231,12 +253,14 @@ export class ReplayStore {
       // Validate and replace the chart suffix before mutating any authority or
       // account maps. A malformed patch therefore leaves one coherent old
       // state and lets the stream controller trigger a full snapshot resync.
-      replaceReplaySeriesFromFinalState(
+      this.countHistoryReset(replaceReplaySeriesFromFinalState(
         this.seriesStore,
         data.projection.series,
         event.virtual_time_ms,
         data.source_sequence_to,
-      );
+        this.barBuilder?.max_closed_bars ?? 0,
+        this.barBuilder !== null && replayBarBuilderWritesTail(this.barBuilder),
+      ));
       this.ordersById = new Map(data.projection.orders.map((order) => [order.order_id, order]));
       this.fillsById = new Map(data.projection.fills.map((fill) => [fill.fill_id, fill]));
       this.closedTradesById = new Map(data.projection.closed_trades.map((trade) => [trade.trade_id, trade]));
@@ -400,6 +424,7 @@ export class ReplayStore {
     this.controllerClientId = null;
     this.cursorAtEnd = false;
     this.replayStartMs = null;
+    this.barBuilder = null;
     this.revealed = false;
     this.ordersById.clear();
     this.fillsById.clear();
@@ -459,6 +484,9 @@ export class ReplayStore {
       controllerClientId: this.controllerClientId,
       cursorAtEnd: this.cursorAtEnd,
       replayStartMs: this.replayStartMs,
+      historyTargetBars: this.barBuilder === null
+        ? 0
+        : replaySnapshotHistoryTarget(this.barBuilder, this.seriesStore.barCount),
       revealed: this.revealed,
       orders: [...this.ordersById.values()].sort((left, right) => left.ordinal - right.ordinal),
       fills: [...this.fillsById.values()],

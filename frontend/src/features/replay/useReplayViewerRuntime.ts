@@ -337,6 +337,9 @@ export function coalesceReplayViewerSourceDeltas(
           )),
         }
       : {}),
+    ...(changed.some((delta) => delta.replayHistoryReset === true)
+      ? { replayHistoryReset: true }
+      : {}),
     source: "replay-viewer-source-burst",
   };
 }
@@ -541,6 +544,12 @@ export function useReplayViewerRuntime(
     unavailableSeriesStore: new SeriesWindowStore(),
   }), [sessionId]);
   const { viewerSeriesCache, unavailableSeriesStore } = viewerStores;
+  useEffect(() => {
+    const unsubscribe = sourceStore.subscribe((delta) => {
+      if (delta.replayHistoryReset === true) viewerSeriesCache.noteHistoryReset(sourceStore);
+    });
+    return () => { unsubscribe(); };
+  }, [sourceStore, viewerSeriesCache]);
   const prepareViewerSeries = useCallback((next: ReplayViewerState): void => {
     if (controllerOnly) return;
     if (baseInterval === null) throw new Error("replay base interval is unavailable");

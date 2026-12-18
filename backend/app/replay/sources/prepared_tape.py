@@ -16,8 +16,9 @@ from .trade_reader import _ResidentTrades, _TRADE_FIELDS
 
 logger = logging.getLogger(__name__)
 
-# A mark window produces two actor phases. Bound both the number of staged
-# snapshots and the estimated number of trades, even on a very fast machine.
+# A mark window produces one or two actor phases, as the run's review rule
+# says. Bound both the number of staged snapshots and the estimated number of
+# trades, even on a very fast machine. The size bound below still assumes two.
 MAX_MARK_WINDOWS = 8
 _MAX_CANDIDATES = 96
 _PLAN_TRADES = 9216

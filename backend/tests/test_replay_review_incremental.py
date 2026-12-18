@@ -94,8 +94,9 @@ async def test_review_worker_rechecks_same_count_edits_and_never_owns_writer(tmp
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("nodes", [1, 2])
 @pytest.mark.parametrize("margin", ["CROSS", "ISOLATED"])
-async def test_mark_batch_restarts_budgets_and_fee_totals_on_busy_retry(tmp_path, monkeypatch, margin):
+async def test_mark_batch_restarts_budgets_and_fee_totals_on_busy_retry(tmp_path, monkeypatch, margin, nodes):
     from app.replay.training import review, tape_phases
     from app.replay.training.control_rules import virtual_event_time_ms
     from app.replay.training.persistence import account_marks, liquidation
@@ -109,6 +110,7 @@ async def test_mark_batch_restarts_budgets_and_fee_totals_on_busy_retry(tmp_path
     service, run, sid, request, send = await make_run(
         tmp_path / "batch", enabled=True, track_count=2, margin=margin,
         track_marks=["200", "200", "200", "206", "201", "209", "210", "211"],
+        review_nodes=nodes,
     )
     try:
         store = service.training.store
@@ -149,7 +151,8 @@ async def test_mark_batch_restarts_budgets_and_fee_totals_on_busy_retry(tmp_path
             return prune(db, session)
 
         async def inject_busy(phases):
-            assert len(phases) == 6
+            # Three mark windows, one or two phases each.
+            assert len(phases) == 3 * nodes
             wrapped = []
             for i, (rows, pre, post) in enumerate(phases):
                 def verify(db, i=i, post=post):
@@ -159,7 +162,7 @@ async def test_mark_batch_restarts_budgets_and_fee_totals_on_busy_retry(tmp_path
                         "SELECT SUM(stored_bytes) FROM replay_review_actor_anchor WHERE run_id=?", (run,)
                     ).fetchone()[0]
                     assert store._review._tape_tail.anchor_bytes == used
-                    if i == 5:
+                    if i == len(phases) - 1:
                         attempts += 1
                         if attempts == 1:
                             raise sqlite3.OperationalError("database is locked")
@@ -175,6 +178,7 @@ async def test_mark_batch_restarts_budgets_and_fee_totals_on_busy_retry(tmp_path
             assert await tape_phases.try_advance(service.training, **kwargs) is not None
         assert attempts == 2 and len(budgets) == 2 and budgets[0] == budgets[1]
         assert len(inputs) == 2 and inputs[0] is not inputs[1]
+        # Every mark is still checked once per attempt under either rule.
         assert len(checks) == 6
         assert all(item.totals is inputs[i // 3] for i, item in enumerate(checks))
         assert sorted(pruned) == sorted(service._sessions)

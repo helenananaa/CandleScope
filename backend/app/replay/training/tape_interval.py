@@ -1,7 +1,9 @@
 """Versioned, committed tape intervals with deferred adapter/portfolio curves.
 
 Only revealed price/time ranges are stored. No per-trade account snapshots are
-prepared. Review anchors are complete global cohorts at the trough and endpoint.
+prepared. Review anchors are complete global cohorts: ONE_WAY at the trough and
+endpoint, HEDGE at the median trade time and endpoint or, for runs that keep one
+review node per mark window, at the endpoint only.
 """
 
 import hashlib
@@ -56,7 +58,7 @@ def _one_way_rows(arguments, lanes, plans, prices, current, midpoint):
     return full, [[*e[:4], str(e[4])] for e in full["ordered_events"]], bounds
 
 
-def prepare_intervals(context, snapshots, plans, prices, times, *, current, binding, revision_offset=0):
+def prepare_intervals(context, snapshots, plans, prices, times, *, current, binding, revision_offset=0, nodes=2):
     pinned = context.get("valuation") == "PINNED_HEDGE_MARK"
     lanes = []
     for track, snapshot in snapshots:
@@ -79,15 +81,18 @@ def prepare_intervals(context, snapshots, plans, prices, times, *, current, bind
         # (time, phase, track, sequence) is unique, so the fifth field
         # cannot break a tie. Avoid constructing a second array of keys.
         events.sort()
-        pivot = midpoint
+        # A run with one review node per mark window (nodes=1) keeps the
+        # whole range as one interval. Older runs also split at the median.
+        pivot = times[-1] if nodes == 1 else midpoint
     else:
         full, events, bounds = _one_way_rows(arguments, lanes, plans, prices, current, midpoint)
         pivot = full["partition_time_ms"]
-    endpoints = [pivot, times[-1]]
+    endpoints = [pivot] if pinned and nodes == 1 else [pivot, times[-1]]
     marks = dict(context["initial_prices"])
     intervals, previous = [], current
     # Both reducers return time-ordered rows. Split once after the entire
-    # pivot cohort. The caller already supplied the unique sorted timestamps.
+    # pivot cohort; a single interval takes every row. The caller already
+    # supplied the unique sorted timestamps.
     cut = bisect_right(events, pivot, key=itemgetter(0))
     time_cut = bisect_right(times, pivot)
     for ordinal, end in enumerate(endpoints):

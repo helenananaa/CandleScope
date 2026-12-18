@@ -22,6 +22,8 @@ MAGIC = b"CSRP-SQL-DELTA-V1\x00"
 BASE_INTERVAL = 16
 MIN_BYTES = 8192
 BASE_CACHE_MAX_ENTRIES = 8
+# How far into a list a shift ("s") patch looks for the new first item.
+SHIFT_SCAN = 1024
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS replay_checkpoint_base (
@@ -107,6 +109,13 @@ def difference(base, value):
         removed = [] if len(value) == len(base) + additions else sorted(base.keys() - value.keys())
         return ["d", removed, changed] if removed or changed else None
     if isinstance(base, list) and isinstance(value, list):
+        if value and base and base[0] is not value[0] and base[0] != value[0]:
+            # A sliding window drops rows from the front. Diff the rest after
+            # the drop instead of rewriting every row by position.
+            first = value[0]
+            for drop in range(1, min(len(base), SHIFT_SCAN + 1)):
+                if base[drop] is first or base[drop] == first:
+                    return ["s", drop, difference(base[drop:], value)]
         common = min(len(base), len(value))
         changed = {}
         start = 0
@@ -139,6 +148,11 @@ def apply(base, patch):
         for key, item in patch[2].items():
             result[key] = apply(base.get(key), item)
         return result
+    if patch[0] == "s" and len(patch) == 3 and isinstance(base, list):
+        drop = patch[1]
+        if type(drop) is not int or not 0 < drop <= len(base):
+            raise CheckpointError("invalid checkpoint delta shift")
+        return apply(base[drop:], patch[2])
     if patch[0] == "l" and len(patch) == 4 and isinstance(base, list):
         length = patch[1]
         if not isinstance(length, int) or not 0 <= length <= len(base):

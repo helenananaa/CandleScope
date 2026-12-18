@@ -128,6 +128,54 @@ def test_fixed_mark_interval_matches_all_prints_with_ties_and_staggered_tracks(q
         assert interval["summary"] == ordered_equity_summary(**args, events=events)
 
 
+def test_one_node_fixed_mark_interval_keeps_every_print_in_one_range():
+    from app.replay.training.tape_interval import prepare_intervals
+
+    prices = {"a": Decimal("100.000"), "b": Decimal("110.50")}
+    tracks = {"a": (1, 2, 2, 5), "b": (2, 3, 4, 5)}
+    args = dict(cash=Decimal("12000.50"), initial_prices=prices,
+                legs=(leg("a", quantity="0.07"), leg("b", "SHORT", quantity="2.0")))
+    context = dict(**args, valuation="PINNED_HEDGE_MARK", input_cursors=({"a": 1, "b": 1}, 0))
+    snapshots = [
+        (dict(track_id=tid, adapter_session_id=tid), dict(cursor={"source_sequence": 12}))
+        for tid in tracks
+    ]
+
+    def prepare(nodes):
+        return prepare_intervals(
+            context, snapshots, tracks, {}, [1, 2, 3, 4, 5], current=0,
+            binding={"adapter_session_id": "unselected"}, nodes=nodes,
+        )
+
+    split, split_ends = prepare(2)
+    (whole,), ends = prepare(1)
+    # Runs created before training schema v33 still split at the median.
+    assert split_ends == [2, 5] and ends == [5]
+    assert whole["basis"]["events"] == split[0]["basis"]["events"] + split[1]["basis"]["events"]
+    assert len(whole["basis"]["events"]) == 8
+    assert (whole["basis"]["start_time_ms"], whole["basis"]["end_time_ms"]) == (0, 5)
+    # The account is level at the pinned marks, so the summary only counts
+    # the prints of the longer range.
+    assert whole["summary"] == dict(split[0]["summary"], events=8)
+    assert {k: v for k, v in whole["basis"].items() if k not in ("events", "start_time_ms")} == {
+        k: v for k, v in split[1]["basis"].items() if k not in ("events", "start_time_ms")}
+
+
+def test_one_way_intervals_ignore_the_hedge_review_rule():
+    from app.replay.training.tape_interval import prepare_intervals
+
+    context, snapshots, plans, prices, times = _one_way_inputs(
+        random.Random(934), ("99.5", "100", "100.0", "100.25", "101.125", "98.75", "100.50"))
+    prepared = [
+        _interval_bytes(*prepare_intervals(
+            context, snapshots, plans, prices, times, current=0, nodes=nodes,
+            binding={"adapter_session_id": "adapter-1", "time_disclosure_policy": "NONE"},
+        ))
+        for nodes in (1, 2)
+    ]
+    assert prepared[0] == prepared[1] and len(prepared[0][0]) == 2
+
+
 def test_mark_prefix_stops_before_funding_and_rejects_unsafe_or_mixed_inputs():
     from dataclasses import replace
     from app.replay.training.hedge_inputs import HedgeInputEvent

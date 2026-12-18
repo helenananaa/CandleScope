@@ -605,8 +605,8 @@ def insert_run(connection: sqlite3.Connection, values: Mapping[str, object]) -> 
             market_type, last_symbol, settlement_asset, base_interval,
             display_interval, initial_equity, current_equity, summary_revision,
             revision, source_sequence, virtual_time_ms, active_rule_revision,
-            catalog_epoch, dataset_epoch, compatibility, created_at_ms,
-            updated_at_ms, saved_at_ms
+            catalog_epoch, dataset_epoch, compatibility, hedge_review_nodes,
+            created_at_ms, updated_at_ms, saved_at_ms
         ) VALUES (
             :run_id, :adapter_session_id, 'replay.v3',
             'replay.training.v2', :name, :state, :source_kind, :start_mode,
@@ -619,8 +619,8 @@ def insert_run(connection: sqlite3.Connection, values: Mapping[str, object]) -> 
             :market_type, :last_symbol, :settlement_asset, :base_interval,
             :display_interval, :initial_equity, :current_equity, :summary_revision,
             :revision, :source_sequence, :virtual_time_ms, 1,
-            :catalog_epoch, :dataset_epoch, :compatibility, :now_ms,
-            :now_ms, :now_ms
+            :catalog_epoch, :dataset_epoch, :compatibility, :hedge_review_nodes,
+            :now_ms, :now_ms, :now_ms
         )
         """,
         dict(values),
