@@ -1931,6 +1931,11 @@ class ReviewRecorder:
             if (isinstance(fresh, PreparedAnchor) and fresh.planned is not None
                     and checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC)):
                 candidate = fresh.planned
+            elif (isinstance(candidate, CheckpointPlan)
+                    and not checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC)):
+                # A plan stored as a full row has the digest of its compressed
+                # wire, which the writer kept on the plan.
+                candidate = candidate.full()
             candidate_digest = (candidate.sha256 if isinstance(candidate, CheckpointPlan)
                                 else _blob_digest(candidate) if candidate is not None else None)
             if candidate is not None and candidate_digest == checkpoint_row["payload_sha256"]:
@@ -2162,7 +2167,11 @@ class ReviewRecorder:
         pinned_portfolio: Mapping[str, object] | None = None,
         phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None,
         prepared_review: PreparedReview | None = None,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> tuple[str, ...]:
+        """``anchor_checkpoints`` only supplies verified in-memory checkpoints
+        for anchors, as ``phase_checkpoints`` does, without the HEDGE tape
+        frame sharing that ``phase_checkpoints`` also turns on."""
         if self._internal_adapter_command(context):
             return ()
         run = connection.execute(
@@ -2402,7 +2411,9 @@ class ReviewRecorder:
             if tape_tail is not None and context.get("continue_tape_batch")
             else _AnchorBatch.load(connection, run_id)
         )
-        anchor_batch.phase_checkpoints = phase_checkpoints
+        anchor_batch.phase_checkpoints = (
+            phase_checkpoints if phase_checkpoints is not None else anchor_checkpoints
+        )
         primary_anchor = self.anchor(
             connection,
             run_id=run_id,

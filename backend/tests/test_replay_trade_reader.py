@@ -128,6 +128,36 @@ def test_repeated_trade_decimals_reuse_only_validated_short_literals():
     assert _cached_decimal.cache_info().currsize == count
 
 
+def test_archive_floats_keep_the_decimal_spelling_without_a_round_trip():
+    import math
+    import random
+    import struct
+
+    from app.replay.sources.trade_reader import _archive_number, _canonical_decimal
+
+    def reference(value):
+        try:
+            return _canonical_decimal(str(value), "price")
+        except ValueError as error:
+            return str(error)
+
+    def actual(value):
+        _archive_number.cache_clear()
+        try:
+            return _archive_number(value, "price")
+        except ValueError as error:
+            return str(error)
+
+    rng = random.Random(917)
+    values = [0.0, -0.0, -1.5, 1e-4, 9.999e-5, 1e16, 9999999999999998.0, 1e15, 100.0, 0.1,
+              65003.2, 5e-324, 1.7976931348623157e308, math.inf, -math.inf, math.nan, 7, True]
+    for _ in range(20_000):
+        values.append(struct.unpack("d", struct.pack("Q", rng.getrandbits(64)))[0])
+        values.append(round(rng.uniform(0, 10 ** rng.randint(-6, 17)), rng.randint(0, 12)))
+        values.append(float(rng.randrange(1, 10 ** rng.randint(1, 20))))
+    assert [actual(value) for value in values] == [reference(value) for value in values]
+
+
 @pytest.mark.parametrize("page_rows", [1, 2, 50_000])
 def test_paged_reader_handles_same_millisecond_ids_and_final_page(
     page_rows: int,

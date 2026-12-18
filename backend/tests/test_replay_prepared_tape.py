@@ -128,6 +128,54 @@ def test_fixed_mark_interval_matches_all_prints_with_ties_and_staggered_tracks(q
         assert interval["summary"] == ordered_equity_summary(**args, events=events)
 
 
+def test_one_node_fixed_mark_interval_keeps_every_print_in_one_range():
+    from app.replay.training.tape_interval import prepare_intervals
+
+    prices = {"a": Decimal("100.000"), "b": Decimal("110.50")}
+    tracks = {"a": (1, 2, 2, 5), "b": (2, 3, 4, 5)}
+    args = dict(cash=Decimal("12000.50"), initial_prices=prices,
+                legs=(leg("a", quantity="0.07"), leg("b", "SHORT", quantity="2.0")))
+    context = dict(**args, valuation="PINNED_HEDGE_MARK", input_cursors=({"a": 1, "b": 1}, 0))
+    snapshots = [
+        (dict(track_id=tid, adapter_session_id=tid), dict(cursor={"source_sequence": 12}))
+        for tid in tracks
+    ]
+
+    def prepare(nodes):
+        return prepare_intervals(
+            context, snapshots, tracks, {}, [1, 2, 3, 4, 5], current=0,
+            binding={"adapter_session_id": "unselected"}, nodes=nodes,
+        )
+
+    split, split_ends = prepare(2)
+    (whole,), ends = prepare(1)
+    # Runs created before training schema v33 still split at the median.
+    assert split_ends == [2, 5] and ends == [5]
+    assert whole["basis"]["events"] == split[0]["basis"]["events"] + split[1]["basis"]["events"]
+    assert len(whole["basis"]["events"]) == 8
+    assert (whole["basis"]["start_time_ms"], whole["basis"]["end_time_ms"]) == (0, 5)
+    # The account is level at the pinned marks, so the summary only counts
+    # the prints of the longer range.
+    assert whole["summary"] == dict(split[0]["summary"], events=8)
+    assert {k: v for k, v in whole["basis"].items() if k not in ("events", "start_time_ms")} == {
+        k: v for k, v in split[1]["basis"].items() if k not in ("events", "start_time_ms")}
+
+
+def test_one_way_intervals_ignore_the_hedge_review_rule():
+    from app.replay.training.tape_interval import prepare_intervals
+
+    context, snapshots, plans, prices, times = _one_way_inputs(
+        random.Random(934), ("99.5", "100", "100.0", "100.25", "101.125", "98.75", "100.50"))
+    prepared = [
+        _interval_bytes(*prepare_intervals(
+            context, snapshots, plans, prices, times, current=0, nodes=nodes,
+            binding={"adapter_session_id": "adapter-1", "time_disclosure_policy": "NONE"},
+        ))
+        for nodes in (1, 2)
+    ]
+    assert prepared[0] == prepared[1] and len(prepared[0][0]) == 2
+
+
 def test_mark_prefix_stops_before_funding_and_rejects_unsafe_or_mixed_inputs():
     from dataclasses import replace
     from app.replay.training.hedge_inputs import HedgeInputEvent
@@ -362,3 +410,125 @@ async def test_packed_plan_checks_page_junction_and_keeps_terminal_lookahead():
     with pytest.raises(ReplayDomainError) as error:
         plan(actor, START_MS + 1023, 1024)
     assert error.value.code == ReplayErrorCode.DATASET_MISMATCH
+
+
+def _without_points(summary):
+    return {key: value for key, value in summary.items() if key != "points"}
+
+
+@pytest.mark.parametrize("legs", [
+    pytest.param(lambda: [leg("b", quantity="0.3"), leg("c", "SHORT", quantity="2")], id="flat-track"),
+    pytest.param(lambda: [], id="flat-account"),
+    # 0.001 scales to an integer weight of zero against four-place prices,
+    # so the reference walk already ignores track a. Skipping it must agree.
+    pytest.param(lambda: [leg("a", quantity="0.001", entry="100000.5"), leg("b", quantity="10")],
+                 id="weight-below-scale"),
+])
+def test_zero_weight_tracks_skip_the_walk_without_changing_summaries(legs):
+    rng = random.Random(917)
+    events = []
+    for at in range(1, 400):
+        # Cohorts made only of track-a prints, including the first, the
+        # last and the ones around the midpoint, observe an unchanged value.
+        tracks = "a" if at % 7 in (0, 1) or at in (1, 399) else rng.choice(["ab", "bc", "abc", "c"])
+        for track in tracks:
+            events.append((at, 20, track, len(events) + 1,
+                           Decimal(rng.randrange(900000, 1100000)) / 10000))
+    args = dict(cash=Decimal("10000"), legs=legs(),
+                initial_prices={"a": Decimal("100"), "b": Decimal("100"), "c": Decimal("100")})
+    rng.shuffle(events)
+    for after, fallback in ((0, 200), (0, 7), (0, 399), (210, 350)):
+        actual = ordered_equity_summary(**args, events=events, _partition_after=(after, fallback))
+        # A sampled walk visits every cohort, as the walk did before.
+        reference = ordered_equity_summary(
+            **args, events=events, sample_times=set(), _partition_after=(after, fallback),
+        )
+        assert actual == _without_points(reference)
+    assert ordered_equity_summary(**args, events=events) == _without_points(
+        ordered_equity_summary(**args, events=events, sample_times=set())
+    )
+
+
+def _one_way_inputs(rng, literals):
+    """Three ONE_WAY lanes with shared and staggered times and tied prices."""
+    plans, prices, snapshots = {}, {}, []
+    for index, (tid, step) in enumerate((("track-2", 3), ("track-1", 2), ("track-3", 5))):
+        sid = f"adapter-{index}"
+        times = tuple(sorted(rng.randrange(1, 900) * step for _ in range(300)))
+        plans[sid] = times
+        prices[sid] = tuple(rng.choice(literals) for _ in times)
+        position = dict(quantity="1", entry_price="100", mark_price="100")
+        snapshots.append((
+            dict(track_id=tid, adapter_session_id=sid),
+            dict(cursor={"source_sequence": 40 * index}, revision=index, revealed=False,
+                 components=dict(position=position, account=dict(cash_balance="5000"),
+                                 ledger=dict(tail_hash="h"))),
+        ))
+    times = sorted({t for values in plans.values() for t in values})
+    context = dict(
+        cash=Decimal("9000.12345678"),
+        legs=[leg("track-1", quantity="0.25", entry="100.5"),
+              leg("track-2", "SHORT", quantity="3", entry="99.25")],
+        initial_prices={"track-1": Decimal("100"), "track-2": Decimal("99.9"), "track-3": Decimal("101")},
+    )
+    return context, snapshots, plans, prices, times
+
+
+def _interval_bytes(intervals, endpoints):
+    from app.replay.canonical import canonical_json, canonical_json_bytes
+
+    return endpoints, [
+        (canonical_json(item["summary"]), canonical_json_bytes(item["basis"]),
+         [canonical_json_bytes(curve["basis"]) for curve in item["curves"]],
+         {sid: (str(low), str(high)) for sid, (low, high) in item["price_bounds"].items()})
+        for item in intervals
+    ]
+
+
+@pytest.mark.parametrize("literals", [
+    pytest.param(("99.5", "100", "100.0", "100.25", "101.125", "98.75", "100.50"), id="plain"),
+    # Decimal spells this price "1.23E-8", so rows keep the reference path.
+    pytest.param(("99.5", "100", "0.0000000123"), id="scientific"),
+])
+@pytest.mark.parametrize("module", ["installed", "missing", "older"])
+def test_one_way_intervals_match_reference_with_or_without_native_walk(monkeypatch, literals, module):
+    from app.replay import tape_acceleration
+    from app.replay.training.tape_interval import prepare_intervals
+
+    def prepare():
+        context, snapshots, plans, prices, times = _one_way_inputs(random.Random(917), literals)
+        intervals, endpoints = prepare_intervals(
+            context, snapshots, plans, prices, times, current=0,
+            binding={"adapter_session_id": "adapter-1", "time_disclosure_policy": "NONE"},
+        )
+        # Each phase's bounds are the first lowest and highest Decimal of
+        # each track's prints, as the writer computed them before.
+        previous = 0
+        for interval, end in zip(intervals, endpoints, strict=True):
+            expected = {}
+            for sid, values in plans.items():
+                selected = [Decimal(p) for t, p in zip(values, prices[sid]) if previous < t <= end]
+                if selected:
+                    expected[sid] = min(selected), max(selected)
+            assert {k: (str(a), str(b)) for k, (a, b) in interval["price_bounds"].items()} == {
+                k: (str(a), str(b)) for k, (a, b) in expected.items()}
+            previous = end
+        return _interval_bytes(intervals, endpoints)
+
+    from app.replay.training import tape_interval
+
+    monkeypatch.setattr(tape_acceleration, "_native_tape", None)
+    reference = prepare()
+    monkeypatch.undo()
+    if module == "missing":
+        monkeypatch.setattr(tape_acceleration, "_native_tape", None)
+    elif module == "older":
+        # A module built before the walk existed keeps the same ABI.
+        monkeypatch.setattr(tape_acceleration, "_native_tape", SimpleNamespace(TAPE_ABI=1))
+    walked = []
+    summary = tape_interval.ordered_tape_summary
+    monkeypatch.setattr(tape_interval, "ordered_tape_summary",
+                        lambda **kwargs: walked.append(summary(**kwargs)) or walked[-1])
+    assert prepare() == reference
+    native = getattr(tape_acceleration._native_tape, "equity_walk", None) is not None
+    assert (walked[0] is not None) == (native and "0.0000000123" not in literals)

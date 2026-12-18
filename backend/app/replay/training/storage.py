@@ -264,6 +264,7 @@ class TrainingRunStore:
         pinned_portfolio: Mapping[str, object] | None = None,
         phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None,
         prepared_review: PreparedReview | None = None,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> tuple[str, ...]:
         return self._review.append(
             connection,
@@ -276,6 +277,7 @@ class TrainingRunStore:
             pinned_portfolio=pinned_portfolio,
             phase_checkpoints=phase_checkpoints,
             prepared_review=prepared_review,
+            anchor_checkpoints=anchor_checkpoints,
         )
 
     async def create_empty_run(
@@ -396,6 +398,10 @@ class TrainingRunStore:
                 "catalog_epoch": request.catalog_epoch,
                 "dataset_epoch": str(session_state["data_epoch"]),
                 "compatibility": "READY",
+                # New HEDGE runs keep one review node per mark window. A
+                # shell created by create_empty_run already stores 1, and the
+                # UPDATE below leaves an older shell's value as it was.
+                "hedge_review_nodes": 1,
                 "now_ms": now_ms,
             }
             if existing_shell:
@@ -2361,6 +2367,8 @@ class TrainingRunStore:
                     "catalog_epoch": str(parent["catalog_epoch"]),
                     "dataset_epoch": str(parent["dataset_epoch"]),
                     "compatibility": "READY",
+                    # A fork continues the parent's history with its review rule.
+                    "hedge_review_nodes": int(parent["hedge_review_nodes"]),
                     "now_ms": now_ms,
                 },
             )
@@ -3590,6 +3598,7 @@ class TrainingRunStore:
         prepared_hashes=None,
         tape_review_session: str | None = None,
         defer_intent: bool = False,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> dict[str, object]:
         if prepared_hashes is not None:
             prepared_hashes.validate(ordered)
@@ -3740,6 +3749,7 @@ class TrainingRunStore:
                 self._append_review_timeline_event(
                     connection, run_id=run_id, session_id=str(selected["adapter_session_id"]),
                     context={"kind": "SOURCE_EVENT"}, state=None, checkpoint=None, now_ms=now_ms,
+                    anchor_checkpoints=anchor_checkpoints,
                 )
             elif selected["adapter_session_id"] != tape_review_session:
                 raise ValueError("tape review lost its selected session")

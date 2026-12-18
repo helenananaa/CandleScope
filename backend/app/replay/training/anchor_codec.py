@@ -19,6 +19,7 @@ ANCHOR_PAYLOAD_ENCODINGS = frozenset(
     }
 )
 MAX_ANCHOR_PAYLOAD_RAW_BYTES = 512 * 1024 * 1024
+ANCHOR_ZLIB_LEVEL = 6
 DELTA_MAGIC = b"CSRP-REVIEW-DELTA-V1\x00"
 
 
@@ -40,21 +41,28 @@ class PreparedAnchor:
     planned: CheckpointPlan | None = None
 
     @classmethod
-    def prepare(cls, checkpoint: bytes | CheckpointPlan, *, delta=None) -> "PreparedAnchor":
+    def prepare(cls, checkpoint: bytes | CheckpointPlan, *, delta=None, encode=True) -> "PreparedAnchor":
+        """``encode=False`` leaves any compression to the writer.
+
+        ONE_WAY phases anchor only when the phase adds a review event, which
+        the writer decides, so compressing every candidate would mostly be
+        wasted. The writer then encodes exactly the bytes it verified.
+        """
         if delta is not None and delta.source is checkpoint and delta.full_wire is not None:
             # A predicted full base has a compressed wire digest, unlike the
             # plain plan. The recorder checks it against the actual row.
             raw = bytes(delta.full_wire)
             # A small intervening checkpoint can delay rotation. Retain the
             # original plain digest for the actual SQL delta in that case.
-            return cls(raw, encode_anchor_payload(raw),
+            return cls(raw, encode_anchor_payload(raw) if encode else None,
                        checkpoint if isinstance(checkpoint, CheckpointPlan) else None)
         if isinstance(checkpoint, CheckpointPlan):
             return cls(checkpoint, None)
         raw = bytes(checkpoint)
         # Large tape checkpoints normally already have a compact SQL patch.
         # Decide in the writer after the immutable base has been verified.
-        return cls(raw, None if len(raw) >= checkpoint_delta.MIN_BYTES else encode_anchor_payload(raw))
+        return cls(raw, None if not encode or len(raw) >= checkpoint_delta.MIN_BYTES
+                   else encode_anchor_payload(raw))
 
 
 def incremental_anchor(connection, row, *, run_id, track, raw_bytes):
@@ -154,7 +162,10 @@ def encode_anchor_payload(payload: bytes) -> EncodedAnchorPayload:
         raise ValueError("review anchor payload must be non-empty bytes")
     if len(payload) > MAX_ANCHOR_PAYLOAD_RAW_BYTES:
         raise ValueError("review anchor payload exceeds the raw byte budget")
-    compressed = zlib.compress(payload, level=9)
+    # Level 6 stores about 4% more than level 9 on tape anchors and takes
+    # a third of the time inside the writer transaction. Any level decodes
+    # as ZLIB_V1, and the digest covers the raw bytes.
+    compressed = zlib.compress(payload, level=ANCHOR_ZLIB_LEVEL)
     if len(compressed) < len(payload):
         stored = compressed
         encoding = ANCHOR_PAYLOAD_ENCODING_ZLIB_V1

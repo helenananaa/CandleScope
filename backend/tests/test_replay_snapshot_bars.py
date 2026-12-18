@@ -123,3 +123,42 @@ def test_tape_compression_never_guesses_when_snapshot_or_prefix_changes():
     packet = encoder.encode(frame(5, rows))
     assert builder(packet["event"])["bar_builder"]["closed_bars"] == []
     assert len(builder(packet["event"])["public_projection"]["bars"]) == 1
+
+
+def test_a_sliding_closed_tail_compresses_one_bar_per_phase():
+    # New trade builders write a 64-bar closed tail
+    # (replay-bar-builder-state.v2). Each phase that closes a bar moves the
+    # tail by one row; the frame still sends only the new row.
+    from app.replay.bars.builder import BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION, CHECKPOINT_TAIL_BARS
+    from tests.test_replay_closed_bar_tail import _trade, _trade_builder
+
+    trade_builder = _trade_builder()
+    trades = iter(range(10**6))
+    for _ in range(200):
+        trade_builder.apply_trade(_trade(next(trades)))
+    encoder = TapeSnapshotEncoder()
+    previous = None
+    for sequence in range(1, 30):
+        # Two trades a minute: the first closes the previous minute.
+        for _ in range(2):
+            trade_builder.apply_trade(_trade(next(trades)))
+        state, _ = trade_builder._snapshot_with_encoding()
+        nested = state["bar_builder"]
+        assert nested["schema_version"] == BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+        assert len(nested["closed_bars"]) == CHECKPOINT_TAIL_BARS and nested["closed_prefix_count"] > 0
+        event = ReplayEvent(
+            type=ReplayEventType.SNAPSHOT, protocol=REPLAY_PROTOCOL, session_id="session-1",
+            sequence=sequence, revision=sequence, virtual_time_ms=sequence, state_hash=f"sha256:{sequence:064x}",
+            data_epoch=DIGEST, data={"reset": True, "snapshot": {
+                "status_reason": "tape_cohort_batch_complete", "components": {"bar_builder": state},
+                "cursor": {"source_sequence": sequence}}},
+        )
+        batch = ProjectionBatch(sequence, sequence, event, True)
+        expected = batch.to_wire_dict()
+        packet = encoder.encode(batch)
+        if previous is not None:
+            assert packet["encoding"] == "replay.tape-bars.v1"
+            assert len(builder(packet["event"])["bar_builder"]["closed_bars"]) == 1
+            packet = decode(previous, packet)
+        assert packet == expected
+        previous = expected

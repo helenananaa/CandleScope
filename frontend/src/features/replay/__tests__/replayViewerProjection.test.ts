@@ -13,9 +13,13 @@ import {
   ReplayViewerSeriesCache,
   aggregateReplayBaseBars,
   rebuildReplayViewerSeries,
+  replayPublicTimelineRows,
   replaceReplayViewerSeriesFromServer,
 } from "../replayViewerProjection.js";
 import type { ReplayDisplayBar } from "../replayTypes.js";
+import { parseReplayDisplayBar } from "../replayParser.js";
+import { replaceReplaySeriesFromFinalState, replayDisplayBarToKline } from "../replaySeriesProjection.js";
+import { BASE_TIME_MS, replayBar } from "./fixtures.js";
 import {
   selectRevealedIndicatorBars,
 } from "../useReplaySharedIndicatorRuntime.js";
@@ -432,6 +436,134 @@ test("forward final-state replacements retain complete revealed display buckets 
   );
 });
 
+test("a final state retaining only the closed tail leaves the viewer the rows of a whole-window final state", () => {
+  const displayBar = (index: number) => parseReplayDisplayBar(replayBar(BASE_TIME_MS + index * 60_000, String(100 + index)));
+  const finalState = (retainedFrom: number) => {
+    const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    source.replace(Array.from({ length: 10 }, (_, index) => replayDisplayBarToKline(displayBar(index))),
+      { publicTimeMs: BASE_TIME_MS + 10 * 60_000 - 1 });
+    const viewer = new SeriesWindowStore({ maxBars: 100 });
+    rebuildReplayViewerSeries(viewer, source, "1m", "1m");
+    const suffix = [10, 11, 12].map(displayBar);
+    const delta = replaceReplaySeriesFromFinalState(source, {
+      schema_version: "replay-series-tail-patch.v1",
+      replace_from_open_ms: suffix[0]!.open_time_ms,
+      retained_start_open_ms: BASE_TIME_MS + retainedFrom * 60_000,
+      retained_end_open_ms: suffix.at(-1)!.open_time_ms,
+      retained_count: 13 - retainedFrom,
+      bars: suffix,
+    }, suffix.at(-1)!.close_time_ms, 2);
+    assert.equal(delta.preserveRevealedPrefix, true);
+    applyReplayViewerSeriesDelta(viewer, source, "1m", "1m", delta);
+    return { source: source.snapshot(), viewer: viewer.snapshot() };
+  };
+  // Before: the frame retained the whole window. Now: from the checkpoint tail.
+  const whole = finalState(0);
+  const tail = finalState(6);
+  assert.equal(whole.source.length, 13);
+  assert.equal(tail.source.length, 7);
+  const shape = (rows: readonly KlineBar[]) => rows.map(row => [Number(row.time), row.close]);
+  assert.deepEqual(shape(tail.viewer), shape(whole.viewer));
+  assert.equal(tail.viewer.length, 13);
+});
+
+test("a final state that left the server window behind replaces the series and the viewer without a gap", () => {
+  const displayBar = (index: number) => parseReplayDisplayBar(replayBar(BASE_TIME_MS + index * 60_000, String(100 + index)));
+  const finalState = (first: number, tail = true) => {
+    const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    source.replace(Array.from({ length: 10 }, (_, index) => replayDisplayBarToKline(displayBar(index))),
+      { publicTimeMs: BASE_TIME_MS + 10 * 60_000 - 1 });
+    const viewer = new SeriesWindowStore({ maxBars: 100 });
+    rebuildReplayViewerSeries(viewer, source, "1m", "1m");
+    // History restored two rows a closed-bar tail snapshot left out.
+    viewer.applyRange([-2, -1].map(index => ({
+      ...replayDisplayBarToKline(displayBar(index)), replayContextHistory: true,
+    })));
+    // The server window after the step: bars first..first+2, nothing older.
+    const window = [first, first + 1, first + 2].map(displayBar);
+    const delta = replaceReplaySeriesFromFinalState(source, {
+      schema_version: "replay-series-tail-patch.v1",
+      replace_from_open_ms: window[0]!.open_time_ms,
+      retained_start_open_ms: window[0]!.open_time_ms,
+      retained_end_open_ms: window.at(-1)!.open_time_ms,
+      retained_count: 3,
+      bars: window,
+    }, window.at(-1)!.close_time_ms, 2, 2_048, tail);
+    applyReplayViewerSeriesDelta(viewer, source, "1m", "1m", delta);
+    const minutes = (rows: readonly KlineBar[]) => rows.map(row => (Number(row.time) * 1_000 - BASE_TIME_MS) / 60_000);
+    return { delta, source: minutes(source.snapshot()), viewer: minutes(viewer.snapshot()) };
+  };
+  // A step from the anchor (minute 9) keeps the rows before it.
+  const continued = finalState(9);
+  assert.equal(continued.delta.preserveRevealedPrefix, true);
+  assert.equal(continued.delta.replayHistoryReset, undefined);
+  assert.deepEqual(continued.source, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(continued.viewer, [-2, -1, ...continued.source]);
+  // A step of exactly the server window opens right after minute 9.
+  const next = finalState(10);
+  assert.equal(next.delta.preserveRevealedPrefix, true);
+  assert.equal(next.delta.replayHistoryReset, undefined);
+  assert.deepEqual(next.source, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  // A 30-minute step past a 3-bar server window: minutes 10..29 were
+  // revealed but are not in the frame. Keeping 0..9, or the history rows
+  // before them, would hide that gap; history pages back from minute 30.
+  const jumped = finalState(30);
+  assert.equal(jumped.delta.preserveRevealedPrefix, false);
+  assert.equal(jumped.delta.replayHistoryReset, true);
+  assert.deepEqual(jumped.source, [30, 31, 32]);
+  assert.deepEqual(jumped.viewer, [30, 31, 32]);
+  // A whole-window run keeps its history rows as before: its warmup can
+  // begin before what history serves, so dropping them could lose them.
+  const whole = finalState(30, false);
+  assert.equal(whole.delta.replayHistoryReset, undefined);
+  assert.deepEqual(whole.source, [30, 31, 32]);
+  assert.deepEqual(whole.viewer, [-2, -1, 30, 31, 32]);
+});
+
+test("a history reset replacement drops the viewer's history rows and survives coalescing", () => {
+  const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+  source.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 10)),
+    { publicTimeMs: (HOUR_START + 13 * 60) * 1_000 - 1 });
+  const run = (reset: boolean) => {
+    const viewer = new SeriesWindowStore({ maxBars: 100 });
+    rebuildReplayViewerSeries(viewer, source, "1m", "1m");
+    // Two history rows before the projection.
+    viewer.applyRange([8, 9].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+    const next = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    const replaced = next.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 40)), {
+      preserveRevealedPrefix: false, publicTimeMs: (HOUR_START + 43 * 60) * 1_000 - 1,
+      ...(reset ? { replayHistoryReset: true } : {}),
+    });
+    const appended = next.applyRange([baseBar(43)], { publicTimeMs: (HOUR_START + 44 * 60) * 1_000 - 1 });
+    const delta = coalesceReplayViewerSourceDeltas([replaced, appended])!;
+    const projected = applyReplayViewerSeriesDelta(viewer, next, "1m", "1m", delta);
+    return { delta, projected, minutes: viewer.snapshot().map(row => (Number(row.time) - HOUR_START) / 60) };
+  };
+  // An ordinary authoritative replacement keeps revealed history rows.
+  assert.deepEqual(run(false).minutes, [8, 9, 40, 41, 42, 43]);
+  const reset = run(true);
+  assert.equal(reset.delta.replayHistoryReset, true);
+  assert.equal(reset.projected.replayHistoryReset, true);
+  assert.deepEqual(reset.minutes, [40, 41, 42, 43]);
+});
+
+test("history rows restored after a closed-bar tail keep their public time labels", () => {
+  const store = new SeriesWindowStore({ intervalSeconds: 60, maxBars: 7 });
+  store.replace([9, 10].map(index => baseBar(index)));
+  store.applyRange([5, 6, 7, 8].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+  const minutes = (restored: number) => replayPublicTimelineRows(store, restored)
+    .map(row => (Number(row.time) - HOUR_START) / 60);
+  // A whole-window snapshot: only the projection is labelled, as before.
+  assert.deepEqual(minutes(0), [9, 10]);
+  // The snapshot window held four bars; two came back from history.
+  assert.deepEqual(minutes(4), [7, 8, 9, 10]);
+  // Scrolled back so far that the newest rows left the chart: the rows at
+  // its right edge are older history, not the snapshot window.
+  store.applyRange([3, 4].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+  assert.equal(store.rightTruncated, true);
+  assert.deepEqual(minutes(4), [9]);
+});
+
 test("backward final-state replacement drops display history beyond the new public cursor", () => {
   const source = new SeriesWindowStore({
     intervalSeconds: 60,
@@ -584,6 +716,29 @@ test("per-interval viewer cache reactivates a warm store without rebuilding it",
   assert.equal(cache.synchronize(oneMinute, source, "1m", "1m"), true);
   assert.equal(oneMinute.first()?.replayContextHistory, true);
   assert.equal(oneMinute.last()?.time, baseBar(10).time);
+});
+
+test("an inactive interval's cached chart starts over after a source history reset", () => {
+  const reactivated = (reset: boolean) => {
+    const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    source.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 10)));
+    const cache = new ReplayViewerSeriesCache();
+    const viewer = cache.prepare(source, "1m", "1m", (HOUR_START + 13 * 60) * 1_000 - 1);
+    viewer.applyRange([8, 9].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+    // While the chart shows another interval, the source jumps to minute 40.
+    const unsubscribe = source.subscribe(delta => {
+      if (delta.replayHistoryReset === true) cache.noteHistoryReset(source);
+    });
+    source.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 40)), {
+      preserveRevealedPrefix: !reset, ...(reset ? { replayHistoryReset: true } : {}),
+    });
+    unsubscribe();
+    cache.prepare(source, "1m", "1m", (HOUR_START + 43 * 60) * 1_000 - 1);
+    return viewer.snapshot().map(row => (Number(row.time) - HOUR_START) / 60);
+  };
+  // Without a reset the cached rows stay in front of the source, as before.
+  assert.deepEqual(reactivated(false), [8, 9, 10, 11, 12, 40, 41, 42]);
+  assert.deepEqual(reactivated(true), [40, 41, 42]);
 });
 
 test("cache preparation retains complete server history beyond the bounded base window on advance", () => {

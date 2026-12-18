@@ -454,6 +454,85 @@ async def test_published_tape_seed_matches_cold_queries_and_same_time_extension(
         await service.shutdown(step_timeout=3)
 
 
+async def test_published_tail_seeds_windows_with_live_rows_before_it(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.replay.bars import builder as builder_module
+    from app.replay.bars.trade_builder import TradeReplayBarBuilder
+    from app.replay.service import ReplayService
+
+    service, session, snapshot, frozen, terminal, trades, common = await dense_source(tmp_path, monkeypatch)
+    try:
+        original = TapeChartBuilder.apply_trades_final_state
+        seen = []
+
+        def observe(builder, selected):
+            seen.append(len(selected))
+            return original(builder, selected)
+
+        monkeypatch.setattr(TapeChartBuilder, "apply_trades_final_state", observe)
+        # A one-bar serialized tail stands for 64 bars: the windows below need
+        # more closed minutes than the published state carries.
+        monkeypatch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 1)
+
+        def execution_builder(prices=False):
+            built = TradeReplayBarBuilder(
+                base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
+                replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
+            )
+            for trade in trades[:sequence]:
+                built.apply_trade(replace(trade, price=str(int(float(trade.price)) + 1)) if prices else trade)
+            return built
+
+        sequence = next(index for index in range(700, len(trades))
+                        if trades[index - 1].trade_time_ms == trades[index].trade_time_ms)
+        execution = execution_builder()
+        published = execution.snapshot()
+        nested = published["bar_builder"]
+        assert nested["schema_version"] == "replay-bar-builder-state.v2"
+        assert len(nested["closed_bars"]) == 1 < nested["closed_prefix_count"]
+        epoch = common["data_epoch"]
+
+        def handle(live, data_epoch=epoch):
+            return SimpleNamespace(actor=SimpleNamespace(
+                _data_epoch=data_epoch, _reducer=SimpleNamespace(_bar_builder=live)))
+
+        seeded_state = ReplayService._with_published_head(handle(execution), epoch, published)
+        rows = seeded_state["bar_builder"]["closed_bars"]
+        assert len(rows) == len(execution.closed_bars)
+        assert rows[:] == [bar.to_dict() for bar in execution.closed_bars]
+        for limit in (128, 500):
+            initial = dict(**common, display_interval="1m", limit=limit, source_sequence=sequence,
+                           revealed_boundary_ms=trades[sequence - 1].trade_time_ms)
+            expected = ready(TapeDisplayProjection(), **initial)
+            seen.clear()
+            assert ready(TapeDisplayProjection(page_rows=16, pages_per_call=2),
+                         published=seeded_state, **initial) == expected
+            assert not seen
+            # The tail alone cannot seed the window, so the trades are folded.
+            seen.clear()
+            assert ready(TapeDisplayProjection(page_rows=16, pages_per_call=2),
+                         published=published, **initial) == expected
+            assert sum(seen) == sequence
+        # No head when the data epoch changed, when the live row after the
+        # head differs, or when the window does not reach the tail (a fresh
+        # restore).
+        fresh = TradeReplayBarBuilder(
+            base_interval="1m", display_interval="1m", replay_start_ms=frozen.replay_start_ms,
+            replay_end_time_ms=terminal, warmup_bars=frozen.warmup_rows, max_closed_bars=500,
+        )
+        fresh.restore(published)
+        for rejected in (
+            handle(execution, "sha256:" + "0" * 64),
+            handle(execution_builder(prices=True)),
+            handle(fresh),
+            SimpleNamespace(actor=SimpleNamespace(_data_epoch=epoch, _reducer=SimpleNamespace())),
+        ):
+            assert ReplayService._with_published_head(rejected, epoch, published) is published
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
 async def test_committed_tape_view_honors_sequence_time_and_data_epoch(tmp_path, monkeypatch):
     service, session, snapshot, _, _, _, _ = await dense_source(tmp_path, monkeypatch)
     try:
@@ -482,6 +561,45 @@ async def test_committed_tape_view_honors_sequence_time_and_data_epoch(tmp_path,
         assert service.published_tape_builder(session, epoch, sequence, boundary - 1) is None
         assert service.published_tape_builder(session, "sha256:" + "0"*64, sequence, boundary) is None
         assert service.published_tape_builder("absent", epoch, sequence, boundary) is None
+        assert (await service.get_session(session))["snapshot"] == snapshot
+
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
+async def test_committed_tape_view_puts_live_rows_before_a_closed_tail(tmp_path, monkeypatch):
+    from app.replay.bars import builder as builder_module
+    from app.replay.constants import ReplayEventType
+    from app.replay.events import ReplayEventBuffer
+    from app.replay.models import ReplayEvent
+
+    # A one-bar serialized tail stands for 64 bars on this short tape.
+    monkeypatch.setattr(builder_module, "CHECKPOINT_TAIL_BARS", 1)
+    service, session, snapshot, _, _, _, _ = await dense_source(tmp_path, monkeypatch)
+    try:
+        actor = service._sessions[session].actor
+        ring = ReplayEventBuffer(max_events=16, initial_sequence=snapshot["sequence"] - 1)
+        monkeypatch.setattr(actor, "_events", ring)
+        sequence = snapshot["cursor"]["source_sequence"]
+        epoch, boundary = snapshot["data_epoch"], snapshot["cursor"]["virtual_time_ms"]
+        event = ReplayEvent(
+            type=ReplayEventType.SNAPSHOT, protocol=snapshot["protocol"], session_id=session,
+            revision=snapshot["revision"], sequence=snapshot["sequence"],
+            data_epoch=epoch, virtual_time_ms=boundary, state_hash=snapshot["state_hash"],
+            data={"reset": True, "snapshot": snapshot},
+        )
+        ring.append(event)
+        published = event.data["snapshot"]["components"]["bar_builder"]
+        nested = published["bar_builder"]
+        assert nested["schema_version"] == "replay-bar-builder-state.v2"
+        window = actor._reducer.bar_builder.closed_bars
+        assert len(nested["closed_bars"]) == 1 < len(window)
+        builder = service.published_tape_builder(session, epoch, sequence, boundary)
+        assert [dict(row) for row in builder["bar_builder"]["closed_bars"][:]] == [
+            bar.to_dict() for bar in window]
+        assert all(builder[key] is published[key] for key in published if key != "bar_builder")
+        assert all(builder["bar_builder"][key] is nested[key] for key in nested if key != "closed_bars")
+        assert service.published_tape_builder(session, "sha256:" + "0"*64, sequence, boundary) is None
         assert (await service.get_session(session))["snapshot"] == snapshot
     finally:
         await service.shutdown(step_timeout=3)

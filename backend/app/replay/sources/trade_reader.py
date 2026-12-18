@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections import deque
 from collections.abc import Iterator, Mapping
@@ -581,7 +582,13 @@ def _archive_identity(exchange, market, symbol, source):
 @lru_cache(maxsize=4096)
 def _archive_number(value: float, field: str) -> str:
     # Preserve the scalar reader's decimal contract, including exponent forms.
-    return _canonical_decimal(str(value), field)
+    text = str(value)
+    if type(value) is float and 0 < value < math.inf and "e" not in text:
+        # repr() of such a float is already the shortest plain decimal: no
+        # sign, exponent or superfluous zero except a final ".0", which the
+        # canonical spelling drops. Skip the Decimal round trip.
+        return text[:-2] if text.endswith(".0") else text
+    return _canonical_decimal(text, field)
 
 
 def _matches_column_window(page, identity, expected_id, previous_time, dataset):

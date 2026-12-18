@@ -11,8 +11,10 @@ class BatchStopRequested(Exception):
 
 
 async def commit_actor_phases(service, phases, *, tape=False, stop_event=None):
-    if (not tape and len(phases) != 2) or (tape and not 2 <= len(phases) <= 16):
-        raise ValueError("an atomic interval pair requires two phases")
+    # A tape batch holds one or two phases per mark window; BAR intervals pair
+    # a lowpoint with an endpoint.
+    if (not tape and len(phases) != 2) or (tape and not 1 <= len(phases) <= 16):
+        raise ValueError("an atomic batch requires 1-16 tape phases or two interval phases")
     groups = [MutationGroup(phase["commands"]) for phase in phases]
     if tape:
         from .constants import CommandType

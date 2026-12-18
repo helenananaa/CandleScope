@@ -325,12 +325,42 @@ def test_final_state_transport_projection_keeps_one_day_under_128_kib() -> None:
     broker.apply_source_events_final_state(tuple(source_bars[608:]))
     projection = broker.final_state_transport_projection(anchor)
     encoded = json.dumps(projection, separators=(",", ":")).encode()
-    snapshot = json.dumps(broker.snapshot(), separators=(",", ":")).encode()
+    rich = json.dumps(
+        [value.to_dict() for value in broker.bar_builder.closed_bars[-1_441:]],
+        separators=(",", ":"),
+    ).encode()
 
     series = projection["series"]
     assert isinstance(series, dict)
     assert series["bar_count"] == 1_441
-    assert series["retained_count"] == 2_048
+    # The suffix starts before the 64-bar serialized tail, so the retained
+    # range starts at the suffix. Older rows stay with the client.
+    assert series["retained_count"] == 1_441
+    assert series["retained_start_open_ms"] == source_bars[607].open_time_ms
     assert series["replace_from_open_ms"] == source_bars[607].open_time_ms
     assert len(encoded) < 128 * 1_024
-    assert len(encoded) * 8 < len(snapshot)
+    assert len(encoded) * 6 < len(rich)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_short_final_state_step_retains_the_serialized_tail(legacy) -> None:
+    broker = make_broker(max_closed_bars=500)
+    if legacy:
+        # As restored from a v1 state: the whole window is serialized.
+        broker.bar_builder._whole_window = True
+    source_bars = tuple(bar(index, str(100 + index % 9)) for index in range(306))
+    broker.apply_source_events_final_state(source_bars[:300])
+    anchor = broker.final_state_transport_anchor()
+    assert anchor == source_bars[299].open_time_ms
+    broker.apply_source_events_final_state(source_bars[300:])
+    series = broker.final_state_transport_projection(anchor)["series"]
+    window = broker.bar_builder.closed_bars
+    retained = len(window) if legacy else 64
+    assert series["bar_count"] == 7
+    assert series["replace_from_open_ms"] == anchor
+    assert series["retained_count"] == retained
+    assert series["retained_start_open_ms"] == window[-retained].open_time_ms
+    assert series["retained_end_open_ms"] == source_bars[-1].open_time_ms
+    state = broker.snapshot()["bar_builder"]
+    assert state["closed_bars"][0]["open_time_ms"] == window[-retained].open_time_ms
+    assert len(state["closed_bars"]) == retained

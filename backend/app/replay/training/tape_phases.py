@@ -3,8 +3,11 @@
 
 ONE_WAY ranges prove a trade-price risk envelope. HEDGE ranges stop before the
 next pinned input and prove both legs at their unchanged public marks. Both
-retain exact source order, deferred curves and two complete-cohort review anchors;
-an account interaction aborts the unpublished batch for the scalar coordinator.
+retain exact source order and deferred curves. ONE_WAY ranges keep two
+complete-cohort review anchors. A HEDGE mark window keeps the number of review
+nodes its run records (``hedge_review_nodes``): 2 (the median trade time and the
+end) or 1 (the end). An account interaction aborts the unpublished batch for the
+scalar coordinator.
 """
 
 import json
@@ -19,6 +22,7 @@ from app.replay.training.persistence import account_marks as account_marks_ops
 from app.replay.training.persistence import portfolio as portfolio_ops
 
 from ..canonical import canonical_json
+from ..checkpoints import CheckpointPlan
 from ..constants import CommandType, REPLAY_PROTOCOL
 from ..models import ReplayCommand
 from ..multi_phase_commit import BatchStopRequested, commit_actor_phases
@@ -55,11 +59,14 @@ def refuse(store, reason):
     return None
 
 
-def require_safe_prices(store, connection, run_id, planned_prices):
+def require_safe_prices(store, connection, run_id, planned_prices, planned_bounds=None):
     """Prove no liquidation anywhere in the bounded trade-price envelope.
 
     Read the financial basis under the writer lock. This is only permission to
     batch; exact cohort account/review writes still run afterwards.
+    ``planned_bounds`` caches each track's planned low and high between the
+    read-side check and the writer check of the same plan. The account and
+    its marks are always read again.
     """
     account = connection.execute(
         "SELECT a.*,r.initial_equity FROM replay_training_contract_account a "
@@ -93,11 +100,19 @@ def require_safe_prices(store, connection, run_id, planned_prices):
         ).fetchone()
         if rule is None:
             raise TapeRiskBoundary()
-        values = [
-            Decimal(position["mark_price"]),
-            *map(Decimal, planned_prices.get(tid, ())),
-        ]
-        bounds[tid] = min(values), max(values)
+        low = high = Decimal(position["mark_price"])
+        planned = None if planned_bounds is None else planned_bounds.get(tid)
+        if planned is None:
+            values = list(map(Decimal, planned_prices.get(tid, ())))
+            planned = (min(values), max(values)) if values else ()
+            if planned_bounds is not None:
+                planned_bounds[tid] = planned
+        # Same as min/max over [mark, *planned]: the mark wins ties.
+        if planned and planned[0] < low:
+            low = planned[0]
+        if planned and planned[1] > high:
+            high = planned[1]
+        bounds[tid] = low, high
         legs.append(
             IntervalLeg(
                 tid,
@@ -219,6 +234,9 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                          source_goal, settled_marks, current, hedge, stop_event, wait_for_pause_lookup,
                          read_ahead):
     service, store = owner.replay_service, owner.store
+    # Phases, review nodes and intervals per mark window. A run keeps its
+    # rule for life, so restarts and retries rebuild the same phases.
+    per = binding["hedge_review_nodes"] if hedge else 2
     valuation_start = current
     started = time.perf_counter()
     upcoming = read_ahead.take_plans() if read_ahead is not None else {}
@@ -352,9 +370,10 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             ]
             for track, _ in snapshots
         }
+        planned_bounds = {}
         try:
             context = await store.base_store.run_extension_read(
-                lambda c: require_safe_prices(store, c, command.run_id, planned_prices)
+                lambda c: require_safe_prices(store, c, command.run_id, planned_prices, planned_bounds)
             )
             break
         except TapeRiskBoundary as error:
@@ -382,7 +401,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             parts, ends = prepare_intervals(
                 basis, snapshots, plans, prices, selected, binding=binding,
                 current=valuation_start if prefix is None else prefix.virtual_time_ms,
-                revision_offset=len(intervals),
+                revision_offset=len(intervals), nodes=per,
             )
             intervals.extend(parts)
             endpoints.extend(ends)
@@ -416,13 +435,17 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
 
     previous = current
     for ordinal, at in enumerate(endpoints):
-        commands, expected, bounds = [], {}, {}
+        commands, expected = [], {}
+        # ONE_WAY preparation already found each phase's revealed low and
+        # high while walking the same prints.
+        known = intervals[ordinal].get("price_bounds")
+        bounds = {} if known is None else known
         prepared_tape = {}
         for track, snapshot in snapshots:
             sid, tid = service_validation_ops.track_session_id(track), track["track_id"]
             first = bisect_right(plans[sid], previous)
             last = bisect_right(plans[sid], at)
-            if first < last:
+            if first < last and known is None:
                 values = list(map(Decimal, prices[sid][first:last]))
                 bounds[sid] = min(values), max(values)
             if blocks[sid] is not None:
@@ -452,7 +475,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                 )
             )
         market_events = batches[ordinal]
-        prefix = windows[ordinal // 2][0] if windows and ordinal % 2 == 0 else None
+        prefix = windows[ordinal // per][0] if windows and ordinal % per == 0 else None
         mark_writer = None
         prefix_events = settled_marks if ordinal == 0 else ()
         if prefix is not None:
@@ -468,7 +491,8 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                    if prefix_events else market_events)
         encoded = {}
         prepared_deltas = {}
-        interval_command_id = command.command_id + ":tape:" + str(ordinal % 2) + ":" + str(at)
+        interval_command_id = (command.command_id + ":tape:" + str(int(ordinal % per == per - 1))
+                               + ":" + str(at))
 
         def prepare_candidates(mutations, encoded=encoded, ordered=ordered, ordinal=ordinal,
                                deltas=prepared_deltas, market_count=len(market_events),
@@ -476,16 +500,22 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
             encoded["hashes"] = PreparedGlobalEventHashes.prepare(ordered, market_count=market_count)
             encoded["interval"] = PreparedIntervalRecord.prepare(interval, command.run_id, cid)
             for sid, mutation in mutations.items():
+                if isinstance(mutation.checkpoint, CheckpointPlan):
+                    # Hash the planned envelope here, not on the event loop.
+                    # The writer and the review recorder read its digest.
+                    mutation.checkpoint.seal()
                 if mutation.checkpoint is not None:
                     delta = checkpoint_delta.prepare_delta(mutation.checkpoint, bases.get(sid), ordinal)
                     if delta is not None:
                         deltas[sid] = delta
-            if hedge:
-                encoded["checkpoints"] = {
-                    sid: PreparedAnchor.prepare(mutation.checkpoint, delta=deltas.get(sid))
-                    for sid, mutation in mutations.items()
-                    if mutation.checkpoint is not None
-                }
+            # The writer reuses these exact checkpoints for review anchors
+            # after checking each digest against the active row. ONE_WAY
+            # phases rarely add a review event, so only HEDGE compresses here.
+            encoded["checkpoints"] = {
+                sid: PreparedAnchor.prepare(mutation.checkpoint, delta=deltas.get(sid), encode=hedge)
+                for sid, mutation in mutations.items()
+                if mutation.checkpoint is not None
+            }
 
         def before(connection, expected=expected, ordinal=ordinal, bounds=bounds,
                    prefix=prefix, mark_writer=mark_writer, prefix_events=prefix_events):
@@ -524,7 +554,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                     raise TapeRiskBoundary()
                 if hedge:
                     from .hedge_tape_interval import validate_input_cursors
-                    prior = initial_cursors if ordinal == 0 else windows[ordinal // 2 - 1][0].cursors
+                    prior = initial_cursors if ordinal == 0 else windows[ordinal // per - 1][0].cursors
                     if not validate_input_cursors(connection, command.run_id, prior):
                         raise TapeRiskBoundary()
                     if mark_writer is not None:
@@ -546,7 +576,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                         ).fetchone():
                             raise TapeRiskBoundary()
                 else:
-                    require_safe_prices(store, connection, command.run_id, planned_prices)
+                    require_safe_prices(store, connection, command.run_id, planned_prices, planned_bounds)
             if ordinal == 0:
                 intent = store._advance_intent_writer(
                     run_id=command.run_id,
@@ -602,6 +632,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                 materialize_portfolio=False,
                 prepared_hashes=encoded["hashes"],
                 tape_review_session=binding["adapter_session_id"] if hedge else None,
+                anchor_checkpoints=None if hedge else encoded["checkpoints"],
                 # Neither phase can commit in isolation. Only the endpoint
                 # can be a restart boundary for this parent command.
                 defer_intent=ordinal + 1 < len(endpoints),
@@ -615,9 +646,9 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                 interval=intervals[ordinal],
             )
             if hedge:
-                # Both anchors share one writer transaction and each has
-                # just revalidated the same risk fingerprint. Only reuse
-                # the financial summary, never cursors or review history.
+                # The nodes of one mark window share one writer transaction
+                # and each has just revalidated the same risk fingerprint. Only
+                # reuse the financial summary, never cursors or review history.
                 if pinned_portfolio is None:
                     from .review_account import capture_account
                     pinned_portfolio = capture_account(connection, command.run_id, tape_review=True)
@@ -630,7 +661,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
                     context={"kind": "DIRECT", "category": "SYSTEM", "event_type": "HEDGE_TAPE_INTERVAL",
                              "continue_tape_batch": ordinal > 0,
                              "tape_window": tape_window,
-                             "share_mark": ordinal % 2 == 1,
+                             "share_mark": ordinal % per == 1,
                              "include_source": bool(recorded["inserted"])},
                     state=None, checkpoint=None, now_ms=store.base_store._validated_now_ms(),
                     pinned_portfolio=pinned_portfolio,
@@ -640,7 +671,7 @@ async def _advance_batch(owner, *, command, binding, tracks, snapshots, target, 
 
         phases.append(
             dict(commands=commands, before=before, after=after, tape_summary=True,
-                 tape_endpoint=ordinal % 2 == 1, prepared_tape=prepared_tape,
+                 tape_endpoint=ordinal % per == per - 1, prepared_tape=prepared_tape,
                  prepare_candidates=prepare_candidates, prepared_deltas=prepared_deltas)
         )
         stable.extend(market_events.keys)
