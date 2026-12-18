@@ -230,6 +230,10 @@ test("a forward closed-bar tail snapshot that starts after the series replaces i
   assert.equal(overlap.preserveRevealedPrefix, true);
   assert.equal(overlap.replayHistoryReset, undefined);
   assert.equal(continued.historyResets, 0);
+  // A tail that opens right after the newest closed row leaves no gap.
+  const next = apply(opened(), snapshot([3, 4, 5], 2));
+  assert.equal(next.preserveRevealedPrefix, true);
+  assert.equal(next.replayHistoryReset, undefined);
   // A long step: minutes 3..19 are in neither the series nor the tail.
   // Chart cells read the count when they next rebuild.
   const jumped = opened();
