@@ -512,6 +512,9 @@ async def test_published_tail_seeds_windows_with_live_rows_before_it(tmp_path, m
         nested = published["bar_builder"]
         assert nested["schema_version"] == "replay-bar-builder-state.v2"
         assert len(nested["closed_bars"]) == 1 < nested["closed_prefix_count"]
+        tail_open = nested["closed_bars"][0]["open_time_ms"]
+        before_tail = sum(trade.trade_time_ms < tail_open for trade in trades[:sequence])
+        assert before_tail
         epoch = common["data_epoch"]
 
         def handle(live, data_epoch=epoch):
@@ -530,11 +533,13 @@ async def test_published_tail_seeds_windows_with_live_rows_before_it(tmp_path, m
             assert ready(TapeDisplayProjection(page_rows=16, pages_per_call=2),
                          published=seeded_state, **initial) == expected
             assert not seen
-            # The tail alone cannot seed the window, so the trades are folded.
+            # The tail alone cannot seed the window from its start, so every
+            # trade before the tail is folded. Once the fold reaches the tail,
+            # its published minutes can replace the rest.
             seen.clear()
             assert ready(TapeDisplayProjection(page_rows=16, pages_per_call=2),
                          published=published, **initial) == expected
-            assert sum(seen) == sequence
+            assert before_tail <= sum(seen) <= sequence
         # No head when the data epoch changed, when the live row after the
         # head differs, or when the window does not reach the tail (a fresh
         # restore).
@@ -677,6 +682,19 @@ def _sparse_tape(seed, *, minutes=95, start_ms=1_700_000_100_000 - 1_700_000_100
     return start_ms, start_ms + minutes * 60_000 - 1, trades
 
 
+def _published_head(execution):
+    """The published state as a tape viewer gets it: since the closed-bar
+    tail (#942), older rows of the live window go before the published tail."""
+    from types import SimpleNamespace
+
+    from app.replay.service import ReplayService
+
+    epoch = "sha256:" + "1" * 64
+    handle = SimpleNamespace(actor=SimpleNamespace(
+        _data_epoch=epoch, _reducer=SimpleNamespace(_bar_builder=execution)))
+    return ReplayService._with_published_head(handle, epoch, execution.snapshot())
+
+
 def _chart_state(builder):
     forming = None if builder.forming is None else builder.forming.to_replay_bar()
     return (list(builder.buckets.items()), forming, builder.previous_close,
@@ -709,7 +727,7 @@ def test_published_minutes_continue_a_folded_chart_exactly_like_its_trades(seed)
             )
             for trade in trades[:sequence]:
                 execution.apply_trade(trade)
-            published = execution.snapshot()
+            published = _published_head(execution)
             reference = chart(interval, capacity)
             reference.apply_trades_final_state(trades[:sequence])
             seeded = chart(interval, capacity)
@@ -731,7 +749,7 @@ def test_published_minutes_continue_a_folded_chart_exactly_like_its_trades(seed)
     )
     for trade in trades[:sequence]:
         execution.apply_trade(trade)
-    published = execution.snapshot()
+    published = _published_head(execution)
     base = chart("5m", 501)
     base.apply_trades_final_state(trades[:folded])
     minutes = (published["next_base_open_ms"] - base.forming.open_time_ms) // 60_000

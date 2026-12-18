@@ -79,7 +79,7 @@ test("a fresh capacity check cannot enlarge the quantity shown at click time", a
     submitTrade: async (_type: string, payload: { quantity: string }) => { submitted = payload.quantity; },
   };
   const panel = probe(context, () => ReplayPaperTradingDock({ runtime, viewer: {
-    viewerState: { selected_track_id: "btc" }, viewerPending: false, actions,
+    viewerState: { selected_track_id: "btc" }, viewerPending: false, controlPending: null, actions,
     marketTracks: { portfolio: { positions: [], available_equity: "1000" }, tracks: [{ track_id: "btc", symbol: "BTCUSDT", public_price: mark }] },
   } as unknown as ReplayViewerRuntime }));
   await panel.render();

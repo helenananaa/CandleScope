@@ -65,9 +65,9 @@ test("the trade-flow panel keeps its page when a command reveals no trade on its
       requests.push(requests.length);
       if (signal.aborted) return Promise.reject(new DOMException("aborted", "AbortError"));
       return Promise.resolve({
-        continuity: { after_sequence: null, data_epoch: "epoch" },
+        continuity: { after_sequence: 0, data_epoch: "epoch" },
         next_cursor: { source_sequence: 10, data_epoch: "epoch" },
-        tape: [{ cvd_delta: "1.5" }], page_flow: { delta: "1.5" }, fidelity: "EXACT_AGG_TRADE",
+        tape: [{ source_sequence: 10, cvd_delta: "1.5" }], page_flow: { delta: "1.5" }, fidelity: "EXACT_AGG_TRADE",
       });
     },
   };
