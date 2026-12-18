@@ -1,0 +1,435 @@
+"""Public download capacity at the CCXT seam. No external I/O or sleeps for timing."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from app.core.proxy_pool import ProxyPool
+from app.data_engine.backfill.config import BackfillConfig
+from app.data_engine.backfill.fetcher import _SIBLING_GATES, HistoricalFetcher
+from app.data_engine.ingestion.config import IngestionConfig
+from app.data_engine.ingestion.metrics import LayerMetrics
+from app.data_engine.ingestion.models import (
+    StreamDescriptor,
+    StreamType,
+    TransportRequest,
+)
+from app.data_engine.ingestion.transport import TransportError, TransportLayer
+from app.data_engine.memory_budget import MemoryBudget
+from app.exchanges.ccxt_ext.admission import PublicCcxtAdmissionMixin
+from app.exchanges.public_admission import (
+    PublicAdmission,
+    PublicDemand,
+    TrafficClass,
+    get_public_admission,
+)
+from app.exchanges.public_download import (
+    DownloadWindow,
+    current_download,
+    download_window,
+)
+from app.exchanges.rate_limits import (
+    HistoricalRequest,
+    RateLimitDeferred,
+    RateLimitManager,
+    RateLimitPolicy,
+    RateLimitRule,
+    scope_rate_limit_rule,
+)
+from tests.test_binance_history_concurrency import task
+
+PATH = "/fapi/v1/klines"
+TARGET = HistoricalRequest("binance", "futures", PATH, "BTCUSDT", limit=83)
+RULE = RateLimitRule("test", "test:ip", 100, 3600, max_concurrency=2)
+
+
+class Vendor:
+    def __init__(self, manager):
+        self._candlescope_rate_limit_manager = manager
+        self._candlescope_rate_limit_policy = RateLimitPolicy(endpoint_rules=(RULE,))
+        self.pacing = asyncio.Event()
+        self.ready = asyncio.Event()
+        self.sending = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.started = self.active = self.peak = 0
+        self.id = "binanceusdm"
+
+    async def throttle(self, cost):
+        assert cost == 2
+        self.started += 1
+        self.pacing.set()
+        await self.ready.wait()
+
+    async def fetch(self, *args):
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        self.sending.set()
+        try:
+            await self.finish.wait()
+            return []
+        finally:
+            self.active -= 1
+
+    async def page(self):
+        await self.throttle(2)
+        return await self.fetch(
+            "https://example.invalid" + PATH + "?symbol=BTCUSDT&limit=83"
+        )
+
+
+class Exchange(PublicCcxtAdmissionMixin, Vendor):
+    pass
+
+
+def window():
+    return DownloadWindow(
+        asyncio.Semaphore(1), asyncio.Semaphore(1), LayerMetrics("test")
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phase", ["pace", "slot", "wire"])
+async def test_cancel_does_not_leak_or_charge_unsent_attempts(phase):
+    manager = RateLimitManager()
+    client = Exchange(manager)
+    broker = get_public_admission(manager)
+    limit = window()
+    if phase == "slot":
+        await limit.slots.acquire()
+    with download_window(limit):
+        work = asyncio.create_task(client.page())
+    assert current_download.get() is None
+    await asyncio.wait_for(client.pacing.wait(), 2)
+    if phase != "pace":
+        client.ready.set()
+    if phase == "slot":
+        async with asyncio.timeout(2):
+            while not limit.siblings.locked():
+                await asyncio.sleep(0)
+    if phase == "wire":
+        await asyncio.wait_for(client.sending.wait(), 2)
+    assert limit.slots.locked() == (phase != "pace")
+    assert broker.snapshot()["in_flight"] == int(phase == "wire")
+    work.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await work
+    if phase == "slot":
+        limit.slots.release()
+    assert broker.snapshot()["pending"] == broker.snapshot()["in_flight"] == 0
+    assert (
+        not limit.slots.locked() and not limit.siblings.locked() and not client.active
+    )
+    assert broker.snapshot()["counts"].get("attempts", 0) == int(phase == "wire")
+    assert broker.snapshot()["counts"].get("unknown", 0) == int(phase == "wire")
+
+
+@pytest.mark.anyio
+async def test_provider_retries_charge_each_physical_request_only():
+    manager = RateLimitManager()
+    client = Exchange(manager)
+    client.ready.set()
+    client.finish.set()
+    limit = window()
+    with download_window(limit):
+        await client.page()
+        await client.page()
+    assert limit.metrics.get_counter("physical_attempts") == 2
+    assert get_public_admission(manager).snapshot()["counts"]["completed"] == 2
+    assert 98 <= manager.available_capacity(RULE) < 98.1
+    assert not limit.slots.locked() and not limit.siblings.locked()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("defer", [True, False])
+async def test_quota_rechecked_after_wait_and_never_holds_download_while_cooling(
+    monkeypatch, defer
+):
+    manager = RateLimitManager()
+    scheduler = PublicAdmission(manager)
+    limit = window()
+    asleep = asyncio.Event()
+
+    async def wait(_timeout):
+        asleep.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(manager, "wait_for_change", wait)
+    await limit.slots.acquire()
+    work = asyncio.create_task(
+        scheduler.acquire(
+            [RULE], TARGET, demand=PublicDemand(defer=defer), download=limit
+        )
+    )
+    async with asyncio.timeout(2):
+        while scheduler.snapshot()["pending"] != 1:
+            await asyncio.sleep(0)
+    manager.record_response(RULE, status_code=429, retry_after=60)
+    limit.slots.release()
+    if defer:
+        with pytest.raises(RateLimitDeferred):
+            await work
+    else:
+        await asyncio.wait_for(asleep.wait(), 2)
+        assert not limit.slots.locked() and not limit.siblings.locked()
+        work.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await work
+    assert not limit.slots.locked() and not limit.siblings.locked()
+    assert not scheduler.snapshot()["counts"].get("attempts")
+    assert scheduler.snapshot()["pending"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shared", [True, False])
+async def test_priority_waiter_blocked_on_own_download_cannot_fence_runnable_work(
+    shared,
+):
+    scheduler = PublicAdmission(RateLimitManager(), max_in_flight=1)
+    limit = window()
+    await limit.slots.acquire()
+    critical = PublicDemand(TrafficClass.REQUIRED)
+    pending = asyncio.create_task(
+        scheduler.acquire([RULE], TARGET, demand=critical, download=limit)
+    )
+    try:
+        async with asyncio.timeout(2):
+            while not scheduler.snapshot()["waiting_for_download"]:
+                await asyncio.sleep(0)
+        assert scheduler.snapshot()["downloading"] == 0
+        rule = RULE if shared else scope_rate_limit_rule(RULE, "independent")
+        other = await scheduler.acquire(
+            [rule], TARGET, demand=PublicDemand(TrafficClass.BACKGROUND, defer=True)
+        )
+        other.finish(status_code=200)
+        limit.slots.release()
+        permit = await asyncio.wait_for(pending, 2)
+        assert scheduler.snapshot()["downloading"] == 1
+        assert scheduler.snapshot()["waiting_for_download"] == 0
+        permit.finish(status_code=200)
+        assert not limit.slots.locked() and not limit.siblings.locked()
+        assert scheduler.snapshot()["pending"] == scheduler.snapshot()["in_flight"] == 0
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.anyio
+async def test_cancel_after_getting_download_before_scheduler_lock():
+    scheduler = PublicAdmission(RateLimitManager())
+    limit = window()
+    async with scheduler._lock:
+        pending = asyncio.create_task(scheduler.acquire([RULE], TARGET, download=limit))
+        async with asyncio.timeout(2):
+            while not limit.slots.locked():
+                await asyncio.sleep(0)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert not limit.slots.locked() and not limit.siblings.locked()
+    assert scheduler.snapshot()["pending"] == scheduler.snapshot()["in_flight"] == 0
+    assert scheduler.manager.available_capacity(RULE) == RULE.capacity
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "condition", ["ordinary", "tight", "one_tunnel", "one_tunnel_wide"]
+)
+async def test_bounded_pages_can_prepare_ahead_but_never_run_an_extra_download(
+    condition, monkeypatch
+):
+    cfg = IngestionConfig(proxy_mode="none")
+    pool = ProxyPool()
+    if condition.startswith("one_tunnel"):
+        cfg = config()
+        cfg.proxy_routes.pop()
+        monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+    transport = TransportLayer(cfg)
+    manager = RateLimitManager()
+    client = Exchange(manager)
+
+    async def provider(req, config):
+        assert current_download.get() is not None
+        return await client.page()
+
+    binding = SimpleNamespace(
+        manages_physical_admission=True,
+        supports_download_window=True,
+        fetch_history_with_config=provider,
+    )
+    transport._registry = SimpleNamespace(get_plugin=lambda _exchange: binding)
+    concurrency = 2 if condition == "one_tunnel_wide" else 1
+    fetcher = HistoricalFetcher(
+        BackfillConfig(
+            fetch_global_concurrency=concurrency, history_archive_enabled=False
+        ),
+        transport,
+        cfg,
+    )
+    fetcher._rate_limit_manager = manager
+    fetcher.memory_budget = MemoryBudget()
+    budget = 9 * 1024 * 1024 if condition == "tight" else 64 * 1024 * 1024
+    fetcher.memory_budget.register("history-backfill", limit_bytes=budget, usage=dict)
+    work = asyncio.create_task(
+        fetcher.fetch(
+            [task(i * 6_000_000) for i in range(4)],
+            on_native_page=lambda _: pytest.fail("empty payload"),
+        )
+    )
+    try:
+        expected = 2 if condition == "ordinary" else 1
+        async with asyncio.timeout(3):
+            while client.started < expected and not work.done():
+                await asyncio.sleep(0)
+        assert client.started == expected and not fetcher._semaphore.locked()
+        client.ready.set()
+        await asyncio.wait_for(client.sending.wait(), 2)
+        assert client.active == 1 and fetcher._semaphore.locked() == (concurrency == 1)
+        client.finish.set()
+        await asyncio.wait_for(work, 3)
+        assert client.started == 4 and client.peak == 1
+        assert fetcher.metrics.get_counter("physical_attempts") == 4
+        assert not any(pool._active.values())
+    finally:
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
+    assert not fetcher._preparations.locked() and not fetcher._semaphore.locked()
+    assert not fetcher._extra_preparation.locked()
+    assert fetcher.memory_budget.rejections == 0
+    assert fetcher.memory_budget.snapshot()["reserved_bytes"] == 0
+
+
+def config():
+    return IngestionConfig(
+        proxy_mode="pool",
+        proxy_strategy="balanced",
+        proxy_routes=[
+            {
+                "id": g,
+                "url": f"http://127.0.0.1:{31500 + i}",
+                "egress_group": g,
+                "max_concurrency": 1,
+            }
+            for i, g in enumerate("ab")
+        ],
+    )
+
+
+@pytest.mark.anyio
+async def test_other_public_users_of_an_endpoint_count_in_route_selection():
+    cfg, pool, manager = config(), ProxyPool(), RateLimitManager()
+    scheduler = get_public_admission(manager)
+    quota = scope_rate_limit_rule(RULE, "a")
+    first = await scheduler.acquire([quota], TARGET)
+    second = await scheduler.acquire([quota], TARGET)
+    try:
+        assert scheduler.endpoint_full(quota)
+        assert (await pool.select_rest(cfg, TARGET, RULE, manager)).id == "b"
+    finally:
+        first.finish(status_code=200)
+        second.finish(status_code=200)
+    assert not scheduler.endpoint_full(quota)
+
+
+@pytest.mark.anyio
+async def test_balanced_rest_reselects_on_capacity_change_without_corrupting_a_reservation(
+    monkeypatch,
+):
+    cfg, pool = config(), ProxyPool()
+    monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+    transport = TransportLayer(cfg)
+    transport._rate_limits = RateLimitManager()
+    routes = pool.routes(cfg, "binance")
+    for route in routes:
+        pool.begin(route, "binance")
+    waited = []
+    calls = []
+
+    async def wait(duration):
+        waited.append(duration)
+        assert len(waited) == 1
+        pool.end(routes[1])
+
+    async def physical(req):
+        calls.append(req.proxy_route.id)
+        return []
+
+    monkeypatch.setattr(transport._rate_limits, "wait_for_change", wait)
+    monkeypatch.setattr(transport, "_http_fetch", physical)
+    descriptor = StreamDescriptor("BTCUSDT", StreamType.KLINE, interval="1m")
+    try:
+        await transport.http_fetch(TransportRequest(descriptor))
+        assert waited and calls == ["b"]
+        assert transport._metrics.get_counter("route_changes") == 1
+        bound = TransportRequest(
+            descriptor, proxy_route=routes[0], defer_on_rate_limit=True
+        )
+        with pytest.raises(RateLimitDeferred):
+            await transport.http_fetch(bound)
+        assert bound.proxy_route == routes[0] and calls == ["b"]
+    finally:
+        pool.end(routes[0])
+    assert not any(pool._active.values())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("queued_on", ["reuse", "tunnel", "mode_change"])
+async def test_queued_history_reselects_once_before_spending_or_sending(
+    monkeypatch, queued_on
+):
+    cfg, pool = config(), ProxyPool()
+    monkeypatch.setattr("app.core.proxy_pool.get_proxy_pool", lambda: pool)
+    transport = TransportLayer(cfg)
+    fetcher = HistoricalFetcher(
+        BackfillConfig(fetch_global_concurrency=2, history_archive_enabled=False),
+        transport,
+        cfg,
+    )
+    manager = fetcher._rate_limit_manager = RateLimitManager()
+    desc = StreamDescriptor(
+        "BTCUSDT", StreamType.KLINE, interval="1m", market_type="futures"
+    )
+    req = TransportRequest(desc, limit=83)
+    work = task()
+    quota = fetcher._rate_limit_rule(work, fetcher._historical_request(work, req))
+    scoped = scope_rate_limit_rule(quota, "a")
+    busy = asyncio.Semaphore(0)
+    key = (
+        "reuse:" + scoped.bucket_key
+        if queued_on == "reuse"
+        else "proxy:" + pool.routes(cfg, "binance")[0].url
+    )
+    token = _SIBLING_GATES.set({key: busy})
+    seen = []
+
+    async def physical(req):
+        seen.append(req.proxy_route.egress_group)
+        return []
+
+    monkeypatch.setattr(transport, "_http_fetch", physical)
+    pending = asyncio.create_task(fetcher._request_page(work, req, pipeline=True))
+    try:
+        async with asyncio.timeout(2):
+            while req.proxy_route is None:
+                await asyncio.sleep(0)
+        assert req.proxy_route.id == "a" and not seen
+        if queued_on == "mode_change":
+            cfg.proxy_mode = "none"
+            busy.release()
+            with pytest.raises(TransportError, match="Proxy policy changed"):
+                await asyncio.wait_for(pending, 2)
+            assert not seen and not busy.locked() and not any(pool._active.values())
+            return
+        manager.record_response(scoped, status_code=429, retry_after=60)
+        busy.release()
+        await asyncio.wait_for(pending, 2)
+        assert seen == ["b"] and not any(pool._active.values())
+        assert fetcher.metrics.get_counter("route_changes") == 1
+        assert fetcher.metrics.get_counter("route_rechecks") == 1
+        assert not busy.locked()
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        _SIBLING_GATES.reset(token)

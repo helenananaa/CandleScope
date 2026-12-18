@@ -41,6 +41,7 @@ class CcxtVenueBinding:
 
     connector_id = "ccxt"
     manages_physical_admission = True
+    supports_download_window = True
     _methods = frozenset({
         "adapter", "capabilities", "protocol", "normalizer", "symbol_normalizer",
         "rate_limit_policy", "pagination_policy", "realtime_policy", "price_stream_type",

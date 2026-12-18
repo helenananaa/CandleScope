@@ -339,13 +339,14 @@ class _ReadAhead:
             return None
         request.history_projection = True
         request.staged_page = StagedHistoryPage()
-        gate = nullcontext() if fetcher._route_before_gate(task) else fetcher._sibling_gate(task)
+        pipeline = fetcher._pipeline_page(task)
+        gate = nullcontext() if pipeline or fetcher._route_before_gate(task) else fetcher._sibling_gate(task)
         try:
-            async with gate, fetcher._semaphore:
+            async with gate, (fetcher._prepare_gate() if pipeline else fetcher._semaphore):
                 if not self.live() or not self.matches(fetcher):
                     return None
                 fetcher.metrics.inc("lookahead_requests")
-                messages = await fetcher._request_page(task, request)
+                messages = await fetcher._request_page(task, request, pipeline=pipeline)
         except (RateLimitDeferred, TransportError):
             # No speculative retry or absence proof. The admitted repair will
             # check the physical bucket/circuit again before requesting data.

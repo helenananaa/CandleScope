@@ -30,7 +30,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from contextlib import AsyncExitStack, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Callable, Awaitable, Any
 
@@ -127,6 +127,9 @@ class HistoricalFetcher:
 
         # Concurrency control
         self._semaphore = asyncio.Semaphore(self._global_fetch_concurrency())
+        # An extra bounded page may prepare and pace, never an extra HTTP attempt.
+        self._preparations = asyncio.Semaphore(self._global_fetch_concurrency())
+        self._extra_preparation = asyncio.Lock()
         self._overlap_write = asyncio.Lock()
         self._rate_limit_manager = get_shared_rate_limit_manager()
         self._source_router = source_router
@@ -425,16 +428,35 @@ class HistoricalFetcher:
             return await self._fetch_routed_task(task, refs, route_plan)
         return await self._fetch_rest_task(task)
 
+    def _pipeline_page(self, task: BackfillTask) -> bool:
+        return (self.memory_budget is not None and self._custom_rate_limiter is None
+                and isinstance(self._transport, TransportLayer)
+                and self._transport.supports_download_window(task.exchange))
+
+    def _prepare_gate(self, allowance: int = 0) -> asyncio.Semaphore | asyncio.Lock:
+        if not self._preparations.locked() or self._extra_preparation.locked():
+            return self._preparations
+        # An optional producer must not turn a working one-page budget into a
+        # failed batch. Lookahead already owns its full memory reservation.
+        if allowance:
+            budget = self.memory_budget.snapshot()
+            for scope in (budget, budget["owners"]["history-backfill"]):
+                used = scope["reserved_bytes"] + scope.get("estimated_bytes", 0)
+                if used + allowance > scope["limit_bytes"]:
+                    return self._preparations
+        return self._extra_preparation
+
     async def _fetch_rest_task(self, task: BackfillTask, *, consume=None, turn=None) -> FetchResult | FetchReceipt:
         """Fetch all REST pages for a single task."""
         staged = await turn.take(self, task) if turn is not None else None
-        # Balanced pools select a route for each page, including retries.
-        # Queue those siblings by the selected IP budget below, not here.
-        gate = nullcontext() if self._route_before_gate(task) else self._sibling_gate(task)
+        # Streaming providers that admit every physical request can overlap
+        # page preparation. Other transports retain the original task gates.
+        pipeline = consume is not None and self._pipeline_page(task)
+        gate = nullcontext() if pipeline or self._route_before_gate(task) else self._sibling_gate(task)
         async with AsyncExitStack() as permits:
             await permits.enter_async_context(gate)
-            await permits.enter_async_context(self._semaphore)
             if consume is None:
+                await permits.enter_async_context(self._semaphore)
                 return await self._fetch_rest_task_inner(task)
             page_size = self._cfg.fetch_batch_size
             _, slots = stream_grid(task, page_size)
@@ -444,11 +466,12 @@ class HistoricalFetcher:
                 # USD-M requests at most the number of remaining opens.
                 page_size = slots
             allowance = page_size * PAGE_BYTES_PER_ROW + (slots+7)//8 + 32*1024
+            await permits.enter_async_context(self._prepare_gate(allowance) if pipeline else self._semaphore)
             scope = (self.memory_budget.reserve('history-backfill', allowance)
                      if self.memory_budget is not None else nullcontext())
 
             async def commit(page):
-                # Only the last forward page can return the download slots
+                # Only the last forward page can return the task permits
                 # before its write. Keep the page's own memory lease and
                 # await the actual write. At most one extra write may overlap.
                 if (overlap and page.bars[-1].open_time == task.end_ms
@@ -461,19 +484,49 @@ class HistoricalFetcher:
 
             with scope:
                 return await self._fetch_rest_task_inner(task, collector=PageConsumer(
-                    task, page_size, commit), staged=staged)
+                    task, page_size, commit), staged=staged, pipeline=pipeline)
 
-    async def _request_page(self, task: BackfillTask, req: TransportRequest):
+    @asynccontextmanager
+    async def _page_route(self, task: BackfillTask, req: TransportRequest, pipeline: bool):
+        """Re-evaluate an unbound placement once after queuing behind a sibling."""
+        from app.exchanges.public_download import DownloadWindow
+
+        balanced = self._route_before_gate(task)
+        previous = None
+        while True:
+            reuse = await self._rate_limit_admission(task, req)
+            gate = self._sibling_gate(task, req) if pipeline or balanced else nullcontext()
+            local = nullcontext() if pipeline else gate
+            tunnel = self._tunnel_gate(req)
+            queued = (balanced and previous is None and req.proxy_route is not None
+                      and req.quota_reservation is None and
+                      any(isinstance(s, asyncio.Semaphore) and s.locked() for s in (reuse, local, tunnel)))
+            async with (reuse or nullcontext()), local, tunnel:
+                if queued:
+                    if not self._route_before_gate(task):
+                        raise TransportError("Proxy policy changed while waiting for a history page")
+                    previous = req.proxy_route
+                    req.proxy_route = None
+                    self._metrics.inc("route_rechecks")
+                    continue
+                if previous is not None and req.proxy_route != previous:
+                    self._metrics.inc("route_changes")
+                siblings = gate if isinstance(gate, asyncio.Semaphore) else None
+                yield DownloadWindow(self._semaphore, siblings, self._metrics) if pipeline else None
+                return
+
+    async def _request_page(self, task: BackfillTask, req: TransportRequest, *, pipeline=False):
+        from app.exchanges.public_download import download_window
+
         # Check without consuming before the endpoint gate. The
         # consuming admission happens after the gate so a request
         # queued behind an in-flight 418 cannot slip through with
         # a stale reservation.
-        reuse = await self._rate_limit_admission(task, req)
         physical = (callable(getattr(self._transport, "manages_physical_admission", None))
                     and self._transport.manages_physical_admission(req))
-        exchange_semaphore = nullcontext() if physical else self._get_exchange_semaphore(task, req)
-        gate = self._sibling_gate(task, req) if self._route_before_gate(task) else nullcontext()
-        async with (reuse or nullcontext()), gate, exchange_semaphore:
+        async with self._page_route(task, req, pipeline) as window, AsyncExitStack() as admission:
+            if not physical:
+                await admission.enter_async_context(self._get_exchange_semaphore(task, req))
             quota_reservation: RateLimitReservation | None = None
             if self._custom_rate_limiter is None and not physical:
                 quota_reservation = await self._rate_limit(task, req)
@@ -482,7 +535,8 @@ class HistoricalFetcher:
             req.quota_semaphore_held = True
             req.quota_reservation = quota_reservation
             try:
-                raw_messages = await self._transport.http_fetch(req)
+                with download_window(window):
+                    raw_messages = await self._transport.http_fetch(req)
             except asyncio.CancelledError:
                 if (
                     quota_reservation is not None
@@ -543,7 +597,7 @@ class HistoricalFetcher:
         self._metrics.inc("http_pages_fetched")
         return raw_messages
 
-    async def _fetch_rest_task_inner(self, task: BackfillTask, *, collector=None, staged=None) -> FetchResult | FetchReceipt:
+    async def _fetch_rest_task_inner(self, task: BackfillTask, *, collector=None, staged=None, pipeline=False) -> FetchResult | FetchReceipt:
         """Inner fetch logic with pagination and retry."""
         start_time = time.monotonic()
         all_bars: list[FetchedBar] = []
@@ -624,7 +678,7 @@ class HistoricalFetcher:
                 try:
                     raw_messages, staged = staged, None
                     if raw_messages is None:
-                        raw_messages = await self._request_page(task, req)
+                        raw_messages = await self._request_page(task, req, pipeline=pipeline)
 
                     for msg in raw_messages:
                         if isinstance(msg.payload, dict) and msg.payload.get("trade_candle_page") == f"{task.exchange}.{task.market_type}":
@@ -1295,14 +1349,27 @@ class HistoricalFetcher:
             and getattr(config, "proxy_strategy", "failover") == "balanced"
         )
 
+    @staticmethod
+    def _tunnel_gate(request: TransportRequest):
+        # A single proxy can have a tighter limit than the exchange IP.
+        # Queue siblings locally before pool.begin can defer their whole batch.
+        gates = _SIBLING_GATES.get()
+        route = request.proxy_route
+        if gates is None or route is None:
+            return nullcontext()
+        key = "proxy:" + route.url
+        if key not in gates:
+            gates[key] = asyncio.Semaphore(route.max_concurrency)
+        return gates[key]
+
     def _sibling_gate(self, task: BackfillTask, request: TransportRequest | None = None):
         """Queue one fetch's REST work behind its own siblings on an endpoint.
 
         Physical (CCXT) admission defers a chunk's request when the endpoint
         slot is busy. When the holder is the same chunk, deferring cannot help:
-        the chunk reruns and races itself again. Balanced routes take the
-        global slot first so selection can see active transfers. A waiting
-        sibling never reserves quota. Other owners still defer as before.
+        the chunk reruns and races itself again. A bounded stream waits at
+        physical admission, after vendor pacing. A waiting sibling never
+        reserves quota. Other owners still defer as before.
         """
         gates = _SIBLING_GATES.get()
         if gates is None:

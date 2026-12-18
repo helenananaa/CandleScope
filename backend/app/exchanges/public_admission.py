@@ -12,12 +12,13 @@ import math
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 from urllib.parse import urlsplit
 
+from .public_download import DownloadWindow, current_download
 from .rate_limits import (
     HistoricalRequest, RateLimitAdmission, RateLimitDeferred, RateLimitManager,
     RateLimitReservation, RateLimitRule, get_shared_rate_limit_manager,
@@ -119,6 +120,7 @@ class _Intent:
     rules: list[RateLimitRule] = field(default_factory=list)
     request: HistoricalRequest | None = None
     resource: Any = None
+    awaiting_download: bool = False
 
 
 @dataclass
@@ -133,6 +135,7 @@ class PublicPermit:
     proxy_route: Any = None
     resource: Any = None
     resource_lease: Any = None
+    download_lease: ExitStack | None = None
 
     @property
     def manager(self) -> RateLimitManager:
@@ -193,6 +196,10 @@ class PublicAdmission:
         if self._protected.pop(demand, None) is not None:
             self.manager.notify_change()
 
+    def endpoint_full(self, rule: RateLimitRule) -> bool:
+        """A routing hint only. Admission rechecks under the scheduler lock."""
+        return bool(rule.max_concurrency and self._by_bucket[rule.bucket_key] >= rule.max_concurrency)
+
     def refresh(self) -> None:
         """Wake consumers after business cancellation, completion or promotion."""
         self._prune()
@@ -235,7 +242,7 @@ class PublicAdmission:
         return (1, int(intent.demand.priority()), intent.demand.wait_ticket or 0)
 
     async def _protects(self, other: _Intent, current: _Intent) -> bool:
-        if other.demand is current.demand or self._rank(other) >= self._rank(current):
+        if other.awaiting_download or other.demand is current.demand or self._rank(other) >= self._rank(current):
             return False
         if not other.keys & current.keys:
             return False
@@ -247,7 +254,7 @@ class PublicAdmission:
             if rule.bucket_key not in current.keys:
                 if not (await self.manager.inspect(rule, other.request)).allowed:
                     return False
-                if rule.max_concurrency and self._by_bucket[rule.bucket_key] >= rule.max_concurrency:
+                if self.endpoint_full(rule):
                     return False
         return True
 
@@ -258,13 +265,13 @@ class PublicAdmission:
         the entire process. Deferred business interests protect quota only.
         """
         for intent in self._intents.values():
-            if intent.demand is current.demand or self._rank(intent) >= self._rank(current):
+            if intent.awaiting_download or intent.demand is current.demand or self._rank(intent) >= self._rank(current):
                 continue
             if intent.resource is not None and not intent.resource.available():
                 continue
             ready = True
             for rule in intent.rules:
-                if rule.max_concurrency and self._by_bucket[rule.bucket_key] >= rule.max_concurrency:
+                if self.endpoint_full(rule):
                     ready = False
                     break
                 if not (await self.manager.inspect(rule, intent.request)).allowed:
@@ -275,7 +282,8 @@ class PublicAdmission:
         return False
 
     async def acquire(self, rules: list[RateLimitRule], request: HistoricalRequest,
-                      *, demand: PublicDemand | None = None, resource: Any = None) -> PublicPermit:
+                      *, demand: PublicDemand | None = None, resource: Any = None,
+                      download: DownloadWindow | None = None) -> PublicPermit:
         if not rules:
             raise ValueError("physical admission requires at least one constraint")
         demand = demand or current_demand()
@@ -290,8 +298,15 @@ class PublicAdmission:
         current = _Intent(demand, keys, demand.wait_started, rules, request, resource)
         self._intents[intent_id] = current
         granted = False
+        download_lease = None
         try:
             while True:
+                if download is not None:
+                    # Wait outside the shared lock and before charging tokens.
+                    # No busy waiter may fence a runnable holder of this slot.
+                    current.awaiting_download = True
+                    download_lease = await download.acquire()
+                    current.awaiting_download = False
                 async with self._lock:
                     self._prune()
                     error = None
@@ -306,7 +321,7 @@ class PublicAdmission:
                             and await self._higher_priority_can_run(current)):
                         error = self._deferred(rules[0], request, "execution_priority", 0.25)
                     for rule in rules:
-                        if rule.max_concurrency and self._by_bucket[rule.bucket_key] >= rule.max_concurrency:
+                        if self.endpoint_full(rule):
                             error = self._deferred(rule, request, "endpoint_concurrency", 0.25)
                             break
                     if error is None:
@@ -332,7 +347,9 @@ class PublicAdmission:
                         else:
                             permit = PublicPermit(self, next(self._ids), reservations, demand,
                                                   time.monotonic(), demand.priority(),
-                                                  resource=resource, resource_lease=lease)
+                                                  resource=resource, resource_lease=lease,
+                                                  download_lease=download_lease)
+                            download_lease = None
                             self._active[permit.attempt_id] = permit
                             granted = True
                             self._by_bucket.update(r.rule.bucket_key for r in reservations)
@@ -359,10 +376,15 @@ class PublicAdmission:
                                 self._counts["deadline_misses"] += 1
                             return permit
                 self._counts[f"deferred_{error.reason}"] += 1
+                if download_lease is not None:
+                    download_lease.close()
+                    download_lease = None
                 if demand.defer:
                     raise error
                 await self.manager.wait_for_change(error.retry_after_seconds)
         finally:
+            if download_lease is not None:
+                download_lease.close()
             self._intents.pop(intent_id, None)
             # A non-blocking failed inspection changes no resource. Waking all
             # peers here lets deferred consumers wake each other indefinitely.
@@ -371,6 +393,8 @@ class PublicAdmission:
 
     def _finish(self, permit: PublicPermit, feedback: dict[str, Any]) -> None:
         self._active.pop(permit.attempt_id, None)
+        if permit.download_lease is not None:
+            permit.download_lease.close()
         if permit.resource is not None:
             permit.resource.release(permit.resource_lease)
         for reservation in permit.reservations:
@@ -410,11 +434,14 @@ class PublicAdmission:
             "priority_enabled": self.priority_enabled,
             "fairness": {"policy": "bounded_priority_bypass", "max_competing_grants": self.max_priority_bypass},
             "pending": len(self._intents), "protected": len(self._protected), "in_flight": len(self._active),
+            "waiting_for_download": sum(i.awaiting_download for i in self._intents.values()),
+            "downloading": sum(p.download_lease is not None for p in self._active.values()),
             "oldest_wait_seconds": max(
                 (time.monotonic() - i.since for i in self._intents.values()), default=0.0),
             "counts": dict(self._counts), "recent": list(self._recent),
             "waiting": [{"owner": intent.demand.owner, "purpose": intent.demand.purpose,
                          "traffic_class": intent.demand.priority().name.lower(),
+                         "awaiting_download": intent.awaiting_download,
                          "ticket": intent.demand.wait_ticket, "bypasses": intent.demand.bypasses,
                          "protected": protected, "buckets": sorted(intent.keys),
                          "age_seconds": max(0, time.monotonic() - intent.since)}
@@ -431,7 +458,7 @@ async def acquire_public(rules: list[RateLimitRule], request: HistoricalRequest,
     broker = _broker.get()
     if broker is not None:
         return await broker.acquire(rules, request)
-    return await get_public_admission(manager).acquire(rules, request)
+    return await get_public_admission(manager).acquire(rules, request, download=current_download.get())
 
 
 def get_public_admission(manager: RateLimitManager | None = None) -> PublicAdmission:

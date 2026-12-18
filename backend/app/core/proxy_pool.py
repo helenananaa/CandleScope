@@ -476,11 +476,13 @@ class ProxyPool:
         self, config: Any, request: Any, rule: Any, manager: Any, *, spread_egress: bool = False,
         preferred_groups: set[str] | None = None,
     ) -> ProxyRoute | None:
+        from app.exchanges.public_admission import get_public_admission
         from app.exchanges.rate_limits import scope_rate_limit_rule
 
         routes = self.routes(config, request.exchange)
         if not routes:
             return None
+        scheduler = get_public_admission(manager)
         candidates = []
         for route in routes:
             scoped = scope_rate_limit_rule(rule, route.egress_group)
@@ -489,7 +491,7 @@ class ProxyPool:
             active = self._active.get(route.url, 0)
             wait = max(admission.retry_after_seconds if not admission.allowed else 0.0,
                        health.retry_at - time.monotonic(), 0.0)
-            if active >= route.max_concurrency:
+            if active >= route.max_concurrency or scheduler.endpoint_full(scoped):
                 wait = max(wait, 0.05)
             candidates.append((route, scoped, health, active, wait))
 

@@ -8,12 +8,14 @@ from __future__ import annotations
 import contextvars
 import json
 import re
+import time
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import ccxt
 
 from app.exchanges.public_admission import acquire_public
+from app.exchanges.public_download import current_download
 from app.exchanges.rate_limits import BYBIT_RATE_LIMIT_CODE, HistoricalRequest, scope_rate_limit_rule
 
 _observation: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
@@ -51,6 +53,16 @@ def bind_public_client(exchange: Any, config: Any, market_type: str) -> Any:
 
 
 class PublicCcxtAdmissionMixin:
+    async def throttle(self, cost=None):
+        window = current_download.get()
+        if window is None:
+            return await super().throttle(cost)
+        started = time.perf_counter_ns()
+        try:
+            return await super().throttle(cost)
+        finally:
+            window.metrics.inc("ccxt_throttle_us", (time.perf_counter_ns() - started) // 1000)
+
     def client(self, url: str) -> Any:
         from app.exchanges.public_ws import install_ccxt_ws_admission
         client = super().client(url)
@@ -86,8 +98,12 @@ class PublicCcxtAdmissionMixin:
             bootstrap_default_adapters()
             policy = get_exchange_registry().get_plugin(exchange_id).rate_limit_policy(config)
         rule = scope_rate_limit_rule(policy.rule_for(request), egress)
+        window = current_download.get()
         manager = getattr(self, "_candlescope_rate_limit_manager", None)
         permit = await acquire_public([rule], request, manager=manager)
+        if window is not None:
+            window.metrics.inc("physical_attempts")
+            started = time.perf_counter_ns()
         observation: dict[str, Any] = {}
         token = _observation.set(observation)
         try:
@@ -108,6 +124,8 @@ class PublicCcxtAdmissionMixin:
             _observation.reset(token)
             if not permit.settled:
                 permit.finish(response_unknown=True)
+            if window is not None:
+                window.record_http(request.endpoint, time.perf_counter_ns() - started)
 
     def on_rest_response(self, code: int, reason: str, url: str, method: str,
                          response_headers: Any, response_body: str,
