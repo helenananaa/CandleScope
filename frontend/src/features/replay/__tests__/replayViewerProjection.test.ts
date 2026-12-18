@@ -696,6 +696,29 @@ test("per-interval viewer cache reactivates a warm store without rebuilding it",
   assert.equal(oneMinute.last()?.time, baseBar(10).time);
 });
 
+test("an inactive interval's cached chart starts over after a source history reset", () => {
+  const reactivated = (reset: boolean) => {
+    const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
+    source.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 10)));
+    const cache = new ReplayViewerSeriesCache();
+    const viewer = cache.prepare(source, "1m", "1m", (HOUR_START + 13 * 60) * 1_000 - 1);
+    viewer.applyRange([8, 9].map(index => ({ ...baseBar(index), replayContextHistory: true })));
+    // While the chart shows another interval, the source jumps to minute 40.
+    const unsubscribe = source.subscribe(delta => {
+      if (delta.replayHistoryReset === true) cache.noteHistoryReset(source);
+    });
+    source.replace(Array.from({ length: 3 }, (_, index) => baseBar(index + 40)), {
+      preserveRevealedPrefix: !reset, ...(reset ? { replayHistoryReset: true } : {}),
+    });
+    unsubscribe();
+    cache.prepare(source, "1m", "1m", (HOUR_START + 43 * 60) * 1_000 - 1);
+    return viewer.snapshot().map(row => (Number(row.time) - HOUR_START) / 60);
+  };
+  // Without a reset the cached rows stay in front of the source, as before.
+  assert.deepEqual(reactivated(false), [8, 9, 10, 11, 12, 40, 41, 42]);
+  assert.deepEqual(reactivated(true), [40, 41, 42]);
+});
+
 test("cache preparation retains complete server history beyond the bounded base window on advance", () => {
   const source = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: "replay-base" });
   source.replace(Array.from({ length: 10 }, (_, index) => baseBar(index + 10)));

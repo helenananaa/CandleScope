@@ -85,6 +85,17 @@ export class ReplayViewerSeriesCache {
     readonly publicTimeMs: number | null;
     readonly sourceVersion: number;
   }>();
+  // Source version of the newest replacement marked replayHistoryReset.
+  private readonly historyResets = new WeakMap<SeriesWindowStore, number>();
+
+  /**
+   * Record that the source started over after a gap. Charts of inactive
+   * intervals miss that delta; their next synchronize drops their history
+   * rows, as the active chart did.
+   */
+  noteHistoryReset(source: SeriesWindowStore): void {
+    this.historyResets.set(source, Number(source.version));
+  }
 
   storeFor(source: SeriesWindowStore, displayInterval: string): SeriesWindowStore {
     return this.registry.getOrCreate(
@@ -130,14 +141,17 @@ export class ReplayViewerSeriesCache {
       && authority?.publicTimeMs !== undefined
       && normalizedPublicTimeMs !== null
       && normalizedPublicTimeMs < authority.publicTimeMs;
-    if (rewound || !target.rightTruncated || target.isEmpty()) {
+    const resetVersion = this.historyResets.get(source);
+    const restarted = authority !== undefined && resetVersion !== undefined
+      && authority.sourceVersion < resetVersion;
+    if (rewound || restarted || !target.rightTruncated || target.isEmpty()) {
       rebuildReplayViewerSeries(
         target,
         source,
         baseInterval,
         displayInterval,
         {
-          preserveContextHistory: !rewound && !target.isEmpty(),
+          preserveContextHistory: !rewound && !restarted && !target.isEmpty(),
           publicTimeMs: normalizedPublicTimeMs,
         },
       );
