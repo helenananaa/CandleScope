@@ -1773,6 +1773,10 @@ class ParquetRawAggTradeArchive:
 
     def _identity_directories(self) -> Iterator[Path]:
         """The exchange=*/market_type=*/symbol=* directories, as the receipt glob walks them."""
+        # Like Path.glob, an archive root that cannot be checked raises
+        # instead of listing nothing.
+        if not self.root.is_dir():
+            return
         for exchange in _child_directories(self.root, "exchange="):
             exchange_root = self.root / exchange
             for market in _child_directories(exchange_root, "market_type="):
@@ -1902,8 +1906,12 @@ class ParquetRawAggTradeArchive:
         # days leave the cache with their directories.
         planned: dict[str, _PlannedReceipt] | None = None if verify_parquet else {}
         parents = None
+        # Like Path.glob, a directory that cannot be checked raises instead of
+        # listing nothing.
+        if not identity_root.is_dir():
+            return daily_windows, planned, parents
         # The same entries as glob("date=*/_verified_import.json"), sorted,
-        # without a Path object per entry.
+        # without a Path object per directory entry.
         for name in _child_directories(identity_root, "date="):
             # Windows globs ignore case. A partition name is still lowercase.
             if not name.startswith("date="):
@@ -4532,19 +4540,16 @@ def _planning_stamp(
     )
 
 
-_RECEIPT_NAME = os.path.normcase("_verified_import.json")
-
-
 def _lists_receipt(partition: Path) -> bool:
-    """Whether PARTITION lists the receipt, matched as Path.glob matches it.
+    """Whether the receipt glob, which the retention inventory still runs, finds PARTITION's receipt.
 
-    The name compares as the platform's paths do, so on a macOS volume that
-    ignores case a receipt saved as _VERIFIED_IMPORT.JSON is not listed, as
-    in the retention inventory. An unreadable directory lists nothing.
+    The name is matched by this runtime's Path.glob, so planning and
+    retention agree on a receipt whose name differs in case (Python 3.12
+    matches the directory listing, 3.11 the literal path). An unreadable
+    directory lists nothing.
     """
     try:
-        with os.scandir(partition) as listing:
-            return any(os.path.normcase(entry.name) == _RECEIPT_NAME for entry in listing)
+        return next(partition.glob("_verified_import.json"), None) is not None
     except OSError:
         return False
 
@@ -4552,9 +4557,11 @@ def _lists_receipt(partition: Path) -> bool:
 def _child_directories(parent: Path, prefix: str) -> list[str]:
     """Sorted names of PARENT's subdirectories starting with PREFIX.
 
-    Matches what Path.glob(PREFIX + "*/...") selects: a missing or unreadable
-    PARENT has none, an entry whose type cannot be read is skipped, and names
-    compare as the platform's paths do (ignoring case on Windows).
+    Matches what Path.glob(PREFIX + "*/...") selects below its first
+    directory: a missing or unreadable PARENT has none, an entry whose type
+    cannot be read is skipped, and names compare as the platform's paths do
+    (ignoring case on Windows). Callers check the walk's root with
+    Path.is_dir first, which raises on an access error as glob does.
     """
     try:
         with os.scandir(parent) as listing:

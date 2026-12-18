@@ -349,6 +349,27 @@ def test_planning_still_raises_when_the_quarantine_check_fails(archive, monkeypa
         _plan(archive)
 
 
+@pytest.mark.parametrize("level", ["archive", "symbol"])
+def test_planning_still_raises_when_the_walk_root_cannot_be_checked(archive, monkeypatch, level):
+    root = archive.root if level == "archive" else _partition(archive, DAYS[0]).parent
+    stat = os.stat
+
+    def denied(path, *args, **kwargs):
+        if os.fspath(path) == str(root):
+            raise PermissionError(13, "denied", str(root))
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", denied)
+    # The receipt glob raised here too, rather than reporting no history.
+    with pytest.raises(PermissionError):
+        list(root.glob("date=*/_verified_import.json"))
+    with pytest.raises(PermissionError):
+        if level == "archive":
+            archive.list_selection_candidates()
+        else:
+            _plan(archive)
+
+
 @pytest.mark.parametrize("value", [
     "2026-06-01", "2024-02-29", "0001-01-01", "9999-12-31", "2026-02-30", "2025-02-29", "0000-01-01",
     "2026-6-01", "2026-06-1", "20260601", "2026-W22-1", "2026-06-01 ", " 2026-06-01", "2026-13-01",
