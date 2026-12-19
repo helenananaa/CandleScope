@@ -805,14 +805,16 @@ export default function TrainingHubDialog({
         )}
 
         {runtime.phase === "LOADING" && runtime.items.length === 0 ? (
-          <EmptyState icon={<span className="replay-loading-spinner" />} title={t("replay.hub.loading")} />
+          <EmptyState className="training-hub-list-empty" icon={<span className="replay-loading-spinner" />} title={t("replay.hub.loading")} />
         ) : runtime.items.length === 0 && filtered ? (
           <EmptyState
+            className="training-hub-list-empty"
             title={t("replay.hub.filteredEmpty")}
             action={<Button onClick={() => runtime.actions.setFilters({ state: null, sourceKind: null, compatibility: null })}>{t("replay.hub.clearFilters")}</Button>}
           />
         ) : runtime.items.length === 0 ? (
           <EmptyState
+            className="training-hub-list-empty"
             title={t("replay.hub.emptyTitle")}
             description={t("replay.hub.emptyHint")}
             action={<>

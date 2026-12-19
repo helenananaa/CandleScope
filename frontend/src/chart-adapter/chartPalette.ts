@@ -11,8 +11,8 @@ export interface ChartSchemeColors {
 
 export const CHART_THEME_COLORS: Readonly<Record<"dark" | "light", ChartSchemeColors>> = Object.freeze({
   // Grid and border are translucent so they also suit any custom background of the same scheme.
-  dark: { background: "#0d0e10", text: "#a6a9b0", grid: "rgba(255, 255, 255, 0.05)", border: "rgba(255, 255, 255, 0.09)" },
-  light: { background: "#ffffff", text: "#4a4d55", grid: "rgba(0, 0, 0, 0.06)", border: "rgba(0, 0, 0, 0.1)" },
+  dark: { background: "#0d0e10", text: "#b9bcc3", grid: "rgba(255, 255, 255, 0.05)", border: "rgba(255, 255, 255, 0.09)" },
+  light: { background: "#ffffff", text: "#3d4048", grid: "rgba(0, 0, 0, 0.06)", border: "rgba(0, 0, 0, 0.1)" },
 });
 
 /** The up/down pair a new profile starts with; tuned for the dark background. */

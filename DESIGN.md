@@ -29,7 +29,7 @@ Neutral greys with almost no hue, brand blue as the only accent. Values below ar
 | `--border-subtle` | `#25272c` | `#e2e3e7` | Dividers that carry meaning |
 | `--border-strong` | `#363940` | `#c8cad0` | Input and control outlines |
 | `--text-primary` | `#e9eaec` | `#17181b` | Body text, values |
-| `--text-secondary` | `#a6a9b0` | `#4a4d55` | Labels, secondary values |
+| `--text-secondary` | `#b9bcc3` | `#3d4048` | Labels, secondary values |
 | `--text-muted` | `#9094a0` | `#5b5f69` | Hints, captions |
 | `--text-accent` | `#6aa9f5` | `#0f5bbd` | Links, selected text |
 | `--accent-solid` | `#1473e6` | `#1473e6` | Primary buttons, with white text (4.54:1) |
