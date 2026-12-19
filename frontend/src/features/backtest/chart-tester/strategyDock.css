@@ -65,7 +65,7 @@
 .strategy-switcher-trigger small { flex-shrink: 0; padding: 1px 5px; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); color: var(--text-secondary); font: 500 var(--font-size-xs)/1.4 var(--font-mono); }
 .strategy-switcher-trigger svg { flex-shrink: 0; color: var(--text-secondary); }
 .strategy-switcher-rename { width: 200px; }
-.strategy-switcher-menu { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; width: max-content; min-width: 240px; max-width: 360px; max-height: 60vh; overflow: auto; padding: 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--surface-1); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32); }
+.strategy-switcher-menu { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; width: max-content; min-width: 240px; max-width: 360px; max-height: 60vh; overflow: auto; padding: 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--surface-overlay); box-shadow: var(--shadow-md); }
 .strategy-switcher-heading { margin: 4px 8px 4px; color: var(--text-secondary); font-size: 11px; }
 .strategy-switcher-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border-subtle); }
 /* Kit menu rows: a strategy's name over its details, the chosen one in the accent. */

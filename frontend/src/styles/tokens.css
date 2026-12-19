@@ -14,6 +14,9 @@
   --surface-1: #141518;      /* panels, bars */
   --surface-2: #1c1d21;      /* cards, inputs, raised controls */
   --surface-hover: #272930;  /* hover / pressed on any surface */
+  /* Dialogs, drawers, popovers and menus: what floats above the page. Dark raises it one step;
+   * light keeps it white and lets the border and shadow carry the lift. */
+  --surface-overlay: var(--surface-1);
 
   /* Lines */
   --border-subtle: #25272c;
@@ -83,6 +86,7 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.16);
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.24);
   --shadow-lg: 0 24px 48px rgba(0, 0, 0, 0.45);
+  --shadow-drawer: var(--shadow-lg);  /* panels that slide in from the right edge */
   --backdrop: rgba(0, 0, 0, 0.6);
 
   /* Stacking layers (app level; values below 50 stay local to a component) */
@@ -132,6 +136,7 @@
   --surface-1: #f7f7f8;
   --surface-2: #f0f1f3;
   --surface-hover: #e6e7ea;
+  --surface-overlay: var(--surface-0);
 
   --border-subtle: #e2e3e7;
   --border-strong: #c8cad0;
@@ -151,6 +156,14 @@
   --text-purple: #6d28d9;
 
   --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%234a4d55' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+
+  /* Elevation on a light page: a dark-theme shadow or backdrop turns the whole view grey. */
+  --shadow-sm: 0 1px 2px rgba(23, 24, 27, 0.08);
+  --shadow-md: 0 8px 24px rgba(23, 24, 27, 0.12), 0 1px 3px rgba(23, 24, 27, 0.06);
+  --shadow-lg: 0 24px 48px rgba(23, 24, 27, 0.18), 0 2px 8px rgba(23, 24, 27, 0.06);
+  /* A drawer is white on a white page here, so its shadow has to fall on the page beside it. */
+  --shadow-drawer: -16px 0 40px rgba(23, 24, 27, 0.12), -1px 0 2px rgba(23, 24, 27, 0.06);
+  --backdrop: rgba(23, 24, 27, 0.32);
 
   --brand-scope: #0f766e;
   --text-up: color-mix(in srgb, var(--candle-up) 55%, var(--text-primary));

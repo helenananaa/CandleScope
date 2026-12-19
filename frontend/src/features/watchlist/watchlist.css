@@ -196,10 +196,10 @@
 .wl-context-menu {
   position: fixed;
   z-index: var(--z-menu);
-  background: var(--surface-1);
+  background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--text-primary) 4%, transparent) inset;
   min-width: 160px;
   padding: 4px;
   animation: wl-ctx-in 0.15s cubic-bezier(0.16, 1, 0.3, 1);
@@ -257,10 +257,6 @@
 /* ── Light theme overrides ── */
 [data-theme='light'] .wl-list-header { background: rgba(0, 0, 0, 0.03); }
 [data-theme='light'] .wl-list-header:hover { background: rgba(0, 0, 0, 0.06); }
-[data-theme='light'] .wl-context-menu,
-[data-theme='light'] .sym-ctx-menu {
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.06) inset;
-}
 
 /* ── Sidebar header ── */
 .wl-header {

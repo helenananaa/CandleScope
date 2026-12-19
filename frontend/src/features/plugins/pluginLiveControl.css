@@ -15,7 +15,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: var(--surface-1);
-  box-shadow: 0 6px 20px #0003;
+  box-shadow: var(--shadow-md);
 }
 
 @media (max-width: 900px) {
