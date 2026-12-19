@@ -7,14 +7,14 @@ from .persistence import portfolio as portfolio_ops
 from .errors import TrainingRunError
 
 
-def capture_account(connection, run_id):
+def capture_account(connection, run_id, *, tape_review=False):
     initial = connection.execute("SELECT initial_equity FROM replay_training_run WHERE run_id=?", (run_id,)).fetchone()[0]
     tracks = [portfolio_ops.market_track_from_row(row) for row in connection.execute(
         "SELECT * FROM replay_training_market_track WHERE run_id=? ORDER BY stable_ordinal", (run_id,),
     )]
     try:
         portfolio = portfolio_ops.contract_portfolio_projection(
-            connection, run_id=run_id, initial_equity=initial, tracks=tracks, live=True,
+            connection, run_id=run_id, initial_equity=initial, tracks=tracks, live=True, tape_review=tape_review,
         )
     except TrainingRunError as exc:
         if exc.code != "TRAINING_RUN_STORAGE_DEGRADED":

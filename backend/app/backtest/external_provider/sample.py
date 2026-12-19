@@ -11,7 +11,6 @@ import tomllib
 
 from app.backtest.strategy.protocol import StrategyProviderError
 
-from .contracts import parse_manifest
 from .wire import decode, encode
 
 
@@ -28,6 +27,8 @@ def descriptor() -> dict:
             version = tomllib.loads(stream.read(16_385).decode("utf-8"))["project"]["version"]
         if len(artifact) > 65_536 or not launcher.is_file() or type(version) is not str:
             raise ValueError("invalid example package")
+        from .contracts import parse_manifest
+
         manifest = parse_manifest(encode({**metadata, "artifact_sha256": "sha256:" + hashlib.sha256(artifact).hexdigest(),
                                           "runtime_lock": "python/" + platform.python_version() + ";candlescope-external-provider/" + version}))
     except (OSError, ValueError, KeyError, TypeError):

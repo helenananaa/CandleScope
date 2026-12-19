@@ -143,6 +143,8 @@ def test_trade_lanes_have_identical_results_reports_and_final_state(tmp_path, mo
     for other in (batched, colocated):
         assert other["result"] == reference["result"]
         assert other["report"] == reference["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(reference, batched, colocated)
     # Engine, provider and planner state at every periodic and final checkpoint.
     assert len(reference_checkpoints) == 8
     assert batched_checkpoints == reference_checkpoints
@@ -264,6 +266,7 @@ def test_batched_timeout_resumes_to_the_uninterrupted_result(tmp_path, monkeypat
 
 
 def test_colocated_trade_timeout_terminates_worker_and_resumes(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.backtest.spawn_events._LARGE_BATCH", 1)
     lanes(monkeypatch, colocated=True, batch=64)
     bundle = logging_bundle(tmp_path)
     (bundle / "hang-150").touch()
@@ -293,6 +296,7 @@ def test_colocated_trade_timeout_terminates_worker_and_resumes(tmp_path, monkeyp
 
 def test_colocated_trade_cancel_terminates_hung_worker(tmp_path, monkeypatch):
     import threading
+    monkeypatch.setattr("app.backtest.spawn_events._LARGE_BATCH", 1)
 
     lanes(monkeypatch, colocated=True, batch=64)
     bundle = logging_bundle(tmp_path)

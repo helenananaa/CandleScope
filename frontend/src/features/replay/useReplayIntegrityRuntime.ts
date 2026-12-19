@@ -162,6 +162,14 @@ export function useReplayIntegrityRuntime(
     // each intermediate revision while that command is still in flight.
     || viewer.controlPending?.type === "advance"
     || runtime.pendingCommand !== null;
+  // Auto-follow updates the visible range on every print. A viewport
+  // sample is cursor-bound, so coalesce it until the selected actor has
+  // settled and the user can issue controls against that same revision.
+  const viewWritable = runId !== null && effectiveState === "PAUSED" && !clockIsAdvancing
+    && runtime.store.connectionState === "connected" && !viewer.viewerPending
+    && viewer.controlPending === null;
+  const viewWritableRef = useRef(viewWritable);
+  viewWritableRef.current = viewWritable;
 
   const refreshReport = useCallback(async (): Promise<void> => {
     const currentRunId = replayRunId(viewerRef.current);
@@ -388,7 +396,7 @@ export function useReplayIntegrityRuntime(
     runGeneration: number,
   ) => {
     for (const action of actions) {
-      if (viewActionsPaused.current || generation.current !== runGeneration) break;
+      if (viewActionsPaused.current || !viewWritableRef.current || generation.current !== runGeneration) break;
       try {
         const command = buildCommand("record_view_action", {
           event_type: action.event_type,
@@ -409,6 +417,34 @@ export function useReplayIntegrityRuntime(
     discardPendingViewActions();
   }, [discardPendingViewActions]);
 
+  const scheduleViewActions = useCallback(() => {
+    if (viewTimer.current !== null || !viewWritableRef.current
+        || viewActionsPaused.current || sampler.current.pendingCount === 0) return;
+    const runGeneration = generation.current;
+    viewTimer.current = setTimeout(() => {
+      viewTimer.current = null;
+      // A play/advance or Review can start while an older request drains.
+      // Leave the latest range in the sampler until it is safe to send.
+      viewWork.current = viewWork.current.then(() => {
+        if (viewActionsPaused.current || generation.current !== runGeneration || !viewWritableRef.current) return;
+        return flushViewActions(sampler.current.flush(), runGeneration);
+      });
+    }, 500);
+  }, [flushViewActions]);
+
+  useEffect(() => {
+    // A range sampled on another market must never be saved at this cursor.
+    return discardPendingViewActions;
+  }, [discardPendingViewActions, runtime.store.sessionId, viewer.viewerState?.selected_track_id]);
+
+  useEffect(() => {
+    if (viewWritable) scheduleViewActions();
+    else if (viewTimer.current !== null) {
+      clearTimeout(viewTimer.current);
+      viewTimer.current = null;
+    }
+  }, [scheduleViewActions, viewWritable]);
+
   const offerViewAction = useCallback((
     eventType: string,
     semanticKey: string,
@@ -416,14 +452,8 @@ export function useReplayIntegrityRuntime(
   ) => {
     if (viewActionsPaused.current) return;
     sampler.current.offer(eventType, semanticKey, value);
-    if (viewTimer.current !== null) return;
-    viewTimer.current = setTimeout(() => {
-      viewTimer.current = null;
-      const actions = sampler.current.flush();
-      const runGeneration = generation.current;
-      viewWork.current = viewWork.current.then(() => flushViewActions(actions, runGeneration));
-    }, 500);
-  }, [flushViewActions]);
+    scheduleViewActions();
+  }, [scheduleViewActions]);
 
   const recordDrawing = useCallback(async (
     document: Readonly<Record<string, unknown>>,

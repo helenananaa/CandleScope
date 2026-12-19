@@ -1,5 +1,5 @@
 import { describeError } from "../../i18n/serverErrors.js";
-import { Profiler, useEffect, useState } from "react";
+import { Profiler, useEffect, useLayoutEffect, useState } from "react";
 import type { ProfilerOnRenderCallback } from "react";
 import { recordPerfEvent } from "../../runtime/performance/perfMarks.js";
 import AppPageShell from "../../app/AppPageShell.js";
@@ -27,6 +27,7 @@ import { useControlCommands, usePageControlBridge } from "../app-control/useCont
 import { settingsCommands } from "../app-control/settingsCommands.js";
 import { trainingHubCommands } from "../app-control/trainingHubCommands.js";
 import { ReplayDataProvider } from "./ReplayDataProvider.js";
+import { bindReplayBackgroundMotion } from "./replayBackgroundMotion.js";
 
 export { default as ReplayInitialMarketPicker } from "./components/ReplayInitialMarketPicker.js";
 
@@ -111,6 +112,7 @@ function ReplayTrainingRunApp({
   runId: string;
 }) {
   const { api } = useReplayOperations(runId, "run-entry");
+  useLayoutEffect(() => bindReplayBackgroundMotion(document.documentElement), []);
   const [run, setRun] = useState<TrainingRunCard | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);

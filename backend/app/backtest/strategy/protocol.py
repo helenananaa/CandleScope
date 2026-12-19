@@ -31,8 +31,11 @@ class StrategyProviderError(ValueError):
         self.code = code
 
 
+_canonical_encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def canonical_hash(value: object) -> str:
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    encoded = _canonical_encoder.encode(value)
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 

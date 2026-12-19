@@ -342,7 +342,7 @@ async def _completed_review_backtest(
     assert response.status_code == 200, response.text
     run_id = response.json()["run_id"]
     with anyio.fail_after(8):
-        while (run := service.get_run(run_id))["state"] in {"QUEUED", "RUNNING", "COMPLETING"}:
+        while (run := service.get_run(run_id))["state"] in {"QUEUED", "PREPARING", "RUNNING", "COMPLETING"}:
             await anyio.sleep(0.02)
     assert run["state"] == "COMPLETED", run
     return run_id

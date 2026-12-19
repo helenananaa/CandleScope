@@ -8,7 +8,7 @@ from app.core.pre_migration_copy import keep_pre_migration_copy
 from app.replay.canonical import canonical_sha256
 
 
-TRAINING_SCHEMA_VERSION = 30
+TRAINING_SCHEMA_VERSION = 33
 TRAINING_SCHEMA_ID = "replay.training.v2"
 TIME_COMMITMENT_SCHEMA_VERSION = "replay.time-commitment.v1"
 START_SELECTION_SCHEMA_VERSION = "replay.start-selection.v1"
@@ -306,11 +306,6 @@ CREATE TABLE IF NOT EXISTS replay_training_global_event (
     created_at_ms INTEGER NOT NULL CHECK (created_at_ms >= 0),
     PRIMARY KEY (run_id, global_sequence),
     UNIQUE (run_id, track_id, source_sequence)
-);
-
-CREATE INDEX IF NOT EXISTS idx_replay_training_global_event_order
-ON replay_training_global_event(
-    run_id, actual_event_time_ms, event_phase, track_id, source_sequence
 );
 
 CREATE TABLE IF NOT EXISTS replay_training_global_checkpoint (
@@ -2603,9 +2598,27 @@ def _ensure_hedge_admission_cursor(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE replay_hedge_track_public_binding ADD COLUMN initial_event_sequence INTEGER")
 
 
-def _ensure_review_query_indexes(connection: sqlite3.Connection) -> None:
+def _ensure_hedge_review_nodes(connection: sqlite3.Connection) -> None:
+    # How many review nodes a HEDGE tape range keeps: 2 (median trade time and
+    # range end) for every run written before v33, 1 (range end) for runs
+    # created since. A run keeps its rule for life and its forks copy it.
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(replay_training_run)")}
+    if "hedge_review_nodes" not in columns:
+        connection.execute(
+            "ALTER TABLE replay_training_run ADD COLUMN hedge_review_nodes INTEGER NOT NULL DEFAULT 2 "
+            "CHECK (hedge_review_nodes IN (1, 2))"
+        )
+
+
+def _ensure_training_query_indexes(connection: sqlite3.Connection) -> None:
+    # Global events are read by global_sequence or (track, source_sequence).
+    # Both unique constraints already cover these queries. Older databases
+    # also indexed the full ordering key, duplicating work on every trade.
+    connection.execute("DROP INDEX IF EXISTS main.idx_replay_training_global_event_order")
     # Budget/window queries need only scalar metadata. Covering indexes keep
     # repeated reads away from the historical checkpoint/projection blob pages.
+    connection.execute("""CREATE INDEX IF NOT EXISTS idx_replay_review_anchor_digest
+        ON replay_review_actor_anchor(run_id, adapter_session_id, payload_sha256)""")
     connection.execute("""CREATE INDEX IF NOT EXISTS idx_replay_review_anchor_budget
         ON replay_review_actor_anchor(run_id,
             CASE WHEN stored_bytes > 0 THEN stored_bytes ELSE length(payload) END)""")
@@ -2717,7 +2730,27 @@ CREATE TABLE IF NOT EXISTS replay_training_track_ordinal (
 """
 
 
-_UPGRADABLE_TRAINING_SCHEMA_VERSIONS = frozenset((19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29))
+# Each packed group ends at an ordinary v1 row. Tail queries, mark/fee
+# joins, and checkpoint creation continue to use the original table.
+TRAINING_SCHEMA_V32_EVENT_BLOCKS = """
+CREATE TABLE IF NOT EXISTS replay_training_global_event_block (
+    run_id TEXT NOT NULL,
+    global_sequence INTEGER NOT NULL,
+    track_id TEXT NOT NULL,
+    first_source_sequence INTEGER NOT NULL CHECK (first_source_sequence >= 1),
+    last_source_sequence INTEGER NOT NULL
+        CHECK (last_source_sequence BETWEEN first_source_sequence AND first_source_sequence + 8191),
+    times BLOB NOT NULL CHECK (length(times) = 8 * (last_source_sequence - first_source_sequence + 1)),
+    digest BLOB NOT NULL CHECK (length(digest) = 32),
+    PRIMARY KEY (run_id, global_sequence, track_id),
+    UNIQUE (run_id, track_id, last_source_sequence),
+    FOREIGN KEY (run_id, global_sequence)
+        REFERENCES replay_training_global_event(run_id, global_sequence) ON DELETE CASCADE
+) WITHOUT ROWID;
+"""
+
+
+_UPGRADABLE_TRAINING_SCHEMA_VERSIONS = frozenset(range(19, 33))
 
 
 def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> None:
@@ -2737,7 +2770,7 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
     ).fetchone()
     current = 0 if row is None else int(row[0])
     if current == TRAINING_SCHEMA_VERSION:
-        _ensure_review_query_indexes(connection)
+        _ensure_training_query_indexes(connection)
         return
     if current in _UPGRADABLE_TRAINING_SCHEMA_VERSIONS:
         # Releases that still write `current` reject the newer version, so keep
@@ -2746,10 +2779,12 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
             connection, schema="replay-training",
             from_version=current, to_version=TRAINING_SCHEMA_VERSION,
         )
+        _ensure_hedge_review_nodes(connection)
         _execute_script(connection, TRAINING_SCHEMA_V30_TRACK_ORDINAL)
+        _execute_script(connection, TRAINING_SCHEMA_V32_EVENT_BLOCKS)
         if current >= 26:
-            _ensure_review_query_indexes(connection)
-    if current in {28, 29}:
+            _ensure_training_query_indexes(connection)
+    if current in {28, 29, 30, 31, 32}:
         _execute_script(connection, TRAINING_SCHEMA_V29_NOTE_CAPTURES)
         connection.execute("UPDATE replay_training_schema_version SET version=?,applied_at_ms=? WHERE singleton=1",
                            (TRAINING_SCHEMA_VERSION, now_ms))
@@ -2782,7 +2817,7 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
         from .persistence.isolated_wallets import migrate
         migrate(connection, now_ms=now_ms)
         _ensure_hedge_admission_cursor(connection)
-        _ensure_review_query_indexes(connection)
+        _ensure_training_query_indexes(connection)
         connection.execute(
             "UPDATE replay_training_schema_version SET version=?, applied_at_ms=? WHERE singleton=1",
             (TRAINING_SCHEMA_VERSION, now_ms),
@@ -2828,11 +2863,13 @@ def migrate_training_schema(connection: sqlite3.Connection, *, now_ms: int) -> N
         TRAINING_SCHEMA_V28_NOTE_LINKS,
         TRAINING_SCHEMA_V29_NOTE_CAPTURES,
         TRAINING_SCHEMA_V30_TRACK_ORDINAL,
+        TRAINING_SCHEMA_V32_EVENT_BLOCKS,
     ):
         _execute_script(connection, script)
     _ensure_interval_curve_bounds(connection)
     _ensure_hedge_admission_cursor(connection)
-    _ensure_review_query_indexes(connection)
+    _ensure_hedge_review_nodes(connection)
+    _ensure_training_query_indexes(connection)
     connection.execute(
         """
         INSERT INTO replay_training_schema_version(singleton, version, applied_at_ms)

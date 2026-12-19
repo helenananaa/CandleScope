@@ -47,7 +47,7 @@ class PhaseSummary:
         # its actors. Reload for the next phase, inside the same transaction.
         tracks = connection.execute(
             """
-            SELECT t.*, viewer.selected_track_id, r.time_disclosure_policy,
+            SELECT t.*, viewer.selected_track_id, r.time_disclosure_policy, r.current_equity AS run_equity,
                    r.position_mode, COALESCE(integrity.revealed, 0) AS revealed
             FROM replay_training_market_track AS t
             JOIN replay_training_run AS r USING(run_id)

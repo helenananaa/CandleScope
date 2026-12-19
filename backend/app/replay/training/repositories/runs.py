@@ -322,7 +322,7 @@ class TrainingRunRepository:
                     base_interval, display_interval, initial_equity,
                     current_equity, summary_revision, revision,
                     source_sequence, virtual_time_ms, active_rule_revision,
-                    catalog_epoch, dataset_epoch, compatibility,
+                    catalog_epoch, dataset_epoch, compatibility, hedge_review_nodes,
                     created_at_ms, updated_at_ms, saved_at_ms
                 ) VALUES (
                     ?, NULL, 'replay.v3', 'replay.training.v2',
@@ -330,7 +330,7 @@ class TrainingRunRepository:
                     NULL, NULL, NULL, NULL, ?, ?,
                     'TOUCH_OR_TAPE_V2', ?, NULL, NULL, NULL, ?,
                     NULL, NULL, ?, ?, 0, 0, 0, ?, 0,
-                    NULL, NULL, 'READY', ?, ?, ?
+                    NULL, NULL, 'READY', 1, ?, ?, ?
                 )
                 """,
                 (
@@ -1575,6 +1575,7 @@ class TrainingRunRepository:
                        r.simulation_contract_hash,
                        r.simulation_model_version,
                        r.account_fidelity, r.insurance_adl_fidelity,
+                       r.hedge_review_nodes,
                        r.base_interval, r.display_interval, r.compatibility,
                        r.exchange, r.market_type, r.settlement_asset,
                        r.catalog_epoch, r.dataset_epoch, r.initial_equity,
@@ -1595,7 +1596,9 @@ class TrainingRunRepository:
                        dataset.actual_replay_start_ms,
                        dataset.actual_replay_end_ms,
                        dataset.snapshot_ref_json AS primary_snapshot_ref_json,
-                       dataset.synthetic_origin_ms
+                       dataset.synthetic_origin_ms,
+                       policy.visible_history_mode,
+                       policy.actual_visible_history_start_ms
                 FROM replay_training_run AS r
                 JOIN replay_training_viewer_state AS viewer USING(run_id)
                 JOIN replay_training_market_track AS selected
@@ -1608,6 +1611,8 @@ class TrainingRunRepository:
                 JOIN replay_training_integrity AS i USING(run_id)
                 JOIN replay_training_contract_account AS account USING(run_id)
                 JOIN replay_training_account_history AS history USING(run_id)
+                LEFT JOIN replay_training_data_policy AS policy
+                  ON policy.run_id = r.run_id
                 WHERE r.run_id = ?
                 """,
                 (run_id,),
@@ -1678,6 +1683,14 @@ class TrainingRunRepository:
             "simulation_model_version": row["simulation_model_version"],
             "account_fidelity": row["account_fidelity"],
             "insurance_adl_fidelity": row["insurance_adl_fidelity"],
+            "hedge_review_nodes": int(row["hedge_review_nodes"]),
+            # Where a fixed visible-history duration stops chart history, as
+            # ResolvedHistoryPolicy.duration_start_ms; new market tracks need it.
+            "history_duration_start_ms": (
+                int(row["actual_visible_history_start_ms"])
+                if row["visible_history_mode"] == "DURATION"
+                else None
+            ),
         }
 
     async def integrity(self, run_id: str) -> dict[str, object]:

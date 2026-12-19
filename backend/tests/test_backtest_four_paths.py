@@ -264,6 +264,9 @@ def test_real_bar_death_reopen_resume_matches_uninterrupted_hashes(tmp_path, mon
     uninterrupted = service.execute_bar_run(clean["run_id"], events=events, provider=factory(), now_ms=8)
     for name in ("decision_hash", "fill_hash", "ledger_hash", "report_hash"):
         assert resumed["result"][name] == uninterrupted["result"][name]
+    # The matrix replays frozen intents restored from the checkpoint; its record must match too.
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(resumed, uninterrupted)
     assert service.repository.connection.execute("SELECT COUNT(*) FROM backtest_checkpoint_chunks").fetchone()[0] == 0
     service.shutdown()
 
@@ -307,3 +310,5 @@ def test_all_four_flags_spawned_full_report_equality(tmp_path, monkeypatch, case
             service.shutdown()
     assert results[0]["result"] == results[1]["result"]
     assert results[0]["report"] == results[1]["report"]
+    from tests.test_backtest_deferred_sensitivity import same_matrix
+    assert same_matrix(*results)

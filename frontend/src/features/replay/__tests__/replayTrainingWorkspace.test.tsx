@@ -258,7 +258,7 @@ test("ONE_WAY order ticket shows the run leverage and sends only that leverage",
   assert.match(rail, /\{leverageSelectable \? \(\s*<Select[\s\S]*?\) : \(\s*<Badge title=\{t\("replay\.paper\.levCap"\)\}>\{leverage\}x<\/Badge>/);
   // HEDGE sends the chosen leg leverage; a ONE_WAY opening sends the run leverage it shows, so the
   // backend refuses an order previewed before a cap change. Reduce-only orders send none.
-  const sent = rail.match(/leverage: (?:String\(leverage\)|leverageText)(?!,\n\s+positionQuantity:)/g) ?? [];
+  const sent = rail.match(/leverage: (?:String\(leverage\)|leverageText)(?!,\r?\n\s+positionQuantity:)/g) ?? [];
   const payloads = rail.match(/\.\.\.\(positionMode === "HEDGE" \? \{ leverage: leverageText, position_side: \w+ \} : reduceOnly \? \{\} : \{ leverage: leverageText \}\)/g) ?? [];
   assert.equal(payloads.length, 5);
   assert.equal(sent.length, 2 * payloads.length);
@@ -266,7 +266,7 @@ test("ONE_WAY order ticket shows the run leverage and sends only that leverage",
   // submission store capacity under one key built from the sent leverage text.
   assert.match(rail, /if \(leverageSelectable && \(leverage < 1 \|\| leverage > maxLeverage\)\)/);
   assert.equal((rail.match(/= capacityContextKey\(\{/g) ?? []).length, 2);
-  assert.equal((rail.match(/leverage: leverageText,\n\s+positionQuantity:/g) ?? []).length, 2);
+  assert.equal((rail.match(/leverage: leverageText,\r?\n\s+positionQuantity:/g) ?? []).length, 2);
 });
 
 test("order-size capacity is independent from draft preview failures", () => {
@@ -312,7 +312,8 @@ test("cursor commits do not fan out invariant and order-advisory HTTP work", () 
   assert.doesNotMatch(integrity, /setInterval\(\(\) => \{ void refresh\(\); \}, 750\)/);
   assert.match(integrity, /void refreshEquity\(\)/);
   assert.match(integrity, /void refreshReport\(\)/);
-  assert.match(viewer, /const cursorAdvance = type === "advance"/);
+  assert.match(viewer, /if \(replayCommandAdvancesCursor\(type\)\)/);
+  assert.match(viewer, /function replayCommandAdvancesCursor[\s\S]*return type === "advance"/);
   assert.match(viewer, /v2-cursor-advance-ack-timeout/);
   assert.doesNotMatch(previewKey, /store\.(revision|sourceSequence|virtualTimeMs)/);
   assert.doesNotMatch(previewKey, /\bquantity\b/);
@@ -321,6 +322,9 @@ test("cursor commits do not fan out invariant and order-advisory HTTP work", () 
   assert.doesNotMatch(capacityEffect, /store\.(revision|sourceSequence|virtualTimeMs)/);
   assert.doesNotMatch(previewEffects, /store\.(revision|sourceSequence|virtualTimeMs)/);
   assert.match(previewEffects, /setPreviewState\(\(current\) => current === null \? current : null\)/);
+  assert.match(rail, /const advisoryReady = commandReady[\s\S]*?replayOrderCursorReady\(viewer\.marketTracks\?\.global_clock\?\.state, store, viewer\.controlPending !== null\)/);
+  assert.match(capacityEffect, /!advisoryReady/);
+  assert.match(previewEffects, /!advisoryReady/);
   assert.match(capacityEffect, /const scheduled = capacityScheduler\.schedule/);
   assert.match(capacityEffect, /if \(scheduled && !settled\) capacityScheduler\.forget/);
   assert.match(previewEffects, /const scheduled = previewScheduler\.schedule/);

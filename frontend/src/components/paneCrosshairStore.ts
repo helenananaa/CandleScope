@@ -1,3 +1,4 @@
+import type { MainSeriesCrosshairValue } from "../chart-adapter/chartAdapterTypes.js";
 import type { AxisTime } from "../features/chart-representation/chartRepresentationTypes.js";
 import { isOrdinalAxisTime } from "../features/chart-representation/axisTime.js";
 
@@ -29,6 +30,57 @@ function browserFrameScheduler(): PaneCrosshairFrameScheduler | null {
   return {
     request: (callback) => window.requestAnimationFrame(callback),
     cancel: (frameId) => window.cancelAnimationFrame(frameId),
+  };
+}
+
+function sameMainLegendCrosshairValue(
+  left: MainSeriesCrosshairValue | null,
+  right: MainSeriesCrosshairValue | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.time === right.time
+    && left.open === right.open
+    && left.high === right.high
+    && left.low === right.low
+    && left.close === right.close
+    && left.volume === right.volume;
+}
+
+/** Own the legend frame across chart replacements and StrictMode effect replays. */
+export function createMainLegendCrosshairPublisher(
+  update: (value: MainSeriesCrosshairValue | null) => void,
+  scheduler: PaneCrosshairFrameScheduler | null = browserFrameScheduler(),
+) {
+  let active = false;
+  let current: MainSeriesCrosshairValue | null = null;
+  let pending: MainSeriesCrosshairValue | null = null;
+  let frame: number | null = null;
+  const flush = () => {
+    frame = null;
+    if (!active || sameMainLegendCrosshairValue(current, pending)) return;
+    current = pending;
+    update(current);
+  };
+  return {
+    activate() {
+      active = true;
+      return () => {
+        // A later surface cleanup publishes null. It must not schedule a new
+        // frame holding the unmounted chart while its window is hidden.
+        active = false;
+        if (frame !== null) scheduler?.cancel(frame);
+        frame = null;
+        pending = null;
+      };
+    },
+    publish(value: MainSeriesCrosshairValue | null) {
+      if (!active) return;
+      pending = value;
+      if (frame !== null || current === value) return;
+      if (scheduler) frame = scheduler.request(flush);
+      else flush();
+    },
   };
 }
 

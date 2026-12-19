@@ -6,16 +6,17 @@ import json
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent, sha256_hex
 from app.market_dataset.trades import assert_trade_stream
 from app.market_dataset.models import DatasetRef
-from app.local_data.service import LocalDatasetError
 from app.simulation.dual_clock_book import BOOK_MODES, validate_assisted_quote
 from .errors import BacktestError
-from .request_contracts import ChartBookData
 
 DUAL_MODES = {'AGG_TRADE_EXECUTION', *BOOK_MODES}
 SCHEMA = 'candlescope.chart-book-snapshot/1'
 
 
 def normalize_data(data, *, max_events=500_000, max_bytes=64*1024*1024):
+    # The request contract (pydantic) and the local dataset service are parent-side
+    # only; importing them here keeps them out of every spawned run worker.
+    from .request_contracts import ChartBookData
     if data is None:
         raise BacktestError('DATA_ROLE_MISSING', 'chart book execution requires frozen execution_data')
     try:
@@ -39,6 +40,7 @@ def normalize_data(data, *, max_events=500_000, max_bytes=64*1024*1024):
 
 
 def freeze(runtime, config, *, allow_incomplete_contract=False):
+    from app.local_data.service import LocalDatasetError
     from .runtime import _bar_wire, _snapshot_wire, _renumber_timeline, _required_contract_roles
     from .external_market import validate_execution
     mode = config['fidelity_mode']

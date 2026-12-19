@@ -1,9 +1,11 @@
 """Versioned report storage; the public report and its digest stay unchanged."""
+import hashlib
 import json
 import sqlite3
 
 from .errors import BacktestError
-from .identity import canonical_json, sha256_hex
+from .identity import canonical_encoded, canonical_json, sha256_hex
+from .strategy.qualified_json import try_report_part
 
 STORAGE = "backtest.report-parts/1"
 SECTIONS = ("fills", "orders", "trades", "rejected_orders", "order_events", "equity_curve", "ledger.order_events")
@@ -27,13 +29,14 @@ def assign(report, path, value):
     current[keys[-1]] = value
 
 
-def encode_storage(report, *, part_limit, total_limit):
+def _parts(report, part_limit, total_limit, *, inline_possible=False):
     head, sections, chunks = dict(report), {}, {}
-    total = 0
+    total = part_count = 0
+
     def chunk(rows, refs):
-        nonlocal total
-        raw = canonical_json(rows)
-        size = len(raw.encode("utf-8"))
+        nonlocal total, part_count
+        raw, encoded = canonical_encoded(rows)
+        size = len(encoded)
         if size > part_limit:
             if len(rows) < 2:
                 raise BacktestError("BUDGET_EXCEEDED", "one report row exceeds the part byte limit")
@@ -42,11 +45,15 @@ def encode_storage(report, *, part_limit, total_limit):
             chunk(rows[middle:], refs)
             return
         total += size
-        if total > total_limit:
+        part_count += 1
+        # Joined arrays save a byte at each boundary. Defer the exact storage
+        # check while a legal inline report could still fit.
+        if total > total_limit + (part_count if inline_possible else 0):
             raise BacktestError("BUDGET_EXCEEDED", "report exceeds configured storage byte limit")
-        digest = "sha256:" + sha256_hex(raw)
+        digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
         chunks[digest] = raw
         refs.append({"hash": digest, "count": len(rows)})
+
     for name in SECTIONS:
         rows = at(report, name)
         if not isinstance(rows, list) or not rows:
@@ -56,6 +63,12 @@ def encode_storage(report, *, part_limit, total_limit):
             chunk(rows[start:start+256], refs)
         sections[name] = refs
         assign(head, name, [])
+    return head, sections, chunks, total
+
+
+def _manifest(head, sections, chunks, total, *, part_limit, total_limit):
+    if total > total_limit:
+        raise BacktestError("BUDGET_EXCEEDED", "report exceeds configured storage byte limit")
     manifest = {"storageSchema": STORAGE, "report": head, "sections": sections}
     manifest["manifestHash"] = "sha256:" + sha256_hex(manifest)
     raw = canonical_json(manifest)
@@ -63,6 +76,75 @@ def encode_storage(report, *, part_limit, total_limit):
     if size > part_limit or total + size > total_limit:
         raise BacktestError("BUDGET_EXCEEDED", "report summary exceeds configured byte limit")
     return raw, chunks
+
+
+def encode_storage(report, *, part_limit, total_limit):
+    parts = _parts(report, part_limit, total_limit)
+    return _manifest(*parts, part_limit=part_limit, total_limit=total_limit)
+
+
+def _canonical_pieces(head, sections, part, *, ledger=False):
+    """Splice only the known list fields, preserving canonical JSON order."""
+    yield "{"
+    for i, key in enumerate(sorted(head)):
+        if i:
+            yield ","
+        yield canonical_json(key)
+        yield ":"
+        if not ledger and key == "ledger" and "ledger.order_events" in sections:
+            yield from _canonical_pieces(head[key], sections, part, ledger=True)
+            continue
+        name = "ledger." + key if ledger else key
+        if name not in sections or (not ledger and "." in key):
+            yield canonical_json(head[key])
+            continue
+        yield "["
+        for j, ref in enumerate(sections[name]):
+            if j:
+                yield ","
+            yield part(name, ref)[1:-1]
+        yield "]"
+    yield "}"
+
+
+def _parts_digest(head, sections, part):
+    from .reports import report_hash_payload
+
+    digest = hashlib.sha256()
+    for piece in _canonical_pieces(report_hash_payload(head), sections, part):
+        digest.update(piece.encode("utf-8"))
+    return "sha256:" + digest.hexdigest()
+
+
+def seal_for_storage(report, *, part_limit, total_limit, chunked):
+    """Seal a detached draft and return its existing inline or v1 storage format."""
+    from .reports import _report_digest
+
+    # Small reports need no manifest, per-part hashes or Python key traversal.
+    if not chunked or not any(
+        isinstance(rows := at(report, key), list) and len(rows) >= 4096 for key in SECTIONS
+    ):
+        report["hashes"]["report"] = _report_digest(report)
+        raw = canonical_json(report)
+        if len(raw.encode("utf-8")) <= part_limit:
+            return raw, None
+        if not chunked:
+            raise BacktestError("BUDGET_EXCEEDED", "backtest report exceeds frozen byte ceiling")
+        return encode_storage(report, part_limit=part_limit, total_limit=total_limit)
+
+    parts = _parts(report, part_limit, total_limit, inline_possible=True)
+    head, sections, chunks, total = parts
+
+    def part(_name, ref):
+        return chunks[ref["hash"]]
+
+    # head and report share the owned hashes dictionary, never the caller's.
+    report["hashes"]["report"] = _parts_digest(head, sections, part)
+    # Replacing [] with k encoded arrays adds sum(bytes) - (k-1) - 2 bytes.
+    extra = total - sum(len(refs) + 1 for refs in sections.values())
+    if extra <= part_limit and len(canonical_json(head).encode("utf-8")) + extra <= part_limit:
+        return "".join(_canonical_pieces(head, sections, part)), None
+    return _manifest(*parts, part_limit=part_limit, total_limit=total_limit)
 
 
 def manifest_from(row):
@@ -87,29 +169,54 @@ def manifest_from(row):
     return value, value["report"]
 
 
-def load_part(connection, run_id, ref):
+def _part_text(connection, run_id, ref):
     stored = connection.execute("SELECT payload_json FROM backtest_report_parts WHERE run_id=? AND part_hash=?",
                                 (run_id, ref["hash"])).fetchone()
     if stored is None or "sha256:" + sha256_hex(stored[0]) != ref["hash"]:
         raise ValueError("report part missing or corrupt")
-    rows = json.loads(stored[0])
+    return stored[0]
+
+
+def _checked_rows(rows, ref):
     if type(rows) is not list or len(rows) != ref["count"]:
         raise ValueError("report part length mismatch")
     return rows
+
+
+def load_part(connection, run_id, ref):
+    return _checked_rows(json.loads(_part_text(connection, run_id, ref)), ref)
+
+
+def _expand_verified(connection, run_id, head, sections):
+    # Each part is hashed at rest, decoded and included in canonical field
+    # order. Only a single part needs temporary encoded storage at a time.
+    expanded = {name: [] for name in sections}
+
+    def part(name, ref):
+        text = _part_text(connection, run_id, ref)
+        rows = try_report_part(text)
+        if rows is None:
+            rows = json.loads(text)
+            text = canonical_json(rows)
+        expanded[name].extend(_checked_rows(rows, ref))
+        return text
+
+    if _parts_digest(head, sections, part) != head["hashes"]["report"]:
+        raise ValueError("expanded report hash mismatch")
+    for name, rows in expanded.items():
+        assign(head, name, rows)
 
 
 def read_report(row, connection, *, view="full", section=None, offset=0, limit=100):
     try:
         manifest, report = manifest_from(row)
         sections = manifest["sections"] if manifest else {}
-        if view == "full":
+        if view in ("full", "decoded"):
             if manifest is None:
-                return row
-            for name, refs in sections.items():
-                assign(report, name, [item for ref in refs for item in load_part(connection, row["run_id"], ref)])
-            from .reports import verify_report_hash
-            if not verify_report_hash(report):
-                raise ValueError("expanded report hash mismatch")
+                return report if view == "decoded" else row
+            _expand_verified(connection, row["run_id"], report, sections)
+            if view == "decoded":
+                return report
             return {**row, "report_json": canonical_json(report)}
         if manifest is None:
             from .reports import verify_report_hash

@@ -128,7 +128,7 @@ import { IndicatorPaneLabels, MainChartLegend } from "./ChartPaneLegends";
 import { shouldUseLatestChartPaneLegend, resolveChartCrosshairSourceTime as resolveSourceTime } from "./chartPaneLegendModel";
 import MarketPaneLabels from "./MarketPaneLabels";
 import PaneControlBar from "./PaneControlBar";
-import { createPaneCrosshairStoreLifecycle } from "./paneCrosshairStore";
+import { createMainLegendCrosshairPublisher, createPaneCrosshairStoreLifecycle } from "./paneCrosshairStore";
 import {
   buildPanePointerLayout,
   paneIdAtClientY,
@@ -443,18 +443,11 @@ interface PaneRenderState {
   bgcolorStateRef: Parameters<typeof renderBgcolors>[0]["bgcolorStateRef"];
 }
 
-function sameMainLegendCrosshairValue(
-  left: MainSeriesCrosshairValue | null,
-  right: MainSeriesCrosshairValue | null,
-): boolean {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return left.time === right.time
-    && left.open === right.open
-    && left.high === right.high
-    && left.low === right.low
-    && left.close === right.close
-    && left.volume === right.volume;
+// A workspace can retain its unsubscribe handle across a chart replacement.
+// Keep that handle outside the component's closure and its old series/DOM refs.
+function subscribeSurfaceListener<T>(listeners: Set<T>, listener: T): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 }
 
 interface ProjectionStoreWithConfiguration extends ProjectionStore {
@@ -1152,32 +1145,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     [],
   );
   const paneCrosshairStore = paneCrosshairStoreLifecycle.store;
-  const mainLegendCrosshairRef = useRef<MainSeriesCrosshairValue | null>(null);
-  const pendingMainLegendCrosshairRef = useRef<MainSeriesCrosshairValue | null>(null);
-  const mainLegendCrosshairFrameRef = useRef<number | null>(null);
   const [mainLegendCrosshair, setMainLegendCrosshair] = useState<MainSeriesCrosshairValue | null>(null);
-  const publishMainLegendCrosshair = useCallback((value: MainSeriesCrosshairValue | null) => {
-    pendingMainLegendCrosshairRef.current = value;
-    if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
-      if (!sameMainLegendCrosshairValue(mainLegendCrosshairRef.current, value)) {
-        mainLegendCrosshairRef.current = value;
-        setMainLegendCrosshair(value);
-      }
-      return;
-    }
-    if (mainLegendCrosshairFrameRef.current !== null) return;
-    mainLegendCrosshairFrameRef.current = window.requestAnimationFrame(() => {
-      mainLegendCrosshairFrameRef.current = null;
-      const next = pendingMainLegendCrosshairRef.current;
-      if (sameMainLegendCrosshairValue(mainLegendCrosshairRef.current, next)) return;
-      mainLegendCrosshairRef.current = next;
-      setMainLegendCrosshair(next);
-    });
-  }, []);
-  useEffect(() => () => {
-    const frame = mainLegendCrosshairFrameRef.current;
-    if (frame !== null && typeof window !== "undefined") window.cancelAnimationFrame(frame);
-  }, []);
+  const [mainLegendPublisher] = useState(() => createMainLegendCrosshairPublisher(setMainLegendCrosshair));
+  const publishMainLegendCrosshair = mainLegendPublisher.publish;
+  useEffect(() => mainLegendPublisher.activate(), [mainLegendPublisher]);
   const [drawingSeriesGeneration, setDrawingSeriesGeneration] = useState(0);
   const [drawingCoordinateGeneration, setDrawingCoordinateGeneration] = useState(0);
   const drawingCoordinateGenerationRef = useRef(0);
@@ -2812,11 +2783,11 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   ), [captureVisibleRange]);
 
   const subscribeLinkedViewportReady = useCallback((listener: (generation: number) => void) => {
-    linkedViewportReadyListenersRef.current.add(listener);
+    const unsubscribe = subscribeSurfaceListener(linkedViewportReadyListenersRef.current, listener);
     if (linkedViewportReadyStateRef.current) {
       listener(linkedViewportReadyGenerationRef.current);
     }
-    return () => { linkedViewportReadyListenersRef.current.delete(listener); };
+    return unsubscribe;
   }, []);
 
   const notifyLinkedViewportReady = useCallback(() => {
@@ -5576,10 +5547,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   ]);
   const subscribeDrawingRevision = useCallback((
     listener: (scopeKey: string, revision: number) => void,
-  ) => {
-    drawingRevisionListenersRef.current.add(listener);
-    return () => { drawingRevisionListenersRef.current.delete(listener); };
-  }, []);
+  ) => subscribeSurfaceListener(drawingRevisionListenersRef.current, listener), []);
   const setLinkedDrawingRevision = useCallback((scopeKey: string, revision: number) => {
     if (!scopeKey || !Number.isSafeInteger(revision) || revision < 0) return false;
     const current = linkedDrawingRevisionsRef.current[scopeKey] ?? -1;

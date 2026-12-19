@@ -10,6 +10,7 @@ from decimal import Decimal
 from app.replay.broker.models import decimal_to_string
 from app.replay.canonical import canonical_json, canonical_sha256
 from app.replay.storage.sqlite_store import ReplaySQLiteStore
+from app.replay.market_metadata import has_contract_price
 
 from ..account import (
     CONFIGURED_FEE_FIDELITY,
@@ -154,6 +155,11 @@ class TrainingMarketRepository:
                     "initialized training run is missing its replay launch context",
                     status_code=503,
                 )
+            # Presentation only. Keep this metadata out of persisted actor,
+            # accounting and checkpoint state, including the blind timeline.
+            for track in track_payloads:
+                if has_contract_price(track["exchange"], track["market_type"], track["symbol"]):
+                    track["contract_price"] = True
             return run, track_payloads, portfolio, launch_context
 
         result = await self.base_store.run_extension_read(read)
@@ -1707,22 +1713,11 @@ class TrainingMarketRepository:
         await self.base_store.run_extension_write(write)
 
     async def global_events(self, run_id: str) -> list[dict[str, object]]:
-        def read(connection: sqlite3.Connection) -> tuple[sqlite3.Row, ...]:
-            return tuple(
-                connection.execute(
-                    """
-                    SELECT global_sequence, ordering_version,
-                           actual_event_time_ms, event_phase, track_id,
-                           source_sequence, ordering_hash
-                    FROM replay_training_global_event
-                    WHERE run_id = ? ORDER BY global_sequence
-                    """,
-                    (run_id,),
-                ).fetchall()
-            )
+        from ..event_blocks import iter_global_events
 
-        rows = await self.base_store.run_extension_read(read)
-        return [dict(row) for row in rows]
+        return await self.base_store.run_extension_read(
+            lambda connection: list(iter_global_events(connection, run_id))
+        )
 
     @staticmethod
     def _check_market_track_removal(

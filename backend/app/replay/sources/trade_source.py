@@ -2,14 +2,59 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from dataclasses import dataclass
+from functools import partial
+from threading import Event
+
 from app.data_engine.storage.raw_trade_archive import RawAggTradeCursor
 
 from ..errors import ReplayDomainError, ReplayErrorCode
 from .base import SourceCursor
-from .trade_reader import PagedReplayTradeReader, ReplayTrade
+from ..timing import current_timing, timed_to_thread
+from .trade_reader import PagedReplayTradeReader, ReplayTrade, ReplayTradePage, _ResidentPage, _ResidentTrades
 
+
+logger = logging.getLogger(__name__)
 
 POSITIONED_TAIL_PAGE_ROWS = 64
+# A new cursor reads a short first page, so a market opens without decoding a
+# whole page first. The next page is a full one and can be read while idle.
+FIRST_PAGE_ROWS = 4096
+_PACK_PAGE_ROWS = 2048
+
+
+@dataclass(slots=True)
+class PendingTradePage:
+    """One optional page shared only by forks of the same physical cursor."""
+
+    task: asyncio.Task | None = None
+    page: ReplayTradePage | _ResidentPage | None = None
+
+
+async def trade_read_worker(name, function, *args):
+    """Drain an isolated archive read before releasing the actor's lease."""
+    task = asyncio.create_task(timed_to_thread(name, function, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+async def _fill_pending(pending: PendingTradePage, source: TradeReplaySource) -> None:
+    # This read outlives the request that started it; keep it out of that
+    # request's timing.
+    current_timing.set(None)
+    try:
+        pending.page = await trade_read_worker(
+            "trade_read_ahead", partial(source._read_page, read_ahead=True),
+        )
+    except ReplayDomainError as error:
+        logger.debug("Trade page read-ahead deferred to demand (%s)", error.code.value)
+    finally:
+        pending.task = None
 
 
 class TradeReplaySource:
@@ -33,7 +78,8 @@ class TradeReplaySource:
         self._time_offset_ms = time_offset_ms
         self._blind_mode = blind_mode
         self.terminal_time_ms = terminal
-        self._page: tuple[ReplayTrade, ...] = ()
+        self._page: tuple[ReplayTrade, ...] | _ResidentTrades = ()
+        self._prefetched: ReplayTradePage | _ResidentPage | PendingTradePage | None = None
         self._page_index = 0
         self._peeked_public: ReplayTrade | None = None
         self._fetch_cursor: RawAggTradeCursor | None = None
@@ -80,6 +126,7 @@ class TradeReplaySource:
         forked._blind_mode = self._blind_mode
         forked.terminal_time_ms = self.terminal_time_ms
         forked._page = self._page
+        forked._prefetched = self._prefetched
         forked._page_index = self._page_index
         forked._peeked_public = self._peeked_public
         forked._fetch_cursor = self._fetch_cursor
@@ -116,6 +163,7 @@ class TradeReplaySource:
                 )
             forked = self.fork()
             forked._page = ()
+            forked._prefetched = None
             forked._page_index = 0
             forked._peeked_public = None
             forked._fetch_cursor = None
@@ -160,6 +208,7 @@ class TradeReplaySource:
         )
         forked = self.fork()
         forked._page = ()
+        forked._prefetched = None
         forked._page_index = 0
         forked._peeked_public = None
         forked._fetch_cursor = actual_cursor
@@ -197,15 +246,21 @@ class TradeReplaySource:
         event = self.peek()
         if event is None:
             return None
-        actual = self._page[self._page_index]
-        actual_cursor = actual.cursor
-        if self._last_actual is not None:
-            if actual_cursor <= self._last_actual:
+        actual = self._page[self._page_index] if self._blind_mode or self._time_offset_ms else event
+        self._validate_next(actual, self._last_actual)
+        self._advance_page(1, event, actual.cursor)
+        return event
+
+    def _validate_next(self, actual: ReplayTrade, previous: RawAggTradeCursor | ReplayTrade | None) -> None:
+        if previous is not None:
+            if (actual.trade_time_ms < previous.trade_time_ms
+                    or (actual.trade_time_ms == previous.trade_time_ms
+                        and actual.agg_trade_id <= previous.agg_trade_id)):
                 raise ReplayDomainError(
                     ReplayErrorCode.DATASET_MISMATCH,
                     "aggregate-trade source cursor moved backward or repeated",
                 )
-            if actual.agg_trade_id != self._last_actual.agg_trade_id + 1:
+            if actual.agg_trade_id != previous.agg_trade_id + 1:
                 raise ReplayDomainError(
                     ReplayErrorCode.DATA_GAP,
                     "aggregate-trade source cursor contains an ID gap",
@@ -217,13 +272,30 @@ class TradeReplaySource:
                 ReplayErrorCode.DATA_GAP,
                 "aggregate-trade source did not start at its expected first ID",
             )
-        self._page_index += 1
+
+    def _advance_page(self, count: int, event: ReplayTrade, cursor: RawAggTradeCursor) -> None:
+        self._page_index += count
         self._peeked_public = None
-        self._source_sequence += 1
-        self._last_actual = actual_cursor
+        self._source_sequence += count
+        self._last_actual = cursor
         self._last_public_time_ms = event.trade_time_ms
         self._last_public_agg_trade_id = event.agg_trade_id
-        return event
+
+    def _take_page_through(self, target: int, maximum: int) -> list[ReplayTrade]:
+        """Consume a prepared page prefix, validating each row but building only the final cursor."""
+        previous = self._last_actual
+        result = []
+        end = min(len(self._page), self._page_index + maximum)
+        for index in range(self._page_index, end):
+            actual = self._page[index]
+            if actual.trade_time_ms + self._time_offset_ms > target:
+                break
+            self._validate_next(actual, previous)
+            result.append(self._public_trade(actual) if self._time_offset_ms or self._blind_mode else actual)
+            previous = actual
+        if result:
+            self._advance_page(len(result), result[-1], previous.cursor)
+        return result
 
     def advance_until(self, target_time_ms: int) -> tuple[ReplayTrade, ...]:
         if isinstance(target_time_ms, bool) or not isinstance(target_time_ms, int):
@@ -255,6 +327,35 @@ class TradeReplaySource:
     @property
     def buffered_count(self) -> int:
         return max(0, len(self._page) - self._page_index)
+
+    def shorten_first_page(self) -> bool:
+        """Limit the first read of an unread cursor to FIRST_PAGE_ROWS.
+
+        Pages after it use the reader's full size. Cursors and checkpoints
+        count trades, not pages, so they do not change.
+        """
+        rows = min(FIRST_PAGE_ROWS, self._reader.page_rows)
+        if (rows == self._reader.page_rows or self._source_sequence or self._page
+                or self._fetch_cursor is not None or self._prefetched is not None
+                or self._loaded_exhausted):
+            return False
+        self._next_page_rows = rows
+        return True
+
+    def read_next_page_in_background(self) -> asyncio.Task | None:
+        """Read the page after the buffered one on a worker.
+
+        Forks share the pending page, so whichever cursor reaches the page end
+        first uses it. The caller must await the returned task before the
+        dataset pin is released. A failed read only empties the slot: the
+        cursor then reads the page on demand with the usual errors.
+        """
+        if self._loaded_exhausted or self._prefetched is not None or not self.buffered_count:
+            return None
+        pending = PendingTradePage()
+        self._prefetched = pending
+        pending.task = asyncio.create_task(_fill_pending(pending, self.fork()))
+        return pending.task
 
     @property
     def actual_cursor(self) -> RawAggTradeCursor | None:
@@ -308,13 +409,40 @@ class TradeReplaySource:
             },
         }
 
-    def _ensure_page(self) -> None:
-        if self._page_index < len(self._page) or self._loaded_exhausted:
+    async def prepare_page(self, *, through: int | None = None, count: int = 0) -> None:
+        """Warm one validated page without advancing or revealing any trade.
+
+        The actor serializes this cursor. Only the isolated fork reads the
+        archive on the worker, and cursor forks inherit the immutable result.
+        """
+        if self._loaded_exhausted:
             return
+        if self.buffered_count:
+            if (self.buffered_count > count
+                    or (through is not None and self._page[-1].trade_time_ms + self._time_offset_ms > through)):
+                return
+        if isinstance(self._prefetched, PendingTradePage):
+            pending = self._prefetched
+            if pending.task is not None:
+                await asyncio.shield(pending.task)
+            # A failed speculative read never means EOF. Retry through the
+            # normal reader, which owns validation and blind error redaction.
+            self._prefetched = pending.page
+        if self._prefetched is None:
+            self._prefetched = await trade_read_worker("trade_page", self.fork()._read_page)
+        if not self.buffered_count:
+            self._ensure_page()
+
+    def _read_page(
+        self, *, read_ahead: bool = False, decode_ready: Event | None = None,
+    ) -> ReplayTradePage | _ResidentPage:
         try:
-            page = self._reader.read_page(
+            return self._reader.read_page(
                 self._fetch_cursor,
                 limit=self._next_page_rows,
+                read_ahead=read_ahead,
+                decode_ready=decode_ready,
+                _pack_threshold=_PACK_PAGE_ROWS,
             )
         except ReplayDomainError as exc:
             if not self._blind_mode:
@@ -324,6 +452,18 @@ class TradeReplaySource:
                 "blind aggregate-trade source validation failed",
                 details={"blind_redacted": True},
             ) from exc
+
+    def _ensure_page(self) -> None:
+        if self._page_index < len(self._page) or self._loaded_exhausted:
+            return
+        page = self._prefetched
+        if isinstance(page, PendingTradePage):
+            # A synchronous fork may be running in an isolated scan worker.
+            # It must never block the event loop waiting for another task.
+            page = page.page
+        if page is None:
+            page = self._read_page()
+        self._prefetched = None
         self._next_page_rows = None
         if page.data_epoch != self._reader.data_epoch:
             raise ReplayDomainError(

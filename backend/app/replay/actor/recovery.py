@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from ..sources.trade_source import TradeReplaySource, trade_read_worker
 from ..checkpoints import CheckpointError
 from ..commands import parse_command
 from ..constants import SessionState
@@ -16,13 +17,31 @@ from .models import ActorRecoveryTarget
 class RecoveryMixin:
     """Bootstrap and recovery of the persisted mutation tail."""
 
+    def _load_trade_checkpoint(self):
+        # Only build and verify a fresh cursor here. The actor still owns
+        # reducer restoration, its clock, and publication of the new state.
+        payload = self._checkpoint_codec.decode(self._restore_checkpoint)
+        if not self._checkpoint_matches_actor(payload):
+            raise ValueError("checkpoint identity/version does not match actor")
+        source, _ = self._source_at_sequence(
+            validate_counter(payload["source_sequence"], field_name="source_sequence"),
+            expected_chain=self._require_digest(payload["event_chain_hash"], "event_chain_hash"),
+            shared_anchor=payload.get("shared_source_anchor"),
+        )
+        source.peek()
+        return payload, source
+
     async def _bootstrap(self) -> None:
         self._invalidate_component_state()
         self._reducer.reset()
         if self._restore_checkpoint is not None:
             try:
-                payload = self._checkpoint_codec.decode(self._restore_checkpoint)
-                self._restore_payload(payload, restore_public_position=True)
+                if type(self._source) is TradeReplaySource:
+                    payload, source = await trade_read_worker("trade_restore", self._load_trade_checkpoint)
+                else:
+                    payload = self._checkpoint_codec.decode(self._restore_checkpoint)
+                    source = None
+                self._restore_payload(payload, restore_public_position=True, source_override=source)
             except (
                 CheckpointError,
                 ReplayDomainError,
@@ -43,6 +62,10 @@ class RecoveryMixin:
             if self._recovery_target is not None:
                 await self._recover_persisted_tail(self._recovery_target)
         else:
+            short_first_page = False
+            if type(self._source) is TradeReplaySource and not self._source.buffered_count:
+                short_first_page = self._source.shorten_first_page()
+                await self._source.prepare_page()
             first = self._source.peek()
             if first is None:
                 raise ReplayDomainError(
@@ -56,6 +79,11 @@ class RecoveryMixin:
                 )
             self._state = SessionState.PAUSED
             self._create_checkpoint(initial=True)
+            if short_first_page:
+                # The rest of the page is read once the mailbox goes quiet.
+                self._schedule_idle_page_read()
+        if self._state is not SessionState.ENDED and type(self._source) is TradeReplaySource:
+            await self._source.prepare_page()
         if self._state is SessionState.ENDED or (
             self._source.exhausted() and not self._terminal_deferred
         ):

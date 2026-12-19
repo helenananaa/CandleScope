@@ -18,11 +18,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from typing import Any
 
 from app.data_engine.interval_policy import parse_interval_ms
 
-from .reports import build_round_trip_trades
+from .reports import iter_round_trip_matches
 
 SCHEMA = "candlescope.run-result/1"
 DAY_MS = 86_400_000
@@ -34,7 +35,7 @@ def decimal_text(value: object) -> str | None:
     if value is None or isinstance(value, bool):
         return None
     try:
-        number = Decimal(str(value))
+        number = value if type(value) is Decimal else Decimal(str(value))
     except (InvalidOperation, ValueError):
         return None
     if not number.is_finite():
@@ -80,7 +81,7 @@ def _ms(value: object) -> int | None:
     """Engine milliseconds (int) or None."""
     if value is None or isinstance(value, bool):
         return None
-    return int(Decimal(str(value)))
+    return value if type(value) is int else int(Decimal(str(value)))
 
 
 def _seconds_ms(value: object) -> int | None:
@@ -133,15 +134,15 @@ def _open_position(qty: object, avg_price: object) -> dict[str, Any] | None:
             "avg_price": decimal_text(avg_price)}
 
 
-def _host_fill(fill: Mapping[str, Any], anchor: BarAnchor) -> dict[str, Any]:
+def _host_fill(fill: Mapping[str, Any], anchor: BarAnchor, amount=decimal_text) -> dict[str, Any]:
     time_ms = _ms(fill.get("event_time_ms"))
     return {
         "time_ms": time_ms,
         "bar_time_ms": anchor(time_ms),
         "side": str(fill["side"]).upper(),
-        "qty": decimal_text(fill.get("qty")),
-        "price": decimal_text(fill.get("price")),
-        "fee": decimal_text(fill.get("fee")),
+        "qty": amount(fill.get("qty")),
+        "price": amount(fill.get("price")),
+        "fee": amount(fill.get("fee")),
         "order_id": str(fill["order_id"]) if fill.get("order_id") is not None else None,
         "tag": fill.get("script_order_id") or fill.get("client_tag"),
         # Trusted decision-time evidence (TradeExplanationV1), present only when the run recorded it.
@@ -208,29 +209,40 @@ def from_host_result(result: Mapping[str, Any], *, interval: str, fidelity: str,
                      source: str = "host-kernel") -> dict[str, Any]:
     """Project a host-kernel result: a service run's ``result`` or a continuous kernel result."""
     anchor = BarAnchor(interval, bar_open_times_ms)
-    raw_fills = [dict(fill) for fill in result.get("fills") or ()]
-    fills = [_host_fill(fill, anchor) for fill in raw_fills]
+    # Fees, prices and quantities often repeat. Keep normalized strings
+    # local to this projection and its decimal context.
+    cached_amount = lru_cache(maxsize=2048)(decimal_text)
+
+    def amount(value):
+        return cached_amount(value) if type(value) is str else decimal_text(value)
+
+    raw_fills = [fill if type(fill) is dict else dict(fill) for fill in result.get("fills") or ()]
+    fills = [_host_fill(fill, anchor, amount) for fill in raw_fills]
+    # Keep FIFO authority in the matcher. Only the stored report can add
+    # decision evidence, and only if the entire trade list aligns.
     trades = []
-    round_trips = build_round_trip_trades(raw_fills)
-    # A report's own trade list is the same FIFO round trips, enriched with decision-time evidence.
-    report_trades = [row for row in result.get("trades") or () if isinstance(row, Mapping)]
-    evidence = report_trades if len(report_trades) == len(round_trips) else [{}] * len(round_trips)
-    for trade, enriched in zip(round_trips, evidence):
-        entry, exit_ = _ms(trade["entry_time_ms"]), _ms(trade["exit_time_ms"])
+    for lot, fill, closed, price, gross, fees in iter_round_trip_matches(raw_fills):
+        entry = lot["event_time_ms"]
+        exit_ = int(fill.get("event_time_ms") or 0)
         trades.append({
-            "id": trade["trade_id"], "side": trade["side"], "qty": decimal_text(trade["qty"]),
-            "entry_time_ms": entry, "entry_bar_time_ms": anchor(entry), "entry_price": decimal_text(trade["entry_price"]),
-            "exit_time_ms": exit_, "exit_bar_time_ms": anchor(exit_), "exit_price": decimal_text(trade["exit_price"]),
-            "fees": decimal_text(trade["fees"]), "net_pnl": decimal_text(trade["net_pnl"]),
-            "entry_explanation": _evidence(enriched.get("entry_explanation")),
-            "exit_explanation": _evidence(enriched.get("exit_explanation")),
+            "id": f"trade-{len(trades) + 1}", "side": "LONG" if lot["sign"] > 0 else "SHORT",
+            "qty": decimal_text(closed),
+            "entry_time_ms": entry, "entry_bar_time_ms": anchor(entry), "entry_price": decimal_text(lot["price"]),
+            "exit_time_ms": exit_, "exit_bar_time_ms": anchor(exit_), "exit_price": decimal_text(price),
+            "fees": decimal_text(fees), "net_pnl": decimal_text(gross - fees),
+            "entry_explanation": None, "exit_explanation": None,
         })
+    report_trades = [row for row in result.get("trades") or () if isinstance(row, Mapping)]
+    if len(report_trades) == len(trades):
+        for trade, enriched in zip(trades, report_trades):
+            trade["entry_explanation"] = _evidence(enriched.get("entry_explanation"))
+            trade["exit_explanation"] = _evidence(enriched.get("exit_explanation"))
     account = (result.get("ledger") or {}).get("account") or {}
     equity = []
     sequence_times: dict[int, int] = {}
     for point in result.get("equity_curve") or ():
         time_ms = _ms(point.get("event_time_ms"))
-        equity.append({"time_ms": time_ms, "bar_time_ms": anchor(time_ms), "equity": decimal_text(point.get("equity"))})
+        equity.append({"time_ms": time_ms, "bar_time_ms": anchor(time_ms), "equity": amount(point.get("equity"))})
         # Sequences number BAR events one per bar; other fidelities number prints, so no mapping.
         if fidelity == "BAR_APPROX" and point.get("sequence") is not None and time_ms is not None:
             sequence_times[int(point["sequence"])] = time_ms

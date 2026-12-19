@@ -119,20 +119,33 @@ def parse_execution_realism(
     )
 
 
-def source_event_trace(event: object, *, source_kind: str) -> dict[str, object]:
-    from app.market_dataset.snapshot import MarketEvent, sha256_hex
+def source_event_trace(
+    event: object, *, source_kind: str, digests: dict | None = None
+) -> dict[str, object]:
+    """``digests`` maps ``id(event)`` to ``(event, source_event_hash)``. Kernels that
+    replay the same event objects share it, so each print is hashed once."""
+    from app.market_dataset.snapshot import MarketEvent
+    from .result_hashes import financial_hash
 
     if not isinstance(event, MarketEvent):
         raise TypeError("source event must be MarketEvent")
-    canonical = {
-        "sequence": event.sequence,
-        "event_time_ms": event.event_time_ms,
-        "role": event.role,
-        "payload": dict(event.payload),
-    }
+    known = None if digests is None else digests.get(id(event))
+    if known is not None and known[0] is event:
+        digest = known[1]
+    else:
+        canonical = {
+            "sequence": event.sequence,
+            "event_time_ms": event.event_time_ms,
+            "role": event.role,
+            "payload": dict(event.payload),
+        }
+        digest = "sha256:" + financial_hash(canonical)
+        if digests is not None:
+            # Holding the event keeps its id from being reused while the map lives.
+            digests[id(event)] = (event, digest)
     return {
         "source_event_kind": "SCRIPT_BAR_CLOSE" if event.payload.get("execution_phase") == "PINE_BAR_CLOSE" else source_kind,
         "source_sequence": event.sequence,
         "source_event_time_ms": event.event_time_ms,
-        "source_event_hash": "sha256:" + sha256_hex(canonical),
+        "source_event_hash": digest,
     }

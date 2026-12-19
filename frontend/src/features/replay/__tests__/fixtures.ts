@@ -430,17 +430,20 @@ export function replayFinalStateEvent({
   sourceFrom = 1,
   sourceTo = 2,
   state = "PAUSED",
+  retainedFrom = 0,
 }: {
   sequence?: number;
   sourceFrom?: number;
   sourceTo?: number;
   state?: "PAUSED" | "ENDED";
+  /** Index of the first bar the frame retains, as after a closed-bar tail. */
+  retainedFrom?: number;
 } = {}) {
   const bars = [
     replayBar(BASE_TIME_MS, "100"),
     replayBar(BASE_TIME_MS + 60_000, "101"),
     replayBar(BASE_TIME_MS + 120_000, "102"),
-  ];
+  ].slice(retainedFrom);
   const virtualTimeMs = bars.at(-1)!.close_time_ms;
   return {
     type: "replay.final_state",

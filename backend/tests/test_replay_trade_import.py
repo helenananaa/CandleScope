@@ -226,7 +226,7 @@ def test_explicit_redownload_resumes_exact_retired_day_without_refetch(tmp_path,
     import_local_verified_day(
         archive, zip_path=zip_path, checksum_path=checksum_path, source_url=source_url, **identity, day=DAY,
     )
-    receipt, = archive_dir.glob("exchange=*/market_type=*/symbol=*/date=*/_verified_import.json")
+    receipt, = archive.root.glob("exchange=*/market_type=*/symbol=*/date=*/_verified_import.json")
     originals = {file.name: file.read_bytes() for file in receipt.parent.iterdir()}
     expected = archive.freeze_dataset(**identity, start_time_ms=START_MS, end_time_ms=START_MS + 2_000)
     day_id = "sha256:" + hashlib.sha256(originals[receipt.name]).hexdigest()

@@ -936,7 +936,7 @@ async def test_trade_flow_archive_error_releases_lease_and_keeps_actor_alive(
             run_id, _command(run_id, "reveal-three-trades", ReplayV2CommandType.STEP_EVENT, current, {"count": 3}),
         )
         handle = service._sessions[session_id]
-        parquet = min(archive_root.rglob("*.parquet"))
+        parquet = min(service.raw_trade_archive.root.rglob("*.parquet"))
         offline = parquet.rename(parquet.with_suffix(".offline"))
         try:
             with pytest.raises(TrainingRunError) as degraded:

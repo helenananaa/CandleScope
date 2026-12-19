@@ -8,11 +8,11 @@ base-bar prefix and never fabricates missing BAR-source intervals.
 from __future__ import annotations
 
 import re
-from hashlib import sha256
+from collections.abc import Sequence as SequenceABC
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from enum import Enum
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence, cast
 
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
@@ -22,15 +22,21 @@ from app.data_engine.interval_policy import (
     parse_monthly_count,
 )
 
-from ..canonical import _canonical_object_bytes, canonical_json_bytes, canonical_sha256
+from ..canonical import _encode_snapshot, canonical_json_bytes, canonical_sha256
 from ..dataset import ReplayBar
 from ..errors import ReplayDomainError, ReplayErrorCode
+from ..immutable_json import FrozenDict
 from ..market_halts import ReplayBarHalt
 from ..models import normalize_decimal_string, validate_timestamp_ms
 from .schedule import ReplayBarSchedule
 
 
 BAR_BUILDER_STATE_SCHEMA_VERSION = "replay-bar-builder-state.v1"
+# A v2 state writes only the last CHECKPOINT_TAIL_BARS closed bars. Its prefix
+# fields describe the chain before that tail, while max_closed_bars still names
+# the in-memory window kept for display. Builders restored from v1 keep v1.
+BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION = "replay-bar-builder-state.v2"
+CHECKPOINT_TAIL_BARS = 64
 BAR_BUILDER_STATE_HASH_SCHEMA_VERSION = "replay-bar-builder-state-hash.v1"
 BAR_BUILDER_CLOSED_CHAIN_SCHEMA_VERSION = "replay-bar-builder-closed-chain.v1"
 BAR_BUILDER_WARMUP_SCHEMA_VERSION = "replay-bar-builder-warmup.v1"
@@ -370,6 +376,7 @@ class ReplayBarBuilder:
         synthetic_policy: str = BAR_SYNTHETIC_POLICY,
         verified_halts: Iterable[ReplayBarHalt] = (),
         calendar: object | None = None,
+        whole_window: bool = False,
     ) -> None:
         self._capability = assess_bar_builder_capability(
             base_interval,
@@ -447,6 +454,10 @@ class ReplayBarBuilder:
         if self._schedule.skips_closures:
             warmup_fingerprint_payload["bar_schedule_hash"] = self._schedule.fingerprint
         self._warmup_fingerprint = canonical_sha256(warmup_fingerprint_payload)
+        # Set here and by restore(); reset() keeps it. A builder restored
+        # from a v1 state writes v1 for its whole life, and so does a new
+        # builder whose chart cannot read its older rows back from history.
+        self._whole_window = whole_window
         self.reset()
 
     @property
@@ -472,6 +483,33 @@ class ReplayBarBuilder:
     @property
     def state_hash(self) -> str:
         return str(self.snapshot()["state_hash"])
+
+    @property
+    def writes_tail(self) -> bool:
+        """Whether snapshots carry only the last CHECKPOINT_TAIL_BARS bars."""
+        return self._max_closed_bars > CHECKPOINT_TAIL_BARS and not self._whole_window
+
+    def serialized_closed_bars(self) -> list[ReplayDisplayBar]:
+        """Closed rows a snapshot writes, after the prefix. Do not modify."""
+        rows = self._closed_bars
+        skip = len(rows) - (self._closed_count - self._closed_prefix_count)
+        return rows[skip:] if skip else rows
+
+    def _advance_prefix(self, retained: int) -> None:
+        """Move the closed prefix until at most ``retained`` bars follow it."""
+        links = self._prepared_closed_hashes or {}
+        rows = self._closed_bars
+        while self._closed_count - self._closed_prefix_count > retained:
+            ordinal = self._closed_prefix_count + 1
+            link = links.pop(ordinal, None)
+            if link is None or link[0] != self._closed_prefix_hash:
+                bar = rows[len(rows) - 1 - (self._closed_count - ordinal)]
+                link = (
+                    self._closed_prefix_hash,
+                    self._next_closed_chain_hash(self._closed_prefix_hash, ordinal, bar),
+                )
+            self._closed_prefix_hash = link[1]
+            self._closed_prefix_count = ordinal
 
     def apply_bar(self, bar: ReplayBar) -> BarBuilderUpdate:
         update = self._apply_bar(bar, warmup=False)
@@ -542,7 +580,11 @@ class ReplayBarBuilder:
         return self.apply_bar(event).to_dict()
 
     def replace_projection(self) -> dict[str, object]:
-        bars = [bar.to_dict() for bar in self._closed_bars]
+        return self._projection_from_closed(
+            [bar.to_dict() for bar in self.serialized_closed_bars()]
+        )
+
+    def _projection_from_closed(self, bars: list[dict[str, object]]) -> dict[str, object]:
         if self._active_bar is not None:
             bars.append(self._active_bar.to_dict())
         return {
@@ -570,6 +612,7 @@ class ReplayBarBuilder:
             synthetic_policy=self._synthetic_policy,
             verified_halts=self._verified_halts,
             calendar=self._calendar,
+            whole_window=self._whole_window,
         )
         for bar in revealed:
             rebuilt.apply_bar(bar)
@@ -579,7 +622,7 @@ class ReplayBarBuilder:
         self._prepared_closed_hashes = None
         self._active_bar: ReplayDisplayBar | None = None
         self._closed_bars: list[ReplayDisplayBar] = []
-        self._closed_encoding_cache: dict[int, tuple[ReplayDisplayBar, bytes]] = {}
+        self._closed_encoding_cache: dict[int, tuple[ReplayDisplayBar, bytes, FrozenDict]] = {}
         self._closed_count = 0
         self._closed_prefix_count = 0
         self._closed_prefix_hash = self._initial_closed_chain_hash()
@@ -597,47 +640,34 @@ class ReplayBarBuilder:
     def snapshot(self) -> dict[str, object]:
         return self._snapshot_with_encoding()[0]
 
-    def _snapshot_with_encoding(self) -> tuple[dict[str, object], bytes]:
-        payload = self._snapshot_payload()
+    def _snapshot_with_encoding(self, *, detached: bool = True) -> tuple[dict[str, object], bytes]:
+        payload, encoded, _ = self._snapshot_parts(detached=detached)
+        return payload, encoded
+
+    def _encoded_closed_bar(self, bar):
+        entry = self._closed_encoding_cache.get(id(bar))
+        if entry is None or entry[0] is not bar:
+            value = FrozenDict(bar.to_dict())
+            return bar, canonical_json_bytes(value), value
+        return entry
+
+    def _snapshot_parts(self, *, detached: bool) -> tuple[dict[str, object], bytes, bytes]:
         # A closed ReplayDisplayBar contains only frozen scalar fields. Retain
         # its validated encoding by identity, bounded by the retained window.
-        previous = getattr(self, "_closed_encoding_cache", {})
         retained = {}
         encoded_bars = []
-        for bar, value in zip(self._closed_bars, payload["closed_bars"], strict=True):
-            entry = previous.get(id(bar))
-            encoded = (
-                entry[1]
-                if entry is not None and entry[0] is bar
-                else canonical_json_bytes(value)
-            )
-            owned_value = (
-                entry[2]
-                if entry is not None and entry[0] is bar and len(entry) > 2
-                else dict(value)
-            )
-            retained[id(bar)] = (bar, encoded, owned_value)
-            encoded_bars.append(encoded)
+        closed_values = []
+        for bar in self.serialized_closed_bars():
+            entry = self._encoded_closed_bar(bar)
+            retained[id(bar)] = entry
+            encoded_bars.append(entry[1])
+            closed_values.append(dict(entry[2]) if detached else entry[2])
+        payload = self._snapshot_payload(closed_values)
         closed_bytes = b"[" + b",".join(encoded_bars) + b"]"
-        encoded_payload = _canonical_object_bytes(
-            payload, encoded_fields={"closed_bars": closed_bytes}
-        )
-        payload["state_hash"] = (
-            "sha256:"
-            + sha256(
-                _canonical_object_bytes(
-                    {
-                        "schema_version": BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
-                        "state": payload,
-                    },
-                    encoded_fields={"state": encoded_payload},
-                )
-            ).hexdigest()
-        )
+        encoded = _encode_snapshot(payload, BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
+                                   encoded_fields={"closed_bars": closed_bytes})
         self._closed_encoding_cache = retained
-        return payload, _canonical_object_bytes(
-            payload, encoded_fields={"closed_bars": closed_bytes}
-        )
+        return payload, encoded, closed_bytes
 
     def restore(self, state: Mapping[str, object]) -> None:
         try:
@@ -650,9 +680,15 @@ class ReplayBarBuilder:
                 "bar builder checkpoint is malformed",
             ) from exc
 
+        closed_bars = candidate["closed_bars"]
+        if candidate["tail_state"]:
+            closed_bars = self._window_head(candidate) + closed_bars
+        self._whole_window = (
+            not candidate["tail_state"] and self._max_closed_bars > CHECKPOINT_TAIL_BARS
+        )
         self._active_bar = candidate["active_bar"]
-        self._prepared_closed_hashes = None
-        self._closed_bars = candidate["closed_bars"]
+        self._prepared_closed_hashes = candidate["links"]
+        self._closed_bars = closed_bars
         self._closed_encoding_cache = {}
         self._closed_count = candidate["closed_count"]
         self._closed_prefix_count = candidate["closed_prefix_count"]
@@ -660,6 +696,30 @@ class ReplayBarBuilder:
         self._closed_chain_hash = candidate["closed_chain_hash"]
         self._last_base_open_ms = candidate["last_base_open_ms"]
         self._replay_events_applied = candidate["replay_events_applied"]
+
+    def _window_head(self, candidate: Mapping[str, object]) -> list[ReplayDisplayBar]:
+        """Rows of the current window that precede a restored v2 tail.
+
+        Only display reads them. A closed bar is a pure function of this
+        builder's configuration and source prefix, so a live row at the same
+        ordinal is the row the restored state had. Keep them only when the
+        window holds the ordinal before the tail and agrees with the tail's
+        first row (or, when the window ends there, with its prefix hash).
+        A fresh builder starts the window at the tail and refills it.
+        """
+        prefix = cast(int, candidate["closed_prefix_count"])
+        window, live = self._closed_bars, self._closed_count
+        first = live - len(window) + 1
+        if not prefix or not window or not first <= prefix <= live:
+            return []
+        if prefix < live:
+            tail = cast(list[ReplayDisplayBar], candidate["closed_bars"])
+            if window[prefix - first + 1] != tail[0]:
+                return []
+        elif self._closed_chain_hash != candidate["closed_prefix_hash"]:
+            return []
+        start = max(first, cast(int, candidate["closed_count"]) - self._max_closed_bars + 1)
+        return window[start - first:prefix - first + 1]
 
     def _apply_bar(
         self,
@@ -1001,6 +1061,19 @@ class ReplayBarBuilder:
             bar,
         )
         self._closed_count = ordinal
+        if self.writes_tail:
+            # Record the link while the hash is at hand. The prefix reuses it
+            # when this bar leaves the serialized tail. Dropping a row from
+            # the longer in-memory window needs no hash at all.
+            links = self._prepared_closed_hashes
+            if links is None:
+                links = self._prepared_closed_hashes = {}
+            links[ordinal] = (previous_hash, self._closed_chain_hash)
+            self._closed_bars.append(bar)
+            self._advance_prefix(CHECKPOINT_TAIL_BARS)
+            if len(self._closed_bars) > self._max_closed_bars:
+                del self._closed_bars[0]
+            return
         prepared_hashes = getattr(self, "_prepared_closed_hashes", None)
         if prepared_hashes is not None:
             prepared_hashes[ordinal] = (previous_hash, self._closed_chain_hash)
@@ -1160,18 +1233,13 @@ class ReplayBarBuilder:
             }
         )
 
-    def _snapshot_payload(self) -> dict[str, object]:
-        previous = getattr(self, "_closed_encoding_cache", {})
-        closed_values = []
-        for bar in self._closed_bars:
-            cached = previous.get(id(bar))
-            closed_values.append(
-                dict(cached[2])
-                if cached is not None and cached[0] is bar and len(cached) > 2
-                else bar.to_dict()
-            )
+    def _snapshot_payload(self, closed_values: list[dict[str, object]]) -> dict[str, object]:
         return {
-            "schema_version": BAR_BUILDER_STATE_SCHEMA_VERSION,
+            "schema_version": (
+                BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+                if self.writes_tail
+                else BAR_BUILDER_STATE_SCHEMA_VERSION
+            ),
             "base_interval": self._base_interval,
             "display_interval": self._display_interval,
             "base_interval_ms": self._base_interval_ms,
@@ -1221,10 +1289,16 @@ class ReplayBarBuilder:
         }
         if set(state) != expected_keys:
             raise ValueError("bar builder state fields do not match the schema")
-        if state["schema_version"] != BAR_BUILDER_STATE_SCHEMA_VERSION:
+        tail_state = state["schema_version"] == BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+        if not tail_state and state["schema_version"] != BAR_BUILDER_STATE_SCHEMA_VERSION:
             raise ReplayDomainError(
                 ReplayErrorCode.DATASET_MISMATCH,
                 "bar builder checkpoint schema is incompatible",
+            )
+        if tail_state and self._max_closed_bars <= CHECKPOINT_TAIL_BARS:
+            raise ReplayDomainError(
+                ReplayErrorCode.DATASET_MISMATCH,
+                "bar builder tail checkpoint needs a longer window",
             )
 
         state_hash = _strict_string(state["state_hash"], "state_hash")
@@ -1315,7 +1389,8 @@ class ReplayBarBuilder:
                 ReplayErrorCode.DATASET_MISMATCH,
                 "closed bar counters do not match retained state",
             )
-        if len(closed_bars) != min(closed_count, self._max_closed_bars):
+        retained = CHECKPOINT_TAIL_BARS if tail_state else self._max_closed_bars
+        if len(closed_bars) != min(closed_count, retained):
             raise ReplayDomainError(
                 ReplayErrorCode.DATASET_MISMATCH,
                 "checkpoint does not retain the required closed-bar tail",
@@ -1346,12 +1421,15 @@ class ReplayBarBuilder:
                 "closed prefix root does not match the builder configuration",
             )
         recomputed_chain_hash = closed_prefix_hash
+        links: dict[int, tuple[str, str]] = {}
         for offset, bar in enumerate(closed_bars, start=1):
+            previous_hash = recomputed_chain_hash
             recomputed_chain_hash = self._next_closed_chain_hash(
                 recomputed_chain_hash,
                 closed_prefix_count + offset,
                 bar,
             )
+            links[closed_prefix_count + offset] = (previous_hash, recomputed_chain_hash)
         if recomputed_chain_hash != closed_chain_hash:
             raise ReplayDomainError(
                 ReplayErrorCode.DATASET_MISMATCH,
@@ -1390,6 +1468,9 @@ class ReplayBarBuilder:
                 )
 
         return {
+            "tail_state": tail_state,
+            # Tail links let the prefix move without hashing a row twice.
+            "links": links if tail_state else None,
             "active_bar": active_bar,
             "closed_bars": closed_bars,
             "closed_count": closed_count,
@@ -1555,6 +1636,33 @@ class ReplayBarBuilder:
             self._display_interval_ms,
             interval=self._display_interval,
         )
+
+
+class PublishedClosedRows(SequenceABC):
+    """A published closed tail preceded by older rows of the same window.
+
+    The older rows stay immutable ReplayDisplayBar objects and become dicts
+    only when read, so the conversion happens in the worker that folds them.
+    """
+
+    __slots__ = ("_head", "_tail")
+
+    def __init__(self, head: Sequence[ReplayDisplayBar], tail: Sequence[Mapping[str, object]]):
+        self._head = head
+        self._tail = tail
+
+    def __len__(self) -> int:
+        return len(self._head) + len(self._tail)
+
+    def __getitem__(self, index):  # type: ignore[override]
+        if isinstance(index, slice):
+            return [self[position] for position in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        size = len(self._head)
+        return self._head[index].to_dict() if index < size else self._tail[index - size]
 
 
 def _disabled_capability(

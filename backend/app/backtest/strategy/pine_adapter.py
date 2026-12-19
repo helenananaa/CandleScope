@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from .history_hash import HistoryHash
+
 from app.backtest.strategy.protocol import (
     ObservationFrame,
     ProviderCapabilities,
@@ -50,6 +52,7 @@ class PineStrategyProvider:
     def __init__(self) -> None:
         self._source = ""
         self._seen: list[int] = []
+        self._history = HistoryHash()
 
     def describe(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -73,6 +76,7 @@ class PineStrategyProvider:
             )
         self._source = source
         self._seen = []
+        self._history = HistoryHash()
 
     def warmup(self, frame: ObservationFrame) -> StrategyOutput | None:
         self._seen.append(frame.sequence)
@@ -91,7 +95,8 @@ class PineStrategyProvider:
             sequence=frame.sequence,
             kind="TARGET_POSITION",
             payload=payload,
-            state_hash=canonical_hash(self._seen),
+            state_hash=(self._history.digest(self._seen) if type(self) is PineStrategyProvider
+                        else canonical_hash(self._seen)),
             output_hash=canonical_hash(payload),
         )
 

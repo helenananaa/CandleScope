@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import json
+from collections import deque
+from collections.abc import Iterator
 from decimal import Decimal
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 from app.backtest.identity import sha256_hex
 from app.backtest.metrics_v2 import (
@@ -48,9 +50,25 @@ LABELS = {
 }
 
 
+_ATOMIC_VALUES = frozenset((str, int, bool, float, Decimal, type(None)))
+
+
+def _flat_row(row: dict) -> bool:
+    return all(type(k) is str and type(v) in _ATOMIC_VALUES for k, v in row.items())
+
+
 def build_report(
     run: Mapping[str, Any], result: Mapping[str, Any] | None = None, *, _owned_seal: bool = False
 ) -> dict[str, Any]:
+    report = build_report_content(run, result, _owned_seal=_owned_seal)
+    report["hashes"]["report"] = _report_digest(report)
+    return report
+
+
+def build_report_content(
+    run: Mapping[str, Any], result: Mapping[str, Any] | None = None, *, _owned_seal: bool = False
+) -> dict[str, Any]:
+    """Build detached content. The caller seals it before publishing."""
     fidelity = str(run.get("fidelity_mode") or "BAR_APPROX")
     source_kind = str(run.get("source_event_kind") or "BAR")
     payload = result or run.get("result") or {}
@@ -62,7 +80,10 @@ def build_report(
     pine_orders = payload.get("pine_orders")
     # Enrichment already creates detached nested trees for every returned row.
     def copy_row(item):
-        return dict(item) if explanation_enabled else copy.deepcopy(dict(item))
+        row = dict(item)
+        if explanation_enabled or _flat_row(row):
+            return row
+        return copy.deepcopy(row)
     fills = [copy_row(item) for item in payload.get("fills") or []]
     if pine_orders is not None:
         from .pine_order_metadata import enrich_fills
@@ -355,11 +376,18 @@ def build_report(
         # the entire newly built report a second time.
         borrowed = ("data_quality", "fill_model", "account", "ledger", "equity_curve",
                     "contract_coverage", "order_events")
-        detached = copy.deepcopy({key: report[key] for key in borrowed if key in report})
+        # Lifecycle rows appear both in the ledger and the top-level list.
+        # Seed deepcopy's memo once per flat row, preserving that relationship
+        # while leaving custom mappings and nested payloads to deepcopy.
+        memo = {}
+        for key in ("order_events", "equity_curve"):
+            for row in report.get(key, ()):
+                if type(row) is dict and _flat_row(row):
+                    memo[id(row)] = row.copy()
+        detached = copy.deepcopy({key: report[key] for key in borrowed if key in report}, memo)
         report.update(detached)
-        report["hashes"]["report"] = _report_digest(report)
         return report
-    return seal_report(report)
+    return copy.deepcopy(report)
 
 
 def seal_report(report: Mapping[str, Any]) -> dict[str, Any]:
@@ -371,6 +399,10 @@ def seal_report(report: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _report_digest(report: Mapping[str, Any]) -> str:
+    return "sha256:" + sha256_hex(report_hash_payload(report))
+
+
+def report_hash_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     hash_payload = dict(report)
     hashes = dict(hash_payload.get("hashes") or {})
     hashes["report"] = None
@@ -379,7 +411,7 @@ def _report_digest(report: Mapping[str, Any]) -> str:
     # inputs must produce it even though the control-plane run id is different.
     # The export manifest binds the concrete run id to this stable result hash.
     hash_payload.pop("runId", None)
-    return "sha256:" + sha256_hex(hash_payload)
+    return hash_payload
 
 
 def verify_report_hash(report: Mapping[str, Any]) -> bool:
@@ -388,8 +420,11 @@ def verify_report_hash(report: Mapping[str, Any]) -> bool:
 
 
 def export_bundle(
-    run: Mapping[str, Any], result: Mapping[str, Any] | None = None
+    run: Mapping[str, Any], result: Mapping[str, Any] | None = None,
+    *, cost_sensitivity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The export bundle. ``cost_sensitivity`` is the matrix record of a report that holds
+    only a reference to it (#935); older reports carry their matrix and get none."""
     if result is not None and result.get("schemaVersion") in {
         REPORT_SCHEMA,
         REPORT_SCHEMA_V2,
@@ -417,6 +452,10 @@ def export_bundle(
             "json": {"reportHash": report["hashes"]["report"]},
             "csv": {"reportHash": report["hashes"]["report"]},
         }
+    if cost_sensitivity is not None:
+        bundle["manifest"]["costSensitivity"] = {
+            "state": cost_sensitivity["state"], "matrixHash": cost_sensitivity["matrixHash"]}
+        bundle["cost_sensitivity"] = copy.deepcopy(dict(cost_sensitivity))
     return bundle
 
 
@@ -478,17 +517,23 @@ def _fills_csv(fills: list[Mapping[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def build_round_trip_trades(fills: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """FIFO-close fills into auditable round trips without inventing executions."""
+class RoundTripMatch(NamedTuple):
+    entry: Mapping[str, Any]
+    exit_fill: Mapping[str, Any]
+    quantity: Decimal
+    price: Decimal
+    gross: Decimal
+    fees: Decimal
 
-    lots: list[dict[str, Any]] = []
-    trades: list[dict[str, Any]] = []
-    ordered = sorted(
-        fills,
-        key=lambda item: (
-            int(item.get("sequence") or 0),
-        ),
-    )
+
+def iter_round_trip_matches(fills: list[Mapping[str, Any]]) -> Iterator[RoundTripMatch]:
+    """Match once in fill order for both the stored report and the chart.
+
+    Only the quantity and fee of an open lot shrink. Keep them separate
+    from the entry fields so an earlier match never changes on a partial exit.
+    """
+    lots = deque()
+    ordered = sorted(fills, key=lambda item: int(item.get("sequence") or 0))
     for fill in ordered:
         side = str(fill.get("side") or "").upper()
         if side not in {"BUY", "SELL"}:
@@ -503,93 +548,94 @@ def build_round_trip_trades(fills: list[Mapping[str, Any]]) -> list[dict[str, An
         if qty <= 0 or price <= 0:
             continue
         original_qty = qty
-        while qty > 0 and lots and Decimal(str(lots[0]["sign"])) != sign:
-            lot = lots[0]
-            lot_qty = Decimal(str(lot["qty"]))
+        while qty > 0 and lots:
+            lot, lot_qty, lot_fee = lots[0]
+            if lot["sign"] == sign:
+                break
             closed = min(qty, lot_qty)
-            entry_fee = Decimal(str(lot["fee"])) * closed / lot_qty
+            entry_fee = lot_fee * closed / lot_qty
             exit_fee = fee * closed / original_qty
-            gross = (
-                (price - Decimal(str(lot["price"])))
-                * closed
-                * Decimal(str(lot["sign"]))
-                * multiplier
-            )
-            total_fee = entry_fee + exit_fee
-            trade_id = f"trade-{len(trades) + 1}"
-            trade: dict[str, Any] = {
-                "trade_id": trade_id,
-                "side": "LONG" if Decimal(str(lot["sign"])) > 0 else "SHORT",
-                "qty": str(closed),
-                "entry_order_id": str(lot["order_id"]),
-                "exit_order_id": str(fill.get("order_id") or ""),
-                "entry_sequence": str(lot["sequence"]),
-                "exit_sequence": str(fill.get("sequence") or "0"),
-                "entry_time_ms": str(lot["event_time_ms"]),
-                "exit_time_ms": str(fill.get("event_time_ms") or "0"),
-                "entry_price": str(lot["price"]),
-                "exit_price": str(price),
-                "gross_pnl": str(gross),
-                "fees": str(total_fee),
-                "net_pnl": str(gross - total_fee),
-                "duration_ms": str(
-                    max(
-                        0,
-                        int(fill.get("event_time_ms") or 0) - int(lot["event_time_ms"]),
-                    )
-                ),
-            }
-            if lot.get("decision_id") or fill.get("decision_id"):
-                trade.update(
-                    {
-                        "entry_fill_id": lot.get("fill_id"),
-                        "exit_fill_id": fill.get("fill_id"),
-                        "entry_decision_id": lot.get("decision_id"),
-                        "exit_decision_id": fill.get("decision_id"),
-                        "entry_decision_time_ms": lot.get("decision_time_ms"),
-                        "exit_decision_time_ms": fill.get("decision_time_ms"),
-                        "entry_decision_ordinal_at_time": lot.get(
-                            "decision_ordinal_at_time"
-                        ),
-                        "exit_decision_ordinal_at_time": fill.get(
-                            "decision_ordinal_at_time"
-                        ),
-                        "entry_action": lot.get("action"),
-                        "exit_action": fill.get("action"),
-                        "entry_action_ordinal": lot.get("decision_action_ordinal"),
-                        "exit_action_ordinal": fill.get("decision_action_ordinal"),
-                        "entry_explanation": bind_trade_id(
-                            lot.get("explanation"), trade_id
-                        ),
-                        "exit_explanation": bind_trade_id(
-                            fill.get("explanation"), trade_id
-                        ),
-                    }
-                )
-            trades.append(trade)
+            gross = (price - lot["price"]) * closed * lot["sign"] * multiplier
+            yield RoundTripMatch(lot, fill, closed, price, gross, entry_fee + exit_fee)
             qty -= closed
-            lot["qty"] = lot_qty - closed
-            lot["fee"] = Decimal(str(lot["fee"])) - entry_fee
-            if Decimal(str(lot["qty"])) == 0:
-                lots.pop(0)
+            left = lot_qty - closed
+            left_fee = lot_fee - entry_fee
+            if left == 0:
+                lots.popleft()
+            else:
+                lots[0] = (lot, left, left_fee)
         if qty > 0:
             residual_fee = fee * qty / original_qty
-            lots.append(
+            entry = {
+                "sign": sign,
+                "price": price,
+                "order_id": str(fill.get("order_id") or ""),
+                "sequence": int(fill.get("sequence") or 0),
+                "event_time_ms": int(fill.get("event_time_ms") or 0),
+                "fill_id": fill.get("fill_id"),
+                "decision_id": fill.get("decision_id"),
+                "decision_time_ms": fill.get("decision_time_ms"),
+                "decision_ordinal_at_time": fill.get("decision_ordinal_at_time"),
+                "decision_action_ordinal": fill.get("decision_action_ordinal"),
+                "action": fill.get("action"),
+                "explanation": fill.get("explanation"),
+            }
+            lots.append((entry, qty, residual_fee))
+
+
+def build_round_trip_trades(fills: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """FIFO-close fills into auditable round trips without inventing executions."""
+    trades: list[dict[str, Any]] = []
+    for lot, fill, closed, price, gross, total_fee in iter_round_trip_matches(fills):
+        trade_id = f"trade-{len(trades) + 1}"
+        trade: dict[str, Any] = {
+            "trade_id": trade_id,
+            "side": "LONG" if lot["sign"] > 0 else "SHORT",
+            "qty": str(closed),
+            "entry_order_id": str(lot["order_id"]),
+            "exit_order_id": str(fill.get("order_id") or ""),
+            "entry_sequence": str(lot["sequence"]),
+            "exit_sequence": str(fill.get("sequence") or "0"),
+            "entry_time_ms": str(lot["event_time_ms"]),
+            "exit_time_ms": str(fill.get("event_time_ms") or "0"),
+            "entry_price": str(lot["price"]),
+            "exit_price": str(price),
+            "gross_pnl": str(gross),
+            "fees": str(total_fee),
+            "net_pnl": str(gross - total_fee),
+            "duration_ms": str(
+                max(
+                    0,
+                    int(fill.get("event_time_ms") or 0) - int(lot["event_time_ms"]),
+                )
+            ),
+        }
+        if lot.get("decision_id") or fill.get("decision_id"):
+            trade.update(
                 {
-                    "sign": sign,
-                    "qty": qty,
-                    "price": price,
-                    "fee": residual_fee,
-                    "order_id": str(fill.get("order_id") or ""),
-                    "sequence": int(fill.get("sequence") or 0),
-                    "event_time_ms": int(fill.get("event_time_ms") or 0),
-                    "fill_id": fill.get("fill_id"),
-                    "decision_id": fill.get("decision_id"),
-                    "decision_time_ms": fill.get("decision_time_ms"),
-                    "decision_ordinal_at_time": fill.get("decision_ordinal_at_time"),
-                    "decision_action_ordinal": fill.get("decision_action_ordinal"),
-                    "action": fill.get("action"),
-                    "explanation": fill.get("explanation"),
+                    "entry_fill_id": lot.get("fill_id"),
+                    "exit_fill_id": fill.get("fill_id"),
+                    "entry_decision_id": lot.get("decision_id"),
+                    "exit_decision_id": fill.get("decision_id"),
+                    "entry_decision_time_ms": lot.get("decision_time_ms"),
+                    "exit_decision_time_ms": fill.get("decision_time_ms"),
+                    "entry_decision_ordinal_at_time": lot.get(
+                        "decision_ordinal_at_time"
+                    ),
+                    "exit_decision_ordinal_at_time": fill.get(
+                        "decision_ordinal_at_time"
+                    ),
+                    "entry_action": lot.get("action"),
+                    "exit_action": fill.get("action"),
+                    "entry_action_ordinal": lot.get("decision_action_ordinal"),
+                    "exit_action_ordinal": fill.get("decision_action_ordinal"),
+                    "entry_explanation": bind_trade_id(
+                        lot.get("explanation"), trade_id
+                    ),
+                    "exit_explanation": bind_trade_id(
+                        fill.get("explanation"), trade_id
+                    ),
                 }
             )
+        trades.append(trade)
     return trades

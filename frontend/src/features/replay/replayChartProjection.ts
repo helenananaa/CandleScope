@@ -11,6 +11,7 @@ import {
 } from "./replayViewerProjection.js";
 import type { ReplayRuntime, ReplayRuntimeLifecycle } from "./useReplayRuntime.js";
 import { ReplayTapeViewer, type ReplayTapeViewerObservation } from "./replayTapeViewer.js";
+import { replaySeriesContinuesBeforeMs } from "./replaySeriesProjection.js";
 
 interface ProjectionState {
   readonly loading: boolean;
@@ -38,6 +39,8 @@ export class ReplayChartProjection {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private leases = 0;
   private tape: ReplayTapeViewer | null = null;
+  private historyResets = 0;
+  private advancePending = false;
 
   constructor(
     private readonly lifecycle: ReplayRuntimeLifecycle,
@@ -155,6 +158,7 @@ export class ReplayChartProjection {
         request: this.data.request.bind(this.data),
         ...(this.fetcher ? { fetcher: this.fetcher } : {}),
       });
+      this.tape.hold(this.advancePending);
       this.tape.update();
       return;
     }
@@ -171,9 +175,22 @@ export class ReplayChartProjection {
       return;
     }
     if (!sourceBucketProjection) {
+      // The execution series started over after a gap it could not bridge.
+      // This chart's history rows belong to the old window; history pages
+      // the new one back from the tail. Several closed-bar tail snapshots
+      // can also land between two refreshes, each continuing the series but
+      // together starting it after this chart's newest row.
+      const resets = this.lifecycle.store.historyResets;
+      const newest = this.seriesStore.last();
+      const first = source.first();
+      const skipped = store.historyTargetBars > 0 && newest !== null && first !== null
+        && Number(first.time) * 1_000 > replaySeriesContinuesBeforeMs(newest);
+      const restarted = !this.seriesStore.isEmpty() && (resets !== this.historyResets || skipped);
       try {
         rebuildReplayViewerSeries(this.seriesStore, source, config.base_interval, this.interval,
-          { preserveContextHistory: !this.seriesStore.isEmpty(), publicTimeMs: boundary });
+          { preserveContextHistory: !restarted && !this.seriesStore.isEmpty(), publicTimeMs: boundary,
+            historyReset: restarted });
+        this.historyResets = resets;
         this.completedKey = key;
         this.publish({ loading: false, error: null, boundaryMs: boundary });
       } catch (error) {
@@ -243,6 +260,12 @@ export class ReplayChartProjection {
     });
   };
 
+  /** A running cursor command (fast-forward, step) slows tape progress loads. */
+  setAdvancePending = (pending: boolean) => {
+    this.advancePending = pending;
+    this.tape?.hold(pending);
+  };
+
   setRunRevealed = (revealed: boolean) => {
     this.runRevealed = revealed;
     this.refresh();
@@ -257,13 +280,15 @@ export class ReplayChartProjection {
   restoreLatest = () => this.tape?.restoreLatest() ?? Promise.resolve(false);
 }
 
-export function useReplayChartProjection(runtime: ReplayRuntime, trackId: string, interval: string, runId = "standalone", runRevealed = false) {
+export function useReplayChartProjection(runtime: ReplayRuntime, trackId: string, interval: string, runId = "standalone",
+  runRevealed = false, advancePending = false) {
   const dataManager = useReplayDataManager();
   // Only the source connection is pooled. Sharing a mutable paged SeriesWindowStore
   // would let one chart scrolling into history replace another chart's live edge.
   const projection = useMemo(() => new ReplayChartProjection(runtime.lifecycle, trackId, interval,
     undefined, undefined, dataManager?.replay, runId), [runtime.lifecycle, trackId, interval, dataManager, runId]);
   useEffect(() => { projection.setRunRevealed(runRevealed); }, [projection, runRevealed]);
+  useEffect(() => { projection.setAdvancePending(advancePending); }, [projection, advancePending]);
   useEffect(() => projection.retain(), [projection]);
   const state = useSyncExternalStore(projection.subscribe, projection.getSnapshot, projection.getSnapshot);
   const subscribeSeries = useCallback((notify: () => void) => {

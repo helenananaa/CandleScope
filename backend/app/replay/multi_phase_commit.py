@@ -6,9 +6,15 @@ from .multi_commit import MutationGroup
 from .timing import timed_to_thread
 
 
-async def commit_actor_phases(service, phases, *, tape=False):
-    if (not tape and len(phases) != 2) or (tape and not 2 <= len(phases) <= 16):
-        raise ValueError("an atomic interval pair requires two phases")
+class BatchStopRequested(Exception):
+    """Release unpublished actor candidates at the last committed cursor."""
+
+
+async def commit_actor_phases(service, phases, *, tape=False, stop_event=None):
+    # A tape batch holds one or two phases per mark window; BAR intervals pair
+    # a lowpoint with an endpoint.
+    if (not tape and len(phases) != 2) or (tape and not 1 <= len(phases) <= 16):
+        raise ValueError("an atomic batch requires 1-16 tape phases or two interval phases")
     groups = [MutationGroup(phase["commands"]) for phase in phases]
     if tape:
         from .constants import CommandType
@@ -24,7 +30,8 @@ async def commit_actor_phases(service, phases, *, tape=False):
     for group, phase in zip(groups, phases, strict=True):
         group.defer_tape_projections = tape
         group.tape_summary = tape and bool(phase.get("tape_summary"))
-        group.prepared_tape = phase.get("prepared_tape", {}) if group.tape_summary else {}
+        group.tape_endpoint = tape and bool(phase.get("tape_endpoint"))
+        group.prepared_tape = dict(phase.get("prepared_tape", {})) if group.tape_summary else {}
     registry = getattr(service, "_multi_mutation_groups", None)
     if registry is None:
         registry = service._multi_mutation_groups = {}
@@ -43,6 +50,7 @@ async def commit_actor_phases(service, phases, *, tape=False):
                  for sid, cmd in root.commands.items()]
         waiters = []
         batches = []
+        preparations = []
 
         async def barrier(event):
             waiter = asyncio.create_task(event.wait())
@@ -53,14 +61,24 @@ async def commit_actor_phases(service, phases, *, tape=False):
                 raise next((e for e in errors if e is not None), RuntimeError("incomplete actor batch"))
 
         try:
+            # Read-only preparation overlaps actor work. It owns no writer
+            # lock and must finish before phase workers consume its results.
+            if tape and phases[0].get("prepare_basis") is not None:
+                await service.store.run_extension_read(phases[0]["prepare_basis"])
             for ordinal, (group, phase) in enumerate(zip(groups, phases, strict=True)):
                 if group.batched_builders:
                     await barrier(group.builders_ready)
                     await timed_to_thread("multi_builder_batch", lambda: [group.builders[sid]() for sid in group.commands])
                     group.builders_completed.set_result(None)
                 await barrier(group.ready)
+                if stop_event is not None and stop_event.is_set():
+                    raise BatchStopRequested()
                 if phase.get("prepare_candidates") is not None:
-                    await timed_to_thread("multi_encode_records", phase["prepare_candidates"], group.mutations)
+                    # The completed phase owns immutable snapshots. Its anchor
+                    # compression may overlap construction of the next phase.
+                    preparations.append(asyncio.create_task(timed_to_thread(
+                        "multi_encode_records", phase["prepare_candidates"], dict(group.mutations)
+                    )))
                 rows = []
                 for sid in group.commands:
                     m = group.mutations[sid]
@@ -75,7 +93,20 @@ async def commit_actor_phases(service, phases, *, tape=False):
                 batches.append((rows, phase["before"], phase["after"]))
                 if ordinal < len(groups)-1:
                     group.committed.set_result(None)  # candidate-only prefix
-            await service.store.commit_command_phases(batches)
+            if preparations:
+                await asyncio.gather(*preparations)
+                for (rows, _, _), phase in zip(batches, phases, strict=True):
+                    if deltas := phase.get("prepared_deltas"):
+                        for row in rows:
+                            row["prepared_delta"] = deltas.get(row["session_id"])
+            if stop_event is not None and stop_event.is_set():
+                raise BatchStopRequested()
+            # Once submitted to the writer, the batch must drain normally.
+            before_commit = phases[-1].get("before_commit")
+            if before_commit is not None:
+                await service.store.commit_command_phases(batches, before_commit=before_commit)
+            else:
+                await service.store.commit_command_phases(batches)
             groups[-1].committed.set_result(None)
             return await asyncio.gather(*tasks)
         except BaseException as error:
@@ -87,6 +118,8 @@ async def commit_actor_phases(service, phases, *, tape=False):
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
         finally:
+            if preparations:
+                await asyncio.gather(*preparations, return_exceptions=True)
             for waiter in waiters:
                 waiter.cancel()
             await asyncio.gather(*waiters, return_exceptions=True)

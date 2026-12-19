@@ -4,17 +4,19 @@ from __future__ import annotations
 
 import json
 
+from bisect import bisect_left
 from collections import Counter
 from copy import copy
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation, localcontext
+from operator import attrgetter
 from typing import Mapping, Sequence
 
 from ..bars.builder import ReplayBarBuilder, ReplayDisplayBar
 from ..bars.trade_builder import TradeReplayBarBuilder
 from .. import canonical as _canonical
 from ..immutable_json import freeze
-from ..canonical import _canonical_object_bytes, _canonical_object_parts, _canonical_object_sha256, canonical_json_bytes, canonical_sha256
+from ..canonical import _encode_snapshot, canonical_json_bytes, canonical_sha256
 from ..constants import CommandType
 from ..internal_commands import (
     REVEALED_REFERENCE_CLOSE_FIDELITY,
@@ -87,6 +89,7 @@ from .risk import (
 )
 
 
+_OPEN_TIME = attrgetter("open_time_ms")
 BROKER_STATE_SCHEMA_VERSION = "replay-conservative-broker-state.v1"
 BROKER_STATE_HASH_SCHEMA_VERSION = "replay-conservative-broker-hash.v1"
 FINAL_STATE_PROJECTION_SCHEMA_VERSION = "replay-final-state-projection.v1"
@@ -420,7 +423,8 @@ class ConservativeBarBroker:
         active = self._bar_builder.active_bar
         if active is not None:
             return active.open_time_ms
-        closed = self._bar_builder.closed_bars
+        # Read the in-memory window directly: copying it is O(window).
+        closed = getattr(self._bar_builder, "bar_builder", self._bar_builder)._closed_bars
         return None if not closed else closed[-1].open_time_ms
 
     def final_state_transport_projection(
@@ -429,27 +433,38 @@ class ConservativeBarBroker:
     ) -> dict[str, object]:
         """Build an exact compact public-state replacement after a hidden scan.
 
-        Broker checkpoints retain 2,048 rich display-bar objects. Repeating
-        their JSON field names on every one-day step dominated the wire frame.
-        The stream only needs the changed retained suffix plus the complete
-        small interaction state. Decimal values stay exact; the browser
+        A one-day step reveals 1,441 rich display-bar objects. Repeating their
+        JSON field names dominated the wire frame. The stream only needs the
+        changed suffix plus the complete small interaction state. Decimal
+        values stay exact; the browser
         reconstructs and validates the final retained boundary fail-closed.
+
+        The suffix comes from the in-memory window. The retained range starts
+        at the serialized closed tail or the suffix, whichever is earlier, so
+        a client holding only the last snapshot can always rebuild it. Older
+        rows stay with the client as context.
         """
 
-        bars = [*self._bar_builder.closed_bars]
-        active = self._bar_builder.active_bar
-        if active is not None:
-            bars.append(active)
-        retained_start = None if not bars else bars[0].open_time_ms
-        retained_end = None if not bars else bars[-1].open_time_ms
-        if replace_from_open_ms is None or retained_start is None:
-            suffix = bars
-        else:
-            suffix = [
-                bar
-                for bar in bars
-                if bar.open_time_ms >= max(replace_from_open_ms, retained_start)
-            ]
+        builder = self._bar_builder
+        nested = getattr(builder, "bar_builder", builder)
+        window = nested._closed_bars
+        tail_index = len(window) - (nested._closed_count - nested._closed_prefix_count)
+        suffix_index = (
+            0 if replace_from_open_ms is None
+            else bisect_left(window, replace_from_open_ms, key=_OPEN_TIME)
+        )
+        start = min(tail_index, suffix_index)
+        suffix = window[suffix_index:]
+        active = builder.active_bar
+        if active is not None and (
+            replace_from_open_ms is None or active.open_time_ms >= replace_from_open_ms
+        ):
+            suffix.append(active)
+        first = window[start] if start < len(window) else active
+        last = active if active is not None else (window[-1] if window else None)
+        retained_start = None if first is None else first.open_time_ms
+        retained_end = None if last is None else last.open_time_ms
+        retained_count = len(window) - start + (active is not None)
         effective_replace_from = None if not suffix else suffix[0].open_time_ms
         scales, first_open_ms, default_span_ms, packed = _pack_final_state_bars(suffix)
         return {
@@ -460,7 +475,7 @@ class ConservativeBarBroker:
                 "replace_from_open_ms": effective_replace_from,
                 "retained_start_open_ms": retained_start,
                 "retained_end_open_ms": retained_end,
-                "retained_count": len(bars),
+                "retained_count": retained_count,
                 "bar_count": len(suffix),
                 "first_open_ms": first_open_ms,
                 "default_close_span_ms": default_span_ms,
@@ -2371,6 +2386,7 @@ class ConservativeBarBroker:
         self._ended = False
         self._equity_peak = self.config.initial_equity
         self._max_drawdown = "0"
+        self._valuation_snapshot = None
         self._snapshot_component_versions = {
             "orders": 0,
             "fills": 0,
@@ -2459,7 +2475,10 @@ class ConservativeBarBroker:
             return None
         frozen = copy(self)
         frozen._bar_builder = copy(self._bar_builder)
-        frozen._bar_builder._closed_bars = list(self._bar_builder._closed_bars)
+        # The frame only serializes; it needs the written closed rows.
+        frozen._bar_builder._closed_bars = list(
+            self._bar_builder.serialized_closed_bars()
+        )
         frozen._snapshot_component_versions = dict(
             getattr(self, "_snapshot_component_versions", {})
         )
@@ -2495,9 +2514,24 @@ class ConservativeBarBroker:
         }
         return freeze(components), frozen._owned_snapshot_with_encoding
 
+    def _owned_valuation(self):
+        # Immutable position and account models include the actual mark and
+        # both legs. A new order can change reserved margin at the same mark.
+        basis = self._position, self._account
+        cached = self._valuation_snapshot
+        if cached is None or cached[0] != basis:
+            position = freeze(self._position.to_dict())
+            account = freeze(self._account.to_dict())
+            cached = self._valuation_snapshot = (
+                basis, position, account, canonical_json_bytes(position), canonical_json_bytes(account),
+            )
+        return cached
+
     def _snapshot_with_encoding(self, *, detached=True):
         encoded_builder = None
         if type(self._bar_builder) is ReplayBarBuilder:
+            builder_state, encoded_builder = self._bar_builder._snapshot_with_encoding(detached=detached)
+        elif type(self._bar_builder) is TradeReplayBarBuilder and not detached:
             builder_state, encoded_builder = self._bar_builder._snapshot_with_encoding()
         else:
             builder_state = self._bar_builder.snapshot()
@@ -2519,6 +2553,10 @@ class ConservativeBarBroker:
             "ledger", self._ledger.snapshot
         )
         client_ids, client_ids_encoded = self._snapshot_component("client_order_ids", lambda: sorted(self._client_order_ids))
+        if detached:
+            position, account = self._position.to_dict(), self._account.to_dict()
+        else:
+            _, position, account, position_bytes, account_bytes = self._owned_valuation()
         payload = {
             "schema_version": BROKER_STATE_SCHEMA_VERSION,
             "model_version": self._model_version,
@@ -2530,8 +2568,8 @@ class ConservativeBarBroker:
             "closed_trades": self._copy_snapshot_component(closed_trades, closed_encoded, "closed_trades") if detached else closed_trades,
             "warnings": self._copy_snapshot_component(warnings, warnings_encoded, "warnings") if detached else warnings,
             "ledger": self._copy_snapshot_component(ledger, ledger_encoded, "ledger") if detached else ledger,
-            "position": self._position.to_dict(),
-            "account": self._account.to_dict(),
+            "position": position,
+            "account": account,
             "next_order": self._next_order,
             "next_fill": self._next_fill,
             "next_trade": self._next_trade,
@@ -2551,12 +2589,10 @@ class ConservativeBarBroker:
         }
         if encoded_builder is not None:
             encoded_fields["bar_builder"] = encoded_builder
-        payload_parts = tuple(_canonical_object_parts(payload, encoded_fields=encoded_fields))
-        payload["state_hash"] = _canonical_object_sha256(
-            {"schema_version": BROKER_STATE_HASH_SCHEMA_VERSION, "state": payload},
-            encoded_fields={"state": payload_parts},
-        )
-        encoded = _canonical_object_bytes(payload, encoded_fields=encoded_fields)
+        if not detached:
+            encoded_fields["position"] = position_bytes
+            encoded_fields["account"] = account_bytes
+        encoded = _encode_snapshot(payload, BROKER_STATE_HASH_SCHEMA_VERSION, encoded_fields=encoded_fields)
         return payload, encoded
 
     def restore(self, state: Mapping[str, object]) -> None:
@@ -2899,6 +2935,7 @@ class ConservativeBarBroker:
         self._equity_peak = equity_peak
         self._max_drawdown = max_drawdown
         self._snapshot_component_cache = {}
+        self._valuation_snapshot = None
         versions = getattr(self, "_snapshot_component_versions", None)
         if versions is not None:
             for name in versions:

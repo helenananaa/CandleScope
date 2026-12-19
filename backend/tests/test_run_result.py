@@ -260,3 +260,46 @@ def test_host_trade_evidence_comes_from_the_reports_own_trade_list(runtime_run):
                                       for t in projected["trades"])
     mismatched = from_host_result({**report, "trades": enriched[:1]}, interval="1m", fidelity="BAR_APPROX")
     assert all(t["entry_explanation"] is None for t in mismatched["trades"]), "never pair evidence by guesswork"
+
+
+def test_partial_exits_and_reversal_keep_fifo_order_and_exact_fee_split():
+    from app.backtest.reports import build_round_trip_trades
+
+    def fill(n, side, qty, price, fee, key):
+        return dict(sequence=n, side=side, qty=qty, price=price, fee=fee, order_id=key,
+                    contract_multiplier="10", event_time_ms=n * 60_000 + 123)
+
+    # The two sells share a sequence. The first consumes a quarter of the
+    # opening lot, the second reverses it, and the final buy closes the short.
+    fills = [
+        fill(3, "BUY", "0.5", "80", "0.05", "cover"),
+        fill(2, "SELL", "0.5", "110", "0.05", "take"),
+        fill(1, "BUY", "2", "100", "0.20", "open"),
+        fill(2, "SELL", "2", "90", "0.20", "reverse"),
+    ]
+    before = json.dumps(fills)
+    report = build_round_trip_trades(fills)
+    assert [(t["entry_order_id"], t["exit_order_id"]) for t in report] == [
+        ("open", "take"), ("open", "reverse"), ("reverse", "cover")
+    ]
+    for i, t in enumerate(report):
+        t["entry_explanation"] = {"i": i}
+    result = from_host_result({"fills": fills, "trades": report}, interval="1m", fidelity="BAR_APPROX")
+    assert [f["order_id"] for f in result["fills"]] == ["cover", "take", "open", "reverse"]
+    assert [(t["side"], t["qty"], t["fees"], t["net_pnl"]) for t in result["trades"]] == [
+        ("LONG", "0.5", "0.1", "49.9"),
+        ("LONG", "1.5", "0.3", "-150.3"),
+        ("SHORT", "0.5", "0.1", "49.9"),
+    ]
+    for i, (stored, shown) in enumerate(zip(report, result["trades"], strict=True)):
+        assert shown["id"] == stored["trade_id"] == f"trade-{i + 1}"
+        assert shown["entry_explanation"] == {"i": i}
+        for field in ("qty", "fees", "entry_price", "exit_price", "net_pnl"):
+            assert shown[field] == decimal_text(stored[field])
+        for field in ("entry", "exit"):
+            assert shown[f"{field}_time_ms"] == int(stored[f"{field}_time_ms"])
+            assert shown[f"{field}_bar_time_ms"] == int(stored[f"{field}_time_ms"]) - 123
+    assert json.dumps(fills) == before
+    broken = [{**fills[0], "contract_multiplier": "0"}]
+    with pytest.raises(ValueError, match="contract multiplier"):
+        from_host_result({"fills": broken}, interval="1m", fidelity="BAR_APPROX")

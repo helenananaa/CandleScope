@@ -136,7 +136,7 @@ def reconstruct_portfolio_interval(basis, *, input_root, limit=5000, bucket_ms=6
         or bucket_ms < 0
     ):
         raise ValueError("invalid portfolio interval query")
-    if basis.get("schema") in {"multi-tape-interval.v1", "multi-tape-interval.v2"}:
+    if basis.get("schema") in {"multi-tape-interval.v1", "multi-tape-interval.v2", "multi-bar-close.v1"}:
         from .tape_interval import reconstruct
         return reconstruct(basis, limit=limit, bucket_ms=bucket_ms)
     if basis.get("schema") == "portfolio-point.v1":
@@ -406,7 +406,8 @@ def finish_group(store, connection, group):
                 source_sequence=state["source_sequence"],
             )
         )
-    account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now)
+    if not group.get("close_marks"):
+        account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now)
     liquidation_ops.detect_contract_liquidations(
         connection,
         run_id=run_id,

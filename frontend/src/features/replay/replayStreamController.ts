@@ -1,3 +1,4 @@
+import { TapeSnapshotDecoder } from "./replaySnapshotBars.js";
 import { API_BASE, httpBaseToWsBase } from "../../services/apiConfig.js";
 import {
   assertReplayEventCausality,
@@ -82,7 +83,9 @@ function defaultSocketFactory(url: string): ReplayStreamSocket {
   if (typeof WebSocket !== "function") {
     throw new ReplayStreamError("REPLAY_TRANSPORT_ERROR", "WebSocket API is unavailable", { fatal: true });
   }
-  return new WebSocket(url);
+  const endpoint = new URL(url);
+  endpoint.searchParams.set("snapshot_bars", "prefix-v1");
+  return new WebSocket(endpoint.href);
 }
 
 export function buildReplayStreamUrl({
@@ -242,9 +245,10 @@ export class ReplayStreamController {
       // Keep commands gated until the first valid snapshot or contiguous
       // catch-up event proves this generation has converged with the actor.
     };
+    const decoder = new TapeSnapshotDecoder();
     socket.onmessage = (event) => {
       if (!this.isCurrent(generation, socket)) return;
-      this.handleMessage(event.data, generation, socket);
+      this.handleMessage(event.data, generation, socket, decoder);
     };
     socket.onerror = () => {
       if (!this.isCurrent(generation, socket)) return;
@@ -262,7 +266,7 @@ export class ReplayStreamController {
     };
   }
 
-  private handleMessage(raw: unknown, generation: number, socket: ReplayStreamSocket): void {
+  private handleMessage(raw: unknown, generation: number, socket: ReplayStreamSocket, decoder: TapeSnapshotDecoder): void {
     // WebSocket close is asynchronous. Once a resync has started, messages
     // already queued by the old transport must not repair or advance the
     // generation that was just declared causally unsafe.
@@ -307,7 +311,8 @@ export class ReplayStreamController {
 
     let event: ReplayParsedEvent;
     try {
-      event = parseReplayEvent(payload);
+      const decoded = decoder.decode(payload);
+      event = parseReplayEvent(decoded, "$", decoder.displayBarCache);
     } catch (error) {
       const message = error instanceof ReplayPayloadParseError ? error.message : "replay event violates replay.v1";
       this.protocolFault(message, generation, socket, error);

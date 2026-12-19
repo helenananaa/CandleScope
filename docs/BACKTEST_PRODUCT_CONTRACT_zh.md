@@ -275,7 +275,8 @@ fill source hash 与成本敏感性矩阵。旧 Run 继续走原 fill policy，�
 BAR 的 `OHLC_WORST_CASE_STOP_FIRST_V1` 是保守假设而不是历史事实；aggTrade 是聚合成交而
 不是 raw trade，也不提供 spread、depth 或 queue position。五档敏感性使用主 Run 冻结 intents
 重放、拥有独立 matrix hash，且不进入主 Run config hash。V2 决策链和每 100 事件权益采样属于
-该版本身份。所有生产 flags 继续默认关闭。
+该版本身份。所有生产 flags 继续默认关闭。自 #935 起，除 Study、Host Pine、`SKIP` 外的 Run 先发布
+主结果，报告只含矩阵引用，矩阵随后存入单独的记录（`GET /backtests/runs/{id}/cost-sensitivity`）。
 
 ### 8.6 报告与绩效指标 V2 身份
 

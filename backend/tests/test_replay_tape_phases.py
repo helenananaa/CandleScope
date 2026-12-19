@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import threading
 from dataclasses import replace
 
@@ -21,6 +22,39 @@ from tests.test_replay_v2_training_phase5 import (
 from tests.test_replay_v2_training_phase6 import _send
 
 pytestmark = pytest.mark.anyio
+
+
+async def test_tape_gc_restores_defaults_after_overlap_cancellation_and_override():
+    from app.core import gc_policy
+    import sys
+
+    if sys.implementation.name != "cpython" or sys.version_info >= (3, 14):
+        pytest.skip("CPython three-generation policy only")
+    original = gc.get_threshold()
+    entered = asyncio.Event()
+
+    async def wait():
+        with gc_policy.replay_batch_gc():
+            entered.set()
+            await asyncio.Event().wait()
+
+    try:
+        gc.set_threshold(700, 10, 10)
+        with gc_policy.replay_batch_gc():
+            task = asyncio.create_task(wait())
+            await entered.wait()
+        assert gc.get_threshold() == gc_policy._BATCH_THRESHOLDS
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert gc.get_threshold() == (700, 10, 10)
+        with gc_policy.replay_batch_gc():
+            gc.set_threshold(900, 10, 10)
+        assert gc.get_threshold() == (900, 10, 10)
+        with gc_policy.replay_batch_gc():
+            assert gc.get_threshold() == (900, 10, 10)
+    finally:
+        gc.set_threshold(*original)
 
 
 async def test_durable_command_cache_eviction_preserves_success_failure_and_conflict(
@@ -205,6 +239,7 @@ async def test_tape_phases_atomic_rollback_and_one_public_snapshot(
             return await original(phases)
 
         monkeypatch.setattr(service.store, "commit_command_phases", commit)
+        thresholds = gc.get_threshold()
         if failure in {"write", "prepare"}:
             with pytest.raises(RuntimeError, match="injected"):
                 await asyncio.wait_for(
@@ -215,6 +250,7 @@ async def test_tape_phases_atomic_rollback_and_one_public_snapshot(
                 tape_phases.try_advance(service.training, **kwargs), 15
             )
             assert (outcome is None) == (failure == "risk")
+        assert gc.get_threshold() == thresholds
         for key, before in prior.items():
             after = await service.get_session_state(key)
             events = service._sessions[key].actor._events.after(before["sequence"])
@@ -329,6 +365,68 @@ async def test_ordered_playback_after_restart_uses_new_tape_intent(tmp_path, mon
         await service.shutdown(step_timeout=3)
 
 
+@pytest.mark.parametrize("when", ["planning", "staged", "encoding"])
+async def test_tape_stop_before_writer_discards_unpublished_candidates(tmp_path, monkeypatch, when):
+    from app.replay.multi_commit import MutationGroup
+    from app.replay.training.tape_interval import PreparedIntervalRecord
+
+    service, run, sid = await setup_tape(tmp_path, held=True)
+    try:
+        kwargs = await arguments(service, run, sid)
+        before = {key: await service.get_session_state(key) for key in service._sessions}
+        prior = await service.training.store.global_events(run)
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        plan = service.plan_source_chunk
+        stage = MutationGroup.stage
+        encode = PreparedIntervalRecord.prepare
+        planned = []
+
+        async def plan_one(*args, **options):
+            result = await plan(*args, **options)
+            if options.get("prepare_tape"):
+                planned.append(args[0])
+                if when == "planning":
+                    stop.set()
+            return result
+
+        async def staged(group, mutation):
+            if when == "staged":
+                stop.set()
+            return await stage(group, mutation)
+
+        def encoding(*args):
+            result = encode(*args)
+            if when == "encoding" and ":tape:1:" in args[-1]:
+                loop.call_soon_threadsafe(stop.set)
+            return result
+
+        async def unexpected_write(phases):
+            pytest.fail("stopped batch reached SQLite")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "plan_source_chunk", plan_one)
+            patch.setattr(MutationGroup, "stage", staged)
+            patch.setattr(PreparedIntervalRecord, "prepare", staticmethod(encoding))
+            patch.setattr(service.store, "commit_command_phases", unexpected_write)
+            events = await asyncio.wait_for(service.training._advance_full_tracks_to(
+                command=kwargs["command"], binding=kwargs["binding"], tracks=kwargs["tracks"],
+                target_virtual_time_ms=kwargs["target"], allow_final_state_batch=True, stop_event=stop,
+            ), 15)
+        assert stop.is_set() and not events
+        assert len(planned) == (1 if when == "planning" else 2)
+        assert await service.training.store.global_events(run) == prior
+        for key, head in before.items():
+            current = await service.get_session_state(key)
+            assert current["cursor"] == head["cursor"]
+            assert current["state_hash"] == head["state_hash"]
+            assert service._sessions[key].actor._events.after(head["sequence"]) == ()
+        assert not getattr(service, "_multi_mutation_groups", {})
+        assert await tape_phases.try_advance(service.training, **kwargs) is not None
+    finally:
+        await service.shutdown(step_timeout=3)
+
+
 async def test_tape_cancel_drains_commit_and_keeps_recoverable_parent(
     tmp_path, monkeypatch
 ):
@@ -373,6 +471,77 @@ async def test_tape_cancel_drains_commit_and_keeps_recoverable_parent(
         release.set()
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
+        await service.shutdown(step_timeout=3)
+
+
+async def test_one_way_resting_limit_matches_scalar_through_cross(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "tests.test_replay_v2_training_phase5._multi_trade_sources",
+        lambda *args, **kwargs: _multi_trade_sources(*args, trades_per_minute=32, **kwargs),
+    )
+    outcomes, writes = [], []
+    for enabled in (False, True):
+        service, run, sid = await setup_tape(tmp_path / str(enabled), held=True, track_count=1)
+        try:
+            service.settings = replace(service.settings, replay_fast_forward_optimization_enabled=enabled)
+            await _send(service, run_id=run, session_id=sid, command_id="limit",
+                        command_type=C.PLACE_ORDER, payload=dict(
+                            client_order_id="rest", side="SELL", order_type="LIMIT",
+                            quantity="1", reduce_only=True, limit_price="101", stop_price=None))
+            before = service.store._metrics["transactions"]
+            kwargs = await arguments(service, run, sid)
+            command = replace(kwargs["command"], payload={
+                "virtual_time_ms": kwargs["target"], "stop_on_event": True,
+            })
+            result = await service.training.command(run, command)
+            writes.append(service.store._metrics["transactions"] - before)
+            actor = service._sessions[sid].actor
+            assert not actor._reducer.open_orders
+            assert result["cursor"]["source_sequence"] == 65
+            outcomes.append((actor._event_chain_hash, actor._reducer.snapshot()))
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+        finally:
+            await service.shutdown(step_timeout=5)
+    assert outcomes[0] == outcomes[1]
+    assert writes[1] < writes[0] / 2
+
+
+async def test_one_way_source_ticks_leave_prior_bookmarks_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "tests.test_replay_v2_training_phase5._multi_trade_sources",
+        lambda *args, **kwargs: _multi_trade_sources(*args, trades_per_minute=64, **kwargs),
+    )
+    service, run, sid = await setup_tape(tmp_path, held=False, track_count=1)
+    try:
+        def bookmarks(connection):
+            return dict(connection.execute(
+                "SELECT command_id,latest_cursor_json FROM replay_training_advance_intent WHERE run_id=?",
+                (run,),
+            ))
+
+        prior = {}
+        for tick in (1, 2):
+            due = iter([20])
+            monkeypatch.setattr(
+                "app.replay.training.ordered_playback.discrete_playback_units",
+                lambda elapsed, *, rate: next(due, 0),
+            )
+            await _send(service, run_id=run, session_id=sid, command_id=f"play-{tick}",
+                        command_type=C.PLAY, payload={"basis": "SOURCE_EVENT", "rate": 2000})
+            async with asyncio.timeout(5):
+                while (await service.get_session_state(sid))["cursor"]["source_sequence"] < tick * 20:
+                    await asyncio.sleep(0.01)
+            paused = await _send(service, run_id=run, session_id=sid, command_id=f"pause-{tick}",
+                                 command_type=C.PAUSE, payload={})
+            assert paused["cursor"]["source_sequence"] == tick * 20
+            current = await service.store.run_extension_read(bookmarks)
+            assert len(current) == tick
+            assert prior.items() <= current.items()
+            prior = current
+            assert run not in service.training.store._tape_intent_commands
+            assert not getattr(service.training.store, "_multi_interval_commands", set())
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+    finally:
         await service.shutdown(step_timeout=3)
 
 
@@ -662,3 +831,76 @@ async def test_dense_same_time_tape_matches_scalar_financials_and_order(
     assert [r for r in results[0][5] if r[0] != "EVENT"] == [
         r for r in results[2][5] if r[0] != "EVENT"
     ]
+
+
+async def test_one_way_review_anchors_reuse_memory_checkpoints_and_planned_bounds(tmp_path, monkeypatch):
+    import hashlib
+    from app.replay.storage import checkpoint_delta
+    from app.replay.training.anchor_codec import PreparedAnchor, resolve_anchor
+
+    expand = checkpoint_delta.resolve
+    real_check, real_envelope = tape_phases.require_safe_prices, tape_phases.safe_envelope
+    anchors = {}
+    for mode in ("memory", "stale"):
+        service, run, sid = await setup_tape(tmp_path / mode)
+        try:
+            # A short against rising prints makes a new equity low, so the
+            # batch appends a review frame with one anchor per track.
+            await _send(service, run_id=run, session_id=sid, command_id="sell",
+                        command_type=C.PLACE_ORDER, payload=dict(
+                            client_order_id="sell", side="SELL", order_type="MARKET", quantity="1",
+                            reduce_only=False, limit_price=None, stop_price=None))
+            state = await service.get_session_state(sid)
+            await _send(service, run_id=run, session_id=sid, command_id="prime",
+                        command_type=C.ADVANCE_TO,
+                        payload=dict(virtual_time_ms=state["cursor"]["virtual_time_ms"] + 2000))
+            expanded, envelopes, caches = [], [], []
+            monkeypatch.setattr(checkpoint_delta, "resolve",
+                                lambda c, row: expanded.append(row["checkpoint_id"]) or expand(c, row))
+            if mode == "stale":
+                # A candidate whose digest is not the active row's falls back
+                # to the stored checkpoint and must store the same anchors.
+                monkeypatch.setattr(tape_phases.PreparedAnchor, "prepare",
+                                    staticmethod(lambda *a, **k: PreparedAnchor(b"stale", None)))
+            monkeypatch.setattr(tape_phases, "safe_envelope", lambda **kwargs: envelopes.append(
+                {k: (str(a), str(b)) for k, (a, b) in kwargs["bounds"].items()}) or real_envelope(**kwargs))
+
+            def check(store, connection, run_id, planned_prices, planned_bounds=None):
+                caches.append(dict(planned_bounds))
+                result = real_check(store, connection, run_id, planned_prices, planned_bounds)
+                # Converting every planned price again gives the same envelope.
+                real_check(store, connection, run_id, planned_prices)
+                assert envelopes[-1] == envelopes[-2]
+                return result
+
+            monkeypatch.setattr(tape_phases, "require_safe_prices", check)
+            rows = lambda c: [dict(r) for r in c.execute(
+                "SELECT * FROM replay_review_actor_anchor WHERE run_id=? ORDER BY checkpoint_id", (run,))]
+            before = {row["anchor_id"] for row in await service.store.run_extension_read(rows)}
+            assert await tape_phases.try_advance(service.training, **await arguments(service, run, sid))
+            # The writer check reused the read-side planned bounds.
+            assert caches[0] == {} and caches[1] and caches[1].keys() <= {"track-1", "track-2"}
+
+            def decoded(connection):
+                result = []
+                for row in rows(connection):
+                    if row["anchor_id"] in before:
+                        continue
+                    raw = resolve_anchor(connection, row)
+                    checkpoint = connection.execute(
+                        "SELECT * FROM replay_checkpoint WHERE checkpoint_id=?", (row["checkpoint_id"],)
+                    ).fetchone()
+                    assert raw == expand(connection, checkpoint)
+                    result.append((row["anchor_id"], row["checkpoint_id"], hashlib.sha256(raw).hexdigest()))
+                return result
+
+            new = await service.store.run_extension_read(decoded)
+            assert len(new) == 2
+            # Only the stale candidates needed the stored checkpoint.
+            assert bool(set(expanded) & {item[1] for item in new}) == (mode == "stale")
+            anchors[mode] = new
+            assert (await service.training.audit_account(run))["status"] == "PASS"
+        finally:
+            monkeypatch.undo()
+            await service.shutdown(step_timeout=3)
+    assert anchors["memory"] == anchors["stale"]

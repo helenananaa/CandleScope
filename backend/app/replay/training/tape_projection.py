@@ -63,6 +63,7 @@ class _Window:
     incomplete_context_buckets: set[int]
     selected_closed_before_ms: int
     end_ms: int
+    last: ReplayTrade | None = None
     last_progress_at: float = 0.0
 
 
@@ -82,7 +83,9 @@ class TapeDisplayProjection:
         capacity=8,
         pending_retention_seconds=120,
         clock=monotonic,
+        resident_pages=None,
     ):
+        self._resident_pages = resident_pages
         self.page_rows = page_rows
         self.pages_per_call = pages_per_call
         self.capacity = capacity
@@ -156,6 +159,7 @@ class TapeDisplayProjection:
         history_epoch=None,
         include_selection_boundary=False,
         indicator_input=False,
+        published=None,
     ):
         if (
             any(
@@ -284,6 +288,7 @@ class TapeDisplayProjection:
                 cached = self._cache.get(selection[0])
             window = cached or self._extend_prefix(selection[0], window, cancelled)
             return self._advance_window(
+                published=published,
                 window=window,
                 key=selection[0],
                 selected_closed_before_ms=selection[1],
@@ -320,7 +325,15 @@ class TapeDisplayProjection:
             # A prestart-only page can omit part of the frozen warmup. It is
             # not a complete seed for the subsequent execution window.
             and previous.end_ms >= previous.builder.start
-            and previous.builder.capacity == target.builder.capacity
+            # A short initial viewport may expand into a longer one only
+            # while its monotone bucket history cannot have evicted a row.
+            and (
+                previous.builder.capacity == target.builder.capacity
+                or (
+                    previous.builder.capacity < target.builder.capacity
+                    and len(previous.builder.buckets) < previous.builder.capacity
+                )
+            )
         )
 
     def _extend_prefix(self, key, target, cancelled):
@@ -346,6 +359,7 @@ class TapeDisplayProjection:
                     continue
                 builder = previous.builder.fork()
                 builder.terminal = target.builder.terminal
+                builder.capacity = target.builder.capacity
                 target.builder = builder
                 target.next_sequence = previous.next_sequence
                 target.context_cursor = previous.context_cursor
@@ -361,6 +375,7 @@ class TapeDisplayProjection:
     def _advance_window(
         self,
         *,
+        published,
         window,
         key,
         selected_closed_before_ms,
@@ -460,6 +475,31 @@ class TapeDisplayProjection:
                 self._append_warmup(key, window)
             if window.next_sequence == window.target_sequence:
                 break
+            fresh = window.builder.last_trade is None
+            gap = window.target_sequence - window.next_sequence
+            # A new window takes the published minutes when they replace at
+            # least one page of trades. A window forked from an earlier
+            # observation takes them whenever they are fewer than the trades
+            # still to fold, which is what a fast-forward leaves behind.
+            if (
+                published is not None
+                and window.last is not None
+                and window.target_sequence == source_sequence == published["replay_events_applied"]
+                and (gap >= self.page_rows or not fresh)
+            ):
+                candidate = window.builder.fork()
+                last = window.last.with_time_offset(window.offset_ms)
+                if candidate.seed_published(
+                    published,
+                    last,
+                    max_rows=self.page_rows if fresh else min(self.page_rows, gap),
+                    # A blind session publishes the trade at sequence N as id N.
+                    published_id=window.target_sequence if config.blind_mode else last.agg_trade_id,
+                ):
+                    window.builder = candidate
+                    window.next_sequence = window.target_sequence
+                    self._remember(key, window)
+                    break
             page = window.reader.read_sequence_page(
                 after_sequence=window.next_sequence,
                 revealed_sequence=window.target_sequence,
@@ -611,7 +651,9 @@ class TapeDisplayProjection:
                         and reader.page_rows == self.page_rows
                     ):
                         return reader
-        return PagedReplayTradeReader(archive, reference, page_rows=self.page_rows)
+        return PagedReplayTradeReader(
+            archive, reference, page_rows=self.page_rows, display_pages=self._resident_pages
+        )
 
     def _start(
         self,
@@ -875,4 +917,5 @@ class TapeDisplayProjection:
             set(),
             selected_closed_before,
             end,
+            last,
         )

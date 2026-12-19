@@ -13,6 +13,9 @@ from collections.abc import Iterable
 from typing import Callable, Mapping
 
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent, sha256_hex
+from .result_hashes import record_fields, result_hashes
+from app.simulation.chart_decisions import decision_plans
+from app.simulation.v2_margin import reprice
 from app.simulation.contract_accounting import ContractAccount
 from app.simulation.spot_cash_account import ACCOUNT_MODEL as SPOT_ACCOUNT_MODEL, SpotCashAccount, reserved_spot_order_reason, reject_spot_fill
 from app.simulation.a_share_rules import MARKET_RULES as A_SHARE_RULES, AShareCashAccount, session_day
@@ -90,13 +93,16 @@ class SimulationResult:
 
 
 _FLAT_RECORD_FIELDS = {kind: tuple(item.name for item in fields(kind))
-                       for kind in (SimulatedOrder, SimulatedFill)}
+                       for kind in (SimulatedOrder, SimulatedFill, MarketEvent)}
 _ATOMIC_RECORD_TYPES = frozenset((str, int, bool, type(None), Decimal))
 
 
 def _flat_record(record):
     names = _FLAT_RECORD_FIELDS.get(type(record))
     if names is not None:
+        if record_fields is not None:
+            result = record_fields(record, names, Decimal)
+            return asdict(record) if result is None else result
         result = {name: getattr(record, name) for name in names}
         if all(type(value) in _ATOMIC_RECORD_TYPES for value in result.values()):
             return result
@@ -188,6 +194,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     _native_empty_hash: Callable | None = field(default=None, init=False, repr=False, compare=False)
     _specialized_bar: bool = field(default=False, init=False, repr=False, compare=False)
     _checkpoint_history: object = field(default=None, init=False, repr=False, compare=False)
+    # Source event hashes shared with the cost scenarios (see build_cost_sensitivity_matrix).
+    _source_digests: dict | None = field(default=None, init=False, repr=False, compare=False)
     bar_clock: str = BAR_CLOCK
     # Pine OHLC path clocks: path cursor, chart source cursor, V2 bar state (ohlc_path).
     path_sequence: int = 0
@@ -609,7 +617,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             raise MarketDatasetError("closing-tick handler is required", code="FIDELITY_UNSUPPORTED")
         loop = (self._run_plain_bars if self._specialized_bar and not self.process_orders_on_close
                 and type(self) is SimulationKernel and self.bar_clock == BAR_CLOCK and type(self.account) is ContractAccount
-                and self.funding_rate == 0 and warmup_events == 0 and self.market_observer is None else self._run_events)
+                and self.funding_rate == 0 and warmup_events == 0 and self.market_observer is None
+                and self.bar_open_observer is None else self._run_events)
         loop(events, strategy, warmup_events=warmup_events,
                          finalize=finalize, checkpoint_callback=checkpoint_callback, finish_batch=finish_batch,
                          **({"close_callback": close_callback} if close_callback is not None else {}))
@@ -625,7 +634,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         for event in iterator:
             if self.paused:
                 break
-            if event.role != "BARS" or self.account is not account or self.funding_rate != 0 or self.market_observer is not None:
+            if (event.role != "BARS" or self.account is not account or self.funding_rate != 0
+                    or self.market_observer is not None or self.bar_open_observer is not None):
                 self._run_events(chain((event,), iterator), strategy, warmup_events=0,
                                  finalize=finalize, checkpoint_callback=checkpoint_callback, finish_batch=finish_batch)
                 return
@@ -635,9 +645,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             close = _bar_decimal(event, "close")
             account.mark = close
             match(event)
+            self.fill_market_price = None
             account.mark = close
             intents = strategy((event,), event)
-            from .chart_decisions import decision_plans
             for plan in decision_plans(intents):
                 record(plan, event)
                 enqueue(plan, current_sequence=event.sequence)
@@ -706,7 +716,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 if not account_v2:
                     self.account.mark = close
             funding_due = self._next_funding_time_ms
-            self._apply_funding(market_event)
+            if self.funding_rate != 0:
+                self._apply_funding(market_event)
             if observer is not None and funding_due is not None and self._next_funding_time_ms != funding_due:
                 # Risk sees a fixed funding payment before this bar's orders match.
                 if not account_v2:
@@ -724,7 +735,6 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
             intents = strategy((market_event,), market_event)
             if self._market_event_count <= warmup_events:
                 intents = []
-            from .chart_decisions import decision_plans
             for plan in decision_plans(intents):
                 self._record_decision(plan, market_event)
                 self._enqueue_many(plan, current_sequence=market_event.sequence - (1 if self.process_orders_on_close else 0))
@@ -870,7 +880,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         fills = [self._record_encoder(fill) for fill in self.fills]
         if self.execution_model_revision == EXECUTION_REALISM_V2:
             for fill, event in zip(fills, self._fill_source_events, strict=True):
-                fill.update(source_event_trace(event, source_kind="BAR"))
+                fill.update(source_event_trace(event, source_kind="BAR", digests=self._source_digests))
         enrich_account_executions(self, fills)
         account = self.account.snapshot()
         account["equity"] = str(self.account.equity())
@@ -898,6 +908,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
     def result(self) -> SimulationResult:
         fills, ledger = self._financial_result()
         orders = [_wire_order(order) for order in self.orders]
+        fill_hash, ledger_hash, report_hash = result_hashes(
+            fills, ledger, {"fidelity_mode": "BAR_APPROX", "report_label": "APPROXIMATE"},
+        )
         result = SimulationResult(
             decision_hash=(
                 self._decision_chain_hash
@@ -905,16 +918,9 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 or self.scale_stream_decisions
                 else sha256_hex(self.decisions)
             ),
-            fill_hash=sha256_hex(fills),
-            ledger_hash=sha256_hex(ledger),
-            report_hash=sha256_hex(
-                {
-                    "fidelity_mode": "BAR_APPROX",
-                    "report_label": "APPROXIMATE",
-                    "fills": fills,
-                    "ledger": ledger,
-                }
-            ),
+            fill_hash=fill_hash,
+            ledger_hash=ledger_hash,
+            report_hash=report_hash,
             ambiguity_count=self.ambiguity_count,
             fills=fills,
             orders=orders,
@@ -956,6 +962,10 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         current_sequence: int,
     ) -> None:
         if not intents:
+            return
+        if isinstance(intents, (list, tuple)) and len(intents) == 1:
+            # Only a pair of intents can form an implicit OCO group.
+            self._enqueue(execution_intent(intents[0]), current_sequence=current_sequence)
             return
         normalized = [execution_intent(intent) for intent in intents]
         limits = [
@@ -1013,7 +1023,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         )
         if reason is None and isinstance(self.account, AShareCashAccount):
             reason = self.account.quantity_reason(str(intent["side"]), Decimal(str(intent["qty"])))
-        if reason is None:
+        if reason is None and isinstance(self.account, SpotCashAccount):
             reason = reserved_spot_order_reason(
                 self.account, intent, self._live_orders(), current_price, max(self.taker_fee_bps, self.maker_fee_bps),
                 day=None if self._last_event is None else session_day(self._last_event.event_time_ms))
@@ -1096,12 +1106,12 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         self._next_order_id += 1
 
     def _match(self, event: MarketEvent, *, _prices=None) -> None:
-        from .v2_margin import reprice
-        reprice(self, event)
-        bar = event.payload
         active = self._live_orders()
         if not active:
             return
+        if isinstance(self.account, LinearPerpetualAccountV2):
+            reprice(self, event)
+        bar = event.payload
         open_orders = [
             order
             for order in active
@@ -1120,19 +1130,21 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
         high = Decimal(str(bar["high"])) if _prices is None else _prices("high")
         low = Decimal(str(bar["low"])) if _prices is None else _prices("low")
         open_ = Decimal(str(bar["open"])) if _prices is None else _prices("open")
-        stop_hits = [
-            order
-            for order in open_orders
-            if order.type == "STOP" and _stop_hit(order, high, low)
-        ]
-        target_hits = [
-            order
-            for order in open_orders
-            if order.type == "LIMIT" and _limit_hit(order, high, low)
-        ]
-        ambiguous_groups = {
-            order.oco_group for order in stop_hits if order.oco_group is not None
-        } & {order.oco_group for order in target_hits if order.oco_group is not None}
+        # A lone order cannot conflict with a sibling in this bar. Keep the
+        # common matching loop below for capacity, callbacks and IOC expiry.
+        ambiguous_groups = ()
+        if len(open_orders) > 1:
+            stop_hits = [
+                order for order in open_orders
+                if order.type == "STOP" and _stop_hit(order, high, low)
+            ]
+            target_hits = [
+                order for order in open_orders
+                if order.type == "LIMIT" and _limit_hit(order, high, low)
+            ]
+            ambiguous_groups = {
+                order.oco_group for order in stop_hits if order.oco_group is not None
+            } & {order.oco_group for order in target_hits if order.oco_group is not None}
         for group in sorted(ambiguous_groups):
             self.ambiguity_count += 1
             for order in stop_hits:
@@ -1250,7 +1262,7 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                     self.account.release_order_margin(order.order_id)
                 return Decimal("0")
         a_share = isinstance(self.account, AShareCashAccount)
-        day = None if self._last_event is None else session_day(self._last_event.event_time_ms)
+        day = session_day(self._last_event.event_time_ms) if a_share and self._last_event is not None else None
         if a_share:
             # Holdings stay in the board's steps: a partial fill rounds down to a whole step.
             fill_qty -= fill_qty % self.account.step
@@ -1269,8 +1281,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                 fill_qty -= remainder
                 if fill_qty == 0:
                     return fill_qty
-        from .v2_margin import reprice
-        reprice(self, execution_price=price)
+        if isinstance(self.account, LinearPerpetualAccountV2):
+            reprice(self, execution_price=price)
         if order.status not in {"OPEN", "PARTIAL"}:
             return Decimal("0")
         fee_bps = self.maker_fee_bps if reason in {"LIMIT_TOUCH"} else self.taker_fee_bps
@@ -1338,8 +1350,8 @@ class SimulationKernel(OhlcPathClock, PracticeClock):
                         )
                         if isinstance(self.account, LinearPerpetualAccountV2):
                             self.account.release_order_margin(sibling.order_id)
-            from .v2_margin import reprice
-            reprice(self)
+            if isinstance(self.account, LinearPerpetualAccountV2):
+                reprice(self)
             if self.execution_reporter is not None:
                 self.execution_reporter(
                     {

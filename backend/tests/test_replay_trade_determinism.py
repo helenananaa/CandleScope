@@ -190,7 +190,18 @@ async def _run(path: str) -> dict[str, object]:
     return result
 
 
-async def test_trade_step_play_advance_max_and_restore_are_identical() -> None:
+async def test_trade_step_play_advance_max_and_restore_are_identical(monkeypatch) -> None:
+    import threading
+
+    main_thread = threading.get_ident()
+    original = PagedReplayTradeReader.read_page
+    page_threads = []
+
+    def observe_page(*args, **kwargs):
+        page_threads.append(threading.get_ident())
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(PagedReplayTradeReader, "read_page", observe_page)
     results = {
         path: await _run(path)
         for path in ("step", "advance", "play", "MAX")
@@ -238,3 +249,98 @@ async def test_trade_step_play_advance_max_and_restore_are_identical() -> None:
     assert cursor.last_agg_trade_id == 105
     assert cursor.last_trade_time_ms == START_MS + 5_000
     assert cursor.at_end
+    assert page_threads and main_thread not in page_threads
+
+
+async def test_short_first_page_and_idle_read_keep_every_result(monkeypatch) -> None:
+    from app.replay.actor import session
+    from app.replay.sources import trade_source
+
+    baseline = {path: await _run(path) for path in ("step", "advance", "play", "MAX")}
+    original = PagedReplayTradeReader.read_page
+    limits = []
+
+    def observe_page(*args, **kwargs):
+        limits.append((kwargs.get("limit"), kwargs.get("read_ahead", False)))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(PagedReplayTradeReader, "read_page", observe_page)
+    monkeypatch.setattr(trade_source, "FIRST_PAGE_ROWS", 1)
+    for delay in (0.0, 60.0):
+        monkeypatch.setattr(session, "IDLE_PAGE_READ_DELAY_SECONDS", delay)
+        read_ahead = []
+        for path, expected in baseline.items():
+            limits.clear()
+            assert await _run(path) == expected, (delay, path)
+            assert limits[0] == (1, False)
+            read_ahead.extend(limit for limit, ahead in limits if ahead)
+        # A quiet mailbox reads the next full page ahead. Before that, the
+        # cursor reads it on demand.
+        assert read_ahead == ([] if delay else [None] * len(baseline))
+
+
+async def test_idle_page_read_waits_for_a_quiet_mailbox_and_ends_before_the_actor(monkeypatch) -> None:
+    import threading
+
+    from app.replay.actor import session
+    from app.replay.sources import trade_source
+
+    monkeypatch.setattr(trade_source, "FIRST_PAGE_ROWS", 1)
+    monkeypatch.setattr(session, "IDLE_PAGE_READ_DELAY_SECONDS", 0.05)
+    original = PagedReplayTradeReader.read_page
+    release = threading.Event()
+    started = threading.Event()
+    limits = []
+
+    def blocked_read_ahead(*args, **kwargs):
+        limits.append(kwargs.get("limit"))
+        if kwargs.get("read_ahead"):
+            started.set()
+            assert release.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(PagedReplayTradeReader, "read_page", blocked_read_ahead)
+    actor, _broker = _actor()
+    await actor.start()
+    scheduled = actor._idle_page_at
+    assert scheduled is not None and actor._background_page is None
+    await actor.submit(_command("idle-acquire", CommandType.ACQUIRE_CONTROLLER, 0))
+    # Every request moves the start; nothing was read ahead yet.
+    assert actor._idle_page_at is not None and actor._idle_page_at > scheduled
+    assert limits == [1]
+    assert await asyncio.to_thread(started.wait, 2)
+    assert actor._idle_page_at is None and limits == [1, None]
+    background = actor._background_page
+    assert background is not None and not background.done()
+    shutdown = asyncio.create_task(actor.shutdown())
+    await asyncio.sleep(0.05)
+    # The service releases the dataset pin after shutdown returns.
+    assert not shutdown.done()
+    release.set()
+    await shutdown
+    assert background.done()
+
+
+async def test_restored_actor_keeps_full_pages(monkeypatch) -> None:
+    from app.replay.sources import trade_source
+
+    prefix, _ = _actor()
+    await prefix.start()
+    await prefix.submit(_command("full-acquire", CommandType.ACQUIRE_CONTROLLER, 0))
+    await prefix.submit(_command("full-step", CommandType.STEP, 1, {"count": 1}))
+    checkpoint = prefix.latest_checkpoint_blob()
+    await prefix.shutdown()
+    monkeypatch.setattr(trade_source, "FIRST_PAGE_ROWS", 1)
+    original = PagedReplayTradeReader.read_page
+    limits = []
+
+    def observe_page(*args, **kwargs):
+        limits.append(kwargs.get("limit"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(PagedReplayTradeReader, "read_page", observe_page)
+    restored, _ = _actor(restore_checkpoint=checkpoint)
+    await restored.start()
+    assert limits and 1 not in limits
+    assert restored._idle_page_at is None
+    await restored.shutdown()

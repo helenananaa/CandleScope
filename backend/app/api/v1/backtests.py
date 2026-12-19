@@ -31,7 +31,7 @@ from time import time_ns
 from typing import Any, Literal
 
 from fastapi import APIRouter, Header, Request, Query
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 
 from app.core.operator_origin import (
@@ -43,7 +43,7 @@ from app.backtest.snapshot_validation import bind_external_snapshot_symbol, requ
 from app.backtest.chart_book import DUAL_MODES
 from app.data_engine.interval_policy import parse_interval_ms
 from app.backtest.errors import BacktestError
-from app.backtest.reports import export_bundle
+from app.backtest.result_encoding import result_body
 from app.backtest.runtime import BacktestRuntime
 from app.backtest.service import BacktestService
 from .native_backtests import router as native_router, external_router
@@ -466,10 +466,10 @@ def resume_run(request: Request, run_id: str) -> dict[str, Any]:
         return _error(exc)
 
 
-@router.get("/runs/{run_id}/report")
-def get_report(request: Request, run_id: str) -> dict[str, Any]:
+@router.get("/runs/{run_id}/report", response_model=dict[str, Any])
+def get_report(request: Request, run_id: str) -> Response:
     try:
-        return _service(request).get_report(run_id)
+        return Response(result_body(_service(request).get_report(run_id)), media_type="application/json")
     except BacktestError as exc:
         return _error(exc)
 
@@ -491,19 +491,28 @@ def get_report_details(request: Request, run_id: str, section: str = "fills",
         return _error(exc)
 
 
-@router.get("/runs/{run_id}/chart")
-def get_chart(request: Request, run_id: str) -> dict[str, Any]:
+@router.get("/runs/{run_id}/cost-sensitivity")
+def get_cost_sensitivity(request: Request, run_id: str) -> dict[str, Any]:
+    """The run's cost-sensitivity matrix and its state (``candlescope.cost-sensitivity-record/1``)."""
     try:
-        return _runtime(request).chart_data(run_id)
+        return _service(request).get_cost_sensitivity(run_id)
     except BacktestError as exc:
         return _error(exc)
 
 
-@router.get("/runs/{run_id}/run-result")
-def get_run_result(request: Request, run_id: str) -> dict[str, Any]:
+@router.get("/runs/{run_id}/chart", response_model=dict[str, Any])
+def get_chart(request: Request, run_id: str) -> Response:
+    try:
+        return Response(result_body(_runtime(request).chart_data(run_id)), media_type="application/json")
+    except BacktestError as exc:
+        return _error(exc)
+
+
+@router.get("/runs/{run_id}/run-result", response_model=dict[str, Any])
+def get_run_result(request: Request, run_id: str) -> Response:
     """The completed run in the shared ``candlescope.run-result/1`` shape (ADR-BACKTEST-015)."""
     try:
-        return _runtime(request).run_result(run_id)
+        return Response(result_body(_runtime(request).run_result(run_id)), media_type="application/json")
     except BacktestError as exc:
         return _error(exc)
 
@@ -834,8 +843,7 @@ async def reveal_review_bridge(request: Request, bridge_id: str) -> dict[str, An
 @router.get("/runs/{run_id}/export")
 def export_run(request: Request, run_id: str) -> dict[str, Any]:
     try:
-        service = _service(request)
-        return export_bundle(service.get_run(run_id), service.get_report(run_id))
+        return _service(request).export_run(run_id)
     except BacktestError as exc:
         return _error(exc)
     except ValueError as exc:

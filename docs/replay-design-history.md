@@ -206,3 +206,61 @@ leaderboard or requirement to prevent a user from editing their own local data.
   Previously settled marks may join that checkpoint; new account/input phases,
   unequal next BAR times, and incomplete cohorts keep the ordered fallback.
   The command boundary is independent of a rebased market index's last row.
+
+## December 2026 format changes
+
+The replay performance work in #901 added two stored formats. Runs created
+before them, and their forks, keep the old format and reproduce their stored
+hashes.
+
+### Closed-bar tail in checkpoints (#939)
+
+Checkpoints and snapshots carry only the last 64 closed bars of a bar
+builder whose window is longer than that: nested
+`replay-bar-builder-state.v2` inside the unchanged trade-builder v1 wrapper.
+Its prefix fields describe the closed chain before the tail and
+`max_closed_bars` still names the in-memory window, which keeps its size for
+display. A builder restored from a v1 state writes v1 for its whole life
+(reset, copies, display rebuilds and prepared intervals keep the flag), so
+old runs, their forks, anchors, summaries and imports reproduce their stored
+hashes. Windows of 64 bars or fewer stay v1. A new BAR builder whose frozen
+warmup starts before the run's fixed visible-history duration also writes
+v1: `/history` refuses rows before that boundary, so its snapshot is the
+only place the chart gets them (training passes the boundary into session
+creation; forks and restores follow the state). Never rebuild the window on
+restore: a restore into a live builder keeps its earlier rows when the live
+row after them equals the restored tail's first row; a fresh restore starts
+at the tail and refills as bars close. Charts read older rows from history,
+BAR pages up to the snapshot's window and tape seeds from the live window. A
+BAR fill asks only for the rows still missing, before the oldest row shown
+(they are in the frozen dataset; more could need a download), and restored
+rows keep their public time labels. The fill starts once a chart has rows
+and runs before viewport pages. A forward tail snapshot that starts after
+the browser's newest row leaves revealed bars in neither, so the chart
+starts over from the tail and pages the window back, as it does after a
+final state that does not continue the series (tail runs only: a
+whole-window run keeps its rows, whose warmup history may not serve). A tail
+that opens right after the newest closed row continues it. Workspace chart
+cells rebuild from the series and see the restart in
+`ReplayStore.historyResets`, or start over when the series no longer
+continues their newest row. A restart aborts pages still loading, and cached
+charts of other intervals start over when shown again. SQL deltas diff a
+sliding list with the shift op. The final-state frame keeps its suffix from
+the in-memory window and starts its retained range at the tail or the
+suffix, whichever is earlier; the browser keeps its older rows only when the
+frame continues its series (it replaces from a row the series holds, retains
+rows it holds, or opens right after its newest closed row). A step past the
+whole server window, as with the 16-bar multi-market transport tail,
+replaces the series as before.
+
+### HEDGE review nodes (#934)
+
+HEDGE tape ranges sit inside one pinned mark window. Each run stores how many
+review nodes a range keeps in `replay_training_run.hedge_review_nodes`
+(training schema v33). Runs created before v33, and every fork of them, keep 2:
+one at the median trade time and one at the range end. Runs created since keep
+1, at the end. A run never changes its rule, so restarts, rollbacks and retried
+commands rebuild the same phases. Every mark is still valued, tier-checked and
+liquidation-checked at its own time with the same ledger rows; the one-node rule
+only drops the median phase, its interval, checkpoints and anchors. A window cut
+at the per-track budget keeps a node at the cut. ONE_WAY keeps its two anchors.

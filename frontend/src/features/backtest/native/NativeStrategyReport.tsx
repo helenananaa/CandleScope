@@ -14,6 +14,7 @@ import { NativeDrawingScene } from "./NativeDrawingScene.js";
 import { NativeSeriesScene } from "./NativeSeriesScene.js";
 
 import { reportAnalytics, reportTrade, formatReportPercent } from "./nativeReportAnalytics.js";
+import { fillBarLookup } from "./nativeReportTimeline.js";
 import { NativePerformanceChart } from "./NativePerformanceChart.js";
 import BacktestSuspensions from "../BacktestSuspensions.js";
 import { NativeCostSensitivity } from "./NativeCostSensitivity.js";
@@ -22,28 +23,44 @@ import { ContractPriceNotice } from "../../symbol-search/ContractPriceBadge.js";
 import { nativeReportMarket } from "./nativeReportMarket.js";
 
 interface NativeMarker { time: number; value: number; kind: "entry" | "exit" | "fill" }
-export function NativeCurve({ points, title, markers = [], onLocate }: { points: Array<{ time: number; value: number | null }>; title: string;
+const NO_MARKERS: NativeMarker[] = [];
+const NO_ROWS: ReadonlyArray<Record<string, unknown>> = [];
+export function NativeCurve({ points, title, markers = NO_MARKERS, onLocate }: { points: Array<{ time: number; value: number | null }>; title: string;
   markers?: NativeMarker[]; onLocate?: ((time: number) => void) | undefined }) {
   const locale = useLocale();
   const [selected, setSelected] = useState<number | null>(null);
-  const finite = points.filter((point) => point.value !== null && Number.isFinite(point.value));
-  if (!finite.length) return null;
-  let min = Infinity, max = -Infinity;
-  for (const point of finite) { min = Math.min(min, point.value!); max = Math.max(max, point.value!); }
-  for (const marker of markers) { min = Math.min(min, marker.value); max = Math.max(max, marker.value); }
-  const timeIndex = new Map(points.map((point, index) => [point.time, index]));
-  const span = max - min || 1;
-  const stride = Math.max(1, Math.ceil(points.length / 4000));
-  const segments: string[] = [];
-  let gap = true;
-  for (let index = 0; index < points.length; index += stride) {
-    const point = points[index]!;
-    if (point.value === null || !Number.isFinite(point.value)) { gap = true; continue; }
-    const x = 40 + 920 * index / Math.max(1, points.length - 1);
-    const y = 160 - 140 * (point.value - min) / span;
-    segments.push(`${gap ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`);
-    gap = false;
-  }
+  const chart = useMemo(() => {
+    const finite = points.filter((point) => point.value !== null && Number.isFinite(point.value));
+    if (!finite.length) return null;
+    let min = Infinity, max = -Infinity;
+    for (const point of finite) { min = Math.min(min, point.value!); max = Math.max(max, point.value!); }
+    for (const marker of markers) { min = Math.min(min, marker.value); max = Math.max(max, marker.value); }
+    const timeIndex = new Map<number, number>();
+    if (markers.length) points.forEach((point, index) => timeIndex.set(point.time, index));
+    const span = max - min || 1;
+    const stride = Math.max(1, Math.ceil(points.length / 4000));
+    const segments: string[] = [];
+    let gap = true;
+    for (let index = 0; index < points.length; index += stride) {
+      const point = points[index]!;
+      if (point.value === null || !Number.isFinite(point.value)) { gap = true; continue; }
+      const x = 40 + 920 * index / Math.max(1, points.length - 1);
+      const y = 160 - 140 * (point.value - min) / span;
+      segments.push(`${gap ? "M" : "L"}${x.toFixed(2)},${y.toFixed(2)}`);
+      gap = false;
+    }
+    const dots = markers.map((marker, index) => {
+      const bar = timeIndex.get(marker.time);
+      if (bar === undefined) return null;
+      return <circle key={index} cx={40 + bar / Math.max(1, points.length - 1) * 920} cy={160 - 140 * (marker.value - min) / span}
+        r="4" fill={marker.kind === "entry" ? "#22c55e" : "#fb7185"} onClick={() => onLocate?.(marker.time * 1000)}>
+        <title>{`${t(marker.kind === "entry" ? "native.entry" : marker.kind === "exit" ? "native.exit" : "native.external.fill")} · ${new Date(marker.time * 1000).toLocaleString(locale)} · ${marker.value}`}</title>
+      </circle>;
+    });
+    return { min, max, line: segments.join(" "), dots };
+  }, [points, markers, onLocate, locale]);
+  if (!chart) return null;
+  const { min, max, line, dots } = chart;
   const point = selected === null ? null : points[selected];
   return <figure className="native-curve"><figcaption>{title} · {min.toFixed(2)} — {max.toFixed(2)}
     {point && <> · {new Date(point.time * 1000).toLocaleString(locale)} · {point.value ?? "—"}</>}</figcaption>
@@ -56,15 +73,8 @@ export function NativeCurve({ points, title, markers = [], onLocate }: { points:
         const x = cursor.matrixTransform(matrix.inverse()).x;
         setSelected(Math.max(0, Math.min(points.length - 1, Math.round((x - 40) / 920 * (points.length - 1)))));
       }}>
-      <path d={segments.join(" ")} fill="none" stroke="var(--accent, #38bdf8)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
-      {markers.map((marker, index) => {
-        const bar = timeIndex.get(marker.time);
-        if (bar === undefined) return null;
-        return <circle key={index} cx={40 + bar / Math.max(1, points.length - 1) * 920} cy={160 - 140 * (marker.value - min) / span}
-          r="4" fill={marker.kind === "entry" ? "#22c55e" : "#fb7185"} onClick={() => onLocate?.(marker.time * 1000)}>
-          <title>{`${t(marker.kind === "entry" ? "native.entry" : marker.kind === "exit" ? "native.exit" : "native.external.fill")} · ${new Date(marker.time * 1000).toLocaleString(locale)} · ${marker.value}`}</title>
-        </circle>;
-      })}
+      <path d={line} fill="none" stroke="var(--accent, #38bdf8)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+      {dots}
       {selected !== null && <line x1={40 + selected / Math.max(1, points.length - 1) * 920} x2={40 + selected / Math.max(1, points.length - 1) * 920} y1="10" y2="170" stroke="currentColor" opacity="0.4" vectorEffect="non-scaling-stroke" />}
     </svg></figure>;
 }
@@ -129,19 +139,46 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
       command("selectRow", "Select a row and focus it through the existing chart review callback.", object({ index: numeric(0, 1e9, true) }), ({ index }) => { if (!result?.[section]?.[index]) throw new Error("REPORT_ROW_UNAVAILABLE"); selectRow(index); }, { available: () => active && !!result && view !== "overview" }),
       command("export", "Export the active analysis/replay report to a window-bound file.", empty, async () => { const response = await fetch(exportUrl); if (!response.ok) throw new Error(`REPORT_EXPORT_${response.status}`); return publishControlFile(await response.blob(), `${run.run_id}.report.json`); }, { available: () => !!result }),
     ] }));
-  if (!result) return <section className="native-report" data-view={view}>
+  const model = useMemo(() => {
+    if (!result) return null;
+    const findBar = run.execution_mode === "CANDLESCOPE" ? fillBarLookup(result.bars) : null;
+    const markers = result.trades.flatMap((trade): NativeMarker[] => {
+      if (run.execution_mode === "CANDLESCOPE") {
+        const fillTime = Number(trade.event_time_ms) / 1000;
+        const bar = findBar?.(fillTime);
+        const price = Number(trade.price);
+        return bar && Number.isFinite(price) ? [{ time: bar.time, value: price, kind: "fill" }] : [];
+      }
+      const entry = { time: Number(trade.entryTime ?? trade.entry_time), value: Number(trade.entryPrice ?? trade.entry_price), kind: "entry" as const };
+      const exit = { time: Number(trade.exitTime ?? trade.exit_time), value: Number(trade.exitPrice ?? trade.exit_price), kind: "exit" as const };
+      return [entry, exit].filter((marker) => Number.isFinite(marker.time) && Number.isFinite(marker.value));
+    });
+    const graphics = result.graphics.map((plot, index) => {
+      const values = Array.isArray(plot.values) ? plot.values : null;
+      const data = Array.isArray(plot.data) ? plot.data : null;
+      const points = values ? values.map((value, i) => ({ time: result.bars[i]?.time ?? 0, value: typeof value === "number" ? value : null }))
+        : data ? data.map((value: { time: number; value?: number }) => ({ time: value.time, value: value.value ?? null })) : [];
+      return { title: String(plot.title ?? plot.name ?? `Plot ${index + 1}`), points };
+    });
+    return { analytics: reportAnalytics(result, run.execution_mode === "CANDLESCOPE"), markers, graphics,
+      prices: result.bars.map(bar => ({ time: bar.time, value: bar.close })) };
+  }, [result, run.execution_mode]);
+  const grouped = section === "closed_trades" || (section === "trades" && run.execution_mode !== "CANDLESCOPE");
+  const rows = result?.[section] ?? NO_ROWS;
+  const columns = useMemo(() => {
+    if (grouped) return [];
+    const sourceColumns = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((column) => !["entryBarIndex", "exitBarIndex"].includes(column));
+    const preferred = ["side", "direction", "entryTime", "entry_time", "entry_time_ms", "entryPrice", "entry_price", "exitTime", "exit_time", "exit_time_ms", "exitPrice", "exit_price", "qty", "quantity", "profit", "net_pnl"];
+    return [...preferred.filter((key) => sourceColumns.includes(key)), ...sourceColumns.filter((key) => !preferred.includes(key))];
+  }, [grouped, rows]);
+  if (!result || !model) return <section className="native-report" data-view={view}>
     <div className="native-report-toolbar">{controls}</div>
     <p className="native-report-caption" role="status">{t("native.replay.empty")}</p>
   </section>;
-  const analytics = reportAnalytics(result, run.execution_mode === "CANDLESCOPE");
+  const { analytics, markers, graphics, prices } = model;
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
   const display = (value: number | null) => value == null ? "—" : value === Infinity ? "∞" : number.format(value);
   const percent = (value: number | null) => formatReportPercent(value, locale);
-  const grouped = section === "closed_trades" || (section === "trades" && run.execution_mode !== "CANDLESCOPE");
-  const rows = result[section] ?? [];
-  const sourceColumns = [...new Set(rows.flatMap((row) => Object.keys(row)))].filter((column) => !["entryBarIndex", "exitBarIndex"].includes(column));
-  const preferred = ["side", "direction", "entryTime", "entry_time", "entry_time_ms", "entryPrice", "entry_price", "exitTime", "exit_time", "exit_time_ms", "exitPrice", "exit_price", "qty", "quantity", "profit", "net_pnl"];
-  const columns = [...preferred.filter((key) => sourceColumns.includes(key)), ...sourceColumns.filter((key) => !preferred.includes(key))];
   const labels: Record<string, string> = {
     pine_comment: t("native.orderComment"), pine_alert_message: t("native.orderAlertMessage"),
     pine_alert_enabled: t("native.orderAlertEnabled"), pine_fill_role: t("native.orderFillRole"),
@@ -162,24 +199,6 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     if (typeof value === "number") return new Intl.NumberFormat(locale, { maximumFractionDigits: 8 }).format(value);
     return typeof value === "object" ? JSON.stringify(value) : String(value);
   };
-  const markers = result.trades.flatMap((trade): NativeMarker[] => {
-    if (run.execution_mode === "CANDLESCOPE") {
-      const fillTime = Number(trade.event_time_ms) / 1000;
-      const bar = [...result.bars].reverse().find((item) => item.time <= fillTime);
-      const price = Number(trade.price);
-      return bar && Number.isFinite(price) ? [{ time: bar.time, value: price, kind: "fill" }] : [];
-    }
-    const entry = { time: Number(trade.entryTime ?? trade.entry_time), value: Number(trade.entryPrice ?? trade.entry_price), kind: "entry" as const };
-    const exit = { time: Number(trade.exitTime ?? trade.exit_time), value: Number(trade.exitPrice ?? trade.exit_price), kind: "exit" as const };
-    return [entry, exit].filter((marker) => Number.isFinite(marker.time) && Number.isFinite(marker.value));
-  });
-  const graphics = result.graphics.map((plot, index) => {
-    const values = Array.isArray(plot.values) ? plot.values : null;
-    const data = Array.isArray(plot.data) ? plot.data : null;
-    const points = values ? values.map((value, i) => ({ time: result.bars[i]?.time ?? 0, value: typeof value === "number" ? value : null }))
-      : data ? data.map((value: { time: number; value?: number }) => ({ time: value.time, value: value.value ?? null })) : [];
-    return { title: String(plot.title ?? plot.name ?? `Plot ${index + 1}`), points };
-  });
   return <section className="native-report" data-view={view}>
     <div className="native-report-context"><span>{run.config?.context?.symbol ?? "—"} · {run.config?.interval ?? run.config?.context?.timeframe ?? "—"}</span><span>{t("report.range")} · {analytics.equity.length ? `${new Date(analytics.equity[0]!.time * 1000).toLocaleDateString(locale)} — ${new Date(analytics.equity.at(-1)!.time * 1000).toLocaleDateString(locale)}` : "—"}</span><span>{t("report.sample")} · {display(analytics.baseline)}</span></div>
     <ContractPriceNotice market={nativeReportMarket(run)} />
@@ -194,10 +213,10 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
       <div title={t("report.factorBasis")}><span>{t("report.factor")}</span><strong>{display(analytics.profitFactor)}</strong><small>{t("report.factorBasis")}</small></div>
     </div>
     <BacktestSuspensions suspensions={run.suspensions} />
-    <NativePerformanceChart result={result} />
+    <NativePerformanceChart data={analytics} />
     {run.execution_mode === "CANDLESCOPE" && <NativeCostSensitivity matrix={result.cost_sensitivity} />}
     <Disclosure className="native-report-disclosure" defaultOpen={view === "all"} summary={t("native.price")}>
-    <NativeCurve points={result.bars.map((bar) => ({ time: bar.time, value: bar.close }))} title={t("native.price")} markers={markers} onLocate={onLocate} />
+    <NativeCurve points={prices} title={t("native.price")} markers={markers} onLocate={onLocate} />
     {graphics.map((graphic, index) => <NativeCurve key={index} {...graphic} />)}
     <NativeDrawingScene result={result} />
     <NativeSeriesScene result={result} />
@@ -236,7 +255,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     <div className="native-table" ref={table} onScroll={(event) => { if (active && view !== "overview") scrollPositions.current[section] = event.currentTarget.scrollTop; }}><table><thead><tr>{grouped ? <><th>{t("report.trade")}</th><th>{t("report.entryExit")}</th><th>{t("trade.price")}</th><th>{t("plugin.live.quantity")}</th><th>{t("report.pnl")}</th><th>{t("report.duration")}</th></> : columns.map((column) => <th key={column}>{labels[column] ?? column}</th>)}</tr></thead>
       <tbody>{rows.slice(page * 50, page * 50 + 50).map((row, index) => {
         const absolute = page * 50 + index;
-        const trade = reportTrade(row, result.account_authority === "pine-compat-runtime" ? result.orders : []);
+        const trade = reportTrade(row, grouped && result.account_authority === "pine-compat-runtime" ? result.orders : []);
         const date = (time: number | null | undefined) => time == null ? "—" : new Date(time).toLocaleString(locale);
         const duration = trade.duration == null ? "—" : `${number.format(trade.duration / 3600000)} h`;
         return <tr key={absolute} tabIndex={0} aria-selected={selectedIndex === absolute} data-selected={selectedIndex === absolute}

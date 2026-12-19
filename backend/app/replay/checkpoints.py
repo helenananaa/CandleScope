@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import zlib
 from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Mapping
 
-from .canonical import canonical_json_bytes, canonical_sha256, _is_native_canonical_json, _canonical_object_sha256, _canonical_object_bytes
+from .canonical import (
+    canonical_json_bytes, canonical_sha256, _is_native_canonical_json, _canonical_object_sha256,
+    _canonical_object_bytes, _canonical_object_parts,
+)
 from .immutable_json import freeze
 from .errors import ReplayDomainError, ReplayErrorCode
 from .models import validate_counter, validate_timestamp_ms
@@ -29,6 +33,86 @@ CHECKPOINT_ZLIB_LEVEL = 1
 
 class CheckpointError(ValueError):
     pass
+
+
+def pack_checkpoint(raw: bytes) -> bytes:
+    """Wrap canonical JSON in v1 zlib framing only when it saves space."""
+    framed = CHECKPOINT_ZLIB_MAGIC + zlib.compress(raw, level=CHECKPOINT_ZLIB_LEVEL)
+    return framed if len(framed) < len(raw) else raw
+
+
+# A checksum always encodes to the same number of bytes, so the envelope size
+# is known before the checksum is.
+_CHECKSUM_PLACEHOLDER = "sha256:" + "0" * 64
+
+
+class CheckpointPlan:
+    """A private tape candidate. Its digest commits to the plain v1 envelope.
+
+    The checksum and the digest of the whole envelope each hash the entire
+    retained history. Both are computed on first use, normally by ``seal()``
+    in the tape candidate worker, so the event loop only plans the fragments.
+    """
+
+    __slots__ = ("payload", "raw_size", "_inner", "_sealed", "_full")
+
+    def __init__(self, payload: Mapping[str, object], inner: tuple[bytes, ...], raw_size: int):
+        self.payload = payload
+        self.raw_size = raw_size
+        self._inner = inner
+        self._sealed: tuple[tuple[bytes, ...], str] | None = None
+        self._full: bytes | None = None
+
+    def seal(self) -> tuple[tuple[bytes, ...], str]:
+        """Return the envelope fragments and their digest, hashing them once.
+
+        Two threads may race here; both compute the same immutable values.
+        """
+        sealed = self._sealed
+        if sealed is None:
+            material = {"payload": self.payload, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+            fields = {"payload": self._inner}
+            checksum = _canonical_object_sha256(material, encoded_fields=fields)
+            parts = tuple(_canonical_object_parts({"checksum": checksum, **material}, encoded_fields=fields))
+            digest = hashlib.sha256()
+            for part in parts:
+                digest.update(part)
+            sealed = self._sealed = (parts, "sha256:" + digest.hexdigest())
+        return sealed
+
+    @property
+    def sha256(self) -> str:
+        return self.seal()[1]
+
+    def __len__(self):
+        return self.raw_size
+
+    def __bytes__(self):
+        return b"".join(self.seal()[0])
+
+    def full(self) -> bytes:
+        """The compressed wire of a full row, made once.
+
+        The writer stores it when no delta is taken, and the review anchor
+        reuses the same bytes instead of reading the row back.
+        """
+        full = self._full
+        if full is None:
+            raw = bytes(self)
+            full = self._full = _OwnedCheckpoint(
+                pack_checkpoint(raw), self.payload, CHECKPOINT_SCHEMA_VERSION, len(raw))
+        return full
+
+
+def plan_checkpoint(payload, component_bytes: bytes) -> CheckpointPlan:
+    """Plan immutable fragments without joining, hashing or compressing the retained history."""
+    frozen = freeze(payload)
+    inner = tuple(_canonical_object_parts(frozen, encoded_fields={"component_state": component_bytes}))
+    envelope = {"checksum": _CHECKSUM_PLACEHOLDER, "payload": frozen, "schema_version": CHECKPOINT_SCHEMA_VERSION}
+    size = sum(map(len, _canonical_object_parts(envelope, encoded_fields={"payload": inner})))
+    if size > CHECKPOINT_MAX_RAW_BYTES:
+        raise CheckpointError("checkpoint exceeds the raw byte budget")
+    return CheckpointPlan(frozen, inner, size)
 
 
 class _OwnedCheckpoint(bytes):
@@ -70,6 +154,10 @@ class CheckpointCodec:
         self.schema_version = schema_version
 
     def encode(self, payload: Mapping[str, object], *, compress_small: bool = False) -> bytes:
+        return self._encode(payload, compress_small=compress_small, component_bytes=None)
+
+    def _encode(self, payload: Mapping[str, object], *, compress_small: bool,
+                component_bytes: bytes | None) -> bytes:
         if not isinstance(compress_small, bool):
             raise TypeError("compress_small must be a boolean")
         if not isinstance(payload, Mapping):
@@ -78,7 +166,12 @@ class CheckpointCodec:
         owned = _is_native_canonical_json(normalized_payload)
         if owned:
             normalized_payload = freeze(normalized_payload)
-        payload_bytes = canonical_json_bytes(normalized_payload)
+        if component_bytes is None:
+            payload_bytes = canonical_json_bytes(normalized_payload)
+        else:
+            payload_bytes = _canonical_object_bytes(
+                normalized_payload, encoded_fields={"component_state": component_bytes}
+            )
         material = {"payload": normalized_payload, "schema_version": self.schema_version}
         checksum = _canonical_object_sha256(material, encoded_fields={"payload": payload_bytes})
         encoded = _canonical_object_bytes(
@@ -89,9 +182,7 @@ class CheckpointCodec:
         if len(encoded) < CHECKPOINT_COMPRESSION_MIN_BYTES and not compress_small:
             wire = encoded
         else:
-            compressed = zlib.compress(encoded, level=CHECKPOINT_ZLIB_LEVEL)
-            framed = CHECKPOINT_ZLIB_MAGIC + compressed
-            wire = framed if len(framed) < len(encoded) else encoded
+            wire = pack_checkpoint(encoded)
         if owned:
             return _OwnedCheckpoint(wire, normalized_payload, self.schema_version, len(encoded))
         return wire

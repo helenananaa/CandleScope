@@ -208,7 +208,7 @@ class StreamingMixin:
         self._final_state_anchor_source_sequence = None
         self._final_state_anchor_bar_open_ms = None
 
-    def _emit_reset_snapshot(self, reason: str, *, mandatory: bool) -> None:
+    def _emit_reset_snapshot(self, reason: str, *, mandatory: bool, pending_checkpoints: int = 0) -> None:
         """Publish one sequenced snapshot that atomically replaces client state.
 
         SEEK may move the source cursor and rendered bars backward.  A status
@@ -220,6 +220,11 @@ class StreamingMixin:
         self._status_reason = reason
         self._sequence += 1
         snapshot = self._public_snapshot_value()
+        if pending_checkpoints:
+            # The initial checkpoint is retained separately from the ring.
+            snapshot["checkpoint_count"] = min(
+                self._max_recent_checkpoints + 1, snapshot["checkpoint_count"] + pending_checkpoints
+            )
         state_hash = snapshot["state_hash"]
         if not isinstance(state_hash, str):
             raise TypeError("public replay snapshot state_hash must be a string")

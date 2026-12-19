@@ -166,6 +166,27 @@ def test_contract_boundary_closes_before_future_mark_and_funding_and_restores():
         assert getattr(resumed,field) == getattr(baseline,field)
 
 
+def test_builder_repeated_prints_preserve_precision_and_reset_after_restore():
+    from app.simulation.trade_bar_builder import TradeBarBuilder
+
+    builder = TradeBarBuilder("1m")
+    builder.push(_trade(1, 1, "10.0", "0.1"))
+    saved = builder.snapshot()
+    builder.push(_trade(2, 2, "11", "0.02"))
+    builder.restore(saved)
+    builder.push(_trade(2, 2, "11", "0.02"))
+    builder.push(_trade(3, 3, "11", "0.02"))
+    builder.push(_trade(4, 4, "11.000", "0.0200"))
+    for price, qty in (("NaN", "0.0200"), ("11.000", "0"), ("11.000", "Infinity")):
+        with pytest.raises(MarketDatasetError, match="DATA_QUALITY_FAILED"):
+            builder.push(_trade(5, 5, price, qty))
+    bar, = builder.push(_trade(5, 60_000, "11.000", "0.0200"))
+    assert [bar.payload[key] for key in ("open", "high", "low", "close", "volume")] == [
+        "10.0", "11", "10.0", "11.000", "0.1600",
+    ]
+    assert builder.snapshot()["volume"] == "0.0200"
+
+
 def test_confirmed_builder_keeps_gap_and_late_print_guards_after_restore():
     from app.simulation.trade_bar_builder import TradeBarBuilder
     builder = TradeBarBuilder("1m")
@@ -397,6 +418,22 @@ def test_every_production_backtest_runtime_receives_the_verified_trade_archive()
     main_path = Path(__file__).parents[1] / "app" / "main.py"
     tree = ast.parse(main_path.read_text(encoding="utf-8"))
     starts = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "start_runtime"
+    ]
+    assert len(starts) == 2
+    assert all(
+        any(keyword.arg == "trade_archive_dir"
+            and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == "REPLAY_AGG_TRADE_ARCHIVE_DIR"
+            for keyword in call.keywords)
+        for call in starts
+    )
+    # Both normal and degraded startup must forward the archive option.
+    startup = main_path.parent / "backtest" / "external_provider" / "startup.py"
+    tree = ast.parse(startup.read_text(encoding="utf-8"))
+    starts = [
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
@@ -407,6 +444,7 @@ def test_every_production_backtest_runtime_receives_the_verified_trade_archive()
     ]
     assert len(starts) == 2
     assert all(
-        any(keyword.arg == "trade_archive_dir" for keyword in call.keywords)
+        any(keyword.arg is None and isinstance(keyword.value, ast.Name)
+            and keyword.value.id == "options" for keyword in call.keywords)
         for call in starts
     )

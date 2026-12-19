@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from .persistence import public_time as public_time_ops
 
-from ..storage.checkpoint_delta import resolve as resolve_checkpoint
+from ..storage.checkpoint_delta import MAGIC as CHECKPOINT_DELTA_MAGIC, resolve as resolve_checkpoint
+from ..checkpoints import CheckpointPlan
 
 import hashlib
 import json
@@ -12,15 +13,18 @@ import math
 import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import Protocol
 
 from app.replay.broker.models import decimal_to_string
-from app.replay.canonical import canonical_json, canonical_sha256
+from app.replay.canonical import _canonical_object_bytes, canonical_json, canonical_json_bytes, canonical_sha256
+from ..immutable_json import freeze
 
-from .anchor_codec import encode_anchor_payload
+from .anchor_codec import PreparedAnchor, encode_anchor_payload, incremental_anchor
 from .errors import TrainingRunError
+from .review_shared import TapeFrameWindow, restore_frame, share_frame
 from .liquidation_projection import load_public_liquidation_cases
 from .models import REPLAY_V2_PROTOCOL
 from .schema import REVIEW_TIMELINE_SCHEMA_VERSION, RUN_RULES_SCHEMA_VERSION
@@ -53,9 +57,19 @@ class _AnchorBatch:
 
     tracks: dict[str, sqlite3.Row]
     used_bytes: int
+    phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None
 
     @classmethod
     def load(cls, connection: sqlite3.Connection, run_id: str) -> "_AnchorBatch":
+        used = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN stored_bytes > 0 THEN stored_bytes "
+            "ELSE length(payload) END), 0) FROM replay_review_actor_anchor WHERE run_id=?",
+            (run_id,),
+        ).fetchone()[0]
+        return cls.with_budget(connection, run_id, int(used))
+
+    @classmethod
+    def with_budget(cls, connection: sqlite3.Connection, run_id: str, used: int) -> "_AnchorBatch":
         tracks = connection.execute(
             "SELECT track_id, adapter_session_id, dataset_epoch, virtual_time_ms, "
             "subscription_tier FROM replay_training_market_track "
@@ -63,12 +77,7 @@ class _AnchorBatch:
             "ORDER BY stable_ordinal, track_id",
             (run_id,),
         ).fetchall()
-        used = connection.execute(
-            "SELECT COALESCE(SUM(CASE WHEN stored_bytes > 0 THEN stored_bytes "
-            "ELSE length(payload) END), 0) FROM replay_review_actor_anchor WHERE run_id=?",
-            (run_id,),
-        ).fetchone()[0]
-        return cls({row["adapter_session_id"]: row for row in tracks}, int(used))
+        return cls({row["adapter_session_id"]: row for row in tracks}, used)
 
 
 REVIEW_VIEWPORT_LIMIT = 2_048
@@ -584,11 +593,139 @@ def _decoded_object(raw: object, *, field: str) -> dict[str, object]:
     return value
 
 
+def _review_history_rows(connection, run_id):
+    # Check the actual values, including same-count order amendments and
+    # marker edits. A cursor or a row count alone cannot identify a frame.
+    orders = tuple(row[0] for row in connection.execute(
+        "SELECT order_json FROM replay_training_contract_order WHERE run_id=? ORDER BY track_id, order_id",
+        (run_id,),
+    ))
+    fills = tuple(row[0] for row in connection.execute(
+        "SELECT fill_json FROM replay_training_contract_fill WHERE run_id=? ORDER BY track_id, fill_id",
+        (run_id,),
+    ))
+    markers = tuple(tuple(row) for row in connection.execute(
+        "SELECT marker_id, command_id, text, content_hash, virtual_time_ms, source_sequence "
+        "FROM replay_review_marker WHERE run_id=? ORDER BY created_at_ms, marker_id", (run_id,),
+    ))
+    return orders, fills, markers
+
+
+def _viewer_fields(run_id, viewer):
+    return {
+        "run_id": run_id,
+        "selected_track_id": str(viewer["selected_track_id"]),
+        "display_interval": str(viewer["display_interval"]),
+        "chart_type": str(viewer["chart_type"]),
+        "visible_range": (
+            None
+            if viewer["visible_range_json"] is None
+            else json.loads(str(viewer["visible_range_json"]))
+        ),
+        "pane_layout": _decoded_object(
+            viewer["pane_layout_json"], field="pane layout"
+        ),
+        "rail_layout": _decoded_object(
+            viewer["rail_layout_json"], field="rail layout"
+        ),
+        "semantic_view_revision": int(viewer["semantic_view_revision"]),
+    }
+
+
+def _history_fields(rows, run_id, viewer):
+    orders, fills, markers = rows
+    return {
+        "viewer_state": _viewer_fields(run_id, viewer),
+        "orders": [_decoded_object(raw, field="review order") for raw in orders],
+        "fills": [_decoded_object(raw, field="review fill") for raw in fills],
+        "markers": [
+            {"marker_id": str(marker), "command_id": str(command), "text": str(text),
+             "content_hash": str(digest),
+             "cursor": {"virtual_time_ms": int(at), "source_sequence": int(sequence)}}
+            for marker, command, text, digest, at, sequence in markers
+        ],
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedReview:
+    """History fragments prepared on a read worker for one bounded tape batch."""
+
+    run_id: str
+    viewer: tuple
+    rows: tuple
+    fields: Mapping
+    encoded: Mapping
+    order_hash: str
+    viewer_hash: str
+
+    @classmethod
+    def prepare(cls, connection, run_id):
+        rows = _review_history_rows(connection, run_id)
+        # Avoid holding a second decoded copy of unbounded history across
+        # all phase workers. Large histories keep the ordinary writer path.
+        orders, fills, markers = rows
+        if (sum(map(len, orders)) + sum(map(len, fills))
+                + sum(len(marker[2]) for marker in markers) > 2 * 1024 * 1024):
+            return None
+        viewer = connection.execute(
+            "SELECT * FROM replay_training_viewer_state WHERE run_id=?", (run_id,),
+        ).fetchone()
+        if viewer is None:
+            return None
+        fields = freeze(_history_fields(rows, run_id, viewer))
+        encoded = {key: canonical_json_bytes(value) for key, value in fields.items()}
+        return cls(run_id, tuple(viewer), rows, fields, MappingProxyType(encoded),
+                   _blob_digest(encoded["orders"]), _blob_digest(encoded["viewer_state"]))
+
+
+@dataclass
+class TapeReviewWindow:
+    """One attempt of a mark-only transaction. Never retained after the batch."""
+
+    run_id: str
+    first: int
+    last: int
+    rules: dict | None = None
+    frames: TapeFrameWindow = field(default_factory=TapeFrameWindow)
+
+    @classmethod
+    def open(cls, connection, run_id, first, last):
+        # No other writer can change policies or the public-time mapping.
+        # Include both endpoints because a rule can be sequence-sensitive.
+        changed = connection.execute("""
+            SELECT EXISTS(SELECT 1 FROM replay_training_instrument_rule
+                          WHERE run_id=?1 AND effective_virtual_time_ms BETWEEN ?2 AND ?3)
+                OR EXISTS(SELECT 1 FROM replay_training_fee_policy
+                          WHERE run_id=?1 AND effective_virtual_time_ms BETWEEN ?2 AND ?3)
+                OR EXISTS(SELECT 1 FROM replay_training_leverage_policy
+                          WHERE run_id=?1 AND effective_virtual_time_ms BETWEEN ?2 AND ?3)
+                OR EXISTS(SELECT 1 FROM replay_training_funding_policy
+                          WHERE run_id=?1 AND effective_virtual_time_ms BETWEEN ?2 AND ?3)
+        """, (run_id, first, last)).fetchone()[0]
+        return None if changed else cls(run_id, first, last)
+
+
+@dataclass(frozen=True)
+class _TapeReviewTail:
+    """Derived only from the last appended frame. A rollback changes its key."""
+
+    key: tuple[str, int, str]
+    minimum: Decimal
+    ledger_count: int
+    critical_count: int
+    event_count: int
+    projection_bytes: int
+    anchor_bytes: int
+    descriptor: Mapping
+
+
 class ReviewRecorder:
     """Writes review evidence inside the owning replay SQLite transaction."""
 
     def __init__(self, owner: RecordedReviewContext) -> None:
         self.owner = owner
+        self._tape_tail: _TapeReviewTail | None = None
 
     def backfill(self, connection: sqlite3.Connection, *, now_ms: int) -> None:
         """Create one explicit migration frame for pre-Phase-17 v9 runs."""
@@ -1052,7 +1189,7 @@ class ReviewRecorder:
         ]
 
     @classmethod
-    def encode_projection(cls, projection: Mapping[str, object]) -> str:
+    def encode_projection(cls, projection: Mapping[str, object], *, prepared_review=None) -> str:
         """Store a strict projection without quadratically copying its ledger."""
 
         ledger = projection.get("ledger")
@@ -1072,6 +1209,10 @@ class ReviewRecorder:
                 "tail_hash": account.get("ledger_tail_hash"),
             }:
                 raise TypeError("review projection ledger prefix does not match")
+            if prepared_review is not None and all(
+                projection.get(key) is value for key, value in prepared_review.fields.items()
+            ):
+                return _canonical_object_bytes(projection, encoded_fields=prepared_review.encoded).decode("utf-8")
             return canonical_json(projection)
         if ledger_count != len(ledger):
             raise TypeError("review projection ledger count does not match")
@@ -1109,6 +1250,7 @@ class ReviewRecorder:
         run_id: str,
         projection_json: object,
         hydrate_ledger: bool = True,
+        timeline_sequence: int | None = None,
     ) -> dict[str, object]:
         """Decode legacy full projections or exact immutable ledger-prefix refs."""
 
@@ -1126,6 +1268,7 @@ class ReviewRecorder:
                 "review projection is not an object",
                 status_code=503,
             )
+        projection = restore_frame(connection, run_id, projection, sequence=timeline_sequence)
         ledger_ref = projection.get("ledger")
         if isinstance(ledger_ref, list):
             domain = projection.get("domain")
@@ -1214,6 +1357,7 @@ class ReviewRecorder:
             connection,
             run_id=run_id,
             projection_json=event["projection_json"],
+            timeline_sequence=int(event["timeline_sequence"]),
         )
         material = {
             "schema_version": REVIEW_TIMELINE_SCHEMA_VERSION,
@@ -1433,6 +1577,18 @@ class ReviewRecorder:
             "equity": str(run["current_equity"]),
         }
 
+    def _frame_rules(self, connection, run_id, at, sequence, window):
+        if window is not None and (window.run_id != run_id or not window.first <= at <= window.last):
+            window = None
+        if window is not None and window.rules is not None:
+            return dict(window.rules, effective_cursor={"virtual_time_ms": at, "source_sequence": sequence})
+        rules = self.rules_projection(
+            connection, run_id=run_id, virtual_time_ms=at, source_sequence=sequence, include_history=False,
+        )
+        if window is not None:
+            window.rules = rules
+        return rules
+
     def projection(
         self,
         connection: sqlite3.Connection,
@@ -1441,6 +1597,10 @@ class ReviewRecorder:
         virtual_time_ms: int,
         source_sequence: int,
         ledger_prefix: bool = False,
+        pinned_portfolio: Mapping[str, object] | None = None,
+        tape_tail: _TapeReviewTail | None = None,
+        prepared_review: PreparedReview | None = None,
+        tape_window: TapeReviewWindow | None = None,
     ) -> dict[str, object]:
         viewer = connection.execute(
             "SELECT * FROM replay_training_viewer_state WHERE run_id = ?",
@@ -1491,33 +1651,30 @@ class ReviewRecorder:
                     "open_orders": json.loads(str(row["open_orders_json"])),
                 }
             )
-        orders = [
-            _decoded_object(row["order_json"], field="review order")
-            for row in connection.execute(
-                """
-                SELECT order_json FROM replay_training_contract_order
-                WHERE run_id = ? ORDER BY track_id, order_id
-                """,
-                (run_id,),
-            ).fetchall()
-        ]
-        fills = [
-            _decoded_object(row["fill_json"], field="review fill")
-            for row in connection.execute(
-                """
-                SELECT fill_json FROM replay_training_contract_fill
-                WHERE run_id = ? ORDER BY track_id, fill_id
-                """,
-                (run_id,),
-            ).fetchall()
-        ]
+        history_rows = _review_history_rows(connection, run_id)
+        if (prepared_review is not None and prepared_review.run_id == run_id
+                and prepared_review.viewer == tuple(viewer) and prepared_review.rows == history_rows):
+            history_fields = prepared_review.fields
+            order_hash = prepared_review.order_hash
+            viewer_hash = prepared_review.viewer_hash
+        else:
+            history_fields = _history_fields(history_rows, run_id, viewer)
+            viewer_hash = canonical_sha256(history_fields["viewer_state"])
+            order_hash = canonical_sha256(history_fields["orders"])
+        orders, fills = history_fields["orders"], history_fields["fills"]
+        viewer_state = history_fields["viewer_state"]
         if ledger_prefix:
+            # Ledger sequences form a contiguous, append-only prefix. Count
+            # only new postings when the previous review frame still matches.
+            offset = tape_tail.ledger_count if tape_tail is not None else 0
             counts = connection.execute("""
                 SELECT COUNT(*), COALESCE(SUM(kind NOT IN (
                     'POSITION_MUTATION', 'POSITION_ACCOUNTING_MUTATION', 'MARGIN_MUTATION'
-                )), 0) FROM replay_training_contract_ledger WHERE run_id=?
-                """, (run_id,)).fetchone()
-            ledger_count, critical_ledger_count = int(counts[0]), int(counts[1])
+                )), 0) FROM replay_training_contract_ledger
+                WHERE run_id=? AND ledger_sequence>?
+                """, (run_id, offset)).fetchone()
+            ledger_count = offset + int(counts[0])
+            critical_ledger_count = int(counts[1]) + (tape_tail.critical_count if tape_tail else 0)
             ledger = {"schema_version": REVIEW_LEDGER_PREFIX_REF_SCHEMA_VERSION,
                       "count": ledger_count, "tail_hash": str(account["ledger_tail_hash"])}
         else:
@@ -1526,60 +1683,12 @@ class ReviewRecorder:
             critical_ledger_count = sum(
                 entry["kind"] not in _REVIEW_AUDIT_ONLY_LEDGER_KINDS for entry in ledger
             )
-        markers = [
-            {
-                "marker_id": str(row["marker_id"]),
-                "command_id": str(row["command_id"]),
-                "text": str(row["text"]),
-                "content_hash": str(row["content_hash"]),
-                "cursor": {
-                    "virtual_time_ms": int(row["virtual_time_ms"]),
-                    "source_sequence": int(row["source_sequence"]),
-                },
-            }
-            for row in connection.execute(
-                """
-                SELECT * FROM replay_review_marker
-                WHERE run_id = ? ORDER BY created_at_ms, marker_id
-                """,
-                (run_id,),
-            ).fetchall()
-        ]
+        markers = history_fields["markers"]
         liquidations = load_public_liquidation_cases(connection, run_id=run_id)
-        viewer_state = {
-            "run_id": run_id,
-            "selected_track_id": str(viewer["selected_track_id"]),
-            "display_interval": str(viewer["display_interval"]),
-            "chart_type": str(viewer["chart_type"]),
-            "visible_range": (
-                None
-                if viewer["visible_range_json"] is None
-                else json.loads(str(viewer["visible_range_json"]))
-            ),
-            "pane_layout": _decoded_object(
-                viewer["pane_layout_json"], field="pane layout"
-            ),
-            "rail_layout": _decoded_object(
-                viewer["rail_layout_json"], field="rail layout"
-            ),
-            "semantic_view_revision": int(viewer["semantic_view_revision"]),
-        }
         domain = {
-            "order_count": int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM replay_training_contract_order "
-                    "WHERE run_id = ?",
-                    (run_id,),
-                ).fetchone()[0]
-            ),
-            "order_hash": canonical_sha256(orders),
-            "fill_count": int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM replay_training_contract_fill "
-                    "WHERE run_id = ?",
-                    (run_id,),
-                ).fetchone()[0]
-            ),
+            "order_count": len(orders),
+            "order_hash": order_hash,
+            "fill_count": len(fills),
             "ledger_count": ledger_count,
             "critical_ledger_count": critical_ledger_count,
             "funding_count": int(
@@ -1713,7 +1822,9 @@ class ReviewRecorder:
         }
         from .persistence.hedge_review_fork import input_snapshot
         from .review_account import capture_account
-        domain["portfolio"] = capture_account(connection, run_id)
+        domain["portfolio"] = (
+            capture_account(connection, run_id) if pinned_portfolio is None else pinned_portfolio
+        )
 
         return {
             "schema_version": REVIEW_TIMELINE_SCHEMA_VERSION,
@@ -1733,15 +1844,9 @@ class ReviewRecorder:
             "account_hash": canonical_sha256(
                 {"account": account_state, "tracks": tracks}
             ),
-            "rules": self.rules_projection(
-                connection,
-                run_id=run_id,
-                virtual_time_ms=virtual_time_ms,
-                source_sequence=source_sequence,
-                include_history=False,
-            ),
+            "rules": self._frame_rules(connection, run_id, virtual_time_ms, source_sequence, tape_window),
             "viewer_state": viewer_state,
-            "viewer_hash": canonical_sha256(viewer_state),
+            "viewer_hash": viewer_hash,
             "drawing_document_hash": (
                 None if drawing is None else str(drawing["document_hash"])
             ),
@@ -1783,6 +1888,8 @@ class ReviewRecorder:
         )
         if track is None:
             raise TypeError("review anchor track is missing")
+        encoded = None
+        digest = None
         if checkpoint is None:
             provider = getattr(self.owner, "_recorded_review_checkpoint", None)
             if callable(provider):
@@ -1814,20 +1921,52 @@ class ReviewRecorder:
                     )
                 return str(existing["anchor_id"])
             from ..storage.checkpoint_delta import resolve
-            payload = resolve(connection, checkpoint_row)
+            # The actor already encoded a full checkpoint before this writer
+            # compacted it. Only use those bytes for the matching active row.
+            fresh = (
+                batch.phase_checkpoints.get(session_id)
+                if batch is not None and batch.phase_checkpoints is not None else None
+            )
+            candidate = fresh.raw if isinstance(fresh, PreparedAnchor) else fresh
+            if (isinstance(fresh, PreparedAnchor) and fresh.planned is not None
+                    and checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC)):
+                candidate = fresh.planned
+            elif (isinstance(candidate, CheckpointPlan)
+                    and not checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC)):
+                # A plan stored as a full row has the digest of its compressed
+                # wire, which the writer kept on the plan.
+                candidate = candidate.full()
+            candidate_digest = (candidate.sha256 if isinstance(candidate, CheckpointPlan)
+                                else _blob_digest(candidate) if candidate is not None else None)
+            if candidate is not None and candidate_digest == checkpoint_row["payload_sha256"]:
+                payload = candidate
+                digest = candidate_digest
+                if isinstance(fresh, PreparedAnchor):
+                    # Earlier small checkpoints may have shifted the predicted
+                    # rollover. Always prefer the actual durable delta.
+                    if fresh.encoded is None or checkpoint_row["payload"].startswith(CHECKPOINT_DELTA_MAGIC):
+                        encoded = incremental_anchor(
+                            connection, checkpoint_row, run_id=run_id, track=track, raw_bytes=len(payload),
+                        )
+                    elif fresh.encoded.raw_sha256 == digest:
+                        encoded = fresh.encoded
+            else:
+                payload = resolve(connection, checkpoint_row)
         else:
             payload = bytes(checkpoint)
+            digest = _blob_digest(payload)
             checkpoint_row = connection.execute(
                 """
                 SELECT * FROM replay_checkpoint
                 WHERE session_id = ? AND payload_sha256 = ?
                 ORDER BY checkpoint_id DESC LIMIT 1
                 """,
-                (session_id, _blob_digest(payload)),
+                (session_id, digest),
             ).fetchone()
             if checkpoint_row is None:
                 raise TypeError("transaction-local review checkpoint is missing")
-        digest = _blob_digest(payload)
+        if digest is None:
+            digest = _blob_digest(payload)
         if digest != str(checkpoint_row["payload_sha256"]):
             raise TypeError("review checkpoint checksum mismatch")
         anchor_hash = canonical_sha256(
@@ -1855,7 +1994,8 @@ class ReviewRecorder:
             is not None
         ):
             return anchor_id
-        encoded = encode_anchor_payload(payload)
+        if encoded is None:
+            encoded = encode_anchor_payload(bytes(payload))
         used = (
             batch.used_bytes
             if batch is not None
@@ -2024,7 +2164,14 @@ class ReviewRecorder:
         state: Mapping[str, object] | None,
         checkpoint: bytes | None,
         now_ms: int,
+        pinned_portfolio: Mapping[str, object] | None = None,
+        phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None,
+        prepared_review: PreparedReview | None = None,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> tuple[str, ...]:
+        """``anchor_checkpoints`` only supplies verified in-memory checkpoints
+        for anchors, as ``phase_checkpoints`` does, without the HEDGE tape
+        frame sharing that ``phase_checkpoints`` also turns on."""
         if self._internal_adapter_command(context):
             return ()
         run = connection.execute(
@@ -2074,16 +2221,29 @@ class ReviewRecorder:
         }
         previous_row = connection.execute(
             """
-            SELECT projection_json FROM replay_review_timeline_event
+            SELECT timeline_sequence, event_hash, projection_json FROM replay_review_timeline_event
             WHERE run_id = ? ORDER BY timeline_sequence DESC LIMIT 1
             """,
             (run_id,),
         ).fetchone()
         previous: Mapping[str, object] | None = None
+        tape_tail = None
+        window = context.get("tape_window") if phase_checkpoints is not None else None
+        if window is not None and (window.run_id != run_id or not window.first <= virtual_time_ms <= window.last):
+            window = None
         if previous_row is not None:
-            decoded = json.loads(str(previous_row["projection_json"]))
-            if isinstance(decoded, Mapping):
-                previous = decoded
+            # Check the durable hash, not just a sequence that could have
+            # been rolled back and reused. Other runs and commands miss.
+            if phase_checkpoints is not None and self._tape_tail is not None:
+                key = (run_id, int(previous_row["timeline_sequence"]), str(previous_row["event_hash"]))
+                if self._tape_tail.key == key:
+                    tape_tail = self._tape_tail
+            if window is not None and tape_tail is not None and context.get("continue_tape_batch"):
+                previous = tape_tail.descriptor
+            else:
+                decoded = json.loads(str(previous_row["projection_json"]))
+                if isinstance(decoded, Mapping):
+                    previous = decoded
         context_kind = str(context.get("kind", ""))
         from .review_lifecycle import lifecycle_clock
         virtual_time_ms, source_sequence = lifecycle_clock(
@@ -2143,16 +2303,28 @@ class ReviewRecorder:
             virtual_time_ms=virtual_time_ms,
             source_sequence=source_sequence,
             ledger_prefix=True,
+            pinned_portfolio=pinned_portfolio,
+            tape_tail=tape_tail,
+            prepared_review=prepared_review,
+            tape_window=window,
         )
-        descriptors = self.descriptors(context, previous, projection)
-        if any(category == "EQUITY" for category, _ in descriptors):
-            prior_minimum_equity = self._minimum_prior_equity(
-                connection,
-                run_id=run_id,
+        # Both descriptors belong to the same aligned actor checkpoints.
+        # Keep financial events before the interval marker in timeline order.
+        if phase_checkpoints is not None and context.get("include_source"):
+            descriptors = self.descriptors({"kind": "SOURCE_EVENT"}, previous, projection)
+            descriptors.extend(self.descriptors(context, previous, projection))
+        else:
+            descriptors = self.descriptors(context, previous, projection)
+        equity_event = any(category == "EQUITY" for category, _ in descriptors)
+        if equity_event or phase_checkpoints is not None:
+            prior_minimum_equity = (
+                tape_tail.minimum if tape_tail is not None
+                else self._minimum_prior_equity(connection, run_id=run_id)
             )
             current_equity = Decimal(
                 str(dict(projection["domain"])["equity"])  # type: ignore[arg-type]
             )
+        if equity_event:
             descriptors = [
                 (
                     category,
@@ -2165,12 +2337,17 @@ class ReviewRecorder:
             ]
         if not descriptors:
             return ()
-        event_count = int(
-            connection.execute(
-                "SELECT COUNT(*) FROM replay_review_timeline_event WHERE run_id = ?",
+        # The timeline is append-only. Drawings and markers can change
+        # without a new frame, so their budget must always be read live.
+        if tape_tail is None:
+            count, size = connection.execute(
+                """SELECT COUNT(*), COALESCE(SUM(length(CAST(projection_json AS BLOB))), 0)
+                   FROM replay_review_timeline_event WHERE run_id = ?""",
                 (run_id,),
-            ).fetchone()[0]
-        )
+            ).fetchone()
+            event_count, projection_bytes = int(count), int(size)
+        else:
+            event_count, projection_bytes = tape_tail.event_count, tape_tail.projection_bytes
         if event_count + len(descriptors) > REVIEW_CRITICAL_EVENT_LIMIT:
             raise TrainingRunError(
                 "REVIEW_TIMELINE_BUDGET_EXCEEDED",
@@ -2183,16 +2360,12 @@ class ReviewRecorder:
                     "event_dropped": False,
                 },
             )
-        projection_json = self.encode_projection(projection)
-        artifact_bytes = int(
+        projection_json = self.encode_projection(projection, prepared_review=prepared_review)
+        artifact_bytes = projection_bytes + int(
             connection.execute(
                 """
                 SELECT
                     COALESCE((
-                        SELECT SUM(length(CAST(projection_json AS BLOB)))
-                        FROM replay_review_timeline_event WHERE run_id = ?
-                    ), 0)
-                     + COALESCE((
                          SELECT SUM(document_bytes)
                          FROM replay_review_drawing_document WHERE run_id = ?
                      ), 0)
@@ -2201,10 +2374,23 @@ class ReviewRecorder:
                         FROM replay_review_marker WHERE run_id = ?
                     ), 0)
                  """,
-                (run_id, run_id, run_id),
+                (run_id, run_id),
             ).fetchone()[0]
         )
-        offered = len(projection_json.encode("utf-8")) * len(descriptors)
+        projection_wire = projection_json.encode("utf-8")
+        stored_size = len(projection_wire)
+        shared = None
+        if window is not None:
+            first_sequence = 1 if previous_row is None else int(previous_row["timeline_sequence"]) + 1
+            shared = window.frames.encode(
+                projection, projection_wire, first_sequence, share_mark=bool(context.get("share_mark")),
+            )
+        elif tape_tail is not None and context.get("share_mark"):
+            shared = share_frame(projection, projection_wire, previous, previous_row)
+        if shared is not None:
+            projection_json = shared
+            stored_size = len(shared.encode("utf-8"))
+        offered = stored_size * len(descriptors)
         if artifact_bytes + offered > REVIEW_ARTIFACT_BYTES_LIMIT:
             raise TrainingRunError(
                 "REVIEW_ARTIFACT_BUDGET_EXCEEDED",
@@ -2217,7 +2403,17 @@ class ReviewRecorder:
                     "event_dropped": False,
                 },
             )
-        anchor_batch = _AnchorBatch.load(connection, run_id)
+        # Only contiguous phases within this writer transaction can reuse
+        # the running total. Phase zero (also on SQLITE_BUSY retry) always
+        # reads the durable budget. Track clocks are refreshed every phase.
+        anchor_batch = (
+            _AnchorBatch.with_budget(connection, run_id, tape_tail.anchor_bytes)
+            if tape_tail is not None and context.get("continue_tape_batch")
+            else _AnchorBatch.load(connection, run_id)
+        )
+        anchor_batch.phase_checkpoints = (
+            phase_checkpoints if phase_checkpoints is not None else anchor_checkpoints
+        )
         primary_anchor = self.anchor(
             connection,
             run_id=run_id,
@@ -2267,7 +2463,13 @@ class ReviewRecorder:
         if command_id is None and isinstance(command, Mapping):
             command_id = command.get("command_id")
         created: list[str] = []
-        projection_hash = self.projection_hash(projection)
+        # encode_projection already validated the prefix and produced the
+        # canonical bytes that are committed by this frame.
+        projection_hash = (
+            _blob_digest(projection_wire)
+            if self._uses_ledger_prefix_commitment(projection)
+            else self.projection_hash(projection)
+        )
         public_time_json = canonical_json(public_time)
         for category, event_type in descriptors:
             tail = connection.execute(
@@ -2356,6 +2558,17 @@ class ReviewRecorder:
                 ],
             )
             created.append(event_id)
+        if phase_checkpoints is not None:
+            self._tape_tail = _TapeReviewTail(
+                (run_id, sequence, event_hash),
+                current_equity if prior_minimum_equity is None else min(prior_minimum_equity, current_equity),
+                int(projection["domain"]["ledger_count"]),
+                self._critical_ledger_count(projection),
+                event_count + len(created),
+                projection_bytes + offered,
+                anchor_batch.used_bytes,
+                {"domain": {k: v for k, v in projection["domain"].items() if k != "portfolio"}},
+            )
         return tuple(created)
 
     def record_viewport(

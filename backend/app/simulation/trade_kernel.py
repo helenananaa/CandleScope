@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from copy import deepcopy
 
 from dataclasses import asdict, dataclass, field
@@ -10,8 +12,10 @@ from typing import Any, Callable, Mapping
 
 from app.core.config import getenv
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent, sha256_hex
+from .result_hashes import result_hashes
 from app.market_dataset.trades import assert_trade_stream
 from app.simulation.contract_accounting import ContractAccount
+from app.simulation.v2_margin import reprice
 from app.simulation.spot_cash_account import ACCOUNT_MODEL as SPOT_ACCOUNT_MODEL, SpotCashAccount, reserved_spot_order_reason, reject_spot_fill
 from app.simulation.account_execution import (
     publish_account_liquidation, enrich_account_executions, restore_account_executions,
@@ -34,13 +38,56 @@ from app.simulation.execution_realism import (
     EXECUTION_REALISM_V2,
     source_event_trace,
 )
+from app.simulation.pending_market import PendingMarketTotal
+
+try:
+    import _candlescope_tape as _native
+except ImportError:
+    _native = None
+_empty_trade_digest = (
+    getattr(_native, "empty_trade_digest", None)
+    if getattr(_native, "TAPE_ABI", None) == 1
+    and getenv("BACKTEST_NATIVE_ENCODING_ENABLED", "1").strip() == "1" else None
+)
+
 
 TRADE_FILL_POLICY = "TRADE_NEXT_PRINT_CONSERVATIVE_V1"
+# Working orders before projected_position_qty keeps a running total instead of scanning.
+PENDING_TRACK_MIN_ORDERS = 64
+# Below this the backlog has cleared: a short scan costs less than the bookkeeping.
+PENDING_TRACK_STOP_ORDERS = 16
 StrategyFn = Callable[[tuple[MarketEvent, ...], MarketEvent], list[dict]]
+
+
+def _empty_trade_hash(previous: str, event: MarketEvent) -> str:
+    """Exact canonical V2 decision for a single print without an intent.
+
+    The four OHLC values are the same Decimal spelling. Volume retains
+    Decimal addition and context, including the original sum's trailing zeros.
+    """
+    price = str(Decimal(str(event.payload["price"])))
+    volume = str(Decimal(0) + Decimal(str(event.payload["qty"])))
+    if _empty_trade_digest is not None:
+        result = _empty_trade_digest(previous, event.sequence, event.event_time_ms, price, volume)
+        if result is not None:
+            return result
+    prior = json.encoder.encode_basestring_ascii(previous)
+    raw = ('{"decision":{"derived_bar":{"authority":"OBSERVATION_ONLY",'
+           f'"close":"{price}","high":"{price}","low":"{price}","open":"{price}",'
+           f'"volume":"{volume}"}},"intents":[],"sequence":{event.sequence},'
+           f'"watermark_ms":{event.event_time_ms}}},"previous":{prior}}}')
+    return "sha256:" + hashlib.sha256(raw.encode("ascii")).hexdigest()
 
 
 def derived_bar_feature(events: tuple[MarketEvent, ...]) -> dict[str, str] | None:
     """Aggregate prints into an observation-only bar. Never used for fills."""
+    if len(events) == 1 and events[0].role == "TRADES":
+        payload = events[0].payload
+        price = str(Decimal(str(payload["price"])))
+        # Preserve the reference sum's Decimal context and scale.
+        volume = Decimal(0) + Decimal(str(payload["qty"]))
+        return dict(open=price, high=price, low=price, close=price,
+                    volume=str(volume), authority="OBSERVATION_ONLY")
     trades = [event for event in events if event.role == "TRADES"]
     if not trades:
         return None
@@ -109,17 +156,27 @@ class TradeSimulationKernel:
 
     _active_orders: dict[str, SimulatedOrder] = field(default_factory=dict, repr=False)
     _indexed_order_count: int = field(default=0, init=False, repr=False)
+    _market_head: int | None = field(default=None, init=False, repr=False, compare=False)
     _indexed_order_list_id: int = field(default=0, init=False, repr=False)
     _checkpoint_history: Any = field(default=None, repr=False)
     _record_encoder: Callable = field(default=asdict, init=False, repr=False, compare=False)
     _active_index_enabled: bool = field(default_factory=lambda: getenv("BACKTEST_TRADE_ACTIVE_INDEX_ENABLED", "1").strip() == "1", repr=False)
     _resting_filter_enabled: bool = field(default_factory=lambda: getenv("BACKTEST_TRADE_RESTING_FILTER_ENABLED", "1").strip() == "1", repr=False)
+    # Set while this kernel makes every order change itself (see _enable_owned_market_queue),
+    # so a running total can follow its working market quantities.
+    _pending_trackable: bool = field(default=False, init=False, repr=False, compare=False)
+    _pending_market: PendingMarketTotal | None = field(default=None, init=False, repr=False, compare=False)
+    # Source event hashes shared with the cost scenarios (see build_cost_sensitivity_matrix).
+    _source_digests: dict | None = field(default=None, init=False, repr=False, compare=False)
 
     def _working_orders(self):
         if not self._active_index_enabled:
             return self.orders
         # Support restored/prepopulated histories without scanning on every print.
         if self._indexed_order_list_id != id(self.orders) or self._indexed_order_count != len(self.orders):
+            self._market_head = None
+            self._pending_trackable = False
+            self._pending_market = None
             self._active_orders = {o.order_id: o for o in self.orders if o.status in {"OPEN", "PARTIAL"}}
             self._indexed_order_count = len(self.orders)
             self._indexed_order_list_id = id(self.orders)
@@ -168,14 +225,21 @@ class TradeSimulationKernel:
     @property
     def projected_position_qty(self) -> Decimal:
         """Filled position plus outstanding target-position market quantity."""
-        pending = sum(
-            (
-                order.qty if order.side == "BUY" else -order.qty
-                for order in self._working_orders()
-                if order.type == "MARKET" and order.status in {"OPEN", "PARTIAL"}
-            ),
-            Decimal("0"),
-        )
+        working = self._working_orders()
+        tracker = self._pending_market
+        if tracker is None and self._pending_trackable and len(self._active_orders) >= PENDING_TRACK_MIN_ORDERS:
+            tracker = self._pending_market = PendingMarketTotal.of(working)
+            self._pending_trackable = tracker is not None
+        pending = None if tracker is None else tracker.value()
+        if pending is None:
+            pending = sum(
+                (
+                    order.qty if order.side == "BUY" else -order.qty
+                    for order in working
+                    if order.type == "MARKET" and order.status in {"OPEN", "PARTIAL"}
+                ),
+                Decimal("0"),
+            )
         return self.position_qty + pending
 
     def _opening_reserve_qty(self, order: SimulatedOrder) -> Decimal:
@@ -330,6 +394,9 @@ class TradeSimulationKernel:
             )
             for item in payload["orders"]  # type: ignore[union-attr]
         ]
+        self._market_head = None
+        self._pending_trackable = False
+        self._pending_market = None
         self._active_orders = {o.order_id: o for o in self.orders if o.status in {"OPEN", "PARTIAL"}}
         self._indexed_order_count = len(self.orders)
         self._indexed_order_list_id = id(self.orders)
@@ -456,26 +523,34 @@ class TradeSimulationKernel:
                 self.account.mark = Decimal(str(event.payload["price"]))
             if self.funding_rate != 0 and self.market_observer is not None:
                 self.market_observer(market_event)
-            self._apply_funding(market_event)
+            if self.funding_rate != 0:
+                self._apply_funding(market_event)
             if self.market_observer is not None:
                 self.market_observer(market_event)
             self._match(market_event)
             intents = strategy((market_event,), market_event)
             if self._market_event_count <= warmup_events:
                 intents = []
-            decision = _decision_record(
-                intents,
-                sequence=market_event.sequence,
-                watermark_ms=market_event.event_time_ms,
-            )
-            decision["derived_bar"] = derived_bar_feature((market_event,))
-            if self.execution_model_revision == EXECUTION_REALISM_V2:
-                self._decision_chain_hash = "sha256:" + sha256_hex(
-                    {"previous": self._decision_chain_hash, "decision": decision}
-                )
+            if (self.execution_model_revision == EXECUTION_REALISM_V2
+                    and type(intents) is list and not intents
+                    and type(market_event.sequence) is int and type(market_event.event_time_ms) is int
+                    and type(self._decision_chain_hash) is str):
+                self._decision_chain_hash = _empty_trade_hash(self._decision_chain_hash, market_event)
                 self._decision_count += 1
             else:
-                self.decisions.append(decision)
+                decision = _decision_record(
+                    intents,
+                    sequence=market_event.sequence,
+                    watermark_ms=market_event.event_time_ms,
+                )
+                decision["derived_bar"] = derived_bar_feature((market_event,))
+                if self.execution_model_revision == EXECUTION_REALISM_V2:
+                    self._decision_chain_hash = "sha256:" + sha256_hex(
+                        {"previous": self._decision_chain_hash, "decision": decision}
+                    )
+                    self._decision_count += 1
+                else:
+                    self.decisions.append(decision)
             if self.execution_model_revision == EXECUTION_REALISM_V2 and intents:
                 self.frozen_intents.append(
                     {
@@ -483,7 +558,8 @@ class TradeSimulationKernel:
                         "intents": [dict(intent) for intent in intents],
                     }
                 )
-            self._enqueue_many(intents, current_sequence=market_event.sequence)
+            if intents:
+                self._enqueue_many(intents, current_sequence=market_event.sequence)
             sample_curve = (
                 self.equity_curve_mode == "UTC_DAILY_CLOSE_V1"
                 or self.execution_model_revision != EXECUTION_REALISM_V2
@@ -567,6 +643,7 @@ class TradeSimulationKernel:
         self.equity_curve.append(point)
 
     def finalize_orders(self) -> None:
+        self._market_head = None
         for order in self.orders:
             if order.status in {"OPEN", "PARTIAL"}:
                 if (
@@ -587,7 +664,8 @@ class TradeSimulationKernel:
         fills = [self._record_encoder(fill) for fill in self.fills]
         if self.execution_model_revision == EXECUTION_REALISM_V2:
             for fill, event in zip(fills, self._fill_source_events, strict=True):
-                fill.update(source_event_trace(event, source_kind=self.source_kind))
+                fill.update(source_event_trace(event, source_kind=self.source_kind,
+                                               digests=self._source_digests))
         enrich_account_executions(self, fills)
         account = self.account.snapshot()
         account["equity"] = str(self.account.equity())
@@ -619,23 +697,18 @@ class TradeSimulationKernel:
             else "AGGREGATED_TRADE_SEQUENCE"
         )
         fidelity = "TRADE_TAPE" if self.source_kind == "RAW_TRADE" else "AGG_TRADE_TAPE"
+        fill_hash, ledger_hash, report_hash = result_hashes(
+            fills, ledger, {"fidelity_mode": fidelity, "source_event_kind": self.source_kind, "report_label": label},
+        )
         return SimulationResult(
             decision_hash=(
                 self._decision_chain_hash
                 if self.execution_model_revision == EXECUTION_REALISM_V2
                 else sha256_hex(self.decisions)
             ),
-            fill_hash=sha256_hex(fills),
-            ledger_hash=sha256_hex(ledger),
-            report_hash=sha256_hex(
-                {
-                    "fidelity_mode": fidelity,
-                    "source_event_kind": self.source_kind,
-                    "report_label": label,
-                    "fills": fills,
-                    "ledger": ledger,
-                }
-            ),
+            fill_hash=fill_hash,
+            ledger_hash=ledger_hash,
+            report_hash=report_hash,
             ambiguity_count=self.ambiguity_count,
             fills=fills,
             orders=[_wire_order(order) for order in self.orders],
@@ -651,6 +724,14 @@ class TradeSimulationKernel:
         current_sequence: int,
         accepted_time_ms: int | None = None,
     ) -> None:
+        if not intents:
+            return
+        if isinstance(intents, (list, tuple)) and len(intents) == 1:
+            self._enqueue(
+                execution_intent(intents[0]), current_sequence=current_sequence,
+                accepted_time_ms=accepted_time_ms,
+            )
+            return
         normalized = [execution_intent(intent) for intent in intents]
         limits = [
             item
@@ -710,7 +791,7 @@ class TradeSimulationKernel:
             ),
             allow_ioc=self.execution_model_revision == EXECUTION_REALISM_V2,
         )
-        if reason is None:
+        if reason is None and isinstance(self.account, SpotCashAccount):
             reason = reserved_spot_order_reason(self.account, intent, self._working_orders(), self.account.mark,
                                                max(self.taker_fee_bps, self.maker_fee_bps))
         if reason is not None:
@@ -758,6 +839,8 @@ class TradeSimulationKernel:
             if self.execution_model_revision == EXECUTION_REALISM_V2
             else 0
         )
+        if self._market_head is not None and not self._fifo_compatible(len(self.orders) - 1, self._market_head):
+            self._market_head = None
         self._lifecycle(order, "NEW")
         if isinstance(self.account, LinearPerpetualAccountV2):
             assert self.account.mark is not None
@@ -803,15 +886,73 @@ class TradeSimulationKernel:
         self._lifecycle(order, "OPEN")
         self._next_order_id += 1
 
+    def _enable_owned_market_queue(self) -> None:
+        """Only the worker and private sensitivity clones own every order mutation.
+
+        Then every quantity and status change ends in _lifecycle, which also
+        keeps the running total of working market quantities.
+        """
+        self._market_head = None
+        self._pending_trackable = False
+        self._pending_market = None
+        if (type(self) is not TradeSimulationKernel or type(self.account) is not ContractAccount
+                or self.execution_model_revision != EXECUTION_REALISM_V2
+                or not self._active_index_enabled or not self._resting_filter_enabled
+                or self.market_observer is not None or self.order_policy is not None):
+            return
+        self._working_orders()
+        self._pending_trackable = True
+        if getenv("BACKTEST_MARKET_FIFO_ENABLED", "1").strip() != "1":
+            return
+        # Restore from the authoritative history. No queue state is persisted.
+        start = len(self.orders) - len(self._active_orders)
+        if all(self._fifo_compatible(i, start) for i in range(start, len(self.orders))):
+            self._market_head = start
+
+    def _fifo_compatible(self, i, start):
+        order = self.orders[i]
+        if (order.type != "MARKET" or order.oco_group is not None or order.reduce_only
+                or self._order_tif.get(order.order_id) != "GTC"
+                or self._active_orders.get(order.order_id) is not order
+                or order.status not in {"OPEN", "PARTIAL"} or not order.qty.is_finite() or order.qty <= 0):
+            return False
+        if i == start:
+            return True
+        prior = self.orders[i - 1]
+        return (order.eligible_after_sequence >= prior.eligible_after_sequence
+                and self._order_eligible_time_ms.get(order.order_id, 0)
+                >= self._order_eligible_time_ms.get(prior.order_id, 0))
+
+    def _take_market(self, order, event, price, remaining):
+        fill_qty = min(order.qty, remaining)
+        slip = price * self.slippage_bps / Decimal("10000")
+        fill_price = price + slip if order.side == "BUY" else price - slip
+        return self._fill(order, event.sequence, fill_price, fill_qty, "NEXT_PRINT")
+
     def _match(self, event: MarketEvent) -> None:
-        from .v2_margin import reprice
-        reprice(self, event)
+        if isinstance(self.account, LinearPerpetualAccountV2):
+            reprice(self, event)
+        working = self._working_orders()
+        if self._resting_filter_enabled and not working:
+            return
         price = Decimal(str(event.payload["price"]))
         qty = Decimal(str(event.payload["qty"]))
-        working = self._working_orders()
+        if self._market_head is not None:
+            # Plain GTC markets form a contiguous suffix with monotone
+            # eligibility. Once capacity is spent, no later order can fill,
+            # trigger, expire or cancel a sibling on this print.
+            remaining = qty * self.participation_rate
+            while self._market_head < len(self.orders) and remaining > 0:
+                order = self.orders[self._market_head]
+                if (order.eligible_after_sequence > event.sequence
+                        or self._order_eligible_time_ms.get(order.order_id, 0) > event.event_time_ms):
+                    break
+                remaining -= self._take_market(order, event, price, remaining)
+                if order.status != "FILLED":
+                    break
+                self._market_head += 1
+            return
         if self._resting_filter_enabled:
-            if not working:
-                return
             # Non-crossing plain limits cannot change on this print. IOC must
             # still reach the eligibility/expiry path, even without a fill.
             # STOP_LIMIT is deliberately retained: activation is observable.
@@ -853,10 +994,7 @@ class TradeSimulationKernel:
             if remaining <= 0:
                 continue
             if order.type == "MARKET":
-                fill_qty = min(order.qty, remaining)
-                slip = price * self.slippage_bps / Decimal("10000")
-                fill_price = price + slip if order.side == "BUY" else price - slip
-                remaining -= self._fill(order, event.sequence, fill_price, fill_qty, "NEXT_PRINT")
+                remaining -= self._take_market(order, event, price, remaining)
             elif order.type == "LIMIT" and _print_crosses_limit(order, price):
                 assert order.limit_price is not None
                 fill_qty = min(order.qty, remaining)
@@ -944,8 +1082,8 @@ class TradeSimulationKernel:
                 if fill_qty == 0:
                     return fill_qty
         reduce_only_complete = order.reduce_only and fill_qty == reducible
-        from .v2_margin import reprice
-        reprice(self, execution_price=price)
+        if isinstance(self.account, LinearPerpetualAccountV2):
+            reprice(self, execution_price=price)
         if order.status not in {"OPEN", "PARTIAL"}:
             return Decimal("0")
         fee_bps = (
@@ -1018,8 +1156,8 @@ class TradeSimulationKernel:
                         )
                         if isinstance(self.account, LinearPerpetualAccountV2):
                             self.account.release_order_margin(sibling.order_id)
-            from .v2_margin import reprice
-            reprice(self)
+            if isinstance(self.account, LinearPerpetualAccountV2):
+                reprice(self)
             if self.execution_reporter is not None:
                 self.execution_reporter(
                     {
@@ -1062,6 +1200,16 @@ class TradeSimulationKernel:
     ) -> None:
         if order.status not in {"OPEN", "PARTIAL"}:
             self._active_orders.pop(order.order_id, None)
+        tracker = self._pending_market
+        if tracker is not None:
+            active = len(self._active_orders)
+            if active < PENDING_TRACK_STOP_ORDERS or tracker.changes > active:
+                # The backlog cleared, or nothing read the total for longer than
+                # a rebuild takes. Rebuilt from the index when it is needed again.
+                self._pending_market = None
+            elif not tracker.update(order):
+                self._pending_market = None
+                self._pending_trackable = False
         if self.execution_model_revision != EXECUTION_REALISM_V2:
             return
         self._order_events.append(

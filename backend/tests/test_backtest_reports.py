@@ -40,3 +40,19 @@ def test_export_rejects_report_bound_to_another_run() -> None:
             {"run_id": "bt_expected", "fidelity_mode": "BAR_APPROX"},
             report,
         )
+
+
+def test_owned_report_detaches_flat_and_nested_history_and_preserves_aliases():
+    run = {"run_id": "bt_history", "fidelity_mode": "BAR_APPROX",
+           "config_json": '{"execution_model_revision":"EXECUTION_REALISM_V2"}'}
+    events = [{"state": "OPEN", "ordinal": 1}, {"details": {"nested": ["original"]}}]
+    curve = [{"sequence": 1, "equity": "1000"}]
+    payload = {"ledger": {"order_events": events}, "equity_curve": curve}
+    report = build_report(run, payload, _owned_seal=True)
+    assert report == build_report(run, payload)
+    assert report["order_events"][0] is report["ledger"]["order_events"][0]
+    report["order_events"][0]["state"] = "changed"
+    report["order_events"][1]["details"]["nested"].clear()
+    report["equity_curve"][0]["equity"] = "0"
+    assert events == [{"state": "OPEN", "ordinal": 1}, {"details": {"nested": ["original"]}}]
+    assert curve[0]["equity"] == "1000"

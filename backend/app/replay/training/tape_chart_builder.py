@@ -20,7 +20,7 @@ from app.replay.bars.builder import (
     ReplayDisplayBar,
     assess_bar_builder_capability,
 )
-from app.replay.bars.trade_builder import _decimal_string, _FormingBaseBar, _sum
+from app.replay.bars.trade_builder import AGG_TRADE_BASE_SOURCE, _decimal_string, _FormingBaseBar, _sum
 from app.replay.dataset import ReplayBar
 
 
@@ -41,6 +41,15 @@ class _ChartForming:
         self.trades = trade.raw_trade_count
         self.taker_buy_base = Decimal(0) if trade.is_buyer_maker else self.volume
         self.taker_buy_quote = Decimal(0) if trade.is_buyer_maker else self.quote_volume
+
+    @classmethod
+    def from_published(cls, values):
+        obj = cls.__new__(cls)
+        for name in ("open_time_ms", "close_time_ms", "open", "close", "trades"):
+            setattr(obj, name, values[name])
+        for name in ("high", "low", "volume", "quote_volume", "taker_buy_base", "taker_buy_quote"):
+            setattr(obj, name, Decimal(values[name]))
+        return obj
 
     def accumulate(self, trade):
         price, quantity, quote = (
@@ -237,6 +246,65 @@ class TapeChartBuilder:
             )
             self._feed(bar, end - self.base, count)
             self.next_base = end
+
+    def seed_published(self, state, last, *, max_rows, published_id=None):
+        """Fold a complete, committed base-grid window instead of raw rows.
+
+        A new window takes every closed execution minute from its start.
+        A window that already folded part of the tape takes the minutes from
+        its own forming minute on: the published bar of that minute holds
+        every one of its trades up to the selected one, so it replaces the
+        partial bar. History and warmup were prepared separately. Keep the
+        forming minute editable so a following trade at the same time still
+        extends this projection.
+
+        ``published_id`` is the id the session published for ``last``. A
+        blind session counts its trades from one, while ``last`` keeps the
+        archive id that the next raw page continues from.
+        """
+        if (state["base_interval"] != self.base_interval
+                or state["display_interval"] != self.base_interval
+                or state["finalized"] or state["forming"] is None
+                or state["last_trade_time_ms"] != last.trade_time_ms
+                or state["last_agg_trade_id"] != (last.agg_trade_id if published_id is None else published_id)
+                or not self.start <= last.trade_time_ms <= self.terminal):
+            return False
+        if self.last_trade is None:
+            first = self.start
+        elif (self.forming is not None and self.next_base == self.forming.open_time_ms
+                and self.last_trade.agg_trade_id < last.agg_trade_id
+                and self.forming.open_time_ms <= self.last_trade.trade_time_ms <= last.trade_time_ms):
+            first = self.forming.open_time_ms
+        else:
+            return False
+        at = state["next_base_open_ms"]
+        count, extra = divmod(at - first, self.base)
+        closed = state["bar_builder"]["closed_bars"]
+        # A published prefix replaces one bounded page of work. Count the
+        # forming minute too, even when the final trade is the only input.
+        if (extra or count + 1 > max_rows or not 0 <= count <= len(closed)
+                or not at <= last.trade_time_ms < at + self.base
+                or at != state["forming"]["open_time_ms"]):
+            return False
+        rows = closed[len(closed) - count:]
+        if any(row["open_time_ms"] != first + i * self.base
+               or row["close_time_ms"] != row["open_time_ms"] + self.base - 1
+               or not row["is_closed"] for i, row in enumerate(rows)):
+            return False
+        for row in rows:
+            bar = ReplayBar(
+                open_time_ms=row["open_time_ms"], close_time_ms=row["close_time_ms"],
+                open=row["open"], high=row["high"], low=row["low"], close=row["close"],
+                volume=row["volume"], quote_volume=row["quote_volume"], trades=row["trades"],
+                taker_buy_base=row["taker_buy_base"], taker_buy_quote=row["taker_buy_quote"],
+                source=AGG_TRADE_SYNTHETIC_SOURCE if row["synthetic"] else AGG_TRADE_BASE_SOURCE,
+            )
+            self._feed(bar, bar.open_time_ms, 1)
+        self.forming = _ChartForming.from_published(state["forming"])
+        self.previous_close = state["previous_close"]
+        self.next_base = at
+        self.last_trade = last
+        return True
 
     def apply_trades_final_state(self, trades):
         if self.finalized:

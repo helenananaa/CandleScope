@@ -2,8 +2,6 @@
 from copy import deepcopy
 
 from app.data_engine.interval_policy import parse_interval_spec
-from app.exchanges.models import CRYPTO_24X7_CALENDAR_ID
-from app.exchanges.roles import venue_market_calendar_id
 from app.simulation.ohlc_path import BAR_CLOCK
 from app.simulation.closing_tick import REASON as CLOSING_TICK
 from app.simulation.spot_cash_account import SpotCashAccount
@@ -18,6 +16,10 @@ LIVE = {"OPEN", "PARTIAL"}
 
 
 def window_contract(config, functions):
+    # Only run creation asks the venue registry; run workers never load it.
+    from app.exchanges.models import CRYPTO_24X7_CALENDAR_ID
+    from app.exchanges.roles import venue_market_calendar_id
+
     windowed = any(name.endswith(("max_cons_loss_days", "max_intraday_loss", "max_intraday_filled_orders")) for name in functions)
     if not windowed:
         return {"policy": "NON_WINDOWED_V1"}

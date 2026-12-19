@@ -65,6 +65,11 @@ interface ReplayHistoryState {
   readonly viewportTransferUnavailable: boolean;
 }
 
+// The /history maximum. Each page of a fixed-lookback run rebuilds the
+// frozen window on the server, so restoring a long snapshot window takes as
+// few pages as it can.
+const SNAPSHOT_FILL_PAGE_BARS = 1_000;
+
 function initialReplayHistoryState(key: string | null): ReplayHistoryState {
   return {
     key,
@@ -172,6 +177,10 @@ export function useReplayHistoryRuntime(
   const repairAttemptsRef = useRef(new Set<number>());
   const viewportAttemptsRef = useRef(new Set<number>());
   const olderCursorRef = useRef<{ oldest: number | null; next: number } | null>(null);
+  // Counts chart restarts (a rewind, a new dataset or a forward tail
+  // snapshot). A page requested for an earlier window must not land in front
+  // of the new one: it was checked against the old window's cursor.
+  const chartWindowRef = useRef(0);
   const {
     loading,
     hasMore,
@@ -219,12 +228,30 @@ export function useReplayHistoryRuntime(
           ...(reset ? { hasMore: delta.hasMore === true, notice: null, viewportTransferUnavailable: false } : {}),
         } : current);
       }
+      if ((delta.type === "clear" || delta.replayHistoryReset === true) && sourceKind === "bar") {
+        // A rewind or a new dataset empties the chart, and a forward snapshot
+        // that starts after it replaces it. What earlier pages learned about
+        // older history (exhausted, a failed request, repaired seams)
+        // belonged to the old window, so page again from the new one.
+        chartWindowRef.current += 1;
+        // A page still loading (or waiting out a pending download) holds the
+        // load gate; abort it so the new window pages now. Keep the epoch.
+        const epoch = provider?.historyEpoch ?? null;
+        provider?.cancel();
+        if (epoch !== null) provider?.adoptEpoch(epoch);
+        repairAttemptsRef.current.clear();
+        viewportAttemptsRef.current.clear();
+        olderCursorRef.current = null;
+        setHistoryState(current => current.key === historyKey
+          ? { ...current, hasMore: true, error: null, notice: null }
+          : current);
+      }
       if (delta.type === "replace" || delta.type === "clear") {
         setViewerSeriesRevision((current) => current + 1);
       }
     });
     return () => { unsubscribe(); };
-  }, [dataEpoch, historyKey, provider, sessionId, trackId, viewer.seriesStore]);
+  }, [dataEpoch, historyKey, provider, sessionId, sourceKind, trackId, viewer.seriesStore]);
 
   const revealRepairBeforeMs = replayHistoryRevealRepairBeforeMs(
     viewer.seriesStore,
@@ -250,14 +277,22 @@ export function useReplayHistoryRuntime(
     && runtime.store.replayStartMs !== null
     && replayHistoryFirstPageBeforeMs(viewer.seriesStore, runtime.store.replayStartMs,
       displayInterval, true, viewer.historyBootstrapBeforeMs ?? null) !== null;
+  // A BAR snapshot with a closed-bar tail no longer carries the whole window.
+  // Its target counts base bars. A BAR chart shows base bars unless its
+  // interval differs, and then the server projection fills it instead.
+  const snapshotTargetBars = usesSourceBucketProjection ? 0 : runtime.store.historyTargetBars;
+  const fillTargetBars = Math.min(viewer.seriesStore.maxBars, Math.max(warmupTargetBars, snapshotTargetBars));
   const warmupPagePending = replayHistoryNeedsWarmup({
     barCount: viewer.seriesStore.barCount,
-    targetBars: warmupTargetBars,
+    targetBars: fillTargetBars,
     hasMore,
     loading,
     error,
     rightTruncated: viewer.seriesStore.rightTruncated,
   });
+  // An automatic page tried before the chart had a row found no cursor.
+  // Retry when its oldest row appears or moves.
+  const oldestShownTime = viewer.seriesStore.first()?.time ?? null;
   const viewportNeedsLatestRestore = replayHistoryViewportTransferNeedsLatestWindow(
     viewer.seriesStore,
     historyViewportTransfer,
@@ -281,7 +316,12 @@ export function useReplayHistoryRuntime(
           revealedBoundaryMs: store.virtualTimeMs,
         })
       : null;
-    const pendingViewportBeforeMs = !contiguous && targetViewportBeforeMs !== null
+    // Fill the window behind a closed-bar tail first. A viewport page that
+    // ended far before the tail could exhaust history and leave the bars in
+    // between unfetched.
+    const snapshotFillPending = !contiguous && hasMore && !viewer.seriesStore.rightTruncated
+      && snapshotTargetBars > viewer.seriesStore.barCount;
+    const pendingViewportBeforeMs = !contiguous && !snapshotFillPending && targetViewportBeforeMs !== null
       && !viewportAttemptsRef.current.has(targetViewportBeforeMs)
       ? targetViewportBeforeMs
       : null;
@@ -312,6 +352,30 @@ export function useReplayHistoryRuntime(
       return;
     }
     retryRequestedRef.current = false;
+    // A page that fills the warm-up or snapshot target stays inside the store
+    // budget. An overflowing before-page would move the chart into history
+    // and stop it following the replay.
+    const fillRoom = !contiguous && pendingViewportBeforeMs === null && pendingRepairBeforeMs === null
+      && !viewer.seriesStore.rightTruncated && viewer.seriesStore.barCount < fillTargetBars
+      ? viewer.seriesStore.maxBars - viewer.seriesStore.barCount
+      : null;
+    // Rows a closed-bar tail snapshot left out are in the frozen dataset.
+    // Ask for exactly those, before the oldest row shown: a longer page can
+    // reach past the frozen warmup into history that must be downloaded. A
+    // seam repair with rows before it bridges that gap instead, whatever its
+    // length.
+    const repairOpensChart = pendingRepairBeforeMs !== null
+      && Number(viewer.seriesStore.first()?.time) * 1_000 === pendingRepairBeforeMs;
+    const snapshotMissing = !contiguous && pendingViewportBeforeMs === null
+      && (pendingRepairBeforeMs === null || repairOpensChart) && !viewer.seriesStore.rightTruncated
+      ? snapshotTargetBars - viewer.seriesStore.barCount
+      : 0;
+    // A repair that opens the chart has no rows before it, so it is a fill
+    // page from the oldest row and stays inside the store budget the same way.
+    const openingRoom = repairOpensChart && snapshotMissing > 0
+      ? viewer.seriesStore.maxBars - viewer.seriesStore.barCount
+      : 0;
+    const pageRoom = fillRoom ?? (openingRoom > 0 ? openingRoom : null);
     // Context history belongs only to the display store. The frozen base store
     // remains the execution/broker cursor and is never expanded by scrolling.
     const storeBeforeMs = replayHistoryStoreBeforeMs(
@@ -330,7 +394,7 @@ export function useReplayHistoryRuntime(
     // continue from the oldest display-owned row.
     const beforeMs = pendingViewportBeforeMs
       ?? pendingRepairBeforeMs
-      ?? (provider.historyEpoch === null && firstPageBeforeMs !== null
+      ?? (provider.historyEpoch === null && firstPageBeforeMs !== null && snapshotMissing <= 0
         ? firstPageBeforeMs
         : olderCursorRef.current?.oldest === storeBeforeMs ? olderCursorRef.current.next : storeBeforeMs);
     if (beforeMs === null) { recordPage("no-cursor"); return; }
@@ -343,12 +407,15 @@ export function useReplayHistoryRuntime(
       loading: true,
       error: null,
     }));
+    const chartWindow = chartWindowRef.current;
     try {
       const page = await provider.loadBefore({
         beforeMs,
         revealedBoundaryMs: store.virtualTimeMs,
         dataEpoch: store.dataEpoch,
-        limit: 500,
+        limit: snapshotMissing > 0
+          ? Math.min(SNAPSHOT_FILL_PAGE_BARS, pageRoom ?? SNAPSHOT_FILL_PAGE_BARS, snapshotMissing)
+          : Math.min(500, fillRoom ?? 500),
       });
       const latest = storeRef.current;
       if (currentHistoryRef.current.key !== historyKey
@@ -357,6 +424,7 @@ export function useReplayHistoryRuntime(
         || latest.dataEpoch !== page.data_epoch
         || latest.virtualTimeMs === null
         || page.revealed_boundary_ms > latest.virtualTimeMs) { recordPage("stale-generation"); return; }
+      if (chartWindowRef.current !== chartWindow) { recordPage("stale-window"); return; }
       // A display-interval switch can start a viewport/repair page while the
       // source-bucket projection is still in flight.  Once that authoritative
       // projection arrives it may already cover the requested anchor.  Do not
@@ -383,7 +451,11 @@ export function useReplayHistoryRuntime(
         );
         if (latestRepairBeforeMs !== pendingRepairBeforeMs) { recordPage("stale-repair"); return; }
       }
-      applyReplayHistoryPage(viewer.seriesStore, page, {
+      // Live rows may have arrived during the request. Keep the newest rows
+      // of a fill page that still fit; older history stays one scroll away.
+      const room = pageRoom === null ? null : Math.max(0, viewer.seriesStore.maxBars - viewer.seriesStore.barCount);
+      const fitted = room !== null && page.bars.length > room;
+      applyReplayHistoryPage(viewer.seriesStore, fitted ? { ...page, bars: page.bars.slice(page.bars.length - room) } : page, {
         expectedBeforeMs: beforeMs,
         contextHistory: true,
       });
@@ -395,7 +467,7 @@ export function useReplayHistoryRuntime(
         olderCursorRef.current = page.bars.length === 0 && page.has_more && page.next_before_ms < beforeMs
           ? { oldest: storeBeforeMs, next: page.next_before_ms } : null;
       }
-      const nextHasMore = page.has_more;
+      const nextHasMore = page.has_more || fitted;
       // A gap can invalidate the whole target display bucket even when the
       // original fine-grained anchor itself is outside the excluded range.
       // The targeted page gets one attempt; actual post-apply coverage is the
@@ -410,7 +482,7 @@ export function useReplayHistoryRuntime(
       const gapNotice = sourceGaps > 0
         ? t("replay.history.excludedGaps", { count: sourceGaps })
         : null;
-      const nextNotice = !page.has_more
+      const nextNotice = !nextHasMore
         ? (page.history_policy.visible_history_lookback.mode === "DURATION"
           ? t("replay.history.oldRunBound", {
             count: page.history_policy.visible_history_rows,
@@ -430,6 +502,7 @@ export function useReplayHistoryRuntime(
     } catch (cause) {
       recordPage(cause instanceof DOMException && cause.name === "AbortError" ? "aborted" : "error");
       if (cause instanceof DOMException && cause.name === "AbortError") return;
+      if (chartWindowRef.current !== chartWindow) return;
       setHistoryState((current) => current.key === historyKey ? {
         ...current,
         error: cause instanceof ReplayHistoryProtocolError && cause.code === "HISTORY_DOWNLOAD_PENDING"
@@ -452,11 +525,13 @@ export function useReplayHistoryRuntime(
   }, [
     config?.base_interval,
     displayInterval,
+    fillTargetBars,
     hasMore,
     historyKey,
     provider,
     runtimeGeneration,
     sessionId,
+    snapshotTargetBars,
     usesSourceBucketProjection,
     viewer.seriesStore,
     viewer.historyBootstrapBeforeMs,
@@ -502,6 +577,7 @@ export function useReplayHistoryRuntime(
     revealRepairPending,
     runtime.store.dataEpoch,
     observedTimeMs,
+    oldestShownTime,
     viewportBeforeMs,
     viewportNeedsLatestRestore,
     viewportPagePending,

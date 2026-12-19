@@ -246,6 +246,7 @@
     "fills": [
         {
             "action": "OPEN_LONG",
+            "contract_multiplier": "1",
             "event_time_ms": 1560000,
             "fee": "0",
             "order_id": "ord-1",
@@ -259,6 +260,7 @@
         },
         {
             "action": "REVERSE_TO_SHORT",
+            "contract_multiplier": "1",
             "event_time_ms": 3300000,
             "fee": "0",
             "order_id": "ord-2",
@@ -654,8 +656,8 @@
     ],
     "hashes": {
         "decision_hash": "4a30b0f06e51ac24948ed2d1b263b0d740036ce2d5083226c28d86900a0e7964",
-        "fill_hash": "ef8ed60c27f094c78f9b432deb6d2a0f570432e612826a81f7ecd486103fe843",
-        "ledger_hash": "ca00e5aa262a64704e4f31b9b19f79af85348b892f89c51da27a11f8283a7351",
-        "report_hash": "sha256:eb2909f10c8b2c0c6b7cbf867a3cb5d8040f5f4849096324d0e709649d9378a1"
+        "fill_hash": "f070a298c98e171461b2eb6196617033aece3da776ea91c046d9d66d73bc9e37",
+        "ledger_hash": "6ebf60a0780d1e459590e068ec16296fd0301201f6cf2b8399980a12300f5c98",
+        "report_hash": "sha256:158b3d568d1807e48bedb21c3dc82951eef530c3ea5932f1c0123709bac8203b"
     }
 }

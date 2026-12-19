@@ -72,9 +72,13 @@ class OfficialTradeHistoryRepository:
             )
         return payload
 
-    def list_all_series(self, custom_only=False):
+    def list_all_series(self, custom_only=False, *, capture=None):
         result = []
-        for identity in self.trade_archive.list_verified_identities():
+        # Read local sidecars once in selection_snapshot. Candidates alone
+        # never establish coverage, even if a receipt still exists.
+        candidates = getattr(self.trade_archive, "list_selection_candidates", None)
+        identities = candidates() if candidates is not None else self.trade_archive.list_verified_identities()
+        for identity in identities:
             if venue_role_contract(
                 identity["exchange"], identity["market_type"], TRADES_HISTORY_ARCHIVE,
             ) != BINANCE_USDM_AGG_TRADES_ARCHIVE:
@@ -89,6 +93,8 @@ class OfficialTradeHistoryRepository:
                 "ranges": [[w.start_time_ms, w.end_time_ms] for w in windows],
             }
             revision = canonical_sha256(payload)
+            if capture is not None:
+                capture[revision] = (epoch, windows)
             path = self._path(revision)
             if not path.exists():
                 _atomic_write_json(path, payload)

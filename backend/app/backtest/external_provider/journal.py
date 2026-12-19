@@ -5,14 +5,16 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.backtest.strategy.protocol import StrategyProviderError
 
-from .contracts import ExternalProviderManifest
 from .messages import OPERATIONS, ValidatedReply, validate_reply
 from .repository import ExternalConnectionRepository
 from .wire import decode, digest, encode
+
+if TYPE_CHECKING:
+    from .contracts import ExternalProviderManifest
 
 
 def _fail(message: str, code: str = "PROVIDER_PROTOCOL_VIOLATION") -> None:

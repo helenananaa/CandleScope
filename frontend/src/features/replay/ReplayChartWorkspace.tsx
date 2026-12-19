@@ -40,7 +40,7 @@ import { createReplayChartWorkspaceRepository } from "./replayChartWorkspaceRepo
 import { useSharedReplayChartRuntime } from "./replayChartRuntimePool.js";
 import type { ReplayChartResourcePool } from "./replayChartRuntimePool.js";
 import type { ReplayRuntime, ReplayRuntimeLifecycle } from "./useReplayRuntime.js";
-import type { ReplayViewerRuntime } from "./useReplayViewerRuntime.js";
+import { replayCommandAdvancesCursor, type ReplayViewerRuntime } from "./useReplayViewerRuntime.js";
 import { ChartCalendarContext, chartCalendar } from "../market-data/chartCalendar.js";
 import { replayCalendarOffset } from "./replayViewportNavigation.js";
 import { useReplayChartProjection } from "./replayChartProjection.js";
@@ -57,7 +57,7 @@ import { replayWorkspaceDrawingCharts, useReplayWorkspaceDrawings } from "./useR
 import { replayRejectedDrawingsMessage } from "./replayDrawingRejections.js";
 import { Icon } from "../../components/icons/Icon.js";
 import { replayWorkspaceSelectionCommand } from "./replayWorkspaceSelection.js";
-import { ContractPriceBadge } from "../symbol-search/ContractPriceBadge.js";
+import { ContractPriceTag } from "../symbol-search/ContractPriceBadge.js";
 
 type HostName = "topBar" | "intervalSelector" | "toolbar" | "rightRail" | "featureSurfaces" | "statusBar";
 const HOST_NAMES: HostName[] = ["topBar", "intervalSelector", "toolbar", "rightRail", "featureSurfaces", "statusBar"];
@@ -111,7 +111,8 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
   const offsetMs = replayCalendarOffset(runRevealed, integrity.integrity?.effective_time_disclosure_policy,
     integrity.integrity?.start_selection.public_start.timeline_ms, runtime.store.replayStartMs);
   const calendar = useMemo(() => chartCalendar(offsetMs), [offsetMs]);
-  const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId, runRevealed);
+  const projection = useReplayChartProjection(runtime, track.track_id, cell.session.interval, runId, runRevealed,
+    replayCommandAdvancesCursor(controller.controlPending?.type));
   const active = workspace.view.activeCellId === cell.id;
   const scope = `replay:${runId}:${workspace.view.activeWorkspaceId}:${cell.id}`;
   const surface = useChartSurfaceRuntime();
@@ -457,7 +458,7 @@ export default function ReplayChartWorkspace({ runId, initialSession, runtime, v
               tabIndex={0} onPointerDown={() => focusCell(id)} onFocus={() => focusCell(id)}>
               <header className="multi-chart-cell-header" draggable={!workspace.view.layoutLocked}
                 onDragStart={(event) => writeChartCellDragData(event.dataTransfer, id)}>
-                <strong>{cell.session.symbol}</strong><ContractPriceBadge market={cell.session} /><span>{cell.session.interval}</span>
+                <strong>{cell.session.symbol}</strong>{track?.contract_price && <ContractPriceTag />}<span>{cell.session.interval}</span>
                 <IconButton size="sm" className="multi-chart-cell-drawing-visibility"
                   label={t(cell.drawingsHidden ? "drawing.showAll" : "drawing.hideAll")}
                   icon={<Icon name={cell.drawingsHidden ? "eye-off" : "eye"} size={14} />}

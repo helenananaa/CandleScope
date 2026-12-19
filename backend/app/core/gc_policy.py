@@ -14,7 +14,11 @@ garbage it finds.  On a running backend almost all of that heap is long-lived:
   loaded (``untrack_acyclic_tree``) instead of being frozen, because a frozen
   client that is later closed would pin its whole table forever.
 
-Neither step strands cyclic garbage: the freeze collects first and is undone
+* replay event views: immutable JSON values are sealed from the leaves up.
+  Only the fresh exact dict or tuple storing each view needs to be excluded.
+  This avoids revisiting every prior candle at each retained cursor.
+
+These steps do not strand cycles: the freeze collects first and is undone
 at shutdown, and untracking only applies to plain containers of acyclic data.
 """
 from __future__ import annotations
@@ -25,6 +29,8 @@ import gc
 import logging
 import sys
 import time
+from contextlib import contextmanager
+from threading import RLock
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -32,6 +38,41 @@ logger = logging.getLogger(__name__)
 _PLAIN_CONTAINERS = (dict, list, tuple)
 # Containers plus items visited between event-loop yields while untracking.
 _UNTRACK_BATCH_ITEMS = 20_000
+
+# A tape batch temporarily builds thousands of acyclic event and curve rows.
+# Let those rows die by reference counting before promoting them. Only tune
+# CPython's default three-generation policy, never an operator override.
+_DEFAULT_THRESHOLDS = (700, 10, 10)
+# A four-market tape window holds the source, ordered events and curve
+# rows at once. Give these short-lived rows room to expire together.
+# Keep the older generations and the operator's normal policy intact.
+_BATCH_THRESHOLDS = (32_768, 10, 10)
+_batch_lock = RLock()
+_batch_users = 0
+
+
+@contextmanager
+def replay_batch_gc():
+    """Share a bounded young-generation threshold across overlapping batches."""
+    global _batch_users
+    joined = False
+    if sys.implementation.name == "cpython" and sys.version_info < (3, 14):
+        with _batch_lock:
+            if _batch_users:
+                joined = True
+            elif gc.isenabled() and gc.get_threshold() == _DEFAULT_THRESHOLDS:
+                gc.set_threshold(*_BATCH_THRESHOLDS)
+                joined = True
+            if joined:
+                _batch_users += 1
+    try:
+        yield
+    finally:
+        if joined:
+            with _batch_lock:
+                _batch_users -= 1
+                if not _batch_users and gc.get_threshold() == _BATCH_THRESHOLDS:
+                    gc.set_threshold(*_DEFAULT_THRESHOLDS)
 
 
 def _bind_untrack() -> Any:
@@ -83,6 +124,17 @@ def unfreeze_startup_heap() -> None:
         return
     gc.unfreeze()
     _state["startup_freeze"] = None
+
+
+def untrack_sealed_json_storage(value: dict | tuple) -> None:
+    """Exclude a newly built, acyclic JSON container before publishing it.
+
+    Children must already be immutable and must not refer to this container.
+    Only plain built-in storage is eligible. A mapping proxy, subclass or
+    other wrapper has its own GC lifecycle and must remain tracked.
+    """
+    if _untrack is not None and (type(value) is dict or type(value) is tuple) and gc.is_tracked(value):
+        _untrack(value)
 
 
 async def untrack_acyclic_tree(*roots: object) -> int:

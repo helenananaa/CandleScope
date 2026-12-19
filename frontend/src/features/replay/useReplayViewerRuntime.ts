@@ -71,6 +71,16 @@ export type ReplayPhase5TradeType = Extract<ReplayV2CommandType,
   | "allocate_isolated_margin"
 >;
 
+/** Commands that move the replay cursor; their result arrives as stream frames. */
+export function replayCommandAdvancesCursor(type: ReplayV2CommandType | null | undefined): boolean {
+  return type === "advance"
+    || type === "advance_by"
+    || type === "advance_to"
+    || type === "step_base"
+    || type === "step_display"
+    || type === "step_event";
+}
+
 export function replayAdvanceIsCancelable(
   command: ReplayV2Command | null,
   allowBarDisplay = false,
@@ -337,6 +347,9 @@ export function coalesceReplayViewerSourceDeltas(
           )),
         }
       : {}),
+    ...(changed.some((delta) => delta.replayHistoryReset === true)
+      ? { replayHistoryReset: true }
+      : {}),
     source: "replay-viewer-source-burst",
   };
 }
@@ -434,8 +447,43 @@ function progressFromResult(result: ReplayV2CommandResult): Readonly<Record<stri
     : null;
 }
 
+// A BAR track can disappear and return between successive session changes.
+// Give this callback its own scope: sharing the viewer render's closure would
+// link the previous series preparation and cancellation handlers on every
+// alternating update, retaining all prior chart stores.
+function useAdvanceCancellation(
+  allowBarDisplayCancellation: boolean,
+  controlRef: { readonly current: ReplayV2Command | null },
+  buildCommand: (
+    type: ReplayV2CommandType, payload: Readonly<Record<string, ReplayV2Json>>, prefix: string,
+  ) => ReplayV2Command,
+  api: ReturnType<typeof useReplayOperations>["api"],
+  setProgress: (progress: ReturnType<typeof progressFromResult>) => void,
+) {
+  return useCallback(async (): Promise<ReplayV2CommandResult> => {
+    const active = controlRef.current;
+    if (!replayAdvanceIsCancelable(active, allowBarDisplayCancellation)) {
+      throw new Error("no cancelable advance is active");
+    }
+    if (active === null) throw new Error("no cancelable advance is active");
+    const command = buildCommand(
+      "cancel_advance",
+      { advance_command_id: active.command_id },
+      "cancel",
+    );
+    const result = await api.commandRun(command.run_id, command);
+    setProgress(progressFromResult(result));
+    return result;
+  }, [allowBarDisplayCancellation, buildCommand, api, controlRef, setProgress]);
+}
+
 export function useReplayViewerRuntime(
-  runtime: ReplayRuntime,
+  // Keep command callbacks independent of the rendered chart. The full
+  // runtime also owns marketData.view.bars for this particular render.
+  {
+    replayStore, clientInstanceId, lifecycle, actions: runtimeActions,
+    store: { sessionId, sessionConfig: config, dataEpoch, virtualTimeMs, revision, sourceSequence },
+  }: ReplayRuntime,
   options: ReplayViewerRuntimeOptions = {},
 ): ReplayViewerRuntime {
   const { operations, api, request: managedRequest } = useReplayOperations(options.runId, "viewer");
@@ -483,31 +531,35 @@ export function useReplayViewerRuntime(
     marketTracksRequestGateRef.current = createReplayMarketTracksRequestGate();
   }
   const marketTracksRequestGate = marketTracksRequestGateRef.current;
-  const sourceStore = runtime.replayStore.seriesStore;
-  const sessionId = runtime.store.sessionId;
-  const config = runtime.store.sessionConfig;
+  const sourceStore = replayStore.seriesStore;
   const baseInterval = config?.base_interval ?? null;
   const adapterDisplayInterval = config?.display_interval ?? null;
   const displayInterval = viewerState?.display_interval ?? null;
   const sourceExchange = config?.exchange ?? null;
   const sourceMarketType = config?.market_type ?? null;
   const sourceSymbol = config?.symbol ?? null;
-  const dataEpoch = runtime.store.dataEpoch;
-  const requiresTapeProjection = config?.source_kind === "agg_trade";
+  const sourceKind = config?.source_kind;
+  const requiresTapeProjection = sourceKind === "agg_trade";
   const requiresSourceBucketProjection = replayUsesAuthoritativeSourceBucketProjection(
-    config?.source_kind,
+    sourceKind,
     baseInterval,
     displayInterval,
   );
   const sourceSeriesKey = sourceStore.seriesKey;
-  const sourcePublicTimeMsRef = useRef(runtime.store.virtualTimeMs);
-  sourcePublicTimeMsRef.current = runtime.store.virtualTimeMs;
+  const sourcePublicTimeMsRef = useRef(virtualTimeMs);
+  sourcePublicTimeMsRef.current = virtualTimeMs;
   const viewerStores = useMemo(() => ({
     ownerSessionId: sessionId,
     viewerSeriesCache: new ReplayViewerSeriesCache(),
     unavailableSeriesStore: new SeriesWindowStore(),
   }), [sessionId]);
   const { viewerSeriesCache, unavailableSeriesStore } = viewerStores;
+  useEffect(() => {
+    const unsubscribe = sourceStore.subscribe((delta) => {
+      if (delta.replayHistoryReset === true) viewerSeriesCache.noteHistoryReset(sourceStore);
+    });
+    return () => { unsubscribe(); };
+  }, [sourceStore, viewerSeriesCache]);
   const prepareViewerSeries = useCallback((next: ReplayViewerState): void => {
     if (controllerOnly) return;
     if (baseInterval === null) throw new Error("replay base interval is unavailable");
@@ -517,8 +569,8 @@ export function useReplayViewerRuntime(
     )) {
       throw new Error("authoritative replay adapter is not projected at the base interval");
     }
-    if (config?.source_kind === "agg_trade" || replayUsesAuthoritativeSourceBucketProjection(
-      config?.source_kind,
+    if (sourceKind === "agg_trade" || replayUsesAuthoritativeSourceBucketProjection(
+      sourceKind,
       baseInterval,
       next.display_interval,
     )) {
@@ -537,7 +589,7 @@ export function useReplayViewerRuntime(
     controllerOnly,
     adapterDisplayInterval,
     baseInterval,
-    config?.source_kind,
+    sourceKind,
     sourceStore,
     viewerSeriesCache,
   ]);
@@ -713,7 +765,7 @@ export function useReplayViewerRuntime(
         identity: { exchange: sourceExchange, market_type: sourceMarketType, symbol: sourceSymbol,
           source_kind: "AGG_TRADE", base_interval: baseInterval, display_interval: displayInterval },
         source: sourceStore, target: seriesStore, authority: () => {
-          const current = runtime.replayStore.getAuthoritySnapshot();
+          const current = replayStore.getAuthoritySnapshot();
           return current.sessionId === sessionId && current.hasAuthoritativeSnapshot && current.virtualTimeMs !== null
             ? { generation: current.generation, sourceSequence: current.sourceSequence, virtualTimeMs: current.virtualTimeMs } : null;
         }, observation: observation => setTapeStatus(previous => ({ store: seriesStore,
@@ -726,7 +778,7 @@ export function useReplayViewerRuntime(
       const refresh = () => { if (!inlineCommandRef.current) tape.update(); };
       refreshProjectionRef.current = refresh;
       const unsubscribeSource = sourceStore.subscribe(refresh);
-      const unsubscribeAuthority = runtime.replayStore.subscribe(refresh);
+      const unsubscribeAuthority = replayStore.subscribe(refresh);
       refresh();
       return () => {
         unsubscribeSource(); unsubscribeAuthority(); tape.dispose();
@@ -740,7 +792,7 @@ export function useReplayViewerRuntime(
       const requestGate = createReplayViewerProjectionRequestGate();
       const refresh = () => {
         if (disposed || inlineCommandRef.current) return;
-        const boundaryMs = runtime.replayStore.getAuthoritySnapshot().virtualTimeMs;
+        const boundaryMs = replayStore.getAuthoritySnapshot().virtualTimeMs;
         const activeDataEpoch = dataEpoch;
         const trackId = viewerRef.current?.selected_track_id ?? null;
         if (sessionId === null
@@ -797,7 +849,7 @@ export function useReplayViewerRuntime(
           request.signal,
         ).then((response) => {
           if (disposed || !requestGate.isCurrent(requestKey, request)) return;
-          const latestBoundaryMs = runtime.replayStore.getAuthoritySnapshot().virtualTimeMs;
+          const latestBoundaryMs = replayStore.getAuthoritySnapshot().virtualTimeMs;
           if (response.session_id !== sessionId
             || response.track_id !== trackId
             || response.display_interval !== displayInterval
@@ -928,7 +980,7 @@ export function useReplayViewerRuntime(
     displayInterval,
     requiresSourceBucketProjection,
     requiresTapeProjection,
-    runtime.replayStore,
+    replayStore,
     seriesStore,
     sessionId,
     sourceExchange,
@@ -974,10 +1026,10 @@ export function useReplayViewerRuntime(
     prefix: string,
   ): ReplayV2Command => {
     return buildReplayViewerCommand({
-      store: runtime.replayStore, viewer: viewerRef.current,
-      clientInstanceId: runtime.clientInstanceId, commandId: commandId(prefix), type, payload,
+      store: replayStore, viewer: viewerRef.current,
+      clientInstanceId, commandId: commandId(prefix), type, payload,
     });
-  }, [runtime.clientInstanceId, runtime.replayStore]);
+  }, [clientInstanceId, replayStore]);
 
   const submitControl = useCallback(async (
     type: ReplayPhase3ControlType,
@@ -1004,14 +1056,14 @@ export function useReplayViewerRuntime(
     const command = buildCommand(type, boundPayload, "control");
     const includeDisplayTail = requiresSourceBucketProjection
       && type === "advance" && payload.basis === "DISPLAY_BAR" && payload.count === 1;
-    const previousBoundaryMs = runtime.replayStore.getAuthoritySnapshot().virtualTimeMs;
+    const previousBoundaryMs = replayStore.getAuthoritySnapshot().virtualTimeMs;
     inlineCommandRef.current = includeDisplayTail;
     const coordinated = includeDisplayTail && (streamedTracksRef.current?.tracks.filter(
       (track) => track.source_kind === "BAR" && track.subscription_tier === "FULL",
     ).length ?? 0) > 1;
     coordinatedPresentationRef.current = coordinated;
     bufferedMarketTracksRef.current = null;
-    const releasePresentation = includeDisplayTail ? runtime.lifecycle.beginPresentationBatch({ allowEquityChanges: coordinated }) : null;
+    const releasePresentation = includeDisplayTail ? lifecycle.beginPresentationBatch({ allowEquityChanges: coordinated }) : null;
     let completed = false;
     setControlPending(command);
     setEventStopMessage(null);
@@ -1038,18 +1090,12 @@ export function useReplayViewerRuntime(
       }
       publishViewerState(result.viewer_state);
       setProgress(progressFromResult(result));
-      const cursorAdvance = type === "advance"
-        || type === "advance_by"
-        || type === "advance_to"
-        || type === "step_base"
-        || type === "step_display"
-        || type === "step_event";
-      if (cursorAdvance) {
+      if (replayCommandAdvancesCursor(type)) {
         const converged = await waitForReplayStoreRevision(
-          runtime.replayStore,
+          replayStore,
           result.revision,
         );
-        if (!converged) runtime.actions.requestResync("v2-cursor-advance-ack-timeout");
+        if (!converged) runtimeActions.requestResync("v2-cursor-advance-ack-timeout");
         recordPerfEvent("replay.control.authority", { commandId: command.command_id, converged });
         if (includeDisplayTail && converged && previousBoundaryMs !== null && result.data.display_tail) {
           try {
@@ -1109,10 +1155,10 @@ export function useReplayViewerRuntime(
     failClosedAndRefreshMarketTracks,
     publishViewerState,
     refreshMarketTracks,
-    runtime.actions,
-    runtime.replayStore,
+    runtimeActions,
+    replayStore,
     requiresSourceBucketProjection,
-    runtime.lifecycle,
+    lifecycle,
   ]);
 
   const setDisplayInterval = useCallback(async (
@@ -1160,21 +1206,9 @@ export function useReplayViewerRuntime(
     }
   }, [api, buildCommand, failClosedAndRefreshMarketTracks, publishViewerState]);
 
-  const cancelAdvance = useCallback(async (): Promise<ReplayV2CommandResult> => {
-    const active = controlRef.current;
-    if (!replayAdvanceIsCancelable(active, allowBarDisplayCancellation)) {
-      throw new Error("no cancelable advance is active");
-    }
-    if (active === null) throw new Error("no cancelable advance is active");
-    const command = buildCommand(
-      "cancel_advance",
-      { advance_command_id: active.command_id },
-      "cancel",
-    );
-    const result = await api.commandRun(command.run_id, command);
-    setProgress(progressFromResult(result));
-    return result;
-  }, [allowBarDisplayCancellation, buildCommand, api]);
+  const cancelAdvance = useAdvanceCancellation(
+    allowBarDisplayCancellation, controlRef, buildCommand, api, setProgress,
+  );
 
   const submitTrackCommand = useCallback(async (
     type: Extract<ReplayV2CommandType,
@@ -1230,11 +1264,11 @@ export function useReplayViewerRuntime(
       },
       "select-track",
     );
-    if (runtime.store.sessionId !== result.session_id) {
+    if (sessionId !== result.session_id) {
       onSelectedSessionChange?.(result.session_id);
     }
     return result;
-  }, [onSelectedSessionChange, runtime.store, submitTrackCommand]);
+  }, [onSelectedSessionChange, sessionId, submitTrackCommand]);
 
   const setSubscriptionTier = useCallback(async (
     trackId: string,
@@ -1332,19 +1366,18 @@ export function useReplayViewerRuntime(
     signal?: AbortSignal,
   ): Promise<ReplayOrderPreview> => {
     const viewer = viewerRef.current;
-    const store = runtime.store;
-    if (viewer === null || store.virtualTimeMs === null || store.sessionId === null) {
+    if (viewer === null || virtualTimeMs === null || sessionId === null) {
       throw new Error("replay.v3 viewer is not preview-ready");
     }
     return api.previewOrder(
       viewer.run_id,
       {
         protocol: "replay.v3",
-        expected_revision: store.revision,
+        expected_revision: revision,
         expected_cursor: {
-          virtual_time_ms: store.virtualTimeMs,
-          source_sequence: store.sourceSequence,
-          revision: store.revision,
+          virtual_time_ms: virtualTimeMs,
+          source_sequence: sourceSequence,
+          revision,
         },
         position_intent: positionIntent,
         order,
@@ -1352,7 +1385,7 @@ export function useReplayViewerRuntime(
       },
       signal,
     );
-  }, [api, runtime.store]);
+  }, [api, sessionId, revision, virtualTimeMs, sourceSequence]);
 
   const orderCapacity = useCallback(async (
     context: ReplayOrderCapacityContext,
@@ -1360,26 +1393,25 @@ export function useReplayViewerRuntime(
     signal?: AbortSignal,
   ): Promise<ReplayOrderCapacity> => {
     const viewer = viewerRef.current;
-    const store = runtime.store;
-    if (viewer === null || store.virtualTimeMs === null || store.sessionId === null) {
+    if (viewer === null || virtualTimeMs === null || sessionId === null) {
       throw new Error("replay.v3 viewer is not capacity-ready");
     }
     return api.orderCapacity(
       viewer.run_id,
       {
         protocol: "replay.v3",
-        expected_revision: store.revision,
+        expected_revision: revision,
         expected_cursor: {
-          virtual_time_ms: store.virtualTimeMs,
-          source_sequence: store.sourceSequence,
-          revision: store.revision,
+          virtual_time_ms: virtualTimeMs,
+          source_sequence: sourceSequence,
+          revision,
         },
         position_intent: positionIntent,
         context,
       },
       signal,
     );
-  }, [api, runtime.store]);
+  }, [api, sessionId, revision, virtualTimeMs, sourceSequence]);
 
   const resyncHistoricalBook = useCallback(async (): Promise<void> => {
     const runId = viewerRef.current?.run_id;

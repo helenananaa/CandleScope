@@ -30,6 +30,7 @@ from ..models import (
 from ..period_summary import ReplayPeriodSummary
 from ..projection import ProjectionBatch, ProjectionCoalescer
 from ..sources.base import ReplayMarketSource
+from ..sources.trade_source import TradeReplaySource
 from .models import (
     MIN_TASK_EXIT_GRACE_SECONDS,
     MAX_SOURCE_GOAL_SCAN_EVENTS,
@@ -70,6 +71,11 @@ from .commit import CommitMixin
 from .checkpointing import CheckpointingMixin
 from .snapshots import SnapshotMixin
 from .streaming import StreamingMixin
+
+# How long the mailbox must stay empty before the page after a short first
+# page is read on a worker, so the read does not compete with the select and
+# the chart requests that follow it. Matches the idle WAL checkpoint delay.
+IDLE_PAGE_READ_DELAY_SECONDS = 0.75
 
 
 class ReplaySessionActor(
@@ -231,6 +237,11 @@ class ReplaySessionActor(
         self._last_checkpoint_source_sequence = 0
         self._last_checkpoint_virtual_ms = self._initial_virtual_time_ms
         self._task: asyncio.Task[None] | None = None
+        # Idle read of the page after a short first page. The loop time at
+        # which it may start moves with every request; the task is drained
+        # before the actor exits.
+        self._idle_page_at: float | None = None
+        self._background_page: asyncio.Task[None] | None = None
         self._ready = asyncio.Event()
         self._startup_error: BaseException | None = None
         self._accepting = False
@@ -459,6 +470,7 @@ class ReplaySessionActor(
         preserve_valuation: bool = False,
         indexed: bool = False,
         prepare_tape: bool = False,
+        resident_plan=None,
     ) -> dict[str, object]:
         """Plan one bounded immutable-source chunk from inside the mailbox."""
 
@@ -475,6 +487,7 @@ class ReplaySessionActor(
             preserve_valuation=preserve_valuation,
             indexed=indexed,
             prepare_tape=prepare_tape,
+            resident_plan=resident_plan,
         )
         self._offer_request(request)
         return await request.future
@@ -770,10 +783,13 @@ class ReplaySessionActor(
                     self._minimum_timeout(
                         self._lease_delay(),
                         self._projection_flush_delay(),
+                        self._idle_page_delay(),
                     )
                 )
                 if request is not None:
                     await self._handle_request(request)
+                else:
+                    self._start_idle_page_read()
         except asyncio.CancelledError:
             self._state = SessionState.ERROR
             self._accepting = False
@@ -817,8 +833,32 @@ class ReplaySessionActor(
             self._deferred_unsubscribes.clear()
             self._ready.set()
             self._last_snapshot = self._snapshot_value(materialize=False)
+            # The service releases the dataset pin after this task ends; the
+            # worker must not read the archive after that.
+            background, self._background_page = self._background_page, None
+            if background is not None:
+                await asyncio.gather(background, return_exceptions=True)
+
+    def _schedule_idle_page_read(self) -> None:
+        self._idle_page_at = (
+            asyncio.get_running_loop().time() + IDLE_PAGE_READ_DELAY_SECONDS
+        )
+
+    def _idle_page_delay(self) -> float | None:
+        if self._idle_page_at is None:
+            return None
+        return max(0.0, self._idle_page_at - asyncio.get_running_loop().time())
+
+    def _start_idle_page_read(self) -> None:
+        if self._idle_page_delay() != 0.0:
+            return
+        self._idle_page_at = None
+        if self._state is SessionState.PAUSED and type(self._source) is TradeReplaySource:
+            self._background_page = self._source.read_next_page_in_background()
 
     async def _handle_request(self, request: _ActorRequest) -> None:
+        if self._idle_page_at is not None:
+            self._schedule_idle_page_read()
         try:
             if isinstance(request, _CommandRequest):
                 if request.timing is not None:
@@ -860,15 +900,16 @@ class ReplaySessionActor(
                         request.future.set_result(result)
                     return
                 if not request.future.done():
-                    request.future.set_result(
-                        self._source_chunk_plan(
-                            target_time_ms=request.target_time_ms,
-                            max_events=request.max_events,
-                            screen_interactions=request.screen_interactions,
-                            preserve_valuation=request.preserve_valuation,
-                            prepare_tape=request.prepare_tape,
-                        )
+                    result = await self._source_chunk_plan(
+                        target_time_ms=request.target_time_ms,
+                        max_events=request.max_events,
+                        screen_interactions=request.screen_interactions,
+                        preserve_valuation=request.preserve_valuation,
+                        prepare_tape=request.prepare_tape,
+                        resident_plan=request.resident_plan,
                     )
+                    if not request.future.done():
+                        request.future.set_result(result)
             elif isinstance(request, _SourceGoalScanRequest):
                 result = await self._scan_source_goal(
                     max_events=request.max_events,
@@ -878,12 +919,12 @@ class ReplaySessionActor(
                     request.future.set_result(result)
             elif isinstance(request, _SourceEventsPageRequest):
                 if not request.future.done():
-                    request.future.set_result(
-                        self._source_events_page(
-                            after_sequence=request.after_sequence,
-                            limit=request.limit,
-                        )
+                    result = await self._source_events_page(
+                        after_sequence=request.after_sequence,
+                        limit=request.limit,
                     )
+                    if not request.future.done():
+                        request.future.set_result(result)
             elif isinstance(request, _SubscribeRequest):
                 self._handle_subscribe_request(request)
             elif isinstance(request, _UnsubscribeRequest):
@@ -891,14 +932,18 @@ class ReplaySessionActor(
             else:
                 await self._handle_shutdown_request(request)
         except ReplayDomainError as exc:
-            if not isinstance(request, _SourceEventsPageRequest) and (
-                exc.code is not ReplayErrorCode.DATASET_PENDING
-                or not isinstance(request, (_SourceChunkPlanRequest, _SourceGoalScanRequest))
-            ):
+            if not isinstance(request, (_SourceEventsPageRequest, _SourceChunkPlanRequest, _SourceGoalScanRequest)):
                 raise
-            # Return page errors and unpublished-history waits to the caller.
+            # The request has already left the queue. A failed preflight
+            # must wake its caller even when the actor fails closed below.
             if not request.future.done():
                 request.future.set_exception(exc)
+            if not isinstance(request, _SourceEventsPageRequest) and exc.code is not ReplayErrorCode.DATASET_PENDING:
+                raise
+        except asyncio.CancelledError:
+            if isinstance(request, (_SourceChunkPlanRequest, _SourceGoalScanRequest, _SourceEventsPageRequest)):
+                request.future.cancel()
+            raise
         finally:
             # Controller requests are serialized through the actor.  A valid
             # atomic command can itself take longer than the lease TTL, which
@@ -1077,12 +1122,14 @@ class ReplaySessionActor(
             self._state = SessionState.PAUSED
         self._emit_status("controller_expired", mandatory=True)
         component_state = self._component_state()
+        state_hash = self._compute_state_hash()
         checkpoint = self._checkpoint_codec.encode(
-            self._checkpoint_payload(component_state=component_state)
+            self._checkpoint_payload(component_state=component_state, state_hash=state_hash)
         )
         try:
             await self._commit_mutation(
                 kind="controller_expired",
+                state_hash=state_hash,
                 command=None,
                 result=None,
                 error=None,

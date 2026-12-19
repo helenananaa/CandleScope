@@ -6,6 +6,7 @@ from __future__ import annotations
 from .repositories.runs import TrainingRunRepository
 from app.replay.training.note_view import ReplayNoteView
 from .repositories.review import TrainingReviewRepository
+from .anchor_codec import PreparedAnchor
 from .repositories.markets import TrainingMarketRepository
 from .repositories.liquidations import TrainingLiquidationRepository
 from .repositories.advances import TrainingAdvanceRepository
@@ -75,9 +76,11 @@ from .models import (
     ViewerState,
     validate_v2_counter,
 )
+from .event_blocks import overlapping_market_keys
 from .multitrack import (
     GLOBAL_ORDERING_VERSION,
     StableMarketEvent,
+    event_sequence_ranges,
     global_ordering_hash,
     stable_market_event_order,
 )
@@ -85,6 +88,7 @@ from .schema import (
     migrate_training_schema,
 )
 from .review import (
+    PreparedReview,
     ReviewRecorder,
 )
 from .segments import (
@@ -99,6 +103,10 @@ class TrainingRunStore:
 
 
     def __init__(self, base_store: ReplaySQLiteStore) -> None:
+        # The run actor serializes advances. A later playback tick must not
+        # move the recovery bookmarks of any earlier, interrupted command.
+        self._tape_intent_commands: dict[str, str] = {}
+        self._pinned_tape_phases: dict[str, tuple[sqlite3.Connection, PhaseSummary]] = {}
         self.base_store = base_store
         self._review = ReviewRecorder(self)
         self._runs = TrainingRunRepository(base_store)
@@ -253,6 +261,10 @@ class TrainingRunStore:
         state: Mapping[str, object] | None,
         checkpoint: bytes | None,
         now_ms: int,
+        pinned_portfolio: Mapping[str, object] | None = None,
+        phase_checkpoints: Mapping[str, PreparedAnchor | bytes] | None = None,
+        prepared_review: PreparedReview | None = None,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> tuple[str, ...]:
         return self._review.append(
             connection,
@@ -262,6 +274,10 @@ class TrainingRunStore:
             state=state,
             checkpoint=checkpoint,
             now_ms=now_ms,
+            pinned_portfolio=pinned_portfolio,
+            phase_checkpoints=phase_checkpoints,
+            prepared_review=prepared_review,
+            anchor_checkpoints=anchor_checkpoints,
         )
 
     async def create_empty_run(
@@ -382,6 +398,10 @@ class TrainingRunStore:
                 "catalog_epoch": request.catalog_epoch,
                 "dataset_epoch": str(session_state["data_epoch"]),
                 "compatibility": "READY",
+                # New HEDGE runs keep one review node per mark window. A
+                # shell created by create_empty_run already stores 1, and the
+                # UPDATE below leaves an older shell's value as it was.
+                "hedge_review_nodes": 1,
                 "now_ms": now_ms,
             }
             if existing_shell:
@@ -1963,6 +1983,8 @@ class TrainingRunStore:
         risk_virtual_time_ms: int | None,
         cached_fingerprint: str | None,
         settle_fixed_funding: bool = False,
+        phase_marks: dict | None = None,
+        mark_accounting: liquidation_ops.MarkBatchAccounting | None = None,
     ) -> str | None:
         run = connection.execute(
             """
@@ -1978,6 +2000,7 @@ class TrainingRunStore:
             connection,
             run_id=run_id,
             now_ms=now_ms,
+            phase_marks=phase_marks,
         )
         from .persistence.hedge_fixed_funding import settle as settle_fixed_hedge_funding
 
@@ -2026,6 +2049,7 @@ class TrainingRunStore:
             now_ms=now_ms,
             trigger_virtual_time_ms=risk_virtual_time_ms,
             refresh_current_equity=True,
+            mark_accounting=mark_accounting,
         )
         return account_marks_ops.hedge_risk_fingerprint(connection, run_id=run_id)
 
@@ -2343,6 +2367,8 @@ class TrainingRunStore:
                     "catalog_epoch": str(parent["catalog_epoch"]),
                     "dataset_epoch": str(parent["dataset_epoch"]),
                     "compatibility": "READY",
+                    # A fork continues the parent's history with its review rule.
+                    "hedge_review_nodes": int(parent["hedge_review_nodes"]),
                     "now_ms": now_ms,
                 },
             )
@@ -3535,15 +3561,31 @@ class TrainingRunStore:
         events: Sequence[StableMarketEvent],
         *,
         materialize_portfolio: bool = True,
+        partial_hedge_time_ms: int | None = None,
     ) -> dict[str, object]:
         ordered = stable_market_event_order(events)
 
-        return await self.base_store.run_extension_write(
-            lambda connection: self._record_global_events_in_transaction(
+        def write(connection):
+            if partial_hedge_time_ms is not None:
+                # An exact trade count can stop between prints at one time.
+                # Publish fills at the last settled mark, but leave new marks,
+                # funding and liquidation decisions for the complete cohort.
+                now = self.base_store._validated_now_ms()
+                account_marks_ops.apply_hedge_mark_projection(connection, run_id=run_id, now_ms=now)
+                liquidation_ops.detect_contract_liquidations(
+                    connection, run_id=run_id, now_ms=now,
+                    trigger_virtual_time_ms=partial_hedge_time_ms,
+                    refresh_current_equity=True, detect_new_cases=False,
+                )
+            return self._record_global_events_in_transaction(
                 connection, run_id=run_id, ordered=ordered,
                 materialize_portfolio=materialize_portfolio,
             )
-        )
+
+        if partial_hedge_time_ms is not None:
+            # This projection cannot certify the next full risk pass.
+            self._hedge_risk_fingerprints.pop(run_id, None)
+        return await self.base_store.run_extension_write(write)
 
     def _record_global_events_in_transaction(
         self,
@@ -3554,6 +3596,9 @@ class TrainingRunStore:
         materialize_portfolio: bool,
         checkpoint_boundary: bool = True,
         prepared_hashes=None,
+        tape_review_session: str | None = None,
+        defer_intent: bool = False,
+        anchor_checkpoints: Mapping[str, PreparedAnchor] | None = None,
     ) -> dict[str, object]:
         if prepared_hashes is not None:
             prepared_hashes.validate(ordered)
@@ -3580,55 +3625,46 @@ class TrainingRunStore:
             )
         )
         now_ms = self.base_store._validated_now_ms()
-        sequence_ranges: dict[str, tuple[int, int]] = {}
-        for event in ordered:
-            current_range = sequence_ranges.get(event.market_track_stable_id)
-            if current_range is None:
-                sequence_ranges[event.market_track_stable_id] = (
-                    event.source_sequence,
-                    event.source_sequence,
-                )
-            else:
-                sequence_ranges[event.market_track_stable_id] = (
-                    min(current_range[0], event.source_sequence),
-                    max(current_range[1], event.source_sequence),
-                )
-        existing_by_identity: dict[tuple[str, int], Mapping[str, object]] = {}
-        if sequence_ranges:
-            range_clauses: list[str] = []
-            range_parameters: list[object] = [run_id]
-            for track_id, (first_sequence, last_sequence) in sorted(
-                sequence_ranges.items()
-            ):
-                range_clauses.append(
-                    "(track_id = ? AND source_sequence BETWEEN ? AND ?)"
-                )
-                range_parameters.extend((track_id, first_sequence, last_sequence))
+        # The tape worker can prepare the bounds alongside the hashes. The
+        # actual identity and ordering checks still need this transaction.
+        sequence_ranges = (prepared_hashes.ranges if prepared_hashes is not None
+                           else event_sequence_ranges(ordered))
+        existing_by_identity: dict[tuple[str, int], tuple[int, int, str, int]] = {}
+        # A large OR across tracks can make SQLite scan the entire run for
+        # each batch. Probe the (run, track, sequence) index independently.
+        for track_id, first_sequence, last_sequence in sequence_ranges:
             existing_rows = connection.execute(
-                f"""
-                SELECT global_sequence, actual_event_time_ms, event_phase,
-                       track_id, source_sequence
+                """
+                SELECT actual_event_time_ms, event_phase, source_sequence
                 FROM replay_training_global_event
-                WHERE run_id = ? AND ({" OR ".join(range_clauses)})
+                WHERE run_id = ? AND track_id = ? AND source_sequence BETWEEN ? AND ?
                 """,
-                tuple(range_parameters),
-            ).fetchall()
-            existing_by_identity = {
-                (str(row["track_id"]), int(row["source_sequence"])): row
-                for row in existing_rows
-            }
+                (run_id, track_id, first_sequence, last_sequence),
+            )
+            for row in existing_rows:
+                sequence = int(row["source_sequence"])
+                existing_by_identity[track_id, sequence] = (
+                    int(row["actual_event_time_ms"]), int(row["event_phase"]), track_id, sequence
+                )
+            for key in overlapping_market_keys(connection, run_id, track_id, first_sequence, last_sequence):
+                existing_by_identity[track_id, key[3]] = key
         inserted = 0
         insert_rows: list[tuple[object, ...]] = []
-        for event_index, event in enumerate(ordered):
+        # Only append whole blocks after probing the durable identities in
+        # this transaction. Retries, overlaps and regressions use the original
+        # per-event checks, including the precise domain error on conflicts.
+        if (prepared_hashes is not None and (prepared_hashes.blocks or prepared_hashes.packed is not None)
+                and not existing_by_identity
+                and global_sequence + len(ordered) <= 2**63 - 1
+                and (tail_key is None or ordered[0].ordering_key > tail_key)):
+            inserted = prepared_hashes.insert_blocks(connection, run_id, global_sequence, now_ms)
+            global_sequence += inserted
+            tail_key = ordered[inserted - 1].ordering_key
+        for event_index in range(inserted, len(ordered)):
+            event = ordered[event_index]
             identity = (event.market_track_stable_id, event.source_sequence)
-            exists = existing_by_identity.get(identity)
-            if exists is not None:
-                existing_key = (
-                    int(exists["actual_event_time_ms"]),
-                    int(exists["event_phase"]),
-                    str(exists["track_id"]),
-                    int(exists["source_sequence"]),
-                )
+            existing_key = existing_by_identity.get(identity)
+            if existing_key is not None:
                 if existing_key != event.ordering_key:
                     raise TrainingRunError(
                         "GLOBAL_EVENT_IDENTITY_MISMATCH",
@@ -3660,20 +3696,14 @@ class TrainingRunStore:
                     event.event_phase,
                     event.market_track_stable_id,
                     event.source_sequence,
-                    (global_ordering_hash((event,)) if prepared_hashes is None
+                    (global_ordering_hash((event,)) if prepared_hashes is None or prepared_hashes.packed is not None
                      else prepared_hashes.values[event_index]),
                     now_ms,
                 ),
             )
-            existing_by_identity[identity] = {
-                "global_sequence": global_sequence,
-                "actual_event_time_ms": event.actual_event_time_ms,
-                "event_phase": event.event_phase,
-                "track_id": event.market_track_stable_id,
-                "source_sequence": event.source_sequence,
-            }
             inserted += 1
             tail_key = event.ordering_key
+            existing_by_identity[identity] = tail_key
         connection.executemany(
             """
             INSERT INTO replay_training_global_event(
@@ -3713,18 +3743,17 @@ class TrainingRunStore:
                 record_portfolio_point(self, connection, run_id=run_id,
                     session_id=str(selected['adapter_session_id']),
                     actual_time_ms=ordered[-1].actual_event_time_ms,sequence=global_sequence)
-            self._append_review_timeline_event(
-                connection,
-                run_id=run_id,
-                session_id=str(selected["adapter_session_id"]),
-                context={
-                    "kind": "SOURCE_EVENT",
-                },
-                state=None,
-                checkpoint=None,
-                now_ms=now_ms,
-            )
-        if run_id in getattr(self, "_tape_intent_runs", ()):
+            # A pinned tape phase appends its own review frame immediately
+            # below this call. Use that same projection for source events.
+            if tape_review_session is None:
+                self._append_review_timeline_event(
+                    connection, run_id=run_id, session_id=str(selected["adapter_session_id"]),
+                    context={"kind": "SOURCE_EVENT"}, state=None, checkpoint=None, now_ms=now_ms,
+                    anchor_checkpoints=anchor_checkpoints,
+                )
+            elif selected["adapter_session_id"] != tape_review_session:
+                raise ValueError("tape review lost its selected session")
+        if not defer_intent and run_id in self._tape_intent_commands:
             from .tape_phases import update_intent
             update_intent(self, connection, run_id)
         return {
@@ -3770,7 +3799,7 @@ class TrainingRunStore:
                     connection, run_id=run_id, session_id=fork_root_session_id,
                     context={"kind": "INITIAL"}, state=None, checkpoint=None, now_ms=now_ms,
                 )
-            if run_id in getattr(self, "_tape_intent_runs", ()):
+            if run_id in self._tape_intent_commands:
                 from .tape_phases import update_intent
                 update_intent(self, connection, run_id)
             return result
@@ -4472,6 +4501,11 @@ class TrainingRunStore:
     ) -> None:
         if revealed_price_bounds is None:
             revealed_price_bounds = getattr(self, "_tape_interval_bounds", {}).get(session_id)
+        pinned = self._pinned_tape_phases.pop(session_id, None)
+        if pinned is not None:
+            if pinned[0] is not connection or phase_summary is not None:
+                raise ValueError("mismatched tape phase writer")
+            phase_summary = pinned[1]
         cursor = state.get("cursor")
         if not isinstance(cursor, Mapping):
             return
@@ -4539,6 +4573,12 @@ class TrainingRunStore:
             return
         account = component_state.get("account")
         equity = account.get("equity") if isinstance(account, Mapping) else None
+        if pinned is not None:
+            # The actor's print mark belongs to its own curve. Keep the last
+            # settled portfolio equity while staging this fixed-mark phase.
+            # The coordinator reapplies the pinned marks, checks the complete
+            # account fingerprint and aborts on any change before publication.
+            equity = track["run_equity"]
         selected = str(track["selected_track_id"]) == str(track["track_id"])
         if selected and isinstance(equity, str):
             connection.execute(
@@ -4754,11 +4794,11 @@ class TrainingRunStore:
                 track_id=track_id,
                 now_ms=now_ms,
             )
-        mutation_command_type: object | None = (
-            InternalCommandType.MULTI_SHARED_INDEXED_INTERVAL.value
-            if phase_summary is not None
-            else None
-        )
+        mutation_command_type: object | None = None
+        if pinned is not None:
+            mutation_command_type = "advance_by"
+        elif phase_summary is not None:
+            mutation_command_type = InternalCommandType.MULTI_SHARED_INDEXED_INTERVAL.value
         if latest_mutation is not None and latest_mutation["kind"] == "command":
             try:
                 mutation_payload = json.loads(str(latest_mutation["payload_json"]))
@@ -4784,6 +4824,10 @@ class TrainingRunStore:
             in {
                 "step",
                 "advance_by",
+                # The ordered tape clock defers EOF until the whole cohort
+                # settles. An earlier adapter may still expose its print price
+                # here. Risk must see the complete set of pinned marks below.
+                InternalCommandType.STEP_DEFER_TERMINAL.value,
                 InternalCommandType.EXECUTE_HISTORICAL_BOOK_CLOSE.value,
                 InternalCommandType.EXECUTE_REVEALED_REFERENCE_CLOSE.value,
                 "_training_fast_forward_final_state",

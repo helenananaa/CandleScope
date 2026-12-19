@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.data_engine.storage.archive_paths import archive_io_path
 from app.data_engine.storage.raw_trade_archive import (
     RawAggTradeSelectionWindow,
     VerifiedRawAggTradeBarWindow,
@@ -58,7 +59,7 @@ def test_retired_day_is_hidden_and_recoverable_after_interruption(tmp_path, monk
                "end_time_ms": TRADE_REPLAY_START_MS + INTERVAL_MS - 1}
     expected = local.freeze_dataset(**request)
     before_epoch, before_windows = remote.selection_snapshot(**identity)
-    receipt, = cache_root.glob("exchange=*/market_type=*/symbol=*/date=*/_verified_import.json")
+    receipt, = local.root.glob("exchange=*/market_type=*/symbol=*/date=*/_verified_import.json")
     originals = {file.name: file.read_bytes() for file in receipt.parent.iterdir()}
     day = date(2026, 6, 1)
     day_id = "sha256:" + hashlib.sha256(originals[receipt.name]).hexdigest()
@@ -113,7 +114,7 @@ def test_retired_day_is_hidden_and_recoverable_after_interruption(tmp_path, monk
     with pytest.raises(VerifiedTradeDayRetired):
         remote._materialize_official_day(**identity, day=day)
     with pytest.raises(VerifiedTradeDayRetired):
-        remote._materialize_receipt(receipt.relative_to(cache_root).as_posix())
+        remote._materialize_receipt(receipt.relative_to(local.root).as_posix())
     metadata = VerifiedRawAggTradeDay(**json.loads(originals[receipt.name])["metadata"])
     with pytest.raises(VerifiedTradeDayRetired):
         local.import_verified_day(iter(()), metadata)
@@ -143,7 +144,7 @@ def test_retired_day_reclaim_is_bounded_and_resumes_after_unlink(tmp_path, monke
 
     root = tmp_path / "archive"
     archive = verified_trade_archive(root)
-    receipt, = root.glob("exchange=*/market_type=*/symbol=*/date=*/_verified_import.json")
+    receipt, = archive.root.glob("exchange=*/market_type=*/symbol=*/date=*/_verified_import.json")
     day_id = "sha256:" + hashlib.sha256(receipt.read_bytes()).hexdigest()
     identity = ("binance", "futures", "BTCUSDT")
 
@@ -283,7 +284,7 @@ def test_freeze_reuses_verified_day_after_catalog_changes(
         offline_origin.mkdir()
         restarted = RemoteRawAggTradeArchive(cache_root, offline_origin)
         assert restarted.selection_snapshot(**identity) == (epoch, windows)
-    (cache_root / expected.objects[0].object_id).unlink()
+    (local.root / expected.objects[0].object_id).unlink()
     after_removal, remaining = remote.selection_snapshot(**identity)
     assert after_removal != epoch
     if origin_state == "unavailable":
@@ -357,7 +358,7 @@ def test_remote_agg_trade_selection_uses_receipts_without_bar_parity_proofs(
     assert diagnostics["materialization_failures"] == 0
 
     # A mirrored partition remains recoverable if one local body is corrupt.
-    damaged = cache_root / frozen.objects[0].object_id
+    damaged = remote.cache.root / frozen.objects[0].object_id
     damaged.write_bytes(b"corrupt cached parquet")
     repaired = remote.freeze_dataset(
         exchange="binance", market_type="futures", symbol="BTCUSDT",
@@ -403,8 +404,8 @@ def test_remote_agg_trade_compatibility_is_independent_of_partial_body_cache(
     empty = RemoteRawAggTradeArchive(tmp_path / "empty", origin_root)
     partial_root = tmp_path / "partial"
     first = dataset_ref.objects[0]
-    source = origin_root / first.object_id
-    destination = partial_root / first.object_id
+    source = origin.root / first.object_id
+    destination = archive_io_path(partial_root / first.object_id)
     destination.parent.mkdir(parents=True)
     destination.write_bytes(source.read_bytes())
     partial = RemoteRawAggTradeArchive(partial_root, origin_root)

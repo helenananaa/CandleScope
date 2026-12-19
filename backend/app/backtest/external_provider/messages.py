@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.backtest.strategy.protocol import (
     ObservationFrame,
@@ -13,8 +13,10 @@ from app.backtest.strategy.protocol import (
     StrategyProviderError,
 )
 
-from .contracts import ExternalProviderManifest
 from .wire import decode, digest, encode
+
+if TYPE_CHECKING:
+    from .contracts import ExternalProviderManifest
 
 OPERATIONS = frozenset({"prepare", "warmup", "step", "onExecutionReport", "close"})
 _ERRORS = frozenset({"PROVIDER_PROTOCOL_VIOLATION", "PROVIDER_TIMEOUT", "PROVIDER_CRASH_UNRECOVERABLE", "BUDGET_EXCEEDED"})

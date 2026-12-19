@@ -28,8 +28,10 @@ class ChartFillCallbacks:
             phase=phase, market=dict(self.market), bar=dict(bar.payload), features=features,
             account_view=_pine_account_view(self.kernel))
         plan = self.planner.plan(output, context=_planning_context(self.kernel.execution, event))
-        if plan.decision is None:
-            plan.decision = {"sequence": sequence, "kind": "NO_OUTPUT", "stateHash": self.session.provider.state_hash}
+        if getattr(plan, "decision", None) is None:
+            from .strategy.host_planner import HostPlan
+            plan = HostPlan(plan, decision={"sequence": sequence, "kind": "NO_OUTPUT",
+                                            "stateHash": self.session.provider.state_hash})
         return plan
 
     def on_fill(self, trade, forming):

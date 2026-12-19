@@ -10,10 +10,12 @@ import secrets
 import sqlite3
 import time
 import uuid
+from bisect import bisect_left
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
+from operator import attrgetter
 from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Callable, Mapping, Sequence, TypeVar
@@ -36,7 +38,12 @@ from .actor import (
     ActorStreamSubscription,
     ReplaySessionActor,
 )
-from .bars.builder import ReplayBarBuilder, assess_bar_builder_capability
+from .bars.builder import (
+    BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION,
+    PublishedClosedRows,
+    ReplayBarBuilder,
+    assess_bar_builder_capability,
+)
 from .bars.trade_builder import TradeReplayBarBuilder
 from .broker.execution import ConservativeBarBroker
 from .broker.models import (
@@ -126,7 +133,7 @@ from .sources.bar_source import (
     BarReplaySource,
     PagedBarReplaySource,
 )
-from .sources.trade_reader import PagedReplayTradeReader
+from .sources.trade_reader import PagedReplayTradeReader, ResidentTradePages
 from .sources.trade_source import TradeReplaySource
 from .storage.sqlite_store import ReplaySQLiteStore, StoredCommand
 from .training.raw_trade_retention import register_store as register_trade_reference_store
@@ -161,6 +168,9 @@ TRADE_SESSION_REF_SCHEMA_VERSION = "replay-trade-session-ref.v1"
 PAGED_BAR_SESSION_DATASET_SCHEMA_VERSION = "replay-paged-bar-session-dataset.v1"
 PAGED_BAR_SESSION_REF_SCHEMA_VERSION = "replay-paged-bar-session-ref.v1"
 BAR_REPLAY_RETAINED_TAIL_BARS = 2_048
+# A tape seed folds at most one trade page of minutes (TapeDisplayProjection).
+_PUBLISHED_HEAD_ROWS = 8_192
+_OPEN_TIME = attrgetter("open_time_ms")
 _TaskResult = TypeVar("_TaskResult")
 
 
@@ -242,6 +252,7 @@ class ReplayService:
                 else ReplayHistoryRepository(settings.replay_history_archive_dir)
             )
         self._raw_trade_archive = raw_trade_archive or DisabledRawAggTradeArchive()
+        self.resident_trade_pages = ResidentTradePages()
         self._official_trade_catalog = None
         if repository is None and isinstance(self._raw_trade_archive, RemoteRawAggTradeArchive):
             official_history = OfficialTradeHistoryRepository(
@@ -560,7 +571,7 @@ class ReplayService:
             ) from exc
         if source is SourceKind.AGG_TRADE:
             try:
-                self._require_trade_capability()
+                await self._require_trade_capability()
             except ReplayDomainError as exc:
                 raise self._blind_safe_dataset_error(blind_mode, exc) from exc
         try:
@@ -611,18 +622,28 @@ class ReplayService:
     ) -> tuple[str, tuple[ReplayCatalogEntry, ...]]:
         if source_kind is SourceKind.BAR:
             return snapshot.catalog_epoch, snapshot.entries
+        selections: dict[str, tuple[str, tuple[RawAggTradeSelectionWindow, ...]]] = {}
         if self._official_trade_catalog is not None:
-            # Official availability and committed local days both contribute
-            # to the aggregate-trade selection catalog.
+            # A revision already binds the exact trade epoch and windows read
+            # during this build. Keep them local to this call, even on a catalog
+            # cache hit. Window selection and the subsequent epoch check reread.
+            history = self._repository.official
+            reader = (
+                partial(history.list_all_series, capture=selections)
+                if history.trade_archive is self._raw_trade_archive else None
+            )
             snapshot = await asyncio.to_thread(
                 self._official_trade_catalog.build,
                 warmup_bars=snapshot.warmup_bars,
                 horizon_ms=snapshot.horizon_ms,
                 quality_mode=snapshot.quality_mode,
+                _list_all=reader,
             )
         filtered: list[tuple[ReplayCatalogEntry, str | None]] = []
         for entry in snapshot.entries:
-            trade_epoch, eligible_ranges = await self._trade_eligible_ranges(entry)
+            trade_epoch, eligible_ranges = await self._trade_eligible_ranges(
+                entry, captured=selections.get(entry.source_revision or ""),
+            )
             if not eligible_ranges:
                 continue
             filtered.append(
@@ -703,7 +724,7 @@ class ReplayService:
         self._ensure_available(blind_mode=config.blind_mode)
         if config.source_kind is SourceKind.AGG_TRADE:
             try:
-                self._require_trade_capability()
+                await self._require_trade_capability()
             except ReplayDomainError as exc:
                 raise self._blind_safe_dataset_error(config, exc) from exc
         try:
@@ -1357,12 +1378,13 @@ class ReplayService:
         _internal_training_selection: Mapping[str, object] | None = None,
         _extension_factory: Callable[..., object] | None = None,
         _internal_execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
+        _internal_history_start_ms: int | None = None,
     ) -> dict[str, object]:
         if not isinstance(config, ReplaySessionConfig):
             raise TypeError("config must be ReplaySessionConfig")
         self._ensure_available(blind_mode=config.blind_mode)
         if config.source_kind is SourceKind.AGG_TRADE:
-            self._require_trade_capability()
+            await self._require_trade_capability()
         if config.execution_model is not ExecutionModel.PAPER_LINEAR_V1:
             raise ReplayDomainError(
                 ReplayErrorCode.UNSUPPORTED_EXECUTION_MODEL,
@@ -1520,6 +1542,7 @@ class ReplayService:
                 forked=False,
                 extension_factory=_extension_factory,
                 execution_mode=_internal_execution_mode,
+                history_start_ms=_internal_history_start_ms,
             )
         except ReplayDomainError as exc:
             if config.blind_mode:
@@ -1545,6 +1568,7 @@ class ReplayService:
         initial_horizon_ms: int | None = None,
         extension_factory: Callable[..., object] | None = None,
         execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
+        history_start_ms: int | None = None,
     ) -> dict[str, object]:
         """Bind an immutable prefix while persisting the complete requested horizon.
 
@@ -1596,7 +1620,7 @@ class ReplayService:
             return await self._create_from_dataset(
                 config=config, actual_dataset=initial_dataset, bar_paging_manifest=manifest,
                 restore_checkpoint=None, forked=False, extension_factory=extension_factory,
-                execution_mode=execution_mode,
+                execution_mode=execution_mode, history_start_ms=history_start_ms,
             )
         except ReplayDomainError as exc:
             if config.blind_mode:
@@ -1743,6 +1767,7 @@ class ReplayService:
         preserve_valuation: bool = False,
         indexed: bool = False,
         prepare_tape: bool = False,
+        resident_plan=None,
     ) -> dict[str, object]:
         """Return one bounded, read-only source scan plan for training replay."""
 
@@ -1754,7 +1779,64 @@ class ReplayService:
                 preserve_valuation=preserve_valuation,
                 indexed=indexed,
                 prepare_tape=prepare_tape,
+                resident_plan=resident_plan,
             )
+
+    def has_prepared_bar_interval(self, session_id: str) -> bool:
+        """Scheduling hint only. The actor still verifies the source and index."""
+        handle = self._sessions.get(session_id)
+        return handle is not None and getattr(handle.actor, "_prepared_bar_interval", None) is not None
+
+    def published_tape_builder(
+        self, session_id: str, epoch: str, sequence: int, boundary: int,
+    ) -> Mapping[str, object] | None:
+        # Read the actor's published ring on its event loop. Pending candidates
+        # are private until the full group commits, including on rollback.
+        # Only a snapshot at exactly the selected sequence and no later than
+        # the selected time qualifies, even when the actor has moved on. A
+        # quiet track can publish one sequence at several times, so skip the
+        # later ones rather than stopping at them.
+        handle = self._sessions.get(session_id)
+        if handle is None:
+            return None
+        event = handle.actor._events.recent_snapshot(
+            lambda event: event.data_epoch == epoch and event.virtual_time_ms <= boundary
+            and event.data["snapshot"]["cursor"]["source_sequence"] == sequence
+        )
+        if event is None:
+            return None
+        builder = event.data["snapshot"]["components"].get("bar_builder")
+        if builder is None or builder.get("schema_version") != "replay-trade-bar-builder-state.v1":
+            return None
+        return self._with_published_head(handle, epoch, builder)
+
+    @staticmethod
+    def _with_published_head(handle, epoch, builder):
+        """Put older rows from the live window before a published closed tail.
+
+        A v2 state writes only the last closed bars. A tape viewer seed may
+        need more, and the actor's in-memory window still has them. Rows
+        before the published tail's first bar are committed history, so any
+        live row before a matching first bar is the row the snapshot would
+        have carried. A worker may be moving the live builder, so copy the
+        window once and find the tail in the copy.
+        """
+        nested = builder["bar_builder"]
+        if (nested.get("schema_version") != BAR_BUILDER_TAIL_STATE_SCHEMA_VERSION
+                or not nested["closed_prefix_count"] or handle.actor._data_epoch != epoch):
+            return builder
+        live = getattr(getattr(handle.actor._reducer, "_bar_builder", None), "bar_builder", None)
+        if live is None:
+            return builder
+        rows = list(live._closed_bars)
+        first = nested["closed_bars"][0]
+        index = bisect_left(rows, first["open_time_ms"], key=_OPEN_TIME)
+        if not index or index == len(rows) or rows[index].to_dict() != dict(first):
+            return builder
+        head = rows[max(0, index - _PUBLISHED_HEAD_ROWS):index]
+        return {**builder, "bar_builder": {
+            **nested, "closed_bars": PublishedClosedRows(head, nested["closed_bars"]),
+        }}
 
     def prepared_history_repository(self, session_id: str, data_epoch: str):
         from .broker.prepared_display import PreparedDisplayRepository
@@ -1921,6 +2003,7 @@ class ReplayService:
                         self._raw_trade_archive,
                         handle.trade_dataset_ref,
                         page_rows=self.settings.trade_page_rows,
+                        pin_token=handle.trade_pin_token,
                     ),
                     time_offset_ms=(
                         handle.actor_dataset.replay_start_ms
@@ -2860,7 +2943,15 @@ class ReplayService:
         broker_config: BrokerConfig | None = None,
         extension_factory: Callable[..., object] | None = None,
         execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
+        history_start_ms: int | None = None,
     ) -> dict[str, object]:
+        """Create a session, new or restored from ``restore_checkpoint``.
+
+        ``history_start_ms`` is the actual open time before which the run's
+        chart history refuses rows (a fixed visible-history duration). A new
+        BAR session whose frozen warmup starts earlier keeps checkpointing
+        its whole window: its snapshot is the only source of those rows.
+        """
         session_id = self._session_id_factory()
         if (
             session_id in self._sessions
@@ -2912,6 +3003,12 @@ class ReplayService:
                 if restore_checkpoint is None
                 else self._checkpoint_max_closed_bars(restore_checkpoint)
             ),
+            # A restored builder follows the state it restores.
+            whole_window=(
+                restore_checkpoint is None
+                and history_start_ms is not None
+                and actual_dataset.rows[0].open_time_ms < history_start_ms
+            ),
         )
         self._datasets.pin(session_id, actor_dataset)
         trade_pin_token: str | None = None
@@ -2932,6 +3029,7 @@ class ReplayService:
                 config=actor_config,
                 dataset=actor_dataset,
                 trade_dataset_ref=trade_dataset_ref,
+                trade_pin_token=trade_pin_token,
                 bar_paging_manifest=bar_paging_manifest,
                 actual_dataset=actual_dataset,
                 reducer=reducer,
@@ -3256,6 +3354,7 @@ class ReplayService:
                     config=config,
                     dataset=actor_dataset,
                     trade_dataset_ref=trade_dataset_ref,
+                    trade_pin_token=trade_pin_token,
                     bar_paging_manifest=bar_paging_manifest,
                     actual_dataset=actual_dataset,
                     reducer=reducer,
@@ -3343,6 +3442,7 @@ class ReplayService:
         config: ReplaySessionConfig,
         dataset: BarDatasetSnapshot,
         trade_dataset_ref: TradeDatasetRef | None,
+        trade_pin_token: str | None = None,
         bar_paging_manifest: Mapping[str, object] | None,
         actual_dataset: BarDatasetSnapshot,
         reducer: ConservativeBarBroker,
@@ -3367,6 +3467,8 @@ class ReplayService:
                         self._raw_trade_archive,
                         trade_dataset_ref,
                         page_rows=self.settings.trade_page_rows,
+                        publish_pages=self.resident_trade_pages,
+                        pin_token=trade_pin_token,
                     ),
                     time_offset_ms=time_offset_ms,
                     blind_mode=config.blind_mode,
@@ -4219,6 +4321,7 @@ class ReplayService:
         actual_dataset: BarDatasetSnapshot | None = None,
         execution_mode: str = PAPER_LINEAR_EXECUTION_MODE,
         max_closed_bars_override: int | None = None,
+        whole_window: bool = False,
     ) -> ConservativeBarBroker:
         dataset_retention_bound = min(10_000, max(1, dataset.row_count))
         if max_closed_bars_override is not None:
@@ -4270,6 +4373,7 @@ class ReplayService:
                 calendar=ReplayService._actor_bar_calendar(
                     actual_dataset=actual_dataset or dataset, actor_dataset=dataset
                 ),
+                whole_window=whole_window,
             )
         return ConservativeBarBroker(
             config=broker_config,
@@ -4375,8 +4479,9 @@ class ReplayService:
             ),
         )
 
-    def _require_trade_capability(self) -> None:
-        diagnostics = self._raw_trade_archive.diagnostics()
+    async def _require_trade_capability(self) -> None:
+        # Offline readiness can inspect local receipts and refresh metadata.
+        diagnostics = await run_archive(self._raw_trade_archive.diagnostics)
         if not diagnostics.get("enabled"):
             raise ReplayDomainError(
                 ReplayErrorCode.ARCHIVE_DISABLED,
@@ -4620,6 +4725,8 @@ class ReplayService:
     async def _trade_eligible_ranges(
         self,
         entry: ReplayCatalogEntry,
+        *,
+        captured: tuple[str, tuple[RawAggTradeSelectionWindow, ...]] | None = None,
     ) -> tuple[str | None, tuple[EligibleWindowRange, ...]]:
         if entry.selected_base_interval is None:
             return None, ()
@@ -4630,7 +4737,10 @@ class ReplayService:
             )
         snapshot = getattr(self._raw_trade_archive, "selection_snapshot", None)
         try:
-            if callable(snapshot):
+            if captured is not None:
+                catalog_epoch, selection_windows = captured
+                trade_catalog_epoch = self._validated_trade_catalog_epoch(catalog_epoch)
+            elif callable(snapshot):
                 catalog_epoch, selection_windows = await asyncio.to_thread(
                     snapshot,
                     exchange=entry.identity.exchange,
@@ -4653,7 +4763,7 @@ class ReplayService:
                 self._intersect_trade_eligible_ranges(entry, selection_windows),
             )
         except Exception as exc:
-            diagnostics = self._raw_trade_archive.diagnostics()
+            diagnostics = await run_archive(self._raw_trade_archive.diagnostics)
             code = (
                 ReplayErrorCode.ARCHIVE_DEGRADED
                 if diagnostics.get("state") != "ready"
@@ -4763,7 +4873,7 @@ class ReplayService:
         except ReplayDomainError as exc:
             raise self._blind_safe_dataset_error(config, exc) from exc
         except Exception as exc:
-            diagnostics = self._raw_trade_archive.diagnostics()
+            diagnostics = await run_archive(self._raw_trade_archive.diagnostics)
             code = (
                 ReplayErrorCode.ARCHIVE_DEGRADED
                 if diagnostics.get("state") != "ready"

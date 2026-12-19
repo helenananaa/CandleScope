@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from app.replay.broker.models import decimal_to_string
@@ -15,6 +15,67 @@ from ..account import (
     ledger_chain_hash,
 )
 from ..errors import TrainingRunError
+
+
+@dataclass(slots=True)
+class LegLedgerSummary:
+    entries: int = 0
+    fees: int = 0
+    mutations: int = 0
+    last_sequence: int | None = None
+    last_hash: str | None = None
+
+
+@dataclass(slots=True)
+class ContractLedgerSummary:
+    entries: int = 0
+    cash: Decimal = Decimal(0)
+    funding: Decimal = Decimal(0)
+    liquidation_fees: Decimal = Decimal(0)
+    by_leg: dict[tuple[str, str], LegLedgerSummary] = field(default_factory=dict)
+
+
+def contract_ledger_summary(connection: sqlite3.Connection, run_id: str) -> ContractLedgerSummary:
+    """Fold postings in ledger order without retaining historical row objects.
+
+    SQL extracts the accounting side, but never aggregates decimal amounts.
+    Keep only counts and the last receipt per leg. A posting with no position
+    side still contributes to account totals and metadata validation.
+    """
+    summary = ContractLedgerSummary()
+    rows = connection.execute(
+        """
+        SELECT kind, cash_delta, track_id, ledger_sequence, entry_hash,
+               json_type(metadata_json), json_extract(metadata_json, '$.position_side')
+        FROM replay_training_contract_ledger
+        WHERE run_id = ? ORDER BY ledger_sequence
+        """,
+        (run_id,),
+    )
+    for kind, delta, track_id, sequence, receipt, metadata_type, side in rows:
+        amount = Decimal(str(delta))
+        summary.entries += 1
+        summary.cash += amount
+        if kind == "FUNDING_SETTLEMENT":
+            summary.funding += amount
+        elif kind == "LIQUIDATION_FEE":
+            summary.liquidation_fees -= amount
+        if metadata_type != "object":
+            raise TypeError("contract ledger metadata is invalid")
+        if track_id is None or not isinstance(side, str):
+            continue
+        key = (str(track_id), side)
+        leg = summary.by_leg.get(key)
+        if leg is None:
+            leg = summary.by_leg[key] = LegLedgerSummary()
+        leg.entries += 1
+        if kind == "TRADING_FEE":
+            leg.fees += 1
+        elif kind in {"POSITION_MUTATION", "POSITION_ACCOUNTING_MUTATION", "MARGIN_MUTATION"}:
+            leg.mutations += 1
+        leg.last_sequence = int(sequence)
+        leg.last_hash = str(receipt)
+    return summary
 
 
 def contract_posting_order(

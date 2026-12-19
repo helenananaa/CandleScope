@@ -21,6 +21,7 @@ from .constants import (
     StartPolicy,
 )
 from .internal_commands import InternalCommandType
+from .immutable_json import FrozenDict, FrozenList
 
 
 MAX_TIMESTAMP_MS = 253_402_300_799_999
@@ -130,6 +131,8 @@ def _freeze_json(value: object, *, field_name: str) -> object:
         return value
     if isinstance(value, float):
         raise TypeError(f"{field_name} cannot contain binary float values")
+    if type(value) in (FrozenDict, FrozenList):
+        return value.event_view()
     if isinstance(value, Mapping):
         frozen: dict[str, object] = {}
         for key, child in value.items():
@@ -146,7 +149,9 @@ def _freeze_json(value: object, *, field_name: str) -> object:
 
 
 def _thaw_json(value: object) -> object:
-    if isinstance(value, Mapping):
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is MappingProxyType or isinstance(value, Mapping):
         return {key: _thaw_json(child) for key, child in value.items()}
     if isinstance(value, tuple):
         return [_thaw_json(child) for child in value]
@@ -667,6 +672,10 @@ class ReplayEvent:
         )
 
     def to_dict(self) -> dict[str, object]:
+        return self.wire_envelope(self.data)
+
+    def wire_envelope(self, data: Mapping[str, object]) -> dict[str, object]:
+        """Detach a full or transport-compressed payload under this event's header."""
         return {
             "type": self.type.value,
             "protocol": self.protocol,
@@ -676,5 +685,5 @@ class ReplayEvent:
             "virtual_time_ms": self.virtual_time_ms,
             "state_hash": self.state_hash,
             "data_epoch": self.data_epoch,
-            "data": _thaw_json(self.data),
+            "data": _thaw_json(data),
         }

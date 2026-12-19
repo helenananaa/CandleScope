@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping
 
 from app.core.config import getenv
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent, sha256_hex
+from .result_hashes import result_hashes
 from app.market_dataset.trades import assert_trade_stream
 
 from .kernel import SimulationResult, _decision_record, record_result_replay_signal
@@ -315,7 +316,12 @@ class DualClockSimulationKernel:
             self.execution.account.apply(source)
             publish_account_liquidation(self.execution)
 
-        for trade in events:
+        primary = events
+        if (type(self) is DualClockSimulationKernel and lazy_curve
+                and tick_callback is None and fill_callback is None and close_callback is None):
+            from .dual_clock_idle import eligible_events
+            primary = eligible_events(self, events, checkpoint_callback)
+        for trade in primary:
             if self.capture_result_replay:
                 self.execution.order_reveal_sequence = trade.sequence
             if self.execution_fidelity in BOOK_MODES:
@@ -363,23 +369,35 @@ class DualClockSimulationKernel:
                         code="DATA_GAP_REJECTED",
                     )
 
-            emit(self.builder.push(trade), trade)
+            completed = self.builder.push(trade)
+            if completed:
+                emit(completed, trade)
 
             self.execution._last_event = trade
             if isinstance(self.execution.account, LinearPerpetualAccountV2):
                 self.execution.account.validate_ready()
             else:
-                self.execution.account.mark = Decimal(str(trade.payload["price"]))
+                # A closing callback can observe the event. Re-read the
+                # payload after it, reuse the validated price on idle prints.
+                self.execution.account.mark = (
+                    Decimal(str(trade.payload["price"])) if completed else self.builder.last_price
+                )
             if self.execution.funding_rate != 0 and self.execution.market_observer is not None:
                 self.execution.market_observer(trade)
             if fill_callback is not None and self._pending_account_callbacks:
                 for pending in tuple(self._pending_account_callbacks):
                     observe_fill(trade, pending, deferred=True)
                     self._pending_account_callbacks.remove(pending)
-            with_execution_reports(lambda: self.execution._apply_funding(trade), trade)
+            if self.execution.funding_rate != 0:
+                with_execution_reports(lambda: self.execution._apply_funding(trade), trade)
             if self.execution.market_observer is not None:
                 self.execution.market_observer(trade)
-            with_execution_reports(lambda: self.execution._match(trade), trade)
+            # push() already validated this print. Check after all callbacks
+            # that can place orders. Book kernels also consume idle prints.
+            if (type(self.execution) is not TradeSimulationKernel
+                    or not self.execution._resting_filter_enabled
+                    or self.execution._working_orders()):
+                with_execution_reports(lambda: self.execution._match(trade), trade)
             if tick_callback is not None:
                 # This observation sees all prior orders settled on the current
                 # print. Its new orders become eligible only on a later print.
@@ -453,7 +471,7 @@ class DualClockSimulationKernel:
             # The inner decision/ledger/report hashes are replaced by the dual
             # clock result. Build only the financial evidence that survives.
             fills, ledger = self.execution._financial_result()
-            fill_hash = sha256_hex(fills)
+            fill_hash = None
             orders = [_wire_order(order) for order in self.execution.orders]
             rejected = list(self.execution.rejected)
             curve = list(self.execution.equity_curve)
@@ -476,7 +494,9 @@ class DualClockSimulationKernel:
                 "physical_event_count": self._physical_event_count,
                 **({"sampled": self.execution.disclosure()}
                    if self.execution_fidelity == "BOOK_SAMPLED" else {})}
-        ledger_hash = sha256_hex(ledger)
+        fill_hash, ledger_hash, report_hash = result_hashes(
+            fills, ledger, report_identity(self.execution_fidelity), fill_hash=fill_hash,
+        )
         return SimulationResult(
             decision_hash=(
                 self._decision_chain_hash
@@ -485,13 +505,7 @@ class DualClockSimulationKernel:
             ),
             fill_hash=fill_hash,
             ledger_hash=ledger_hash,
-            report_hash=sha256_hex(
-                {
-                    **report_identity(self.execution_fidelity),
-                    "fills": fills,
-                    "ledger": ledger,
-                }
-            ),
+            report_hash=report_hash,
             ambiguity_count=ambiguity,
             fills=fills,
             orders=orders,

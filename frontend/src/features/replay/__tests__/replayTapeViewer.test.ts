@@ -5,7 +5,7 @@ import { snapDataPointAtPointer } from "../../drawings/drawingSnapController.js"
 import { createTwoPointSavedDrawing } from "../../drawings/interaction/drawingEntityCreation.js";
 import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
 import { replayDisplayBarToKline } from "../replaySeriesProjection.js";
-import { ReplayTapeViewer, type ReplayTapeViewerAuthority, type ReplayTapeViewerObservation } from "../replayTapeViewer.js";
+import { ReplayTapeViewer, TAPE_VIEWER_HOLD_SPACING_MS, type ReplayTapeViewerAuthority, type ReplayTapeViewerObservation } from "../replayTapeViewer.js";
 import type { ReplayHistoryIdentity } from "../replayHistoryProvider.js";
 
 const epoch = `sha256:${"a".repeat(64)}` as const, historyEpoch = `sha256:${"b".repeat(64)}` as const;
@@ -22,6 +22,7 @@ function fixture(maxBars = 2000, retainedFuture = false) {
   const state = { authority: { generation: 1, sourceSequence: 7, virtualTimeMs: start + 599999 } as ReplayTapeViewerAuthority | null,
     historyEpoch, count: 10, gap: false, fail: false, block: false };
   const observations: (ReplayTapeViewerObservation | null)[] = [], errors: (Error | null)[] = [], requests: URL[] = [];
+  const times: number[] = [];
   const waiting: (() => void)[] = [];
   let cancelled = 0;
   const rows = (count: number, sequence: number) => Array.from({ length: count }, (_, i) => ({
@@ -31,7 +32,7 @@ function fixture(maxBars = 2000, retainedFuture = false) {
     first_base_open_ms: start + i * 60000, last_base_open_ms: start + i * 60000,
     component_count: 1, expected_components: 1, is_closed: i !== count - 1, synthetic: false }));
   const fetcher: typeof fetch = async (input, options) => {
-    const url = new URL(String(input), "http://fixture"); requests.push(url);
+    const url = new URL(String(input), "http://fixture"); requests.push(url); times.push(performance.now());
     if (state.block) await new Promise<void>((resolve, reject) => {
       const abort = () => { cancelled++; reject(new DOMException("cancelled", "AbortError")); };
       options?.signal?.addEventListener("abort", abort, { once: true });
@@ -59,7 +60,7 @@ function fixture(maxBars = 2000, retainedFuture = false) {
   const viewer = new ReplayTapeViewer({ sessionId: "session", trackId: "track-1", dataEpoch: epoch, identity, source, target,
     authority: () => state.authority, observation: value => observations.push(value), loading: () => undefined,
     error: error => errors.push(error), fetcher });
-  return { viewer, target, state, observations, errors, requests, rows, waiting, cancelled: () => cancelled,
+  return { viewer, target, state, observations, errors, requests, times, rows, waiting, cancelled: () => cancelled,
     advance(sequence: number) { state.authority = { generation: 1, sourceSequence: sequence,
       virtualTimeMs: start + state.count * 60000 - 1 }; viewer.update(); } };
 }
@@ -190,5 +191,101 @@ test("history epoch replacement drops old loaded rows instead of mixing generati
     f.state.count = 3; f.state.authority = { generation: 1, sourceSequence: 8, virtualTimeMs: start + 599999 };
     f.viewer.update(); await until(() => f.observations.at(-1)?.sourceSequence === 8);
     assert.equal(f.target.barCount, 3); assert.equal(f.observations.at(-1)?.historyEpoch, f.state.historyEpoch);
+  } finally { f.viewer.dispose(); }
+});
+
+test("a running cursor command spaces progress loads and its end drops the stale request", async () => {
+  const f = fixture(); f.state.block = true;
+  try {
+    // The first view is never held back.
+    f.viewer.hold(true); f.viewer.update(); await until(() => f.waiting.length === 1);
+    f.state.block = false; f.waiting[0]!(); await until(() => f.observations.length === 1);
+    // Frames arrive every few milliseconds; the chart asks for progress at
+    // most once per spacing window instead of after every frame. Timers never
+    // fire early, so the gap holds however slowly the runner gets through it.
+    f.state.block = true;
+    for (let sequence = 8; sequence <= 20; sequence++) { f.advance(sequence); await delay(15); }
+    await until(() => f.requests.length === 2);
+    assert.ok(f.times[1]! - f.times[0]! >= TAPE_VIEWER_HOLD_SPACING_MS - 50);
+    assert.ok(Number(f.requests[1]!.searchParams.get("source_sequence")) > 7);
+    // The progress request is still running when the command ends at 25.
+    f.advance(25);
+    const released = performance.now();
+    f.viewer.hold(false);
+    assert.equal(f.cancelled(), 1);
+    await until(() => f.requests.length === 3);
+    assert.ok(performance.now() - released < 90);
+    assert.equal(f.requests[2]!.searchParams.get("source_sequence"), "25");
+    f.state.block = false; f.waiting.at(-1)!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 25);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 25]);
+    assert.equal(f.target.last()?.volume, 25);
+  } finally { f.viewer.dispose(); }
+});
+
+test("the end of a cursor command keeps a request that already asks for its final position", async () => {
+  const f = fixture();
+  try {
+    f.viewer.update(); await until(() => f.observations.length === 1);
+    f.viewer.hold(true); f.state.block = true;
+    await delay(110); f.advance(9); await until(() => f.waiting.length === 1);
+    f.viewer.hold(false);
+    await delay(20);
+    assert.equal(f.cancelled(), 0); assert.equal(f.requests.length, 2);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 9);
+    await delay(120); assert.equal(f.requests.length, 2);
+    // A rewind during a command still cancels at once.
+    f.viewer.hold(true); f.state.block = true; f.state.count = 4; f.advance(30);
+    await until(() => f.waiting.length === 2);
+    f.advance(3);
+    assert.equal(f.cancelled(), 1);
+  } finally { f.viewer.dispose(); }
+});
+
+test("the end of a quick step keeps the load the previous step's end started", async () => {
+  const f = fixture();
+  try {
+    f.viewer.update(); await until(() => f.observations.length === 1);
+    // Step one ends and loads its position at once.
+    f.viewer.hold(true); f.advance(8); f.state.block = true; f.viewer.hold(false);
+    await until(() => f.waiting.length === 1);
+    // Step two ends before that load returns; dropping it would show nothing
+    // for as long as the user keeps stepping faster than one chart load.
+    f.viewer.hold(true); f.advance(9); f.viewer.hold(false);
+    assert.equal(f.cancelled(), 0);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 9);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 8, 9]);
+  } finally { f.viewer.dispose(); }
+});
+
+test("a progress load still running when its command ends is kept as that command's final load", async () => {
+  const f = fixture();
+  try {
+    f.viewer.update(); await until(() => f.observations.length === 1);
+    // Step one's last frame starts a progress load before the acknowledgement.
+    f.viewer.hold(true); f.state.block = true; await delay(TAPE_VIEWER_HOLD_SPACING_MS);
+    f.advance(8); await until(() => f.waiting.length === 1);
+    f.viewer.hold(false);
+    // Step two ends before that load returns.
+    f.viewer.hold(true); f.advance(9); f.viewer.hold(false);
+    assert.equal(f.cancelled(), 0);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 9);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 8, 9]);
+  } finally { f.viewer.dispose(); }
+});
+
+test("the end of a command keeps a chart's first viewport loading", async () => {
+  const f = fixture(); f.state.block = true;
+  try {
+    // The chart opened during a fast-forward and has shown nothing yet.
+    f.viewer.hold(true); f.viewer.update(); await until(() => f.waiting.length === 1);
+    f.advance(30); f.viewer.hold(false);
+    assert.equal(f.cancelled(), 0);
+    f.state.block = false; f.waiting[0]!();
+    await until(() => f.observations.at(-1)?.sourceSequence === 30);
+    assert.deepEqual(f.observations.map(value => value?.sourceSequence), [7, 30]);
   } finally { f.viewer.dispose(); }
 });

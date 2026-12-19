@@ -294,7 +294,8 @@ async def test_multitrack_fixed_funding_rounds_each_leg_recovers_and_forks(tmp_p
         await restored.shutdown(step_timeout=1.0)
 
 
-async def test_fixed_funding_waits_for_same_time_trade_close_cohort(tmp_path, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True])
+async def test_fixed_funding_waits_for_same_time_trade_close_cohort(tmp_path, monkeypatch, restart):
     from tests import test_replay_v2_training_phase5 as tape
 
     original_import = tape.ParquetRawAggTradeArchive.import_verified_day
@@ -342,6 +343,15 @@ async def test_fixed_funding_waits_for_same_time_trade_close_cohort(tmp_path, mo
         assert partial["next_funding_time_ms"] == request.requested_start_ms + 60_000
         assert [(p["position_side"], p["position"]["quantity"]) for p in partial["positions"]] == [("SHORT", "-1")]
         assert partial["positions"][0]["position"]["mark_price"] == "100"
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+        if restart:
+            await service.shutdown(step_timeout=2)
+            service = await tape._trade_service(tmp_path / "same-time-fixed.db",
+                                                archive_root=tmp_path / "tape", symbols=("BTCUSDT",))
+            await _acquire(service, run_id=run, selected_session_id=sid, command_id="resume")
+            restored = (await service.training.get_market_tracks(run))["portfolio"]
+            for key in ("positions", "equity", "funding_cashflow", "next_funding_time_ms"):
+                assert restored[key] == partial[key]
         second = await _send(service, run_id=run, session_id=sid, command_id="last-boundary-print",
                              command_type=ReplayV2CommandType.STEP_EVENT, payload={"count": 1})
         final = (await service.training.get_market_tracks(run))["portfolio"]

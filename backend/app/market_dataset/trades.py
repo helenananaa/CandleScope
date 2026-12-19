@@ -27,30 +27,24 @@ def assert_trade_stream(events: tuple[MarketEvent, ...]) -> str:
             f"trade tape mixes source kinds {sorted(kinds)}",
             code="FIDELITY_MISLABEL",
         )
-    previous: MarketEvent | None = None
+    previous_key = None
     for event in events:
         if event.role != "TRADES":
             raise MarketDatasetError(
                 "trade kernel only accepts TRADES events",
                 code="FIDELITY_UNSUPPORTED",
             )
-        if previous is not None:
-            if trade_sort_key(event) <= trade_sort_key(previous):
+        key = trade_sort_key(event)
+        if previous_key is not None:
+            if key <= previous_key:
                 raise MarketDatasetError(
                     "trade events are not strictly ordered",
                     code="DATA_QUALITY_FAILED",
                 )
-            prev_seq = int(previous.payload.get("source_sequence") or previous.sequence)
-            cur_seq = int(event.payload.get("source_sequence") or event.sequence)
-            if cur_seq <= prev_seq:
+            if key[1] <= previous_key[1]:
                 raise MarketDatasetError(
                     "source sequence reset or duplicate",
                     code="DATA_GAP_REJECTED",
                 )
-            if int(event.event_time_ms) < int(previous.event_time_ms):
-                raise MarketDatasetError(
-                    "trade time moved backwards",
-                    code="DATA_GAP_REJECTED",
-                )
-        previous = event
+        previous_key = key
     return source_kind

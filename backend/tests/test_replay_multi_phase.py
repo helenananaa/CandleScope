@@ -10,6 +10,33 @@ from tests.fixtures.replay.shared_market_fakes import install_shared_market
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("tracks", [1, 2])
+async def test_held_playback_catches_up_one_prepared_prefix(tmp_path, monkeypatch, tracks):
+    install_shared_market(monkeypatch, tmp_path / "market")
+    service, run, sid, send = await make_multi(tmp_path / "run", horizon=40, tracks=tracks)
+    try:
+        await service.training.prepare_indexed_run(run)
+        before = (await service.get_session_state(sid))["cursor"]
+        due = iter([32])
+        monkeypatch.setattr(
+            "app.replay.training.ordered_playback.discrete_playback_units",
+            lambda elapsed, *, rate: next(due, 0),
+        )
+        await send("start", C.PLAY, {"basis": "BASE_BAR", "rate": 240})
+        async with asyncio.timeout(5):
+            while (await service.get_session_state(sid))["cursor"] == before:
+                await asyncio.sleep(0.01)
+        assert (await send("pause", C.PAUSE, {}))["state"] == "PAUSED"
+        heads = await service.training.store.get_market_track_heads(run)
+        for head in heads:
+            assert head["cursor"]["source_sequence"] == before["source_sequence"] + 8
+        assert not getattr(service.training.store, "_multi_interval_commands", set())
+        assert (await service.training.audit_account(run))["status"] == "PASS"
+    finally:
+        await service.shutdown(step_timeout=5)
+
+
+@pytest.mark.anyio
 async def test_pending_pause_holds_prepared_shared_bar_batch(tmp_path, monkeypatch):
     from app.replay.training import multi_interval_advance
 
@@ -86,6 +113,26 @@ async def test_unsupported_atomic_pair_fails_without_waiting_for_builders():
     )
     with pytest.raises(ValueError):
         await commit_actor_phases(None, [{"commands": [("session", command)]}]*2)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("count", [0, 1, 2, 16, 17])
+async def test_tape_batches_take_one_to_sixteen_phases(count):
+    from app.replay.multi_phase_commit import commit_actor_phases
+    from app.replay.models import ReplayCommand
+    from app.replay.constants import CommandType, REPLAY_PROTOCOL
+
+    # A one-node HEDGE window is a single phase. The shape check passes and
+    # the next check refuses this non-ADVANCE_BY command before any work.
+    command = ReplayCommand(
+        protocol=REPLAY_PROTOCOL, command_id="tape-shape", client_instance_id="client",
+        expected_revision=0, type=CommandType.ACQUIRE_CONTROLLER, payload={"takeover": False},
+    )
+    with pytest.raises(ValueError, match="exact duration" if 1 <= count <= 16 else "1-16 tape phases"):
+        await commit_actor_phases(None, [{"commands": [("session", command)]}] * count, tape=True)
+    # BAR interval batches still pair exactly two phases.
+    with pytest.raises(ValueError, match="1-16 tape phases or two interval phases"):
+        await commit_actor_phases(None, [{"commands": [("session", command)]}])
 
 
 @pytest.mark.anyio

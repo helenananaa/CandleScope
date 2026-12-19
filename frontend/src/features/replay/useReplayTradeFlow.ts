@@ -24,12 +24,15 @@ export function useReplayTradeFlow({
   sourceKind,
   revealedSequence,
   projectionKey,
+  paused = false,
 }: {
   readonly runId: string | null;
   readonly trackId: string | null;
   readonly sourceKind: string | null;
   readonly revealedSequence: number;
   readonly projectionKey?: string;
+  /** A cursor command is running: show where it ends, not every frame. */
+  readonly paused?: boolean;
 }): ReplayTradeFlowRuntime {
   const { api } = useReplayOperations(runId, "rail");
   const [view, setView] = useState<ReplayTradeFlowRuntime & { readonly key: string }>({
@@ -49,8 +52,13 @@ export function useReplayTradeFlow({
       cursorRef.current = null;
       return;
     }
-    const abort = new AbortController();
+    if (paused) return;
     const current = cursorRef.current;
+    // A command that revealed no trade on this track (a clock-only advance,
+    // a quiet market) leaves the page as it is; an empty page would only
+    // reset its delta.
+    if (current?.key === key && current.sequence === revealedSequence) return;
+    const abort = new AbortController();
     const incrementalCursor = current?.key === key
       && current.sequence <= revealedSequence
       && revealedSequence - current.sequence <= 200
@@ -115,7 +123,7 @@ export function useReplayTradeFlow({
       });
     });
     return () => abort.abort();
-  }, [api, key, revealedSequence, runId, sourceKind, trackId]);
+  }, [api, key, paused, revealedSequence, runId, sourceKind, trackId]);
 
   if (sourceKind !== "agg_trade" || runId === null || trackId === null) {
     return {

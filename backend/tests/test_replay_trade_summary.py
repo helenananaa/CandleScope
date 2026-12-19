@@ -63,6 +63,29 @@ def test_summary_matches_scalar_full_checkpoint_and_avoids_reducers(
     assert summary.snapshot() == scalar.snapshot()
 
 
+def test_partial_limit_keeps_reservation_and_rejects_interior_cross():
+    scalar, summary = _broker(), _broker()
+    for broker in (scalar, summary):
+        broker.place_order(
+            request(client_order_id="rest", order_type="LIMIT", limit_price="99"),
+            command_id="rest",
+        )
+        broker.apply_trade(_trade(0, price="98", quantity="0.5"))
+        assert broker.open_orders[0].status.value == "PARTIALLY_FILLED"
+    # Equality does not cross a tape limit. A later cross must not be hidden
+    # by a safe closing price, even inside one timestamp.
+    safe = [_trade(i, price=str(99 + i % 3)) for i in range(1, 6)]
+    for trade in safe:
+        scalar.apply_trade(trade)
+    assert trade_summary.apply(summary, safe)
+    assert summary.snapshot() == scalar.snapshot()
+    crossing = [_trade(i, price="98" if i == 7 else "100", time_offset_ms=6000)
+                for i in range(6, 10)]
+    with pytest.raises(ValueError, match="interaction-free"):
+        trade_summary.apply(summary, crossing)
+    assert summary.snapshot() == scalar.snapshot()
+
+
 def test_unusual_precision_uses_exact_fallback():
     scalar, summary = _broker(), _broker()
     trades = [_trade(i, price="100.0000000000001") for i in range(4)]
@@ -81,6 +104,42 @@ def test_market_summary_cache_is_bounded_and_shared_without_accounts():
     for i in range(20):
         trade_summary.prepare([_trade(i, price=str(100 + i))], broker._bar_builder)
     assert len(trade_summary._CACHE) == trade_summary.CACHE_BLOCKS
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("count", [1023, 1024, 2049])
+async def test_prepared_summary_preserves_chain_and_only_folds_large_blocks_off_loop(count):
+    import threading
+    from types import SimpleNamespace
+    from app.replay.source_chain import next_source_chain_hash
+
+    trades = tuple(_trade(i, price=str(100 + i % 9), time_offset_ms=(i // 3) * 200)
+                   for i in range(count))
+    seed = "sha256:" + "0" * 64
+    expected = seed
+    reference = _broker()
+    for i, trade in enumerate(trades, 1):
+        expected = next_source_chain_hash(expected, trade, i)
+        reference.apply_source_event(trade)
+    main = threading.get_ident()
+    threads = set()
+
+    def chain(previous, event, sequence):
+        threads.add(threading.get_ident())
+        return next_source_chain_hash(previous, event, sequence)
+
+    actor = SimpleNamespace(
+        _source=SimpleNamespace(cursor=lambda: SimpleNamespace(source_sequence=0)),
+        _reducer=_broker(), _event_chain_hash=seed, _next_chain_hash=chain,
+        _invalidate_component_state=lambda: None, _metrics={"events_processed": 0},
+        _clock=SimpleNamespace(advance_to=lambda _: None),
+    )
+    end = SimpleNamespace(fork=lambda: SimpleNamespace(exhausted=lambda: False))
+    prepared = SimpleNamespace(trades=trades, end=end)
+    assert await trade_summary.advance(actor, trades[-1].trade_time_ms, count, prepared=prepared) == count
+    assert len(threads) == 1 and (main in threads) == (count < 1024)
+    assert actor._event_chain_hash == expected
+    assert actor._reducer.snapshot() == reference.snapshot()
 
 
 @pytest.mark.parametrize("quantities", [("1", "0"), ("0", "2"), ("1", "1"), ("1", "2")])

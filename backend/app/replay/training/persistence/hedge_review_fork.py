@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from app.replay.canonical import canonical_json
+from ..review_shared import restore_frame
 
 from .portfolio import derived_full_reasons
 from .run_records import _phase1_capabilities
@@ -35,16 +36,19 @@ def selected_inputs(connection, run_id, event_id):
     event = connection.execute(
         "SELECT * FROM replay_review_timeline_event WHERE run_id=? AND event_id=?", (run_id, event_id),
     ).fetchone()
-    projection = json.loads(event["projection_json"])
+    projection = restore_frame(connection, run_id, json.loads(event["projection_json"]),
+                               sequence=event["timeline_sequence"])
     return projection.get("_hedge_history_internal")
 
 
 def reserve_review_tracks(connection, *, parent_run_id, child_run_id, event_id, now_ms):
     """Reserve every selected-event track before copying shared account rows."""
-    projection = json.loads(connection.execute(
+    event = connection.execute(
         "SELECT * FROM replay_review_timeline_event WHERE run_id=? AND event_id=?",
         (parent_run_id, event_id),
-    ).fetchone()["projection_json"])
+    ).fetchone()
+    projection = restore_frame(connection, parent_run_id, json.loads(event["projection_json"]),
+                               sequence=event["timeline_sequence"])
     for track in projection["tracks"]:
         track_id = track["track_id"]
         reasons = derived_full_reasons(

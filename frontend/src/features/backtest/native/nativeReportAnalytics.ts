@@ -45,21 +45,26 @@ export function reportAnalytics(result: NativeResult, external = false) {
     maxDrawdownPercent = Math.max(maxDrawdownPercent, drawdownPercent ?? 0);
     return { ...point, returnPercent: baseline != null && baseline > 0 ? (point.value / baseline - 1) * 100 : null, drawdownPercent };
   });
-  const closed = (external ? result.closed_trades ?? [] : result.trades)
-    .map(row => reportTrade(row, result.orders)).filter(trade => trade.focus?.exitTimeMs != null);
-  const complete = closed.length > 0 && closed.every(trade => trade.profit != null);
-  const wins = closed.filter(trade => (trade.profit ?? 0) > 0).length;
-  const grossProfit = closed.reduce((sum, trade) => sum + Math.max(0, trade.profit ?? 0), 0);
-  const grossLoss = closed.reduce((sum, trade) => sum + Math.max(0, -(trade.profit ?? 0)), 0);
+  // Only the detailed trade table needs order matching for direction and return.
+  let closedCount = 0, wins = 0, grossProfit = 0, grossLoss = 0, missingProfit = false;
+  for (const row of external ? result.closed_trades ?? [] : result.trades) {
+    if (strategyTradeFocus(row, "report")?.exitTimeMs == null) continue;
+    closedCount++;
+    const profit = reportNumber(row.profit ?? row.net_pnl);
+    if (profit == null) missingProfit = true;
+    else if (profit > 0) { wins++; grossProfit += profit; }
+    else grossLoss -= profit;
+  }
+  const complete = closedCount > 0 && !missingProfit;
   const bars = result.bars.filter(bar => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.time >= (equity[0]?.time ?? Infinity) && bar.time <= (equity.at(-1)?.time ?? -Infinity)).slice().sort((a, b) => a.time - b.time);
   const firstPrice = bars[0]?.close;
   const benchmark = firstPrice != null && firstPrice > 0 ? bars.map(bar => ({ time: bar.time, value: (bar.close / firstPrice - 1) * 100 })) : [];
-  return { equity, series, baseline, benchmark, closedCount: closed.length, wins,
+  return { equity, series, baseline, benchmark, closedCount, wins,
     equityChange: equity.length >= 2 ? equity.at(-1)!.value - equity[0]!.value : null,
     maxDrawdown: equity.length >= 2 ? maxDrawdown : null,
     maxDrawdownPercent: equity.length >= 2 && baseline != null && baseline > 0 ? maxDrawdownPercent : null,
     netProfit: complete ? grossProfit - grossLoss : null,
-    winRate: complete ? wins / closed.length * 100 : null,
+    winRate: complete ? wins / closedCount * 100 : null,
     profitFactor: complete && grossLoss > 0 ? grossProfit / grossLoss : complete && grossProfit > 0 ? Infinity : null };
 }
 

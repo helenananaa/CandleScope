@@ -15,7 +15,7 @@ from contextlib import nullcontext
 from typing import Any, Callable, Mapping
 
 from app.core.config import BacktestSettings
-from app.data_engine.interval_policy import parse_interval_spec
+from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
 
 from app.backtest.metrics_v2 import (
     BENCHMARK_MODEL,
@@ -24,7 +24,8 @@ from app.backtest.metrics_v2 import (
     build_market_context,
     parse_metrics_identity,
 )
-from app.backtest.reports import build_report
+from app.backtest.report_storage import seal_for_storage
+from app.backtest.reports import build_report_content, export_bundle
 from app.backtest.trade_explanation import (
     RUN_COMPARE_SCHEMA,
     build_comparison_context,
@@ -73,6 +74,7 @@ from .models import (
     transition,
 )
 from .repository import BacktestRepository
+from . import sensitivity_record
 from .study import (
     compare_runs,
     grid_sampler,
@@ -108,6 +110,7 @@ from .host_bar import (
     _build_bar_kernel,
     _declared_feature_names,
     _execution_kernel_kwargs,
+    _host_plan,
     _new_host_planner,
     _pine_account_view,
     _planning_context,
@@ -127,7 +130,7 @@ from .strategy.builtin import build_builtin_provider
 from .strategy.pine_adapter import PineStrategyProvider
 from .strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
 from .strategy.workspace import compile_revision
-from .external_provider.contracts import EXTERNAL_REVISION
+from .external_provider import EXTERNAL_REVISION
 from .external_provider.control import ExternalProviderControl
 from .strategy.python_basket import (
     BASKET_PROTOCOL_V1,
@@ -1531,6 +1534,12 @@ class BacktestService:
         origin: RunState | None = None
         for _attempt in range(8):
             current = RunState(self.get_run(run_id)["state"])
+            # A published run cannot be cancelled. Its matrix still computing can:
+            # the record becomes FAILED (CANCELLED) and the run stays COMPLETED.
+            if current is RunState.COMPLETED and self.repository.end_cost_sensitivity(
+                    run_id, state="FAILED", code="CANCELLED",
+                    message="cost sensitivity was cancelled", updated_at_ms=stamp):
+                return {**self.get_run(run_id), "cost_sensitivity": self.get_cost_sensitivity(run_id)}
             if current in {RunState.COMPLETED, RunState.CANCELLED, RunState.FAILED}:
                 raise BacktestError(
                     "IDENTITY_MUTATION",
@@ -3081,14 +3090,14 @@ class BacktestService:
                     return historical_callbacks.observe(event)
                 if generic_bar is not None:
                     wire = generic_bar.observe(event, phase)
-                    return planner.plan(wire, context=(None if planner.config is None else _planning_context(kernel, event)))
+                    return _host_plan(planner, kernel, wire, event)
                 if python_batch is not None:
                     from .strategy.protocol import ObservationFrame
                     frame = ObservationFrame(run_id, event.sequence, event.event_time_ms,
                                              event.event_time_ms, phase, {}, "")
                     session._accept_frame(frame)
                     wire = provider.step(frame)
-                    return planner.plan(wire, context=(None if planner.config is None else _planning_context(kernel, event)))
+                    return _host_plan(planner, kernel, wire, event)
                 bar = dict(event.payload)
                 self._assert_frame_inputs(provider, bar=bar, trade=None, _modes=input_modes)
                 wire = adapter.observe(
@@ -3101,10 +3110,7 @@ class BacktestService:
                     features=self._observation_features(provider, bar=bar, trade=None, _names=feature_names),
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
-                return planner.plan(
-                    wire,
-                    context=(None if planner.config is None else _planning_context(kernel, event)),
-                )
+                return _host_plan(planner, kernel, wire, event)
 
             streamed_last: MarketEvent | None = None
             streamed_count = 0
@@ -3191,13 +3197,13 @@ class BacktestService:
                 streamed_last,streamed_count=None,0
                 last_order_count,last_fill_count=len(kernel.orders),len(kernel.fills)
             result=window_discovery.execute(run_window,reset_window_bookkeeping)
-            cost_sensitivity = (
-                self._build_cost_sensitivity(config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
+            cost_sensitivity, cost_sensitivity_job = (
+                self._cost_sensitivity_plan(record, config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
                     market=observation_market or {"venue": "local", "symbol": str(record["dataset_id"])}, warmup=warmup_events,
                     deadline=deadline, control=lambda: self._assert_execution_control(run_id, deadline=deadline,
                         expected_generation=expected_generation), run_id=run_id)
                 if materialized
-                else None
+                else (None, None)
             )
             metrics_market_context = _metrics_market_context(
                 config, events if materialized else (), result.fills
@@ -3251,13 +3257,14 @@ class BacktestService:
         finally:
             if adapter is not None:
                 adapter.close()
-        return self._persist_completed_run(
+        completed = self._persist_completed_run(
             run_id,
             result=result,
             provider=provider,
             provider_close_hash=provider_close_hash,
             stamp=stamp,
             expected_generation=expected_generation,
+            cost_sensitivity_pending=cost_sensitivity_job is not None,
             result_overrides={
                 "data_quality": dict((snapshot_evidence or {}).get("quality") or {}),
                 "strategy_metadata": strategy_metadata,
@@ -3302,6 +3309,7 @@ class BacktestService:
             }
             | _policy_result_overrides(planner, result),
         )
+        return self._complete_cost_sensitivity(completed, cost_sensitivity_job, deadline=deadline)
 
     def execute_dual_clock_run(
         self,
@@ -3389,6 +3397,10 @@ class BacktestService:
                     "BUDGET_EXCEEDED",
                     "aggregate-trade snapshot exceeds worker memory ceiling",
                 )
+            # The chart cache refuses more bars only after the whole run. On a fixed
+            # grid that rejects empty buckets the count is known now.
+            if _fixed_grid_bar_count(events, str(config["signal_interval"])) > CHART_CACHE_MAX_BARS:
+                raise _chart_bar_ceiling()
             kernel = DualClockSimulationKernel(
                 execution_fidelity=str(record["fidelity_mode"]),
                 process_orders_on_close=bool(config.get("pine_process_on_close")),
@@ -3467,12 +3479,29 @@ class BacktestService:
                     event_bytes=event_bytes,
                 )
 
-            reuse_chart_bars = (
+            fresh_trade_clock = (
                 checkpoint is None
-                and app_getenv("BACKTEST_REUSE_DUAL_CHART_BARS_ENABLED", "0").strip() == "1"
-                and all(event.role == "TRADES" for event in events)
+                and record["fidelity_mode"] == "AGG_TRADE_EXECUTION"
+                and not config.get("chart_event_contract")
+                and not config.get("pine_realtime_ticks")
             )
+            reuse_chart_bars = fresh_trade_clock and _reuse_trade_chart(events, kernel.signal_interval)
             collected_chart_bars = []
+            # A fresh worker owns this already isolated, all-trade tuple. The
+            # primary clock validates every print before these offsets are used.
+            # A bar's position costs one tuple, so record it whether or not the
+            # chart is reused. Never carry them across a restore, script replay
+            # or chart pass.
+            signal_offsets = [] if (
+                fresh_trade_clock and getattr(self, "_colocated_worker", False)
+                and not realtime_context and not config.get("pine_runtime_identity")
+                and not config.get("pine_fill_callbacks") and not config.get("pine_process_on_close")
+                and kernel.execution_model_revision == EXECUTION_REALISM_V2
+                and kernel.account_model == "LINEAR_PERP_ONE_WAY_V1"
+                and kernel.funding_rate == 0
+                and config.get("cost_sensitivity_mode", "FULL") != "SKIP"
+                and (reuse_chart_bars or _positive_trades(events))
+            ) else None
 
             callbacks = None
             if config.get("chart_event_contract"):
@@ -3495,8 +3524,15 @@ class BacktestService:
             def strategy(
                 _visible: tuple[MarketEvent, ...], bar: MarketEvent
             ) -> list[dict]:
+                # Every bar but one closed by the frozen end boundary is in the chart.
+                if bar.sequence > CHART_CACHE_MAX_BARS + 1:
+                    raise _chart_bar_ceiling()
                 if reuse_chart_bars:
                     collected_chart_bars.append(_trade_chart_bar(bar))
+                if signal_offsets is not None:
+                    # The last print can precede the actual bar close by a gap.
+                    # Preserve the decision time as well as the next print index.
+                    signal_offsets.append((kernel.execution_event_count, bar.event_time_ms))
                 if bar.sequence % 256 == 1:
                     self._assert_execution_control(
                         run_id,
@@ -3525,10 +3561,7 @@ class BacktestService:
                     ),
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
-                return planner.plan(
-                    wire,
-                    context=_planning_context(kernel.execution, bar),
-                )
+                return _host_plan(planner, kernel.execution, wire, bar)
 
             remaining_events = tuple(
                 event for event in events if event.sequence > resume_sequence
@@ -3549,7 +3582,7 @@ class BacktestService:
 
             def checkpoint_after(event: MarketEvent) -> None:
                 nonlocal last_order_count, last_fill_count
-                if window_discovery.pending():
+                if window_discovery.enabled and window_discovery.pending():
                     return
                 fault_point = None
                 if self._fault_injector is not None:
@@ -3585,13 +3618,20 @@ class BacktestService:
                         fault_point, run_id=run_id, sequence=event.sequence
                     )
 
+            on_checkpoint = checkpoint_after
+            if (getattr(self, "_colocated_worker", False) and self._fault_injector is None
+                    and not window_discovery.enabled and not config.get("pine_runtime_identity")
+                    and not config.get("chart_event_contract")):
+                from app.simulation.dual_clock_idle import PeriodicCheckpoint
+                on_checkpoint = PeriodicCheckpoint(checkpoint_after, interval)
+
             def run_window():
                 from .pine_event_requests import trial_events
                 # The first attempt has no stream yet; the frozen event plan
                 # requires discovery just as the later interrupted attempts do.
                 pending=bool(window_discovery.enabled and (window_discovery.provider.stream is None or window_discovery.pending()))
                 rows,cutoff=trial_events(remaining_events,adapter.input_plan,pending)
-                return kernel.run(rows,strategy,warmup_events=0,finalize=True,checkpoint_callback=checkpoint_after,
+                return kernel.run(rows,strategy,warmup_events=0,finalize=True,checkpoint_callback=on_checkpoint,
                     **({"end_time_ms":cutoff} if cutoff is not None else
                        {"end_time_ms":int(config["end_time_ms"])} if record["fidelity_mode"] in BOOK_MODES or config.get("chart_event_contract") else {}),
                     **({"fill_callback": callbacks.on_fill} if callbacks is not None and (not config.get("pine_realtime_ticks") or config.get("chart_event_contract") and config.get("pine_fill_callbacks")) else {}),
@@ -3604,9 +3644,12 @@ class BacktestService:
                 if callbacks is not None:
                     callbacks.planner=planner
                 collected_chart_bars.clear()
+                if signal_offsets is not None:
+                    signal_offsets.clear()
                 last_order_count,last_fill_count=len(kernel.execution.orders),len(kernel.execution.fills)
             result=window_discovery.execute(run_window,reset_window_bookkeeping)
-            cost_sensitivity = self._build_cost_sensitivity(config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
+            cost_sensitivity, cost_sensitivity_job = self._cost_sensitivity_plan(record, config, kernel, events, result, provider=provider, planner=planner, input_plan=adapter.input_plan,
+                _dual_offsets=signal_offsets,
                 market=observation_market or {"venue": "local", "symbol": str(record["dataset_id"])}, warmup=warmup_events,
                 deadline=deadline, control=lambda: self._assert_execution_control(run_id, deadline=deadline,
                     expected_generation=expected_generation), run_id=run_id)
@@ -3652,13 +3695,14 @@ class BacktestService:
         finally:
             if adapter is not None:
                 adapter.close()
-        return self._persist_completed_run(
+        completed = self._persist_completed_run(
             run_id,
             result=result,
             provider=provider,
             provider_close_hash=provider_close_hash,
             stamp=stamp,
             expected_generation=expected_generation,
+            cost_sensitivity_pending=cost_sensitivity_job is not None,
             chart_interval=str(config["signal_interval"]),
             chart_bars=(collected_chart_bars if reuse_chart_bars else [
                 _trade_chart_bar(bar)
@@ -3709,6 +3753,7 @@ class BacktestService:
             }
             | _policy_result_overrides(planner, result),
         )
+        return self._complete_cost_sensitivity(completed, cost_sensitivity_job, deadline=deadline)
 
     def execute_trade_run(
         self,
@@ -3812,16 +3857,35 @@ class BacktestService:
             stepped: deque = deque()  # (trade, aggregate after it, provider output)
             deferred: tuple | None = None  # (trade, aggregate after it, error)
 
+            # Only reuse successful, exact string conversions. The aggregate
+            # belongs to the caller and is restored from its own checkpoint.
+            last_price_text = last_qty_text = None
+            last_price = last_qty = None
+
             def observation(trade_event, sequence, count, state):
-                """Provider inputs for one trade; pure, so frames can be prepared ahead."""
+                """Prepare pure market inputs without sending a future frame."""
+                nonlocal last_price, last_price_text, last_qty, last_qty_text
                 trade = dict(trade_event.payload)
-                price = Decimal(str(trade["price"]))
-                qty = Decimal(str(trade["qty"]))
-                open_, high, low, _close, volume = state
+                price_text = trade["price"]
+                if type(price_text) is str and price_text == last_price_text:
+                    price = last_price
+                else:
+                    price = Decimal(str(price_text))
+                    if type(price_text) is str and price.is_finite():
+                        last_price, last_price_text = price, price_text
+                qty_text = trade["qty"]
+                if type(qty_text) is str and qty_text == last_qty_text:
+                    qty = last_qty
+                else:
+                    qty = Decimal(str(qty_text))
+                    if type(qty_text) is str and qty.is_finite():
+                        last_qty, last_qty_text = qty, qty_text
+                open_, high, low, previous, volume = state
                 if open_ is None:
                     open_ = high = low = price
-                high = max(high or price, price)
-                low = min(low or price, price)
+                if previous is not price or not high or not low:
+                    high = max(high or price, price)
+                    low = min(low or price, price)
                 state = (open_, high, low, price, volume + qty)
                 bar = {
                     "open": str(open_),
@@ -3831,7 +3895,12 @@ class BacktestService:
                     "volume": str(state[4]),
                     "authority": "OBSERVATION_ONLY",
                 }
-                self._assert_frame_inputs(provider, bar=bar, trade=trade, _modes=input_modes)
+                # Owned worker capabilities are fixed after prepare/restore.
+                # Both the trade and the derived bar are always present here.
+                if input_modes is None or "BOOK_EVENT" in input_modes:
+                    self._assert_frame_inputs(provider, bar=bar, trade=trade, _modes=input_modes)
+                features = ({"close": bar["close"]} if feature_names in ((), ("close",)) else
+                            self._observation_features(provider, bar=bar, trade=trade, _names=feature_names))
                 frame = adapter.frame(
                     sequence=sequence,
                     event_time_ms=trade_event.event_time_ms,
@@ -3840,9 +3909,7 @@ class BacktestService:
                     market={"venue": "local", "symbol": str(record["dataset_id"])},
                     bar=bar,
                     trade=trade,
-                    features=self._observation_features(
-                        provider, bar=bar, trade=trade, _names=feature_names
-                    ),
+                    features=features,
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
                 return frame, state
@@ -3943,10 +4010,7 @@ class BacktestService:
                     observed += 1
                     aggregate_open, aggregate_high, aggregate_low, aggregate_close, aggregate_volume = after
                     wire = adapter.observe_frame(frame)
-                return planner.plan(
-                    wire,
-                    context=(None if planner.config is None else _planning_context(kernel, event)),
-                )
+                return _host_plan(planner, kernel, wire, event)
 
             kernel = TradeSimulationKernel(
                 account_model=str(
@@ -3956,7 +4020,9 @@ class BacktestService:
                 leverage=_config_decimal(config, "leverage", "1"),
                 host_policy_revision=config.get("host_policy_revision"),
                 max_events=self.settings.max_trade_events,
-                checkpoint_event_interval=self.settings.checkpoint_event_interval,
+                # checkpoint_after already persists the full resumable state.
+                # The standalone kernel's in-memory snapshot list has no reader here.
+                checkpoint_event_interval=0,
                 slippage_bps=_config_decimal(config, "slippage_bps", "1"),
                 taker_fee_bps=_config_decimal(config, "taker_fee_bps", "0"),
                 maker_fee_bps=_config_decimal(config, "maker_fee_bps", "0"),
@@ -4036,6 +4102,8 @@ class BacktestService:
                 trades = tuple(event for event in remaining_events if event.role == "TRADES")
             if getattr(self, "_colocated_worker", False):
                 # Owned built-in/SDK capabilities are fixed after prepare/restore.
+                if not config.get("pine_runtime_identity") and self._fault_injector is None:
+                    kernel._enable_owned_market_queue()
                 input_modes = tuple(provider.describe().input_modes)
                 feature_names = _declared_feature_names(provider) or ()
             last_order_count = len(kernel.orders)
@@ -4083,7 +4151,7 @@ class BacktestService:
                 finalize=True,
                 checkpoint_callback=checkpoint_after,
             )
-            cost_sensitivity = self._build_cost_sensitivity(config, kernel, events, result)
+            cost_sensitivity, cost_sensitivity_job = self._cost_sensitivity_plan(record, config, kernel, events, result)
             metrics_market_context = _metrics_market_context(
                 config, events, result.fills
             )
@@ -4131,13 +4199,14 @@ class BacktestService:
             if record["fidelity_mode"] == "TRADE_TAPE"
             else "AGGREGATED_TRADE_SEQUENCE"
         )
-        return self._persist_completed_run(
+        completed = self._persist_completed_run(
             run_id,
             result=result,
             provider=provider,
             provider_close_hash=provider_close_hash,
             stamp=stamp,
             expected_generation=expected_generation,
+            cost_sensitivity_pending=cost_sensitivity_job is not None,
             result_overrides={
                 "report_label": report_label,
                 "strategy_metadata": strategy_metadata,
@@ -4168,13 +4237,14 @@ class BacktestService:
             }
             | _policy_result_overrides(planner, result),
         )
+        return self._complete_cost_sensitivity(completed, cost_sensitivity_job, deadline=deadline)
 
     def get_report(self, run_id: str) -> dict[str, object]:
         self.get_run(run_id)
-        stored = self.repository.get_report(run_id)
+        stored = self.repository.get_report_view(run_id, view="decoded")
         if stored is None:
             raise BacktestError("IDENTITY_MUTATION", "backtest report is not ready")
-        return json.loads(str(stored["report_json"]))
+        return stored
 
     def get_report_view(self, run_id: str, *, section=None, offset=0, limit=100):
         self.get_run(run_id)
@@ -4183,6 +4253,26 @@ class BacktestService:
         if value is None:
             raise BacktestError("IDENTITY_MUTATION", "backtest report is not ready")
         return value
+
+    def get_cost_sensitivity(self, run_id: str) -> dict[str, object]:
+        """The run's matrix and its state, from its record or, for older reports, the report."""
+        self.get_run(run_id)
+        row, report_hash = self.repository.get_cost_sensitivity(run_id)
+        if row is not None:
+            return sensitivity_record.view_from_row(run_id, row, report_hash)
+        if report_hash is None:
+            # Read before the run completed. Its record, if any, commits with the report.
+            raise BacktestError("IDENTITY_MUTATION", "backtest report is not ready")
+        summary = self.get_report_view(run_id)
+        return sensitivity_record.view_from_report(
+            run_id, str(summary["reportHash"]), summary["summary"].get("cost_sensitivity"))
+
+    def export_run(self, run_id: str) -> dict[str, object]:
+        """The export bundle. A report whose matrix has its own record carries that record too."""
+        run, report = self.get_run(run_id), self.get_report(run_id)
+        sensitivity = (self.get_cost_sensitivity(run_id)
+                       if sensitivity_record.is_ref(report.get("cost_sensitivity")) else None)
+        return export_bundle(run, report, cost_sensitivity=sensitivity)
 
     def get_study(self, study_id: str) -> dict[str, object]:
         record = self.repository.get_study(study_id)
@@ -5004,7 +5094,63 @@ class BacktestService:
     ) -> Any:
         return _strategy_execution_reporter(session)
 
-    def _build_cost_sensitivity(self, config, kernel, events, result, **pine_context):
+    def _cost_sensitivity_plan(self, record, config, kernel, events, result, **context):
+        """Return the report's cost_sensitivity section and a job for a matrix computed later.
+
+        Most runs publish their result first and compute the matrix afterwards (#935): the
+        report gets REF and the job runs once the run is COMPLETED. The matrix stays inline
+        (job None) when it is skipped or does not apply, for study runs (selection and the
+        out-of-sample report read it), for Host Pine runs (their baseline re-execution must
+        pass before anything is published) and with BACKTEST_DEFERRED_SENSITIVITY_ENABLED=0.
+        """
+        if (app_getenv("BACKTEST_DEFERRED_SENSITIVITY_ENABLED", "1").strip() != "1"
+                or config.get("cost_sensitivity_mode", "FULL") == "SKIP"
+                or kernel.execution_model_revision != EXECUTION_REALISM_V2
+                or config.get("pine_runtime_identity") or record.get("study_id")):
+            return self._build_cost_sensitivity(config, kernel, events, result, **context), None
+        return dict(sensitivity_record.REF), lambda: self._build_cost_sensitivity(
+            config, kernel, events, result, **context)
+
+    def _complete_cost_sensitivity(self, completed, job, *, deadline):
+        """Compute a deferred matrix for a published run and record how it ended.
+
+        The run stays COMPLETED whatever happens here. A matrix that fails, or ends past
+        the run's deadline, becomes FAILED. An interruption records INTERRUPTED and
+        propagates. The worker's slot and lease stay held until this returns.
+        """
+        if job is None:
+            return completed
+        run_id = str(completed["run_id"])
+        if getattr(self, "_worker_standby", None) is not None or getattr(self, "_acknowledges_only", False):
+            # The long-lived worker keeps only an acknowledgement (#920) and the report
+            # is stored, so do not hold it in memory beside the scenario replays.
+            completed.pop("report", None)
+        try:
+            self._maybe_inject_fault("before_cost_sensitivity", run_id=run_id, sequence=0)
+            matrix = job()
+            if time.monotonic() > deadline:
+                raise BacktestError("BUDGET_EXCEEDED", "backtest run exceeded time ceiling")
+            matrix_json, matrix_hash = canonical_json(matrix), str(matrix["matrix_hash"])
+        except Exception as exc:
+            error = self._normalize_execution_error(exc)
+            self.repository.end_cost_sensitivity(
+                run_id, state="FAILED", code=str(getattr(error, "code", "PROVIDER_CRASH_UNRECOVERABLE")),
+                message=str(error), updated_at_ms=_now_ms())
+        except BaseException:
+            self.repository.interrupt_cost_sensitivity(run_id, now_ms=_now_ms())
+            raise
+        else:
+            self.repository.end_cost_sensitivity(
+                run_id, state="READY", matrix_json=matrix_json, matrix_hash=matrix_hash,
+                updated_at_ms=_now_ms())
+        view = self.get_cost_sensitivity(run_id)
+        completed["cost_sensitivity"] = view
+        if view["state"] == "READY":
+            # The in-memory result carries the matrix as before; the stored report holds REF.
+            completed["result"]["cost_sensitivity"] = view["matrix"]
+        return completed
+
+    def _build_cost_sensitivity(self, config, kernel, events, result, *, _dual_offsets=None, **pine_context):
         if config.get("cost_sensitivity_mode", "FULL") == "SKIP":
             return {"status": "SKIPPED_BY_REQUEST", "scenarios": []}
         if kernel.execution_model_revision != EXECUTION_REALISM_V2 and not config.get("pine_bar_path_contract") and config.get("fidelity_mode") not in BOOK_MODES:
@@ -5012,6 +5158,8 @@ class BacktestService:
         if config.get("pine_runtime_identity"):
             from .pine_sensitivity import build_matrix
             return build_matrix(self, config, kernel, events, result, **pine_context)
+        if _dual_offsets is not None:
+            return build_cost_sensitivity_matrix(kernel, events, result, _dual_offsets=_dual_offsets)
         return build_cost_sensitivity_matrix(kernel, events, result)
 
     def _save_bar_checkpoint(
@@ -5035,7 +5183,7 @@ class BacktestService:
         history = None
         if (type(kernel) is SimulationKernel and kernel.bar_clock == "BAR"
                 and app_getenv("BACKTEST_INCREMENTAL_CHECKPOINT_ENABLED", "1").strip() == "1"):
-            from .checkpoint_history import HistoryEncoder, ENCODING
+            from .checkpoint_history import HistoryEncoder
             if kernel._checkpoint_history is None:
                 kernel._checkpoint_history = HistoryEncoder(kernel._record_encoder)
             history = kernel._checkpoint_history
@@ -5058,12 +5206,9 @@ class BacktestService:
         }
         if sparse_contract_clock:
             payload["sparseContractClock"] = True
-        if history is not None:
-            payload["historyEncoding"] = ENCODING
+        extra = history.attach(payload, kernel.equity_curve) if history is not None else 0
         payload_json = checkpoint_json(payload, provider_json, history=history)
-        logical_size = len(payload_json.encode("utf-8"))
-        if history is not None:
-            logical_size += history.logical_extra - len(canonical_json("historyEncoding") + ":" + canonical_json(ENCODING) + ",")
+        logical_size = len(payload_json.encode("utf-8")) + extra
         if event_bytes + logical_size > (
             self.settings.worker_memory_mb * 1024 * 1024
         ):
@@ -5079,7 +5224,7 @@ class BacktestService:
                 "payload_json": payload_json,
                 "state_hash": "sha256:" + sha256_hex(payload_json),
                 "created_at_ms": _now_ms(),
-                "history_chunks": dict(history.pending) if history is not None else None,
+                "history_chunks": history.publication(payload_json, payload) if history is not None else None,
             }
         )
         if not saved:
@@ -5106,14 +5251,13 @@ class BacktestService:
             return
         provider, provider_json, provider_size = checkpoint_session(session)
         self._assert_provider_state_budget(provider, encoded_size=provider_size)
-        from .checkpoint_history import trade_history_encoder, TRADE_ENCODING, EXTENDED_TRADE_ENCODING
+        from .checkpoint_history import trade_history_encoder
         history = None
         if app_getenv("BACKTEST_TRADE_INCREMENTAL_CHECKPOINT_ENABLED", "1").strip() == "1":
             if kernel.execution._checkpoint_history is None:
                 kernel.execution._checkpoint_history = trade_history_encoder()
             history = kernel.execution._checkpoint_history
             history.begin()
-        ENCODING = EXTENDED_TRADE_ENCODING if history is not None and history.extended else TRADE_ENCODING
         payload = {
             "schemaVersion": "candlescope.backtest-checkpoint/2",
             "checkpointMode": "DUAL_CLOCK",
@@ -5130,12 +5274,9 @@ class BacktestService:
             ),
             "planner": planner.snapshot(),
         }
-        if history is not None:
-            payload["historyEncoding"] = ENCODING
+        extra = history.attach(payload, kernel.execution.equity_curve) if history is not None else 0
         payload_json = checkpoint_json(payload, provider_json, history=history)
-        logical_size = len(payload_json.encode("utf-8"))
-        if history is not None:
-            logical_size += history.logical_extra - len(canonical_json("historyEncoding") + ":" + canonical_json(ENCODING) + ",")
+        logical_size = len(payload_json.encode("utf-8")) + extra
         if event_bytes + logical_size > (
             self.settings.worker_memory_mb * 1024 * 1024
         ):
@@ -5151,7 +5292,7 @@ class BacktestService:
                 "payload_json": payload_json,
                 "state_hash": "sha256:" + sha256_hex(payload_json),
                 "created_at_ms": _now_ms(),
-                "history_chunks": dict(history.pending) if history is not None else None,
+                "history_chunks": history.publication(payload_json, payload) if history is not None else None,
             }
         )
         if not saved:
@@ -5180,14 +5321,13 @@ class BacktestService:
             return
         provider, provider_json, provider_size = checkpoint_session(session)
         self._assert_provider_state_budget(provider, encoded_size=provider_size)
-        from .checkpoint_history import trade_history_encoder, TRADE_ENCODING, EXTENDED_TRADE_ENCODING
+        from .checkpoint_history import trade_history_encoder
         history = None
         if app_getenv("BACKTEST_TRADE_INCREMENTAL_CHECKPOINT_ENABLED", "1").strip() == "1":
             if kernel._checkpoint_history is None:
                 kernel._checkpoint_history = trade_history_encoder()
             history = kernel._checkpoint_history
             history.begin()
-        ENCODING = EXTENDED_TRADE_ENCODING if history is not None and history.extended else TRADE_ENCODING
         payload = {
             "schemaVersion": "candlescope.backtest-checkpoint/2",
             "checkpointMode": "TRADE_TAPE",
@@ -5205,12 +5345,9 @@ class BacktestService:
             ),
             "planner": planner.snapshot(),
         }
-        if history is not None:
-            payload["historyEncoding"] = ENCODING
+        extra = history.attach(payload, kernel.equity_curve) if history is not None else 0
         payload_json = checkpoint_json(payload, provider_json, history=history)
-        logical_size = len(payload_json.encode("utf-8"))
-        if history is not None:
-            logical_size += history.logical_extra - len(canonical_json("historyEncoding") + ":" + canonical_json(ENCODING) + ",")
+        logical_size = len(payload_json.encode("utf-8")) + extra
         if event_bytes + logical_size > (
             self.settings.worker_memory_mb * 1024 * 1024
         ):
@@ -5226,7 +5363,7 @@ class BacktestService:
                 "payload_json": payload_json,
                 "state_hash": "sha256:" + sha256_hex(payload_json),
                 "created_at_ms": _now_ms(),
-                "history_chunks": dict(history.pending) if history is not None else None,
+                "history_chunks": history.publication(payload_json, payload) if history is not None else None,
             }
         )
         if not saved:
@@ -5336,6 +5473,7 @@ class BacktestService:
         result_overrides: Mapping[str, object] | None = None,
         chart_interval: str | None = None,
         chart_bars: list[dict[str, object]] | None = None,
+        cost_sensitivity_pending: bool = False,
     ) -> dict[str, object]:
         current = transition(RunState.RUNNING, RunState.COMPLETING)
         completing_won = self.repository.compare_and_set_run_state(
@@ -5432,16 +5570,16 @@ class BacktestService:
 
             report_record = dict(completing)
             report_record["state"] = RunState.COMPLETED.value
-            report = build_report(report_record, result_payload,
-                                  _owned_seal=app_getenv("BACKTEST_OWNED_REPORT_ENABLED", "1").strip() == "1")
-            report_json = canonical_json(report)
-            report_chunks = None
-            if len(report_json.encode("utf-8")) > self.settings.max_report_bytes:
-                if app_getenv("BACKTEST_CHUNKED_REPORT_ENABLED", "1").strip() != "1":
-                    raise BacktestError("BUDGET_EXCEEDED", "backtest report exceeds frozen byte ceiling")
-                from .report_storage import encode_storage
-                report_json, report_chunks = encode_storage(report,
-                    part_limit=self.settings.max_report_bytes, total_limit=self.settings.max_report_storage_bytes)
+            report = build_report_content(
+                report_record, result_payload,
+                _owned_seal=app_getenv("BACKTEST_OWNED_REPORT_ENABLED", "1").strip() == "1",
+            )
+            report_json, report_chunks = seal_for_storage(
+                report,
+                part_limit=self.settings.max_report_bytes,
+                total_limit=self.settings.max_report_storage_bytes,
+                chunked=app_getenv("BACKTEST_CHUNKED_REPORT_ENABLED", "1").strip() == "1",
+            )
             report_hash = str(report["hashes"]["report"])
             result_payload["report_hash"] = report_hash
             audit_details = {
@@ -5473,6 +5611,7 @@ class BacktestService:
                         chart_interval, chart_bars, generated_at_ms=stamp
                     )
                 ),
+                cost_sensitivity_pending=cost_sensitivity_pending,
             )
         except Exception as exc:
             normalized = self._normalize_execution_error(exc)
@@ -5498,10 +5637,8 @@ class BacktestService:
         *,
         generated_at_ms: int,
     ) -> dict[str, object]:
-        if len(bars) > 50_000:
-            raise BacktestError(
-                "BUDGET_EXCEEDED", "derived chart cache exceeds bounded bar ceiling"
-            )
+        if len(bars) > CHART_CACHE_MAX_BARS:
+            raise _chart_bar_ceiling()
         bars_json = canonical_json(bars)
         if len(bars_json.encode("utf-8")) > self.settings.max_report_bytes:
             raise BacktestError(
@@ -5739,12 +5876,17 @@ def _event_wire_bytes(events: tuple[MarketEvent, ...]) -> int:
     total = 2
     counter = None
     if app_getenv("BACKTEST_GENERIC_BAR_ENABLED", "1").strip() == "1":
-        try:
-            from .strategy import _native_rows
-            if getattr(_native_rows, "ROW_PROTOCOL_ABI", None) == 1:
-                counter = _native_rows.event_wire_size
-        except ImportError:
-            pass
+        from .strategy import qualified_json
+        counter = qualified_json.event_wire_size if qualified_json._ENABLED else None
+        if counter is None:
+            try:
+                from .strategy import _native_rows
+                if getattr(_native_rows, "ROW_PROTOCOL_ABI", None) == 1:
+                    counter = _native_rows.event_wire_size
+            except ImportError:
+                pass
+        if counter is None and qualified_json._ENABLED and qualified_json.orjson is not None:
+            counter = qualified_json.portable_event_size
     for index, event in enumerate(events):
         if index:
             total += 1
@@ -5778,6 +5920,51 @@ def _decimal_or_none(value: object) -> Decimal | None:
     except (InvalidOperation, ValueError, TypeError):
         return None
     return result if result.is_finite() else None
+
+
+def _reuse_trade_chart(events: tuple[MarketEvent, ...], interval: str) -> bool:
+    """Only retain a bounded, dense chart while running the default path."""
+    setting = app_getenv("BACKTEST_REUSE_DUAL_CHART_BARS_ENABLED")
+    if setting is None:
+        # Sparse or very long charts can cost more in live memory than a
+        # second pass. Bound closed bars by the span on the fixed bucket grid.
+        spec = parse_interval_spec(interval)
+        if not events or spec is None or spec.alignment is not IntervalAlignment.FIXED_EPOCH:
+            return False
+        span = spec.floor_ms(events[-1].event_time_ms) - spec.floor_ms(events[0].event_time_ms)
+        bars = span // spec.nominal_ms
+        if not 0 < bars <= min(CHART_CACHE_MAX_BARS, len(events) // 32):
+            return False
+    elif setting.strip() != "1":
+        return False
+    return _positive_trades(events)
+
+
+def _positive_trades(events: tuple[MarketEvent, ...]) -> bool:
+    return all(event.role == "TRADES" and event.sequence > 0 for event in events)
+
+
+CHART_CACHE_MAX_BARS = 50_000
+
+
+def _chart_bar_ceiling() -> BacktestError:
+    return BacktestError("BUDGET_EXCEEDED", "derived chart cache exceeds bounded bar ceiling")
+
+
+def _fixed_grid_bar_count(events: tuple[MarketEvent, ...], interval: str) -> int:
+    """Closed signal bars the trades must produce on a fixed grid, else 0.
+
+    The bar builder rejects an empty bucket, so a run that gets through has a
+    closed bar for every bucket from the first trade's to the last one's.
+    """
+    spec = parse_interval_spec(interval)
+    if spec is None or spec.alignment is not IntervalAlignment.FIXED_EPOCH or spec.timezone:
+        return 0
+    first = next((event for event in events if event.role == "TRADES"), None)
+    last = next((event for event in reversed(events) if event.role == "TRADES"), None)
+    if first is None or last is None:
+        return 0
+    return max(0, (spec.floor_ms(last.event_time_ms) - spec.floor_ms(first.event_time_ms)) // spec.nominal_ms)
 
 
 def _trade_chart_bar(bar: MarketEvent) -> dict[str, object]:

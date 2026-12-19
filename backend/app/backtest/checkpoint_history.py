@@ -4,17 +4,29 @@ Terminal order prefixes and frozen fills are sealed; optional trade V2 also
 seals owned append-only decision/event streams. Active orders and mutable state
 remain in each checkpoint. No preceding checkpoint is needed.
 """
+import hashlib
 import json
 
 from app.core.config import getenv
 
 from .errors import BacktestError
-from .identity import canonical_json, sha256_hex
+from .identity import canonical_encoded, canonical_json, sha256_hex
 
 ENCODING = "BAR_HISTORY_CHUNKS_V1"
 TRADE_ENCODING = "TRADE_HISTORY_CHUNKS_V1"
 EXTENDED_TRADE_ENCODING = "TRADE_HISTORY_CHUNKS_V2"
+BAR_CURVE_ENCODING = "BAR_HISTORY_CHUNKS_V2"
+TRADE_CURVE_ENCODING = "TRADE_HISTORY_CHUNKS_V3"
 CHUNK_SIZE = 256
+
+
+class _Publication(dict):
+    """Pending chunks bound to the exact, locally encoded manifest string."""
+
+    def __init__(self, pending, raw, payload):
+        super().__init__(pending)
+        self.raw = raw
+        self.references = frozenset(referenced_chunks(payload))
 
 
 class HistoryEncoder:
@@ -28,35 +40,57 @@ class HistoryEncoder:
         self.reuse_encoding = getenv("BACKTEST_REUSE_HISTORY_JSON_ENABLED", "0").strip() == "1"
         self.fragments = {}
 
+    def publication(self, raw, payload):
+        return _Publication(self.pending, raw, payload)
+
     def begin(self):
         self.logical_extra = 0
         self.fragments.clear()
+
+    def attach(self, payload, curve):
+        """Bind the host's curve to this snapshot and return its full-size adjustment."""
+        bar = payload["checkpointMode"] == "BAR"
+        encoding = ENCODING if bar else EXTENDED_TRADE_ENCODING if self.extended else TRADE_ENCODING
+        # Short curves and the original trade encoding keep their existing format.
+        if (bar or self.extended) and len(curve) > CHUNK_SIZE:
+            history_engine(payload)["equity_curve"] = self("equity_curve", curve)
+            encoding = BAR_CURVE_ENCODING if bar else TRADE_CURVE_ENCODING
+        payload["historyEncoding"] = encoding
+        return self.logical_extra - len(canonical_json("historyEncoding") + ":" + canonical_json(encoding) + ",")
 
     def __call__(self, name, rows):
         stream = self.streams.get(name)
         if stream is None or stream[0] is not rows or len(rows) < stream[1]:
             stream = [rows, 0, [], 0]  # list identity, sealed count, hashes, inner JSON bytes
             self.streams[name] = stream
-        while len(rows) - stream[1] >= CHUNK_SIZE:
+        # UTC daily closes replace the last point until the next day arrives.
+        # Never seal it, including at an exact chunk boundary.
+        curve = name == "equity_curve"
+        sealable = len(rows) - int(curve)
+        while sealable - stream[1] >= CHUNK_SIZE:
             batch = rows[stream[1]:stream[1] + CHUNK_SIZE]
             if name == "orders" and any(row.status in {"OPEN", "PARTIAL"} for row in batch):
                 break
-            raw = canonical_json([self.encode_record(row) for row in batch])
-            digest = "sha256:" + sha256_hex(raw)
+            # Curve points are already snapshot dictionaries. Kernels replace
+            # the last point as a whole, so the list slice detaches the tail.
+            raw, encoded = canonical_encoded(batch if curve else [self.encode_record(row) for row in batch])
+            digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
             self.pending[digest] = raw
             stream[2].append(digest)
-            stream[3] += len(raw.encode("utf-8")) - 2 + bool(stream[1])
+            stream[3] += len(encoded) - 2 + bool(stream[1])
             stream[1] += CHUNK_SIZE
-        tail = [self.encode_record(row) for row in rows[stream[1]:]]
+        tail = rows[stream[1]:]
+        if not curve:
+            tail = [self.encode_record(row) for row in tail]
         manifest = {"chunks": list(stream[2]), "tail": tail}
-        tail_json = canonical_json(tail)
+        # The tail appears verbatim on both sides of the logical size
+        # comparison. Only the sealed prefix, comma and wrapper differ.
+        chunks_json = canonical_json(manifest["chunks"])
+        wrapper_bytes = len('{"chunks":,"tail":}') + len(chunks_json)
+        self.logical_extra += stream[3] + bool(stream[1] and tail) - wrapper_bytes
         if self.reuse_encoding:
-            manifest_json = '{"chunks":' + canonical_json(manifest["chunks"]) + ',"tail":' + tail_json + '}'
-            self.fragments[id(manifest)] = (manifest, manifest_json)
-        else:
-            manifest_json = canonical_json(manifest)
-        full_size = stream[3] + len(tail_json.encode("utf-8")) + bool(stream[1] and tail)
-        self.logical_extra += full_size - len(manifest_json.encode("utf-8"))
+            raw = '{"chunks":' + chunks_json + ',"tail":' + canonical_json(tail) + '}'
+            self.fragments[id(manifest)] = (manifest, raw)
         return manifest
 
 
@@ -70,16 +104,21 @@ def history_locations(payload):
     if (encoding, mode) not in {
         (ENCODING, "BAR"), (TRADE_ENCODING, "TRADE_TAPE"), (TRADE_ENCODING, "DUAL_CLOCK"),
         (EXTENDED_TRADE_ENCODING, "TRADE_TAPE"), (EXTENDED_TRADE_ENCODING, "DUAL_CLOCK"),
+        (BAR_CURVE_ENCODING, "BAR"), (TRADE_CURVE_ENCODING, "TRADE_TAPE"),
+        (TRADE_CURVE_ENCODING, "DUAL_CLOCK"),
     }:
         raise ValueError("unsupported checkpoint history encoding")
     engine = history_engine(payload)
     names = ["orders", "fills"]
-    if encoding == EXTENDED_TRADE_ENCODING:
+    if encoding in {BAR_CURVE_ENCODING, TRADE_CURVE_ENCODING}:
+        names.append("equity_curve")
+    extended = encoding in {EXTENDED_TRADE_ENCODING, TRADE_CURVE_ENCODING}
+    if extended:
         names.append("decisions")
         if "execution_model_revision" in engine:
             names.extend(("order_events", "fill_source_events", "frozen_intents"))
     locations = [(engine, name) for name in names]
-    if encoding == EXTENDED_TRADE_ENCODING and mode == "DUAL_CLOCK":
+    if extended and mode == "DUAL_CLOCK":
         locations.append((payload["engine"], "decisions"))
         if "execution_model_revision" in engine:
             locations.append((payload["engine"], "frozen_intents"))
@@ -153,9 +192,14 @@ def publish_chunks(connection, row):
     if row.get("history_chunks") is None:
         connection.execute("DELETE FROM backtest_checkpoint_chunks WHERE run_id=?", (row["run_id"],))
         return
-    payload = json.loads(row["payload_json"])
-    references = referenced_chunks(payload)
-    for digest, raw in row.get("history_chunks", {}).items():
+    chunks = row["history_chunks"]
+    # Only the private, immediately preceding encode can skip reparsing a
+    # potentially large provider and history tree inside the SQLite writer.
+    if type(chunks) is _Publication and chunks.raw is row["payload_json"]:
+        references = chunks.references
+    else:
+        references = referenced_chunks(json.loads(row["payload_json"]))
+    for digest, raw in chunks.items():
         if digest not in references:
             continue
         if "sha256:" + sha256_hex(raw) != digest:

@@ -107,6 +107,8 @@ async def resume_advance(owner, *, command, binding, intent):
     owner._advance_jobs[key] = job
     event_stop = {} if control_rules_ops.stop_on_event(command) else None
     try:
+        if intent["plan"]["schema"] == "tape-cohort-advance.v1":
+            store._tape_intent_commands[command.run_id] = command.command_id
         if snapshot["cursor"]["virtual_time_ms"] < target or source_goal is not None:
             await owner._advance_full_tracks_to(
                 command=command,
@@ -150,7 +152,36 @@ async def resume_advance(owner, *, command, binding, intent):
     finally:
         job["cancelable"] = False
         owner._advance_jobs.pop(key, None)
+        store._tape_intent_commands.pop(command.run_id, None)
         getattr(store, "_multi_interval_commands", set()).discard(key)
+
+
+def indexed_command(plan, command, target):
+    """Bind an actor candidate to the screened range and starting revision."""
+    part = control_rules_ops.multi_command_id(
+        command.command_id,
+        plan["track_id"],
+        "multi-indexed",
+        int(plan["snapshot"]["revision"]),
+    )
+    plan["command_id"] = part
+    return (
+        plan["session_id"],
+        ReplayCommand(
+            protocol=REPLAY_PROTOCOL,
+            command_id=part,
+            client_instance_id=command.client_instance_id,
+            expected_revision=int(plan["snapshot"]["revision"]),
+            type=InternalCommandType.MULTI_SHARED_INDEXED_INTERVAL,
+            payload={
+                "target_virtual_time_ms": target,
+                "max_events": plan["end"] - plan["start"],
+                "require_empty_account": False,
+                "snapshot_only": False,
+                "transport_tail_bars": 16,
+            },
+        ),
+    )
 
 
 async def try_advance(
@@ -170,17 +201,22 @@ async def try_advance(
     service, store = owner.replay_service, owner.store
     planning_started = perf_counter()
     command_target = target if command_target is None else command_target
+    one_way = binding.get("position_mode") == "ONE_WAY"
     if (
         not service.settings.replay_multi_bar_interval_enabled
-        or not 2 <= len(tracks) <= 8
+        or not (1 if one_way else 2) <= len(tracks) <= 8
         or binding.get("source_kind") != "BAR"
-        or binding.get("position_mode") != "HEDGE"
+        or (not one_way and binding.get("position_mode") != "HEDGE")
         or binding.get("book_mode", "OFF") != "OFF"
         or binding.get("account_data_mode") == "HISTORICAL_EXACT"
         or binding.get("funding_mode") not in {"OFF", "HISTORICAL_EXACT"}
-        or not isinstance(runtime_snapshot, IndexedHedgeSnapshot)
+        or (not one_way and not isinstance(runtime_snapshot, IndexedHedgeSnapshot))
     ):
         return None
+    if one_way:
+        from .one_way_interval import eligible
+        if not eligible(binding, snapshots, target, service.settings):
+            return None
     if not hasattr(store, "_portfolio_summary_runs"):
         store._portfolio_summary_runs = {}
     store._portfolio_summary_runs[command.run_id] = True
@@ -208,6 +244,13 @@ async def try_advance(
         # revision/cursor. Neither requires reserializing the complete snapshot.
         controlled.append((track, controlled_snapshot))
     snapshots = controlled
+    if one_way:
+        from .one_way_interval import plan_groups
+        groups = await plan_groups(owner, command, binding, snapshots, start_time, target)
+        if not groups:
+            return None
+        return await commit_groups(owner, command, groups, command_target, cancel_event,
+                                   wait_for_pause_lookup, completion)
     all_current_tracks = await store.get_market_track_heads(command.run_id)
     full_ids = {track["track_id"] for track in tracks}
     current_tracks = [
@@ -379,32 +422,7 @@ async def try_advance(
             b = bisect_right(lane.times, target + delta)
             plan["first_mark"] = lane.events[a] if b > a else None
             plan["last_mark"] = lane.events[b - 1] if b > a else None
-            part = control_rules_ops.multi_command_id(
-                command.command_id,
-                plan["track_id"],
-                "multi-indexed",
-                int(plan["snapshot"]["revision"]),
-            )
-            plan["command_id"] = part
-            commands.append(
-                (
-                    plan["session_id"],
-                    ReplayCommand(
-                        protocol=REPLAY_PROTOCOL,
-                        command_id=part,
-                        client_instance_id=command.client_instance_id,
-                        expected_revision=int(plan["snapshot"]["revision"]),
-                        type=InternalCommandType.MULTI_SHARED_INDEXED_INTERVAL,
-                        payload={
-                            "target_virtual_time_ms": target,
-                            "max_events": plan["end"] - plan["start"],
-                            "require_empty_account": False,
-                            "snapshot_only": False,
-                            "transport_tail_bars": 16,
-                        },
-                    ),
-                )
-            )
+            commands.append(indexed_command(plan, command, target))
             archive = context["archives"][plan["track_id"]]
             basis_tracks.append(
                 dict(
@@ -429,6 +447,7 @@ async def try_advance(
             summary=summary,
             selected_session_id=binding["adapter_session_id"],
             policy=binding["time_disclosure_policy"],
+            fingerprint=context["fingerprint"],
             parent_command=command,
             requested_target=command_target,
             basis=dict(
@@ -467,7 +486,15 @@ async def try_advance(
         groups = [build_group(start_time, target, summary, plans, lanes, context["prices"])]
     if any(part is None for part in groups):
         return None
+    return await commit_groups(owner, command, groups, command_target, cancel_event,
+                               wait_for_pause_lookup, completion)
+
+
+async def commit_groups(owner, command, groups, command_target, cancel_event,
+                        wait_for_pause_lookup, completion):
+    service, store = owner.replay_service, owner.store
     group = groups[-1]
+    target, start_time = group["target"], groups[0]["start_time"]
     plans = groups[0]["tracks"]
     if wait_for_pause_lookup is not None:
         await wait_for_pause_lookup()
@@ -483,7 +510,7 @@ async def try_advance(
     def before(connection):
         if (
             account_marks_ops.hedge_risk_fingerprint(connection, run_id=command.run_id)
-            != context["fingerprint"]
+            != group["fingerprint"]
         ):
             raise ValueError(
                 "portfolio state changed during multi interval preparation"
@@ -543,9 +570,10 @@ async def try_advance(
             from ..multi_phase_commit import commit_actor_phases
             await commit_actor_phases(service, phases)
         record_timing("multi_commit", commit_started)
-        store._cache_committed_hedge_fingerprint(
-            command.run_id, group["fingerprint_after"]
-        )
+        if not group.get("close_marks"):
+            store._cache_committed_hedge_fingerprint(
+                command.run_id, group["fingerprint_after"]
+            )
         if "completed_result" in group:
             completed = getattr(store, "_multi_completed_results", None)
             if completed is None:

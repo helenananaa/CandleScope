@@ -6,8 +6,11 @@ from dataclasses import dataclass
 from typing import Iterator, Mapping
 
 
+_canonical_encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), default=str)
+
+
 def canonical_json(value: object) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return _canonical_encoder.encode(value)
 
 
 def sha256_hex(value: object) -> str:

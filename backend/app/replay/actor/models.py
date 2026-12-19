@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Awaitable, Protocol
 
+from ..checkpoints import CheckpointPlan
 from ..clock import ClockSnapshot
 from ..commands import CommandResult
 from ..constants import SessionState
@@ -125,7 +126,7 @@ class ActorMutation:
     kind: str
     session_id: str
     session_state: Mapping[str, object]
-    checkpoint: bytes | None
+    checkpoint: bytes | CheckpointPlan | None
     events: tuple[ReplayEvent, ...]
     source_events: tuple[Mapping[str, object], ...]
     component_state: Mapping[str, object]

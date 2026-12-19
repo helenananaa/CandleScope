@@ -36,6 +36,19 @@ async def test_real_multitrack_tape_batch_preserves_global_order_and_reduces_com
                                    client_order_id="wait", quantity="1", limit_price="500" if waiting_order in ("marketable", "held-constant") else "90")
             before = await owner.get_session_state(session)
             calls = []
+            phase_sizes = []
+            # A complete, nonterminal final timestamp can now commit directly
+            # in the interval pair. Count actual source progress in that path
+            # even when no multi-event adapter command remains at the tail.
+            commit = owner.store.commit_command_phases
+            async def observe_phases(phases, _commit=commit, _sizes=phase_sizes):
+                result = await _commit(phases)
+                first, last = phases[0][0], phases[-1][0]
+                starts = {row["session_id"]: row["session_state"]["source_sequence"] for row in first}
+                _sizes.extend(row["session_state"]["source_sequence"] - starts[row["session_id"]]
+                              for row in last)
+                return result
+            monkeypatch.setattr(owner.store, "commit_command_phases", observe_phases)
             original = owner.training._ordered_playback._advance_adapter_to
             async def observe(*args, _original=original, _calls=calls, _owner=owner, **kwargs):
                 _calls.append(kwargs.get("final_state_max_events"))
@@ -58,12 +71,12 @@ async def test_real_multitrack_tape_batch_preserves_global_order_and_reduces_com
                 states.append((snapshot["cursor"], snapshot["components"]))
             events = await owner.training.store.global_events(run)
             ordered = [(e["actual_event_time_ms"], e["event_phase"], e["track_id"], e["source_sequence"]) for e in events]
-            results.append((states, ordered, calls, elapsed_ms))
+            results.append((states, ordered, calls, elapsed_ms, phase_sizes))
         assert results[0][:2] == results[1][:2]
         if waiting_order == "marketable":
             assert len(results[0][2]) <= len(results[1][2])
         else:
-            assert any(limit is not None and limit > 1 for limit in results[0][2])
+            assert any(limit is not None and limit > 1 for limit in results[0][2] + results[0][4])
             assert len(results[0][2]) < len(results[1][2])
         record_property("fast_adapter_calls", len(results[0][2]))
         record_property("reference_adapter_calls", len(results[1][2]))

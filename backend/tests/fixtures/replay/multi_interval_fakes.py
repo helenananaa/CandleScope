@@ -17,6 +17,7 @@ async def make_multi(
     root: Path,
     *,
     enabled=True,
+    one_way=False,
     tracks=2,
     horizon=300,
     margin_mode="CROSS",
@@ -58,6 +59,7 @@ async def make_multi(
     )
     s.settings = replace(
         s.settings,
+        replay_fast_forward_optimization_enabled=True if one_way else s.settings.replay_fast_forward_optimization_enabled,
         replay_multi_bar_interval_enabled=enabled,
         max_bar_dataset_rows=100000,
         event_buffer_size=10000,
@@ -82,28 +84,31 @@ async def make_multi(
             warmup_bars=warmup,
             forward_cache_ms=horizon * 60000,
         )
-        req = await prepare_hedge_request(
-            s,
-            base,
-            root=root,
-            prefix="multi",
-            mark_prices=marks or [str(100 + i % 11) for i in range(horizon + 1)],
-            required_symbols=list(symbols),
-            book_mode="OFF",
-            funding_event_offset_bars=funding_offset,
-        )
-        for j, symbol in enumerate(symbols[1:], 1):
-            await import_hedge_track_public_inputs(
+        if one_way:
+            created = await s.training.create_run(replace(base, funding_mode="OFF"))
+        else:
+            req = await prepare_hedge_request(
                 s,
-                req,
+                base,
                 root=root,
                 prefix="multi",
-                symbol=symbol,
-                include_book=False,
-                mark_prices=marks
-                or [str(100 + (i + j) % 11) for i in range(horizon + 1)],
+                mark_prices=marks or [str(100 + i % 11) for i in range(horizon + 1)],
+                required_symbols=list(symbols),
+                book_mode="OFF",
+                funding_event_offset_bars=funding_offset,
             )
-        created = await s.training.create_run(replace(req, funding_mode=funding_mode))
+            for j, symbol in enumerate(symbols[1:], 1):
+                await import_hedge_track_public_inputs(
+                    s,
+                    req,
+                    root=root,
+                    prefix="multi",
+                    symbol=symbol,
+                    include_book=False,
+                    mark_prices=marks
+                    or [str(100 + (i + j) % 11) for i in range(horizon + 1)],
+                )
+            created = await s.training.create_run(replace(req, funding_mode=funding_mode))
         run = created["run"]["run_id"]
         session = created["run"]["adapter_session_id"]
 
@@ -157,7 +162,7 @@ async def make_multi(
                     dict(
                         client_order_id="open-" + symbol + side,
                         side="BUY" if side == "LONG" else "SELL",
-                        position_side=side,
+                        **({} if one_way else {"position_side": side}),
                         order_type="MARKET",
                         quantity=quantity,
                         reduce_only=False,

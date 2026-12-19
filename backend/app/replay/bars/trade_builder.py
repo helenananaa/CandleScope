@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
-from typing import Iterable, Mapping, Sequence
+from typing import Iterable, Mapping, Sequence, cast
 
 from app.data_engine.interval_policy import (
     compute_bucket_end_ms,
@@ -13,13 +13,18 @@ from app.data_engine.interval_policy import (
     parse_interval_ms,
 )
 
-from ..canonical import canonical_sha256
+from ..canonical import (
+    _canonical_object_bytes, _encode_snapshot,
+    canonical_json_bytes, canonical_sha256,
+)
+from ..immutable_json import FrozenList, freeze
 from ..dataset import ReplayBar
 from ..errors import ReplayDomainError, ReplayErrorCode
 from ..models import normalize_decimal_string, validate_timestamp_ms
 from ..sources.trade_reader import ReplayTrade
 from .builder import (
     AGG_TRADE_SYNTHETIC_SOURCE,
+    BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
     BAR_GAP_POLICY,
     TRADE_SYNTHETIC_POLICY,
     BarProjectionAction,
@@ -592,8 +597,10 @@ class TradeReplayBarBuilder:
         return self.finalize_bars(virtual_time_ms=virtual_time_ms)
 
     def replace_projection(self) -> dict[str, object]:
-        projection = self._bar_builder.replace_projection()
-        bars = list(projection["bars"])  # type: ignore[arg-type]
+        return self._with_preview(self._bar_builder.replace_projection())
+
+    def _with_preview(self, projection: dict[str, object]) -> dict[str, object]:
+        bars = cast(list[dict[str, object]], projection["bars"])
         if self._forming is not None:
             preview = self._preview_display_bar().to_dict()
             if bars and bars[-1]["open_time_ms"] == preview["open_time_ms"]:
@@ -609,6 +616,7 @@ class TradeReplayBarBuilder:
         }
 
     def reset(self) -> None:
+        self._base_snapshot = None
         self._bar_builder.reset()
         self._forming: _FormingBaseBar | None = None
         self._next_base_open_ms = self._replay_start_ms
@@ -631,6 +639,73 @@ class TradeReplayBarBuilder:
         return False
 
     def snapshot(self) -> dict[str, object]:
+        payload = self._snapshot_payload(self._bar_builder.snapshot(), self.replace_projection())
+        payload["state_hash"] = canonical_sha256(
+            {
+                "schema_version": TRADE_BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
+                "state": payload,
+            }
+        )
+        return payload
+
+    def _base_snapshot_parts(self):
+        # Trades within one base candle change the preview but not the
+        # underlying display builder. Include the entire metadata and frozen
+        # display rows so restores and retention changes cannot alias a hit.
+        builder = self._bar_builder
+        basis = (builder._snapshot_payload([]), tuple(builder.serialized_closed_bars()))
+        cached = self._base_snapshot
+        if cached is not None and cached[0] == basis:
+            return cached[1]
+        previous = cached[0][1] if cached is not None else ()
+        rows = basis[1]
+        if (cached is not None and len(previous) <= len(rows) <= len(previous) + 1
+                and rows[:len(previous)] == previous):
+            # A preview update may advance the base builder but retain the
+            # entire closed window. Reuse only an exact immutable prefix.
+            closed = cached[1][0]["closed_bars"]
+            closed_bytes = cached[1][2]
+            if len(rows) > len(previous):
+                entry = builder._encoded_closed_bar(rows[-1])
+                # Keep identity across a later full rebuild (gaps or eviction).
+                # Forked builders may still share the previous cache.
+                builder._closed_encoding_cache = {**builder._closed_encoding_cache, id(rows[-1]): entry}
+                closed = closed.with_appended(entry[2])
+                closed_bytes = b"".join((closed_bytes[:-1], b"," if previous else b"", entry[1], b"]"))
+            nested = dict(basis[0], closed_bars=closed)
+            encoded = _encode_snapshot(nested, BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
+                                       encoded_fields={"closed_bars": closed_bytes})
+        else:
+            nested, encoded, closed_bytes = builder._snapshot_parts(detached=False)
+        parts = freeze(nested), encoded, closed_bytes
+        self._base_snapshot = (basis, parts) if len(encoded) <= 1024 * 1024 else None
+        return parts
+
+    def _snapshot_with_encoding(self) -> tuple[dict[str, object], bytes]:
+        # Both views describe the same revealed prefix. Share only immutable
+        # closed rows. The active bar and its trade preview can differ.
+        nested, encoded, closed_bytes = self._base_snapshot_parts()
+        closed = cast(FrozenList, nested["closed_bars"])
+        # Only the active display bucket can be replaced by the trade preview.
+        projection = self._with_preview(self._bar_builder._projection_from_closed([]))
+        tail = cast(list[dict[str, object]], projection["bars"])
+        projection["bars"] = closed.with_appended(tail[0]) if tail else closed
+        payload = self._snapshot_payload(nested, projection)
+        # The public projection has the same closed prefix followed by a
+        # possible forming bar. Only the latter needs a fresh encoding.
+        if tail:
+            separator = b"," if closed else b""
+            projected = (closed_bytes[:-1], separator, canonical_json_bytes(tail[0]), b"]")
+        else:
+            projected = closed_bytes
+        fields = {
+            "bar_builder": encoded,
+            "public_projection": _canonical_object_bytes(projection, encoded_fields={"bars": projected}),
+        }
+        return payload, _encode_snapshot(payload, TRADE_BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
+                                         encoded_fields=fields)
+
+    def _snapshot_payload(self, builder, projection) -> dict[str, object]:
         payload: dict[str, object] = {
             "schema_version": TRADE_BAR_BUILDER_STATE_SCHEMA_VERSION,
             "base_interval": self._base_interval,
@@ -639,8 +714,8 @@ class TradeReplayBarBuilder:
             "replay_end_time_ms": self._replay_end_time_ms,
             "max_closed_bars": self._max_closed_bars,
             "synthetic_policy": TRADE_SYNTHETIC_POLICY,
-            "bar_builder": self._bar_builder.snapshot(),
-            "public_projection": self.replace_projection(),
+            "bar_builder": builder,
+            "public_projection": projection,
             "forming": None if self._forming is None else self._forming.to_dict(),
             "next_base_open_ms": self._next_base_open_ms,
             "replay_events_applied": self._replay_events_applied,
@@ -651,12 +726,6 @@ class TradeReplayBarBuilder:
             "last_projected_open_ms": self._last_projected_open_ms,
             "finalized": self._finalized,
         }
-        payload["state_hash"] = canonical_sha256(
-            {
-                "schema_version": TRADE_BAR_BUILDER_STATE_HASH_SCHEMA_VERSION,
-                "state": payload,
-            }
-        )
         return payload
 
     def restore(self, state: Mapping[str, object]) -> None:
@@ -796,6 +865,7 @@ class TradeReplayBarBuilder:
         )
         try:
             self._bar_builder.restore(raw_builder)
+            self._base_snapshot = None
             self._forming = forming
             self._next_base_open_ms = next_base_open_ms
             self._replay_events_applied = replay_events

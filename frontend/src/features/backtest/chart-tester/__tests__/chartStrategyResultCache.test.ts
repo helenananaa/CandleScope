@@ -107,3 +107,51 @@ test("result cache fails closed on cross-Run payloads and invalid completed conf
       && reason.code === "RESULT_RANGE_INVALID",
   );
 });
+
+
+test("large result rows without explanations stay detached and keep their original order", async () => {
+  const cache = new ChartStrategyResultCache();
+  const source = report();
+  const data = chart();
+  source.fills = Array.from({ length: 1025 }, (_, i) => ({ order_id: String(i), qty: "0.0100" }));
+  source.trades = source.fills.map((_, i) => ({ trade_id: String(i) }));
+  source.rejected_orders = [{ reason: "budget" }];
+  data.fills = source.fills;
+  const result = await cache.load({
+    async getRun() { return run(); },
+    async getReport() { return source; },
+    async getChart() { return data; },
+  }, source.runId);
+  assert.deepEqual(result.report.fills, source.fills);
+  assert.deepEqual(result.report.trades, source.trades);
+  assert.deepEqual(result.chart.fills, data.fills);
+  assert.notEqual(result.report.fills[512], source.fills[512]);
+  assert.notEqual(result.chart.fills[512], result.report.fills[512]);
+  assert.notEqual(result.report.trades[512], source.trades[512]);
+  assert.notEqual(result.report.rejected_orders?.[0], source.rejected_orders[0]);
+  assert.equal("rejected_orders" in result.chart, false);
+  source.fills[512]!.qty = "2";
+  assert.equal(result.report.fills[512]!.qty, "0.0100");
+  assert.equal(result.chart.fills[512]!.qty, "0.0100");
+});
+
+test("a late explanation still goes through validation in a mixed chart and report", async () => {
+  const source = report();
+  const data = chart();
+  source.trades = [{ trade_id: "first" }, { trade_id: "last", exit_explanation: null }];
+  data.rejected_orders = [{}, { explanation: { reasonLabel: "unverified" } }];
+  source.rejected_orders = [{}, { explanation: undefined }];
+  const result = await new ChartStrategyResultCache().load({
+    async getRun() { return run(); },
+    async getReport() { return source; },
+    async getChart() { return data; },
+  }, source.runId);
+  assert.equal("exit_explanation" in result.report.trades[0]!, false);
+  assert.equal(result.report.trades[1]?.exit_explanation?.completeness, "UNAVAILABLE");
+  for (const list of [result.report.rejected_orders, result.chart.rejected_orders]) {
+    assert.ok(list);
+    assert.equal("explanation" in list[0]!, false);
+    assert.equal((list[1]?.explanation as { completeness: string }).completeness, "UNAVAILABLE");
+  }
+  assert.equal(source.trades[1]?.exit_explanation, null);
+});

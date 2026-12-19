@@ -260,6 +260,7 @@ export interface ReplayEligibleWindowRange {
 }
 
 export interface ReplayCatalogEntry {
+  readonly hedge_public_history?: boolean;
   readonly identity: ReplaySeriesIdentity;
   readonly base_intervals: readonly string[];
   readonly selected_base_interval: string | null;

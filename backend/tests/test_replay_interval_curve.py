@@ -514,3 +514,296 @@ async def test_auto_sparse_interval_counts_only_occupied_buckets(tmp_path):
         assert await service.training.equity(run_id, resolution="15M", limit=20) == result
     finally:
         await service.shutdown(step_timeout=1)
+
+
+@pytest.mark.anyio
+async def test_tape_curve_coverage_rechecks_occupied_buckets_and_sqlite_versions(tmp_path, monkeypatch):
+    from app.replay.training import tape_interval
+
+    service, run, session = await seed(tmp_path / "coverage.db")
+    calls = []
+    restore = tape_interval.restore_curve
+
+    def observed(basis):
+        calls.append(basis["ledger_hash"])
+        return restore(basis)
+
+    monkeypatch.setattr(tape_interval, "restore_curve", observed)
+    start = (START_MS // 60000 + 1) * 60000
+
+    def add(connection, name, times, sequences, revision, prices):
+        basis = dict(
+            schema="tape-curve.v1", start=sequences[0], times=times, sequences=sequences,
+            prices=prices, account=dict(cash="1000", legs=[["2", "100"]]), ledger_hash=name,
+        )
+        payload = dict(
+            schema="indexed-curve.v1", curve_id=name, start=0, end=len(times),
+            session_id=session, revision_base=0, fixed_revision=revision,
+            policy="NONE", revealed=False, created_at_ms=0,
+        )
+        connection.execute(
+            "INSERT INTO replay_prepared_curve VALUES (?,?,?)", (name, run, canonical_json(basis))
+        )
+        connection.execute(
+            "INSERT INTO replay_interval_curve(run_id, command_id, end_sequence, samples_json, "
+            "start_sequence, start_time_ms, end_time_ms) VALUES (?,?,?,?,?,?,?)",
+            (run, name, sequences[-1], canonical_json(payload), sequences[0], times[0], times[-1]),
+        )
+
+    def prepare(connection):
+        connection.execute("DELETE FROM replay_equity_sample WHERE run_id=?", (run,))
+        add(connection, "old", [start, start+1, start+120000, start+120001, start+3600000],
+            [1, 2, 3, 4, 5], 6, ["101", "102", "103", "104", "105"])
+
+    async def read(limit=10, resolution="1M"):
+        return await service.training.equity(run, resolution=resolution, limit=limit)
+
+    try:
+        await service.store.run_extension_write(prepare)
+        # A truncated set of endpoints cannot certify the larger query.
+        assert len((await read(1))["samples"]) == 1
+        result = await read()
+        assert [row["source_sequence"] for row in result["samples"]] == [2, 4, 5]
+        calls.clear()
+        assert await read() == result
+        assert calls == []
+        assert await read(3, "AUTO") == result
+        assert (await read(1, "AUTO"))["resolution"] == "1H"
+        assert (await read(1, "EVENT"))["samples"][-1]["source_sequence"] == 5
+
+        # Lose one materialized sample. It must be recomputed even with a
+        # coverage hit for the original interval and unchanged latest cursor.
+        await service.store.run_extension_write(lambda c: c.execute(
+            "DELETE FROM replay_equity_sample WHERE run_id=? AND resolution='1M' AND source_sequence=4",
+            (run,),
+        ))
+        calls.clear()
+        assert await read() == result
+        assert calls == ["old"]
+
+        # A newer clock-only phase in the same minute wins by revision.
+        await service.store.run_extension_write(lambda c: add(
+            c, "new", [start+3600001, start+3660000], [5, 6], 7, ["111", "109"]
+        ))
+        calls.clear()
+        advanced = await read()
+        assert calls == ["new"]
+        assert [(row["revision"], row["equity"]) for row in advanced["samples"][-2:]] == [
+            (7, "1022"), (7, "1018")
+        ]
+        calls.clear()
+        assert await read() == advanced
+        assert calls == []
+
+        # Replacing metadata with the same curve ID still invalidates the prior versions.
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_interval_curve SET samples_json=json_set(samples_json,'$.fixed_revision',9) "
+            "WHERE run_id=? AND command_id='new'", (run,)
+        ))
+        assert (await read())["samples"][-1]["revision"] == 9
+        assert calls == ["new"]
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_interval_curve SET end_time_ms=end_time_ms-1 WHERE run_id=? AND command_id='new'",
+            (run,),
+        ))
+        with pytest.raises(ValueError, match="committed interval"):
+            await read()
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_interval_curve SET end_time_ms=end_time_ms+1 WHERE run_id=? AND command_id='new'",
+            (run,),
+        ))
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_prepared_curve SET data_json=json_set(data_json,'$.times[1]',0) "
+            "WHERE run_id=? AND curve_id='new'", (run,)
+        ))
+        with pytest.raises(ValueError, match="invalid tape curve range"):
+            await read()
+        await service.store.run_extension_write(lambda c: c.execute(
+            "DELETE FROM replay_prepared_curve WHERE run_id=? AND curve_id='new'", (run,)
+        ))
+        with pytest.raises(ValueError, match="curve basis is missing"):
+            await read()
+    finally:
+        await service.shutdown(step_timeout=2)
+
+
+def test_tape_curve_coverage_is_bounded_and_never_certifies_a_partial_window():
+    coverage = curve_records_ops.TapeSampleCoverage()
+    versions = [(7, (5, 4))]
+    samples = {("1M", 7): (5, 4)}
+    key = ("run", "1M", 0)
+    coverage.remember(key, versions, 1)
+    assert not coverage.covers(key, samples)
+    coverage.remember(key, versions * (coverage._MAX_BUCKETS + 1), 1000)
+    assert not coverage.covers(key, samples)
+    coverage.remember(key, versions, 2)
+    assert coverage.covers(key, samples)
+    assert not coverage.covers(key, {("1M", 7): (5, 3)})
+    for i in range(1, coverage._MAX_INTERVALS + 1):
+        coverage.remember(("run", "1M", i), versions, 2)
+    assert not coverage.covers(key, samples)
+
+
+@pytest.mark.anyio
+async def test_single_minute_tape_reuses_current_buckets_only(tmp_path, monkeypatch):
+    from app.replay.training import tape_interval
+
+    service, run, session = await seed(tmp_path / "minute.db")
+    start = (START_MS // 60_000 + 1) * 60_000
+    basis = dict(
+        schema="tape-curve.v1", start=1, sequences=[1, 2],
+        times=[start + 1, start + 10], prices=["101", "102"],
+        account=dict(cash="1000", legs=[["2", "100"]]), ledger_hash="minute",
+    )
+
+    def prepare(connection):
+        current = connection.execute(
+            "SELECT current_equity FROM replay_training_run WHERE run_id=?", (run,)
+        ).fetchone()[0]
+        interval = dict(
+            curves=[dict(basis=basis, session_id=session, revision=7, policy="NONE", revealed=False)],
+            summary=dict(last=current),
+            basis=dict(start_time_ms=start, end_time_ms=start + 10),
+        )
+        tape_interval.persist_interval(
+            service.training.store, connection, run_id=run, command_id="minute", interval=interval,
+            prepared=tape_interval.PreparedIntervalRecord.prepare(interval, run, "minute"),
+        )
+        connection.execute("DELETE FROM replay_equity_sample WHERE run_id=?", (run,))
+        pending = curve_records_ops.load_pending_interval_curves(connection, run_id=run)
+        origins = curve_records_ops.interval_curve_origins(connection, pending)
+        pending[0]["curve_json"] = canonical_json(basis)
+        for resolution in ("1M", "15M", "1H"):
+            rows, _ = curve_records_ops.expand_pending_interval_curves(
+                pending, origins, run_id=run, resolution=resolution, limit=10
+            )
+            curve_records_ops.write_equity_samples(connection, rows)
+
+    async def read(resolution="1M"):
+        return (await service.training.equity(run, resolution=resolution))["samples"]
+
+    calls = []
+    restore = tape_interval.restore_curve
+
+    def observed(data):
+        calls.append(data["ledger_hash"])
+        return restore(data)
+
+    def rolled_back(connection):
+        prepare(connection)
+        raise ValueError("unpublished minute")
+
+    try:
+        initial = await read()
+        with pytest.raises(ValueError, match="unpublished minute"):
+            await service.store.run_extension_write(rolled_back)
+        assert await read() == initial
+        await service.store.run_extension_write(prepare)
+        monkeypatch.setattr(tape_interval, "restore_curve", observed)
+        expected = await read()
+        assert [(row["source_sequence"], row["revision"], row["equity"]) for row in expected] == [
+            (2, 7, "1004")
+        ]
+        assert await read("15M") == await read("1H") == expected
+        assert calls == []  # The prepared writer established the complete minute.
+        assert [row["equity"] for row in await read("EVENT")] == ["1002", "1004"]
+        assert calls == ["minute"]
+
+        for sql in (
+            "DELETE FROM replay_equity_sample WHERE run_id=? AND resolution='1M'",
+            "UPDATE replay_equity_sample SET revision=6, equity='1' WHERE run_id=? AND resolution='1M'",
+        ):
+            await service.store.run_extension_write(lambda c: c.execute(sql, (run,)))
+            calls.clear()
+            assert await read() == expected
+            assert await read() == expected
+            assert calls == ["minute"]
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_interval_curve SET samples_json=json_set(samples_json,'$.fixed_revision',8) "
+            "WHERE run_id=?", (run,)
+        ))
+        assert (await read())[0]["revision"] == 8
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_interval_curve SET end_time_ms=end_time_ms-1 WHERE run_id=?", (run,)
+        ))
+        with pytest.raises(ValueError, match="committed interval"):
+            await read()
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_interval_curve SET end_time_ms=end_time_ms+1 WHERE run_id=?", (run,)
+        ))
+        await service.store.run_extension_write(lambda c: c.execute(
+            "UPDATE replay_prepared_curve SET data_json=json_set(data_json,'$.times[1]',0) "
+            "WHERE run_id=?", (run,)
+        ))
+        with pytest.raises(ValueError, match="invalid tape curve range"):
+            await read()
+    finally:
+        await service.shutdown(step_timeout=2)
+
+
+def test_long_tape_keeps_single_minutes_across_resolutions(monkeypatch):
+    from app.replay.training import tape_interval
+
+    coverage = curve_records_ops.TapeSampleCoverage()
+    count = coverage._MAX_INTERVALS + 1
+    pending = []
+    samples = {}
+    for i in range(count):
+        time = i * 60_000
+        basis = dict(schema="tape-curve.v1", times=[time, time + 1], sequences=[i, i],
+                     prices=["101", "102"], start=i)
+        payload = dict(schema="indexed-curve.v1", curve_id=str(i), start=0, end=2,
+                       revision_base=0, fixed_revision=i + 1)
+        pending.append(dict(
+            samples_json=canonical_json(payload), curve_json=canonical_json(basis),
+            start_sequence=i, end_sequence=i, start_time_ms=time, end_time_ms=time + 1,
+        ))
+        for width in (1, 15):
+            samples[(f"{width}M", i // width)] = (i, i + 1)
+
+    def plan(resolution):
+        bases = {}
+        selected = curve_records_ops.plan_interval_curve_samples(
+            pending, samples, resolution=resolution, limit=count + 1, bases=bases,
+            coverage=coverage, run_id="run",
+        )
+        assert not bases  # Already cached tape samples keep no decoded prices.
+        return selected
+
+    assert len(plan("1M")) == count
+
+    def unexpected_decode(data):
+        pytest.fail("a complete interval with a current sample was decoded again")
+
+    monkeypatch.setattr(tape_interval, "restore_curve", unexpected_decode)
+    for resolution in ("1M", "15M"):
+        assert plan(resolution) == {
+            bucket: (version, None)
+            for (name, bucket), version in samples.items() if name == resolution
+        }
+
+
+def test_single_minute_cache_evicts_oldest_and_rejects_partial_windows(monkeypatch):
+    coverage = curve_records_ops.TapeSampleCoverage()
+    monkeypatch.setattr(coverage, "_MAX_SINGLE_MINUTES", 2)
+    for i in (1, 2):
+        coverage.remember_minute(i)
+    assert coverage.covers_minute(1)
+    coverage.remember_minute(3)
+    assert not coverage.covers_minute(2)
+    assert coverage.covers_minute(1) and coverage.covers_minute(3)
+
+    basis = dict(schema="tape-curve.v1", times=[1, 2], sequences=[1, 2],
+                 prices=["101", "102"], start=1)
+    payload = dict(schema="indexed-curve.v1", curve_id="one", start=0, end=1,
+                   revision_base=0, fixed_revision=7)
+    interval = dict(
+        samples_json=canonical_json(payload), curve_json=canonical_json(basis),
+        start_sequence=1, end_sequence=2, start_time_ms=1, end_time_ms=2,
+    )
+    plan = curve_records_ops.plan_interval_curve_samples(
+        [interval], {}, resolution="1M", limit=10, bases={}, coverage=coverage, run_id="run"
+    )
+    assert plan[0][0] == (1, 7)
+    key = coverage.key("run", None, interval, interval["curve_json"])
+    assert not coverage.covers_minute(key)

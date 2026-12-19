@@ -1093,3 +1093,15 @@ test("isolated cash wallets survive wire parsing separately from allocation prin
     assert.throws(() => parse(invalid), /isolated_wallets/);
   }
 });
+
+test("market track accepts only boolean contract labels in addition to its frozen fields", () => {
+  const response = marketTracksResponse();
+  const labelled = (value: unknown) => ({
+    ...response,
+    tracks: response.tracks.map((track, i) => i ? track : { ...track, contract_price: value }),
+  });
+  const parsed = parseReplayMarketTracksResponse(labelled(true));
+  assert.equal(parsed.tracks[0]?.contract_price, true);
+  assert.equal(parsed.tracks[1]?.contract_price, undefined);
+  assert.throws(() => parseReplayMarketTracksResponse(labelled("true")), /contract_price/);
+});

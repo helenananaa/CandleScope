@@ -30,6 +30,7 @@ STAGES = {
         "test_replay_bar_dataset.py", "test_replay_bar_source.py",
         "test_replay_blind_epoch.py", "test_replay_canonical_encoder.py",
         "test_replay_catalog_shutdown.py", "test_replay_checkpoint_delta.py",
+        "test_replay_closed_bar_tail.py",
         "test_replay_checkpoints.py", "test_replay_clock.py", "test_replay_commands.py",
         "test_replay_dependency_boundaries.py", "test_replay_determinism.py",
         "test_replay_drawing_rejections.py",
@@ -41,6 +42,7 @@ STAGES = {
         "test_replay_hedge_phase0_contract.py", "test_replay_hedge_phase0_inventory.py",
         "test_replay_hedge_phase1_contract.py", "test_replay_hedge_phase2_margin.py",
         "test_replay_hedge_phase3_inputs.py", "test_replay_hedge_phase4_accounting.py",
+        "test_replay_hedge_review_nodes.py",
         "test_replay_hedge_tape_cohort_batch.py", "test_replay_hedge_timeline.py",
         "test_replay_hedge_track_readmission.py", "test_replay_hedge_wave_commit.py",
         "test_replay_history_discovery.py", "test_replay_history_publish_cas.py",
@@ -69,7 +71,8 @@ STAGES = {
         "test_replay_terminal_cohort.py", "test_replay_track_admission_rollback.py",
         "test_replay_trade_audit.py", "test_replay_trade_determinism.py",
         "test_replay_trade_reader.py", "test_replay_trade_source.py",
-        "test_replay_trade_summary.py", "test_replay_training_stream_delta.py",
+        "test_replay_trade_summary.py", "test_replay_training_start_archive.py",
+        "test_replay_training_stream_delta.py",
         "test_replay_v2_contracts.py", "test_replay_v2_run_centric.py",
         "test_replay_v2_training_agg_hedge_isolated_user_journey.py",
         "test_replay_v2_training_api.py", "test_replay_v2_training_hedge_phase7.py",
@@ -100,10 +103,13 @@ STAGES = {
         "test_script_batch_input_scope.py",
     ),
     # Strategy hosts without the Pine engine: Host planning and fee caps, Python snapshots,
-    # Pine risk-stop windows and restored runs (#827).
+    # Pine risk-stop windows and restored runs (#827), the run worker's lean
+    # imports, standby process, acknowledgement and queue wake-up (#920), and the
+    # cost-sensitivity matrix computed after the result is published (#935).
     "strategy": (
         "test_backtest_host_policy_m5.py", "test_backtest_colocated.py",
         "test_pine_risk_stops.py", "test_backtest_recovery_m10.py",
+        "test_backtest_worker_standby.py", "test_backtest_deferred_sensitivity.py",
     ),
     # Data engine: history, backfill, catalogs, ingestion, preparation, order books and trades.
     # test_review_regressions.py sits here too: its alert indicator check reads stored bars.
@@ -239,6 +245,7 @@ STAGES = {
     # prints and books.
     "backtest": (
         "test_backtest_execution_realism_m6.py", "test_dual_clock_book.py",
+        "test_backtest_loop_paths.py",
     ),
 }
 

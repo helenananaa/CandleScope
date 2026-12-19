@@ -214,9 +214,10 @@ async def test_multi_interval_matches_scalar_finances_and_curve(
 
 
 @pytest.mark.anyio
-async def test_group_failure_never_commits_partial_actor_state(tmp_path, monkeypatch, record_property):
+@pytest.mark.parametrize("one_way", [False, True])
+async def test_group_failure_never_commits_partial_actor_state(tmp_path, monkeypatch, record_property, one_way):
     install_shared_market(monkeypatch, tmp_path / "market")
-    s, run, session, send = await make_multi(tmp_path / "run")
+    s, run, session, send = await make_multi(tmp_path / "run", one_way=one_way)
     try:
         before = await s.training.store.get_market_track_heads(run)
         intervals_before = await s.store.run_extension_read(
@@ -715,12 +716,13 @@ async def test_multi_interval_acquires_unowned_nonselected_controllers(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("one_way", [False, True])
 async def test_long_warmup_short_multi_interval_checkpoint_recovers(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, one_way
 ):
     install_shared_market(monkeypatch, tmp_path / "market")
     service, run, session, send = await make_multi(
-        tmp_path / "run", horizon=100, warmup=200
+        tmp_path / "run", horizon=100, warmup=200, one_way=one_way
     )
     try:
         before = (await service.get_session_state(session))["cursor"]
@@ -856,3 +858,76 @@ asyncio.run(main())
         ] == "PASS"
     finally:
         await service.shutdown(step_timeout=5)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tracks", [1, 4])
+async def test_close_mark_interval_matches_scalar_account_and_history(tmp_path, monkeypatch, tracks):
+    from app.replay.training.multi_interval_store import reconstruct_portfolio_interval
+    from app.replay.training.portfolio_history import capture, export_intervals
+    install_shared_market(monkeypatch, tmp_path / "market")
+    results = []
+    for enabled in [True, False]:
+        prices = ["100"] * 100
+        prices[10:14] = ["115", "85", "104", "108"]
+        s, run, sid, send = await make_multi(
+            tmp_path / str(enabled), enabled=enabled, one_way=True, tracks=tracks,
+            horizon=80, prices=prices, sides=("SHORT",),
+        )
+        try:
+            viewer = await s.training.get_viewer_state(run)
+            writes = s.store._metrics["transactions"]
+            result = await send("jump", C.ADVANCE, dict(
+                basis="DISPLAY_BAR", count=20, display_interval="1m",
+                viewer_revision=viewer["semantic_view_revision"], stop_on_event=True,
+            ))
+            if enabled:
+                assert s.store._metrics["transactions"] - writes == 1
+                saved = await capture(s.training, run)
+                assert len(saved["rows"]) == 2
+                for row in saved["rows"]:
+                    basis = json.loads(row[4])
+                    assert basis["schema"] == "multi-bar-close.v1"
+                    rebuilt = reconstruct_portfolio_interval(basis, input_root=tmp_path)
+                    assert rebuilt.pop("points")
+                    assert rebuilt == json.loads(row[3])
+                exported = [json.loads(item) for item in export_intervals(saved, input_root=tmp_path)]
+                assert len([e for e in exported if e.get("kind") == "bar_close"]) == 20 * tracks
+            assert (await s.training.audit_account(run))["status"] == "PASS"
+            heads = await s.training.store.get_market_track_heads(run)
+            samples = (await s.training.equity(run, resolution="EVENT", limit=5000))["samples"]
+            results.append((result["cursor"], [(t["position"], t["account"]) for t in heads],
+                            [(x["source_sequence"], Decimal(x["equity"])) for x in samples]))
+        finally:
+            await s.shutdown(step_timeout=5)
+    assert results[0] == results[1]
+
+
+@pytest.mark.anyio
+async def test_one_way_interval_stops_on_first_limit_touch(tmp_path, monkeypatch):
+    install_shared_market(monkeypatch, tmp_path / "market")
+    results = []
+    for enabled in (True, False):
+        s, run, sid, send = await make_multi(
+            tmp_path / str(enabled), one_way=True, enabled=enabled, horizon=60,
+            prices=["100"] * 20 + ["110"] * 44,
+        )
+        try:
+            await send("limit", C.PLACE_ORDER, dict(
+                client_order_id="limit", side="SELL", order_type="LIMIT", quantity="0.05",
+                reduce_only=True, limit_price="105", stop_price=None,
+            ))
+            before = (await s.get_session_state(sid))["cursor"]["virtual_time_ms"]
+            outcome = await send("go", C.ADVANCE_TO, dict(
+                virtual_time_ms=before + 40 * 60000, stop_on_event=True,
+            ))
+            assert outcome["data"]["event_stop"]
+            if enabled:
+                assert s._sessions[sid].actor._metrics["indexed_skipped_events"] > 0
+            heads = await s.training.store.get_market_track_heads(run)
+            results.append((outcome["cursor"], outcome["data"]["event_stop"],
+                            [(t["position"], t["account"]) for t in heads]))
+            assert (await s.training.audit_account(run))["status"] == "PASS"
+        finally:
+            await s.shutdown(step_timeout=5)
+    assert results[0] == results[1]

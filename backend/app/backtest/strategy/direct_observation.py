@@ -10,6 +10,7 @@ SDK JSON validator instead of relaxing a limit.
 from __future__ import annotations
 import hashlib
 from candlescope_backtest_sdk import models as _models
+from .qualified_json import bounded_ascii_observation, encode_ascii_tree
 
 # Captured before user prepare/step can alter SDK methods. Native code also
 # checks current methods and slot descriptors on every output.
@@ -69,8 +70,7 @@ def small_text_map(value):
 
 
 def encode_output(sequence, value):
-    from candlescope_backtest_sdk import models
-    from .qualified_json import encode_ascii_tree
+    models = _models
 
     # Construct the same SDK envelope and call to_payload exactly once.
     kind = models.output_kind(value)
@@ -116,7 +116,6 @@ def bounded_observation(value):
             and value["schemaVersion"] == "candlescope.python-strategy-observation/1"
             and type(value["bar"]) is dict and value["bar"].keys() == _BAR_KEYS):
         return False
-    from .qualified_json import bounded_ascii_observation
     native = bounded_ascii_observation(value, _NATIVE_OBSERVATION_BYTES)
     if native is not None:
         return native
@@ -145,8 +144,7 @@ def bounded_observation(value):
 
 
 def make_observation(value):
-    from candlescope_backtest_sdk.models import Bar, Observation, _decimal_string
-
+    _decimal_string = _models._decimal_string
     bar = value["bar"]
     open_text = bar["open"]
     opened = _decimal_string(open_text, "bar.open")
@@ -155,12 +153,12 @@ def make_observation(value):
     low = opened if bar["low"] == open_text else _decimal_string(bar["low"], "bar.low")
     close = opened if bar["close"] == open_text else _decimal_string(bar["close"], "bar.close")
     volume = _decimal_string(bar["volume"], "bar.volume")
-    return Observation(
+    return _models.Observation(
         run_id=value["runId"], revision_id=value["revisionId"],
         generation=value["generation"], sequence=value["sequence"],
         event_time_ms=value["eventTimeMs"], watermark_ms=value["watermarkMs"],
         phase=value["phase"], market=dict(value["market"]),
-        bar=Bar(bar["openTimeMs"], bar["closeTimeMs"], opened, high, low, close, volume),
+        bar=_models.Bar(bar["openTimeMs"], bar["closeTimeMs"], opened, high, low, close, volume),
         features=dict(value["features"]), account_view=dict(value["accountView"]),
         input_hash=value["inputHash"],
     )
