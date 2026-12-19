@@ -24,6 +24,7 @@ Neutral greys with almost no hue, brand blue as the only accent. Values below ar
 | `--surface-1` | `#141518` | `#f7f7f8` | Bars, rails, panels |
 | `--surface-2` | `#1c1d21` | `#f0f1f3` | Inputs, raised controls, cards that must stand out |
 | `--surface-hover` | `#272930` | `#e6e7ea` | Hover and pressed on any surface |
+| `--surface-overlay` | `--surface-1` | `--surface-0` | Dialogs, drawers, popovers and menus. Dark raises them one step; light keeps them white and lets the border and the light-theme `--shadow-*` and `--backdrop` values carry the lift |
 | `--border-subtle` | `#25272c` | `#e2e3e7` | Dividers that carry meaning |
 | `--border-strong` | `#363940` | `#c8cad0` | Input and control outlines |
 | `--text-primary` | `#e9eaec` | `#17181b` | Body text, values |

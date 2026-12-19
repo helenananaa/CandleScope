@@ -93,8 +93,8 @@
   overflow: hidden;
   border-left: 1px solid var(--border-subtle);
   color: var(--text-primary);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-lg);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-drawer);
 }
 
 .replay-history-boundary-notice {
@@ -113,7 +113,7 @@
   border-radius: var(--radius-md);
   color: var(--text-warning);
   background: color-mix(in srgb, var(--color-warning) 18%, var(--surface-1));
-  box-shadow: 0 10px 34px rgba(2, 6, 23, .32);
+  box-shadow: var(--shadow-md);
   font-size: var(--font-size-xs);
 }
 
@@ -793,7 +793,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   color: var(--text-secondary);
-  background: var(--surface-1);
+  background: var(--surface-overlay);
   box-shadow: var(--shadow-lg);
 }
 .replay-note-screenshot-viewer::backdrop { background: var(--backdrop); }

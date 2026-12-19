@@ -113,10 +113,7 @@
   display: block;
   font-family: var(--font-sans);
   caret-color: var(--accent-blue);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), 0 0 0 2px color-mix(in srgb, var(--accent-blue) 15%, transparent);
-}
-[data-theme='light'] .text-edit-input {
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1), 0 0 0 2px color-mix(in srgb, var(--accent-blue) 15%, transparent);
+  box-shadow: var(--shadow-md), 0 0 0 2px color-mix(in srgb, var(--accent-blue) 15%, transparent);
 }
 /* ── PPT 风格文字格式浮动工具条 ────────────────────────── */
 .text-format-bar {
@@ -127,7 +124,7 @@
   background: color-mix(in srgb, var(--surface-0) 96%, transparent);
   border: 1px solid color-mix(in srgb, var(--text-secondary) 25%, transparent);
   border-radius: var(--radius-control);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45), 0 0 0 1px color-mix(in srgb, var(--accent-blue) 15%, transparent);
+  box-shadow: var(--shadow-md), 0 0 0 1px color-mix(in srgb, var(--accent-blue) 15%, transparent);
   font-family: var(--font-sans);
   color: var(--text-primary);
   user-select: none;
@@ -141,7 +138,7 @@
   max-width: calc(100% - 24px);
   color: var(--text-primary);
   font: var(--font-size-sm) var(--font-sans);
-  --drawing-surface: var(--surface-1);
+  --drawing-surface: var(--surface-overlay);
   --drawing-border: var(--border-subtle, color-mix(in srgb, var(--text-secondary) 22%, transparent));
 }
 .selected-drawing-style-bar-main {
@@ -153,7 +150,7 @@
   background: var(--drawing-surface);
   border: 1px solid var(--drawing-border);
   border-radius: var(--radius-md);
-  box-shadow: 0 4px 16px #0003;
+  box-shadow: var(--shadow-md);
 }
 
 .selected-drawing-style-bar :is(button, summary, input, select):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -162,7 +159,7 @@
 .drawing-color-control { position: relative; }
 .drawing-color-swatch { width: 18px; height: 18px; border-radius: var(--radius-sm); border: 1px solid color-mix(in srgb, var(--text-secondary) 40%, transparent); }
 .drawing-chevron { opacity: .6; font-size: var(--font-size-sm); }
-.drawing-color-popover { position: fixed; inset: auto; margin: 0; box-sizing: border-box; color: inherit; font: inherit; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; z-index: 3; width: 236px; padding: 14px; border: 1px solid var(--drawing-border); border-radius: var(--radius-md); background: var(--drawing-surface); box-shadow: 0 8px 28px #0004; }
+.drawing-color-popover { position: fixed; inset: auto; margin: 0; box-sizing: border-box; color: inherit; font: inherit; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; z-index: 3; width: 236px; padding: 14px; border: 1px solid var(--drawing-border); border-radius: var(--radius-md); background: var(--drawing-surface); box-shadow: var(--shadow-md); }
 .drawing-control-caption { display: block; color: var(--text-secondary); font-size: var(--font-size-xs); line-height: 1.5; }
 .drawing-color-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 7px; margin: 12px 0; }
 
@@ -177,7 +174,7 @@
 .drawing-line-sample-dashed { border-top-style: dashed; }
 .drawing-line-sample-dotted { border-top-style: dotted; }
 .drawing-line-options { display: flex; gap: 2px; }
- .drawing-properties-panel { position: fixed; inset: auto; margin: 0; padding: 0; box-sizing: border-box; color: inherit; font: inherit; width: min(320px, calc(100vw - 16px)); max-height: min(580px, calc(100dvh - 16px)); overflow: hidden; background: var(--drawing-surface); border: 1px solid var(--drawing-border); border-radius: var(--radius-lg); box-shadow: 0 12px 36px #0004; outline: none; }
+ .drawing-properties-panel { position: fixed; inset: auto; margin: 0; padding: 0; box-sizing: border-box; color: inherit; font: inherit; width: min(320px, calc(100vw - 16px)); max-height: min(580px, calc(100dvh - 16px)); overflow: hidden; background: var(--drawing-surface); border: 1px solid var(--drawing-border); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); outline: none; }
 .drawing-properties-panel[open] { display: flex; flex-direction: column; }
 .drawing-properties-panel::backdrop { background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
 .selected-drawing-style-bar .drawing-drag-handle { cursor: grab; touch-action: none; }
@@ -204,7 +201,6 @@
   background: color-mix(in srgb, var(--surface-0) 98%, transparent);
   border-color: color-mix(in srgb, var(--text-primary) 12%, transparent);
   color: var(--text-primary);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
 }
 /* ── 工具按钮容器（含弹出菜单） ──────────────────────────── */
 .drawing-tool-wrapper {
@@ -217,10 +213,10 @@
   top: 0;
   margin-left: 4px;
   min-width: 140px;
-  background: var(--surface-1);
+  background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-md);
   padding: 4px;
   z-index: calc(var(--z-panel) + 50);
   animation: flyout-in 0.12s ease-out;
@@ -300,10 +296,10 @@
   top: 0;
   margin-left: 4px;
   width: 220px;
-  background: var(--surface-1);
+  background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-md);
   padding: 0;
   z-index: calc(var(--z-panel) + 50);
   animation: flyout-in 0.12s ease-out;
@@ -429,10 +425,10 @@
   top: 0;
   margin-left: 4px;
   width: 220px;
-  background: var(--surface-1);
+  background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-md);
   padding: 0;
   z-index: calc(var(--z-panel) + 50);
   animation: flyout-in 0.12s ease-out;
@@ -491,7 +487,7 @@
 }
 
 .drawing-font-size { width: 52px; min-width: 0; padding: 5px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--surface-0); color: var(--text-primary); font: inherit; }
-.drawing-history-bar { position: absolute; right: 205px; z-index: calc(var(--z-topbar) + 9); display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-1); box-shadow: 0 2px 8px #0001; }
+.drawing-history-bar { position: absolute; right: 205px; z-index: calc(var(--z-topbar) + 9); display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-1); box-shadow: var(--shadow-sm); }
 
 .drawing-style-fields:not([hidden]) { display: grid; gap: 18px; }
 
@@ -514,10 +510,10 @@
 .drawing-zone-fields .drawing-zone-name input { flex: 1; min-width: 0; max-width: 180px; }
 .drawing-style-fields > label.drawing-property-check { cursor: pointer; }
 .drawing-style-fields > label.drawing-property-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-blue); }
-.drawing-object-list { position: absolute; top: 8px; right: 282px; z-index: calc(var(--z-topbar) + 9); color: var(--text-primary); --drawing-surface: var(--surface-1); --drawing-border: var(--border-subtle); }
+.drawing-object-list { position: absolute; top: 8px; right: 282px; z-index: calc(var(--z-topbar) + 9); color: var(--text-primary); --drawing-surface: var(--surface-overlay); --drawing-border: var(--border-subtle); }
 
 /* Over the chart the trigger floats on its own shadow; in a chart header it sits flat. */
-.drawing-object-list .drawing-object-trigger { box-shadow: 0 2px 8px #0001; }
+.drawing-object-list .drawing-object-trigger { box-shadow: var(--shadow-sm); }
 
 .chart-cell-drawing-controls[hidden] { display: none; }
 .drawing-object-list[data-placement='header'] { position: static; }

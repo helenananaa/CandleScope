@@ -45,7 +45,7 @@
   display: flex;
   width: min(1080px, 94vw);
   height: min(760px, 90vh);
-  background: var(--surface-1);
+  background: var(--surface-overlay);
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -65,6 +65,11 @@
   display: flex;
   flex-direction: column;
   padding: 0;
+}
+
+/* The panel is white in light, so the rail takes the tint that dark gives it by going darker. */
+[data-theme='light'] .st-sidebar {
+  background: var(--surface-1);
 }
 
 .st-sidebar-title {

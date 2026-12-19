@@ -20,7 +20,7 @@
   --hub-note-border: var(--border-subtle);
   --hub-empty-background: var(--surface-1);
   --hub-overlay-background: var(--backdrop);
-  --hub-modal-background: var(--surface-1);
+  --hub-modal-background: var(--surface-overlay);
   --hub-section-background: var(--surface-1);
   --hub-section-header-background: var(--surface-2);
   --hub-control-background: var(--surface-0);
