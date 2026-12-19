@@ -11,6 +11,8 @@ import type {
     ChartTheme,
     PriceBoxSizeMode,
 } from "../../features/settings/chartAppearanceSettings.js";
+import { useCellChartTheme } from "../../features/settings/chartAppearanceSettings.js";
+import { marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
 import {
     LOCALE_OPTIONS,
     normalizeLocale,
@@ -84,6 +86,10 @@ export default function ChartAppearancePanel({ settings, onUpdate, appearanceSco
     );
     const themeOptions = legacyChartScope ? THEME_OPTIONS : APP_THEME_OPTIONS;
     const workspace = appearanceTargets?.workspace;
+    // The swatches show what the application theme draws: on light the default pair is one step deeper.
+    const shownColors = marketColorsForScheme(appColors, useCellChartTheme(appTheme, "dark") === "light" ? "light" : "dark");
+    // Editing one colour of a pair shown deeper keeps the other as shown, so it does not jump back.
+    const setShownColor = (key: "upColor" | "downColor", value: string) => setAppColors({ ...shownColors, [key]: value });
     const greenUpActive = sameColor(appColors.upColor, GREEN) && sameColor(appColors.downColor, RED);
     const redUpActive = sameColor(appColors.upColor, RED) && sameColor(appColors.downColor, GREEN);
 
@@ -169,10 +175,10 @@ export default function ChartAppearancePanel({ settings, onUpdate, appearanceSco
                         <div className="st-color-row">
                             <input
                                 type="color"
-                                value={appColors.upColor}
-                                onChange={(event) => setAppColors({ upColor: event.target.value })}
+                                value={shownColors.upColor}
+                                onChange={(event) => setShownColor("upColor", event.target.value)}
                             />
-                            <code className="st-color-code">{appColors.upColor}</code>
+                            <code className="st-color-code">{shownColors.upColor}</code>
                         </div>
                     </div>
                     <div className="st-color-item">
@@ -180,10 +186,10 @@ export default function ChartAppearancePanel({ settings, onUpdate, appearanceSco
                         <div className="st-color-row">
                             <input
                                 type="color"
-                                value={appColors.downColor}
-                                onChange={(event) => setAppColors({ downColor: event.target.value })}
+                                value={shownColors.downColor}
+                                onChange={(event) => setShownColor("downColor", event.target.value)}
                             />
-                            <code className="st-color-code">{appColors.downColor}</code>
+                            <code className="st-color-code">{shownColors.downColor}</code>
                         </div>
                     </div>
                 </div>
