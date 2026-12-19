@@ -6,7 +6,17 @@ owns source/storage binding, target generation, and durable-commit fences.
 
 from dataclasses import dataclass
 from typing import Any
-from .blocks import BlockUnavailable
+from .blocks import BlockRevisionChanged, BlockUnavailable
+
+
+class SourceFoldExpired(BlockRevisionChanged):
+    """A native commit raced the completed fold. Comparison only, never a receipt."""
+
+    def __init__(self, version, parts, excluded_open_ms):
+        super().__init__("source changed during bounded reconstruction")
+        self.version = version
+        self.parts = parts
+        self.excluded_open_ms = excluded_open_ms
 
 
 class EmptySourceWindow(BlockUnavailable):

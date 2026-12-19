@@ -206,7 +206,9 @@ test("a custom-interval left page keeps loading until the seam hole is filled, a
   try {
     for (const [page, seam] of [[1, SEAM], [2, SEAM - pageSize * W]] as const) {
       backend.refuseSeamWrites(seam);
-      now += 3_000; // the previous page's pending cooldown has elapsed
+      // The prior page can be proven before its pending cooldown expires.
+      // A user who reaches the new left edge right away must not lose a drag.
+      now += 100;
       await act(async () => { await hook().handleNeedMoreLeft(); });
       await settle();
       assert.equal(backend.beforeRequests.at(-1), seam, `page ${page} starts at the previous oldest bar`);
@@ -214,6 +216,7 @@ test("a custom-interval left page keeps loading until the seam hole is filled, a
       assert.deepEqual(gaps(probe.chart), [{ from: seam - (SEAM_HOLE_BARS + 1) * W, to: seam }],
         `page ${page} is partial: the bars at its seam are still missing`);
       assert.equal(hook().loadingMoreLeft, true, `page ${page} still owns unresolved older history`);
+      assert.equal(feed.isBeforePageCoolingDown(SERIES), true);
       assertSettledChartIsContinuous(`page ${page} partial`);
 
       // The RC driver keeps calling loadMoreLeft; the pending page must not

@@ -1,4 +1,4 @@
-"""Bounded dependency views for dense Binance subminute REST reductions.
+"""Bounded dependency views for dense Binance one-second REST reductions.
 
 Target permission is captured before HTTP. Actual canonical inputs are compared
 with the fetched reduction inputs before CPU work, then rechecked in the writer
@@ -56,8 +56,11 @@ class ComputationView:
 def capture_targets(store, scope, plan):
     if store is None or scope is None or scope.derived_target_views:
         return
+    # A 90s target uses the same dense, contiguous 1s proof as a 7s target.
+    # Keep whole-minute, mixed and oversized windows on their own contracts.
     eligible = {d.custom_interval: d.custom_duration_ms for d in plan.decompositions
-                if d.alignment_epoch_ms == 0 and 1000 < d.custom_duration_ms < 60000
+                if d.alignment_epoch_ms == 0 and 1000 < d.custom_duration_ms <= MAX_SLOTS * 1000
+                and d.custom_duration_ms % 60_000 and getattr(d, "composition_policy", None) is None
                 and d.custom_duration_ms % 1000 == 0
                 and len(d.components) == 1 and d.components[0].interval == '1s'}
     ranges = {}

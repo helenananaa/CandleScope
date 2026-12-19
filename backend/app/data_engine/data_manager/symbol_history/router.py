@@ -8,13 +8,15 @@ components a warm-start seed lacks (``forming``) and the warm-start tail rebuild
 (``tail``, S5b). Pieces run as source-interval repairs (``CoordinatorPieceExecutor``),
 so the source table has one writer lane and overlapping demand is fetched once;
 a read's request ids go back to the API, which waits on and leases them as before.
-Everything else (native charts, composed history, non-default identities, other
+Native 1m chart reads join the same source pieces and need no target run.
+Everything else (other native charts, composed history, non-default identities, other
 requesters, sub-minute bases such as 90s on 1s) keeps the existing path.
 
-Once every source slot of a demand is present or handed back, the demand is
-served and the planner forgets it:
-- a read or a tail sends its target window to the existing target-interval path
-  as one ordinary repair. With the base present that run only derives and writes
+Reads send complete, contiguous target buckets to the existing target path
+as pieces commit, newest first. Once every source slot of a demand is present
+or handed back, the planner forgets it:
+- the remaining prefix or a warm-start tail uses the ordinary repair path.
+  With the base present that run only derives and writes
   the target bars (``backfill_aggregated``), which warm reopens read; slots of
   failed pieces are fetched there as without the planner (the engine reuses
   stored base for read repairs and for the warm-start tail);
@@ -33,6 +35,7 @@ import concurrent.futures
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from app.data_engine.interval_policy import (
@@ -42,7 +45,7 @@ from app.data_engine.interval_resolution import IntervalPurpose, IntervalResolve
 
 from .coordinator_executor import CoordinatorPieceExecutor, request_fields
 from .demands import Demand, DemandOwner, kind_for_reason
-from .pieces import Piece, PieceResult
+from .pieces import MAX_PIECE_BARS, Piece, PieceResult
 from .planner import PlannerRegistry, SymbolHistoryPlanner, SymbolKey
 
 logger = logging.getLogger("data_manager.symbol_history")
@@ -69,6 +72,14 @@ ProjectTarget = Callable[..., dict[str, Any] | None]
 TriggerTarget = Callable[..., Any]
 
 
+@dataclass(slots=True)
+class _Origin:
+    demand: Demand
+    requester: str
+    metadata: dict[str, Any]
+    unserved_end: int
+
+
 class HistoryDemandRouter:
     def __init__(
         self,
@@ -87,15 +98,46 @@ class HistoryDemandRouter:
         self._resolver = resolver or IntervalResolver()
         self._clock_ms = clock_ms
         self._registry = PlannerRegistry(self._make_planner)
-        # (symbol key, demand key) -> (requester, metadata) of the read that registered it
-        self._origins: dict[tuple[SymbolKey, Any], tuple[str, dict[str, Any]]] = {}
+        self._origins: dict[tuple[SymbolKey, Any], _Origin] = {}
+        # Immutable read hint for query workers. This carries no prices,
+        # revision evidence or authority to mark a range complete.
+        self._pending_reads: dict[tuple[SymbolKey, str, str, int], list[tuple[int, int]]] = {}
         self.metrics = {"registered": 0, "fallbacks": 0, "served_derive": 0, "served_with_fetch": 0,
-                        "served_forming": 0}
+                        "served_forming": 0, "served_native": 0}
         add_listener = getattr(coordinator, "add_demand_listener", None)
         if callable(add_listener):
             add_listener(self.on_demand_event)
 
     # Which ranges -----------------------------------------------------------
+
+    def _publish_pending_reads(self) -> None:
+        # Build a fresh snapshot. Never mutate one a storage worker may be reading.
+        pending: dict[tuple[SymbolKey, str, str, int], list[tuple[int, int]]] = {}
+        for (key, _), entry in self._origins.items():
+            demand, owner = entry.demand, entry.demand.owner
+            if (entry.requester not in READ_REQUESTERS or demand.target_interval == "1m"
+                    or not owner.scope or owner.generation is None):
+                continue
+            index = (key, demand.target_interval, owner.scope, owner.generation)
+            pending.setdefault(index, []).append((demand.start_ms, demand.end_ms))
+        self._pending_reads = pending
+
+    def pending_read(self, symbol, interval, exchange, market_type, start_ms, end_ms, metadata) -> bool:
+        """Only overlapping polls of the same active chart can read committed targets directly."""
+        if (not metadata or start_ms is None or end_ms is None
+                or metadata.get("required_history_composition") is not None
+                or metadata.get("bounded_history_batch_contract") is not None):
+            return False
+        key = SymbolKey(exchange, market_type, symbol)
+        index = (key, interval, metadata.get("demand_scope"), metadata.get("demand_generation"))
+        windows = self._pending_reads.get(index)
+        if not windows:
+            return False
+        last = last_closed_bar_open_ms(self._clock_ms(), interval)
+        if last is None or end_ms > last:
+            return False
+        stop = end_ms + parse_interval_ms(interval)
+        return any(start_ms < right and left < stop for left, right in windows)
 
     def takes(self, *, exchange: str, market_type: str, target_interval: str, base_interval: str,
               requester: str, metadata: dict[str, Any] | None) -> bool:
@@ -106,7 +148,9 @@ class HistoryDemandRouter:
                          or metadata.get("bounded_history_batch_contract") is not None
                          or metadata.get("series_identity") is not None):
             return False
-        if exchange not in REUSED_BASE_EXCHANGES:
+        if exchange not in REUSED_BASE_EXCHANGES or market_type not in {"spot", "futures"}:
+            return False
+        if target_interval == base_interval and requester not in READ_REQUESTERS:
             return False
         if self.base_for(exchange, market_type, target_interval) != base_interval:
             return False
@@ -121,8 +165,7 @@ class HistoryDemandRouter:
                       start_ms: int, end_ms: int) -> tuple[str, int, int] | None:
         """The base slots ``(base, first open, last open)`` of target buckets ``[start_ms, end_ms]`` (opens).
 
-        For a gap reported on the target itself (a cold mixed read), which the
-        existing target repair would fill by fetching this same base.
+        For a target gap or a native minute page sharing that target's input.
         """
         base = self.base_for(exchange, market_type, target_interval)
         target_ms, base_ms = parse_interval_ms(target_interval), parse_interval_ms(base) if base else 0
@@ -131,13 +174,21 @@ class HistoryDemandRouter:
         return base, int(start_ms), int(end_ms) + target_ms - base_ms
 
     def base_for(self, exchange: str, market_type: str, interval: str) -> str | None:
-        """The history base of a derived interval, or None (native or unknown)."""
+        """Shared minute charts and single-base targets that fit a source piece."""
         try:
             route = self._resolver.resolve(exchange=exchange, market_type=market_type, interval=interval,
                                            purpose=IntervalPurpose.HISTORY)
         except Exception:  # noqa: BLE001 - unknown routes keep the existing path
             return None
+        if route.kind is IntervalRouteKind.NATIVE and interval == "1m":
+            return interval
         if route.kind is not IntervalRouteKind.DERIVED or not route.base_interval:
+            return None
+        # A target wider than an entire piece (e.g. 10007m) belongs to
+        # the existing bounded mixed planner. Expanding a page to millions
+        # of minute slots here would bypass its coarser exact-cover routes.
+        width, base = parse_interval_ms(interval), parse_interval_ms(route.base_interval)
+        if width and base and width > MAX_PIECE_BARS * base:
             return None
         return route.base_interval
 
@@ -161,6 +212,7 @@ class HistoryDemandRouter:
             str(metadata.get("demand_owner_id") or f"{requester}:{exchange}:{market_type}:{symbol}@{target_interval}"),
             str(metadata["demand_scope"]) if metadata.get("demand_scope") else None,
             int(generation) if isinstance(generation, int) and not isinstance(generation, bool) else None,
+            (start_ms, end_ms) if metadata.get("verification_only") or metadata.get("split_gap") else None,
         )
         demand = Demand(owner, target_interval, int(start_ms), int(end_ms) + width, kind_for_reason(reason))
         key = SymbolKey(exchange, market_type, symbol)
@@ -212,20 +264,38 @@ class HistoryDemandRouter:
                           metadata: dict[str, Any]) -> list[Any]:
         self._registry.prune()
         planner = self._registry.get(key)
-        self._origins[(key, demand.key)] = (requester, metadata)
+        previous = self._origins.get((key, demand.key))
+        end = previous.unserved_end if previous and previous.demand == demand else demand.end_ms
+        # A piece may start only after another completes; a target repair
+        # always starts later. Neither may renew an earlier deletion permit.
+        get_floor = getattr(self._coordinator, "acquisition_floor", None)
+        floors = [metadata.get("acquisition_revision"), get_floor() if callable(get_floor) else None]
+        if previous and previous.demand == demand:
+            floors.append(previous.metadata.get("acquisition_revision"))
+        floor = min((v for v in floors if v is not None), default=None)
+        if floor is not None:
+            metadata["acquisition_revision"] = floor
+        self._origins[(key, demand.key)] = _Origin(demand, requester, metadata, end)
         handles = planner.register_now(demand)
         if not handles:
             # Nothing of it is planned or running here (present, handed back or
             # beyond the closed slots): the existing path keeps it.
             planner.drop(demand)
             self._origins.pop((key, demand.key), None)
+        self._publish_pending_reads()
         return handles
 
     # Planner per symbol ------------------------------------------------------
 
     def _make_planner(self, key: SymbolKey) -> SymbolHistoryPlanner:
         holder: dict[str, SymbolHistoryPlanner] = {}
-        executor = CoordinatorPieceExecutor(self._coordinator, key)
+        def floor_for(piece: Piece) -> int | None:
+            return min((entry.metadata["acquisition_revision"]
+                        for demand in holder["planner"].demands_over(piece)
+                        if (entry := self._origins.get((key, demand.key))) is not None
+                        and "acquisition_revision" in entry.metadata), default=None)
+
+        executor = CoordinatorPieceExecutor(self._coordinator, key, floor_for=floor_for)
         planner = SymbolHistoryPlanner(
             key, executor=executor, source_for=lambda interval: self._source_for(key, interval),
             closed_until=self._closed_until, max_running=MAX_SUBMITTED_PIECES,
@@ -248,14 +318,49 @@ class HistoryDemandRouter:
         last_open = last_closed_bar_open_ms(now, source_interval)
         return last_open + width if last_open is not None else now - now % width
 
-    def _settle(self, key: SymbolKey, planner: SymbolHistoryPlanner, piece: Piece) -> None:
-        """Serve demands with nothing left to plan through the existing target path."""
-        for demand, (start, end), complete in planner.settled(piece):
-            requester, origin = self._origins.pop((key, demand.key), ("klines_history", {}))
-            planner.drop(demand)
-            if requester == SEED_REQUESTER:
-                # The next /klines/latest poll seeds the bucket from the stored components.
-                self.metrics["served_forming"] += 1
+    def _serve_page(self, key: SymbolKey, piece_id: str, source: str, first: int, last: int) -> None:
+        planner = self._registry.existing(key)
+        piece = planner.active_piece(piece_id) if planner is not None else None
+        if (piece is not None and source == piece.source_interval
+                and piece.start_ms <= first <= last and last + piece.width_ms == piece.end_ms):
+            self._settle(key, planner, piece, page_start=first)
+
+    def _settle(self, key: SymbolKey, planner: SymbolHistoryPlanner, piece: Piece, *,
+                page_start: int | None = None) -> None:
+        """Release new target windows without waiting for older pieces."""
+        settled = {} if page_start is not None else {
+            d.key: (bounds, complete) for d, bounds, complete in planner.settled(piece)}
+        for demand in planner.demands_over(piece):
+            entry = self._origins[key, demand.key]
+            requester, origin = entry.requester, entry.metadata
+            if demand.key in settled:
+                (start, end), complete = settled[demand.key]
+                del self._origins[key, demand.key]
+                planner.drop(demand)
+                if demand.target_interval == piece.source_interval:
+                    self.metrics["served_native"] += 1
+                    continue
+                if requester == SEED_REQUESTER:
+                    # The next /klines/latest poll seeds the bucket from the stored components.
+                    self.metrics["served_forming"] += 1
+                    continue
+                end = min(end, entry.unserved_end)
+            else:
+                if requester not in READ_REQUESTERS or demand.target_interval == piece.source_interval:
+                    continue
+                end = entry.unserved_end
+                width = parse_interval_ms(demand.target_interval)
+                if page_start is None:
+                    start = planner.ready_suffix(piece, demand, end, width)
+                else:
+                    # Only the first display can use this hint. Keep all
+                    # source slots in flight until their normal settlement.
+                    if end != demand.end_ms or end > piece.end_ms or end % width:
+                        continue
+                    start = max(page_start, demand.start_ms)
+                    start += (-start) % width
+                complete = True
+            if start >= end:
                 continue
             target = self._project(symbol=key.symbol, target_interval=demand.target_interval,
                                    base_interval=piece.source_interval, start_ms=start,
@@ -266,7 +371,7 @@ class HistoryDemandRouter:
             reason, priority = request_fields(demand.urgency)
             if requester in READ_REQUESTERS:
                 carried = {name: origin[name] for name in ("demand_owner_id", "demand_scope", "demand_generation",
-                                                           "query_reason") if name in origin}
+                                                           "query_reason", "acquisition_revision") if name in origin}
                 carried["requires_trusted_finality"] = True
             else:
                 # The tail keeps its warm-start fields and, like its existing repair, asks for no
@@ -287,12 +392,22 @@ class HistoryDemandRouter:
             except Exception:  # noqa: BLE001 - the next read registers it again
                 logger.exception("history planner could not serve %s %s", key.symbol, target)
                 continue
+            entry.unserved_end = start
             self.metrics["served_derive" if complete else "served_with_fetch"] += 1
+        if settled:
+            self._publish_pending_reads()
 
     # Lifecycle -----------------------------------------------------------------
 
     def on_demand_event(self, kind: str, *args: Any) -> None:
-        """The coordinator's demand scopes and owners end planner demand too (§6)."""
+        """Allow early target work and track demand revocation (§6)."""
+        if kind == "source_page":
+            page = args[0]
+            key = SymbolKey(page.exchange, page.market_type, page.symbol)
+            # Finish the scheduler's dispatch before submitting target work.
+            self._loop.call_soon(self._serve_page, key, page.metadata["symbol_history_piece"],
+                                 page.interval, page.start_ms, page.end_ms)
+            return
         for planner_key in self._registry.keys():
             planner = self._registry.existing(planner_key)
             if planner is None:
@@ -305,6 +420,7 @@ class HistoryDemandRouter:
                 for demand_key in self._registry.existing(planner_key).demand_keys()}
         for origin_key in [origin_key for origin_key in self._origins if origin_key not in live]:
             del self._origins[origin_key]
+        self._publish_pending_reads()
         self._registry.prune()
 
     def snapshot(self) -> dict[str, Any]:
@@ -312,3 +428,5 @@ class HistoryDemandRouter:
 
     async def close(self) -> None:
         await self._registry.close()
+        self._origins.clear()
+        self._publish_pending_reads()

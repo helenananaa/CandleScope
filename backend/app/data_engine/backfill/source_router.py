@@ -90,6 +90,7 @@ class ArchiveRoutePlan:
         ...,
     ] = ()
     foreground_demand: bool = True
+    started_at_monotonic: float | None = None
 
     def refs_for(self, task: BackfillTask) -> tuple[ArchiveObjectRef, ...]:
         return self.refs_by_task.get(task.task_key, ())
@@ -274,6 +275,7 @@ class HistoricalSourceRouter:
     async def prepare(self, tasks: list[BackfillTask]) -> ArchiveRoutePlan:
         if not self._cfg.history_archive_enabled or not tasks:
             return ArchiveRoutePlan({}, {}, {})
+        started = time.monotonic()
         bootstrap_default_adapters()
         refs_by_task: dict[str, list[ArchiveObjectRef]] = {}
         futures: dict[str, asyncio.Task[ArchiveObjectResult]] = {}
@@ -328,22 +330,61 @@ class HistoricalSourceRouter:
 
             for run in _task_runs(group, interval):
                 route_start_ms, route_end_ms = _archive_decision_range(run)
+                # A delivery watch can span years of target opens. Its
+                # per-candle inputs, like explicit mixed-cover edges, only
+                # own this contiguous source run. Do not prefill the watch
+                # or import a partial month across unrelated target bars.
+                bounded_input = any(
+                    task.metadata.get("history_composition_contract")
+                    or (task.metadata.get("custom_interval") and task.metadata.get("recovery_watch_id"))
+                    for task in run
+                )
+                if bounded_input:
+                    route_start_ms = min(task.start_ms for task in run)
+                    route_end_ms = max(task.end_ms for task in run) + (parse_interval_ms(interval) or 1) - 1
                 urgent = any(is_urgent_history_demand(task.metadata) for task in run)
+                minimum_pages = max(1, self._cfg.history_archive_min_rest_pages)
+                urgent_pages = max(minimum_pages, URGENT_ARCHIVE_MIN_REST_PAGES)
+                # Planner pieces deliberately have independent commit handles.
+                # Price the contiguous demand once, without extending any
+                # piece's write authority or importing an entire partial month.
+                planned_days = (not bounded_input and exchange == "binance" and interval == "1m"
+                    and _large_planned_demand(run, capabilities.rest_page_size,
+                                              urgent_pages if urgent else minimum_pages))
+                plan_start_ms = route_start_ms
+                if planned_days:
+                    # The scheduler uses inclusive opens. The archive provider
+                    # needs the end of the final minute to include a whole day.
+                    route_end_ms += 60_000 - 1
+                    # Prepare at most the next two full days while the current
+                    # piece reconciles. A prefetched ZIP cannot enter this
+                    # piece's fetch result, coverage proof or write window.
+                    first = run[0].metadata.get("symbol_history_demand_start_ms")
+                    if (type(first) is int and first < route_start_ms and self._foreground_archive_ready
+                            and urgent and self.route_health.available(exchange)):
+                        plan_start_ms = max(first, route_start_ms - 2 * 86_400_000)
                 candidates = provider.plan_objects(
                     market_type=market_type,
                     symbol=symbol,
                     interval=interval,
-                    start_ms=route_start_ms,
+                    start_ms=plan_start_ms,
                     end_ms=route_end_ms,
                     now_ms=now_ms,
                 )
+                if bounded_input:
+                    candidates = [ref for ref in candidates
+                                  if route_start_ms <= ref.start_ms and ref.end_ms <= route_end_ms]
+                elif planned_days:
+                    candidates = [ref for ref in candidates if ref.granularity is ArchiveGranularity.DAILY
+                                  and plan_start_ms <= ref.start_ms and ref.end_ms <= route_end_ms
+                                  and (ref.end_ms < route_start_ms or route_start_ms <= ref.start_ms)]
                 candidates = _filter_daily_candidates(
                     candidates,
-                    range_start_ms=route_start_ms,
+                    range_start_ms=plan_start_ms,
                     range_end_ms=route_end_ms,
                     interval=interval,
                     rest_page_size=capabilities.rest_page_size,
-                    minimum_pages=max(1, self._cfg.history_archive_min_rest_pages),
+                    minimum_pages=1 if planned_days else minimum_pages,
                 )
                 if not candidates:
                     continue
@@ -352,7 +393,7 @@ class HistoricalSourceRouter:
                 cached = await asyncio.gather(*(self._cache.resolve_fresh(ref) for ref in candidates))
                 warm = [ref for ref in cached if ref is not None]
                 cold = [ref for ref, hit in zip(candidates, cached) if hit is None]
-                if cold and urgent:
+                if cold and urgent and not planned_days:
                     # A chart is waiting: a download is worth it only when REST
                     # would need many pages. Local ZIPs are always used.
                     worth_downloading = {
@@ -363,10 +404,7 @@ class HistoricalSourceRouter:
                             range_end_ms=route_end_ms,
                             interval=interval,
                             rest_page_size=capabilities.rest_page_size,
-                            minimum_pages=max(
-                                URGENT_ARCHIVE_MIN_REST_PAGES,
-                                self._cfg.history_archive_min_rest_pages,
-                            ),
+                            minimum_pages=urgent_pages,
                         )
                     }
                     kept = [ref for ref in cold if ref.object_key in worth_downloading]
@@ -407,6 +445,10 @@ class HistoricalSourceRouter:
                 # The first touching task owns the full-object import; sibling
                 # page tasks consume its coverage without duplicating writes.
                 resolved_refs = _unique_refs(resolved)
+                lookahead = []
+                if plan_start_ms < route_start_ms:
+                    lookahead = [ref for ref in resolved_refs if ref.end_ms < route_start_ms]
+                    resolved_refs = [ref for ref in resolved_refs if ref.start_ms >= route_start_ms]
                 needed_refs = [
                     ref
                     for ref in resolved_refs
@@ -476,7 +518,10 @@ class HistoricalSourceRouter:
                 )
                 deferred_cold_keys = (
                     cold_new_keys
-                    if parent_prefill and not self._foreground_archive_ready
+                    # Planner day pairs are the visible work itself. Parking
+                    # them for the speculative parent grace period forces a
+                    # second REST download of each day before the ZIP starts.
+                    if parent_prefill and not self._foreground_archive_ready and not (urgent and planned_days)
                     else set()
                 )
                 foreground_rest_once = bool(deferred_cold_keys & needed_keys)
@@ -548,6 +593,15 @@ class HistoricalSourceRouter:
                         refs_by_task.setdefault(task.task_key, []).append(ref)
                 if foreground_rest_once:
                     self._metrics.inc("archive_foreground_rest_bypasses")
+                for ref in reversed(lookahead):
+                    # Same cache, singleflight, download semaphore and failure
+                    # backoff as a foreground import; no additional writer.
+                    future = await self._singleflight(provider, ref)
+                    # A cached failure or a saturated queue returns a short
+                    # task outside _inflight. Observe it even when no later
+                    # page joins. Its error still reaches a foreground waiter.
+                    future.add_done_callback(self._observe_lookahead)
+                    self._metrics.inc("archive_background_prefetch_objects")
 
         normalized_refs = {
             task_key: tuple(_unique_refs(values))
@@ -565,7 +619,12 @@ class HistoricalSourceRouter:
             owner_task_by_object,
             tuple(deferred_prefetch.values()),
             foreground_demand,
+            started_at_monotonic=started,
         )
+
+    def _observe_lookahead(self, future: asyncio.Task[ArchiveObjectResult]) -> None:
+        if not future.cancelled() and future.exception() is not None:
+            self._metrics.inc("archive_lookahead_failures")
 
     def start_deferred_prefetch(self, route_plan: ArchiveRoutePlan) -> None:
         """Launch cold parent objects after foreground fetch work completes."""
@@ -1075,6 +1134,15 @@ def _filter_daily_candidates(
     if _ceil_div(daily_bars, rest_page_size) < minimum_pages:
         return monthly
     return monthly + daily
+
+
+def _large_planned_demand(tasks: list[BackfillTask], page_size: int, threshold: int) -> bool:
+    for task in tasks:
+        bars = task.metadata.get("symbol_history_demand_bars")
+        if (not task.metadata.get("symbol_history_piece") or type(bars) is not int
+                or _ceil_div(bars, page_size) < threshold):
+            return False
+    return True
 
 
 def _archive_decision_range(tasks: list[BackfillTask]) -> tuple[int, int]:

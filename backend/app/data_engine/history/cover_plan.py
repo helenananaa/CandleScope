@@ -6,13 +6,12 @@ and revisions through D126/K130/B130 before adopting any output.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
 import math
+from dataclasses import dataclass, fields
+from itertools import pairwise, repeat
 
-from app.data_engine.series_key import SeriesKey
 from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
-
-
+from app.data_engine.series_key import SeriesKey
 
 _FAMILY_FIELDS = tuple(item.name for item in fields(SeriesKey) if item.name != "interval")
 
@@ -238,6 +237,11 @@ def plan_fixed_range(
     # Width is a deterministic tie-breaker, not a substitute for actual cost.
     candidates.sort(key=lambda source: (source.cost_per_row / source.width_ms,
                                        -source.width_ms, source.series.topic, source.qualification))
+    # Fully eligible nested grids always have a continuation on the finest
+    # grid. Skip directly to the next coarser boundary, charging exactly the
+    # same position budget as the per-row search. All other grids retain DFS.
+    if candidates and _nested_grids(candidates, start_ms, end_ms):
+        return _nested_cover(target, start_ms, end_ms, candidates, required_fields, max_positions)
     dead = set()
     explored = 1
     stack = [(start_ms, iter(candidates))]
@@ -280,3 +284,39 @@ def plan_fixed_range(
     except OverflowError as error:
         raise ValueError("coverage cost estimate exceeds finite numeric range") from error
     return TargetCover(target, start_ms, end_ms, tuple(spans), len(path), cost, explored, required_fields)
+
+
+def _nested_grids(candidates, start, end):
+    finest = candidates[-1].width_ms
+    return (start % finest == end % finest == 0
+            and all(not grid.phase_ms and any(lo <= start and end <= hi for lo, hi in grid.eligible_ranges)
+                    for grid in candidates)
+            and all(a.width_ms % b.width_ms == 0 for a, b in pairwise(candidates)))
+
+
+def _nested_cover(target, start, end, candidates, required_fields, max_positions):
+    spans = []
+    rows = 0
+    at = start
+    while at < end:
+        until = end
+        for grid in candidates:
+            width = grid.width_ms
+            boundary = at + (-at % width)
+            if boundary + width > end:
+                continue
+            if boundary == at:
+                stop = at + (until - at) // width * width
+                rows += (stop - at) // width
+                if rows > max_positions:
+                    raise CoverBudgetExceeded("fixed-grid coverage planning position budget exhausted",
+                                              explored_positions=max_positions)
+                spans.append(HistoryReadSpan(grid, at, stop))
+                at = stop
+                break
+            until = min(until, boundary)
+    try:
+        cost = math.fsum(value for span in spans for value in repeat(span.source.cost_per_row, span.rows))
+    except OverflowError as error:
+        raise ValueError("coverage cost estimate exceeds finite numeric range") from error
+    return TargetCover(target, start, end, tuple(spans), rows, cost, rows, required_fields)

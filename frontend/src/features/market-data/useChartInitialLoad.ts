@@ -127,6 +127,11 @@ export function canUseWarmCacheWithoutImmediateRevalidation(
   return ageMs >= 0 && ageMs <= WARM_CACHE_REVALIDATE_TTL_MS;
 }
 
+function isSuppressedShortPage(result: KlineFetchResult | null | undefined, countBack: number): boolean {
+  return result?.terminal_reason === "gap_ledger_failed"
+    && (result.data?.length ?? 0) < countBack;
+}
+
 export function initialHistoryCacheProof(
   result: KlineFetchResult | null | undefined,
   validatedCountBack: number,
@@ -134,7 +139,10 @@ export function initialHistoryCacheProof(
   FeedCommitMeta,
   "historyComplete" | "historyRepairPending" | "historyValidatedCountBack"
 > {
-  const explicitlyComplete = assessKlineQuality(result, result?.endpoint ?? "history").complete;
+  // The available suffix may be verified even though failed older buckets
+  // are excluded until the server deadline. It cannot certify the whole page.
+  const explicitlyComplete = !isSuppressedShortPage(result, validatedCountBack)
+    && assessKlineQuality(result, result?.endpoint ?? "history").complete;
   return {
     historyComplete: explicitlyComplete,
     historyRepairPending: !explicitlyComplete && isKlineResultRepairPending(result),
@@ -461,6 +469,8 @@ export function useChartInitialLoad({
     // A later valid response (even empty) supersedes an earlier transport error.
     let lastHistoryFailure: unknown = null;
     let stopInitialHistoryRetry: (() => void) | null = null;
+    let deferredRetry: ReturnType<typeof setTimeout> | null = null;
+    let lastRetriedDeadline = 0;
     let trackedInitialRepairRange: TimeRangeSec | null = null;
     let ownedPendingInitial: PendingInitialSeries | null = null;
     let warmActivation: CachedChartDataActivation | null = null;
@@ -520,6 +530,7 @@ export function useChartInitialLoad({
         );
     const initialEpoch = seriesDataFeed.beginEpoch(series);
     controller.signal.addEventListener("abort", () => {
+      clearDeferredRetry();
       seriesDataFeed.cancelSeriesRepairs(series);
       trackedInitialRepairRange = null;
       setInitialHistoryPending(false);
@@ -563,6 +574,7 @@ export function useChartInitialLoad({
 
     function relinquishInitialOwnership(): void {
       if (controller.signal.aborted) return;
+      clearDeferredRetry();
       stopInitialHistoryRetry?.();
       seriesDataFeed.clearPendingResultRepair(series, trackedInitialRepairRange);
       trackedInitialRepairRange = null;
@@ -574,6 +586,29 @@ export function useChartInitialLoad({
       }
       ownedPendingInitial = null;
       setInitialHistoryPending(false);
+    }
+
+    function clearDeferredRetry(): void {
+      if (deferredRetry != null) clearTimeout(deferredRetry);
+      deferredRetry = null;
+    }
+
+    // Do not run the 10s/60s active retry timers during a server cooldown.
+    // An expired response in transit may wake once, never in a tight loop.
+    function deferSuppressedPage(result: FeedResult): void {
+      const deadline = result.retry_at_ms;
+      if (initialAdmission.materializedOnly || result.retryable !== false
+        || !isSuppressedShortPage(result, initialViewportCountBack)
+        || deadline == null || !Number.isFinite(deadline) || deadline <= lastRetriedDeadline) return;
+      const delay = deadline - Date.now();
+      if (delay > 2_147_483_647) return;
+      deferredRetry = setTimeout(() => {
+        deferredRetry = null;
+        if (!ownsInitialResult(undefined)) return;
+        lastRetriedDeadline = deadline;
+        setInitialHistoryPending(true);
+        startInitialHistoryRetry(0);
+      }, Math.max(0, delay));
     }
 
     let historyEndedEmpty = false;
@@ -613,9 +648,17 @@ export function useChartInitialLoad({
       readOnlyProbe = false,
     ): boolean {
       if (!ownsInitialResult(historyResult)) {
+        // A stream disconnect fences HTTP reads without changing the
+        // active chart's epoch. Its latest-two recovery cannot satisfy
+        // this viewport. Discard the response and keep the bounded retry.
+        if (historyResult?.stale && historyResult.active && ownsInitialResult(undefined)) {
+          startInitialHistoryRetry();
+          return false;
+        }
         relinquishInitialOwnership();
         return false;
       }
+      clearDeferredRetry();
       const repairPending = isKlineResultRepairPending(historyResult);
       tailFresh = isInitialHistoryTailFresh(historyResult);
       let terminalFailed = false;
@@ -734,6 +777,7 @@ export function useChartInitialLoad({
         setInitialHistoryPending(false);
         seriesDataFeed.clearPendingResultRepair(series, trackedInitialRepairRange);
         trackedInitialRepairRange = null;
+        if (historyResult) deferSuppressedPage(historyResult);
         if (historyResult?.history_state === "exhausted") {
           seriesDataFeed.trackTerminalHistoryGaps(series, historyResult);
         }
@@ -745,7 +789,16 @@ export function useChartInitialLoad({
         terminal: terminalFailed,
       });
       reconcileInitialRepairRetry(retryMode, {
-        startBroadRetry: startInitialHistoryRetry,
+        // A successful zero-wait probe submitted no work. For a large
+        // budget-limited chart, admit the first real fetch on the next turn
+        // instead of leaving the pane idle for a retry interval. Preserve
+        // backoff for errors, partial pages and every subsequent attempt.
+        startBroadRetry: () => startInitialHistoryRetry(
+          readOnlyProbe && historyResult?.backfill_triggered === false
+            && historyResult.data.length === 0 && initialHistoryCountBack < INITIAL_VIEWPORT_COUNT_BACK
+            && initialViewportCountBackCap == null
+            ? 0 : INITIAL_BACKFILL_RETRY_MS,
+        ),
         stopBroadRetry: () => stopInitialHistoryRetry?.(),
       });
 
@@ -774,7 +827,7 @@ export function useChartInitialLoad({
           interval: intv,
         });
         if (!repairPending || terminalFailed) {
-          if (historyResult?.history_state === "exhausted") setHasMoreLeft(false);
+          if (historyResult?.history_state === "exhausted" && deferredRetry == null) setHasMoreLeft(false);
           setConnectionStatus("connected");
           setLoading(false);
         }
@@ -812,7 +865,7 @@ export function useChartInitialLoad({
       return true;
     }
 
-    function startInitialHistoryRetry(): void {
+    function startInitialHistoryRetry(firstDelayMs = INITIAL_BACKFILL_RETRY_MS): void {
       if (initialRetryStarted) return;
       if (!ownsInitialResult(undefined)) {
         relinquishInitialOwnership();
@@ -871,7 +924,7 @@ export function useChartInitialLoad({
               source: retryResult.source || "unknown",
               bars: retryResult.data?.length || 0,
             });
-            commitHistoryResult(retryResult);
+            if (!commitHistoryResult(retryResult)) return false;
             return !isKlineResultRepairPending(retryResult);
           }
         } catch (retryErr) {
@@ -881,7 +934,7 @@ export function useChartInitialLoad({
         return false;
       };
 
-      const scheduleRetry = () => {
+      const scheduleRetry = (delayMs = INITIAL_BACKFILL_RETRY_MS) => {
         if (controller.signal.aborted || stoppedRetrying) return;
         retryTimer = setTimeout(async () => {
           retryTimer = null;
@@ -896,10 +949,10 @@ export function useChartInitialLoad({
             setInitialHistoryPending(false);
             stopRetrying();
           }
-        }, INITIAL_BACKFILL_RETRY_MS);
+        }, delayMs);
       };
 
-      scheduleRetry();
+      scheduleRetry(firstDelayMs);
 
       safetyTimer = setTimeout(async () => {
         if (controller.signal.aborted) return;

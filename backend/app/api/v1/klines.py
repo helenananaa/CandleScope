@@ -1148,6 +1148,7 @@ def _returned_history_page_ready(
     market_type: str,
     calendar: TradingCalendar | None,
     calendar_known: bool,
+    before_ms: int | None = None,
 ) -> bool:
     """Allow a cold request to publish the first final contiguous chunk.
 
@@ -1163,16 +1164,30 @@ def _returned_history_page_ready(
     if not isinstance(progress, dict):
         return False
     required_bars = int(progress.get("completed_chunk_target_bars", 0) or 0)
-    # A progress wake-up may race a stale/terminal coordinator snapshot. Only
-    # a complete physical chunk is a meaningful first paint boundary.
-    if required_bars <= 0 or len(data) < required_bars:
-        return False
     opens = [
         int(item["time"]) * 1000
         for item in data
         if item.get("time") is not None
     ]
-    if not opens:
+    if not opens or required_bars <= 0:
+        return False
+    source = progress.get("symbol_history_source_interval")
+    if source and source != interval:
+        # The coordinator completed a source chunk, while the chart holds
+        # target bars. Only whole buckets inside that chunk count. Its two
+        # edge fragments cannot prove readiness, nor can an older island.
+        step, width = parse_interval_ms(source), parse_interval_ms(interval)
+        start, last = progress.get("completed_chunk_start_ms"), progress.get("completed_chunk_end_ms")
+        if not step or not width or width % step or type(start) is not int or type(last) is not int:
+            return False
+        first = start + (-start) % width
+        stop = (last + step) // width * width
+        if first >= stop or min(opens) > first or max(opens) + width < stop:
+            return False
+        if before_ms is not None and max(opens) + width != before_ms:
+            return False
+        required_bars = (stop - first) // width
+    if len(data) < required_bars:
         return False
     verification = _verify_range_continuity(
         data=data,
@@ -1606,6 +1621,19 @@ def _submit_verification_repairs(
             }
             # Applied last: callers may annotate, never redirect the series.
             metadata.update(series_identity_repair_metadata(str(missing["exchange"]), series_identity))
+            # A bounded base read may report only its most recent hole. The
+            # verifier's older buckets must join the same source planner or
+            # they race it through a second target-interval acquisition.
+            plan_gap = getattr(dm, "plan_chart_gap", None)
+            if callable(plan_gap):
+                ids = plan_gap(symbol=str(missing["symbol"]), interval=str(missing["interval"]),
+                    start_ms=int(missing["start_ms"]), end_ms=int(missing["end_ms"]),
+                    exchange=str(missing["exchange"]), market_type=str(missing["market_type"]),
+                    reason=reason, requester=requester, metadata=metadata)
+                if ids:
+                    submitted += 1
+                    request_ids.extend(ids)
+                    continue
             outcome = _call_data_manager_method(
                 request_backfill,
                 str(missing["symbol"]),
@@ -3289,6 +3317,7 @@ async def get_klines_before(
                             market_type=market_type,
                             calendar=calendar,
                             calendar_known=calendar_known,
+                            before_ms=before_ms,
                         )
                     )
                     or _history_page_finality_ready(candidate)

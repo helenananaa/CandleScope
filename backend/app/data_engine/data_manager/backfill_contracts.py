@@ -163,6 +163,7 @@ class RepairRequest:
 
     _retry_attempt: int = field(default=1, repr=False)
     _native_progress: NativeBackfillProgress | None = field(default=None, repr=False, compare=False)
+    _cold_group: RepairRequest | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.priority is None:

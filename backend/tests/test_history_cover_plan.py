@@ -165,3 +165,20 @@ def test_partial_and_unaligned_targets_are_explicitly_rejected(start, end):
 def test_calendar_months_are_not_approximated_by_fixed_days():
     with pytest.raises(CoverUnavailable):
         plan_fixed_target(SeriesKey("BTCUSDT", "1M"), 0, 30 * 1440 * MINUTE, (source(1440),))
+
+
+def test_nested_grid_runs_match_row_search_for_every_cold_page_phase(monkeypatch):
+    from app.data_engine.history import cover_plan
+
+    grids = tuple(source(m, end=40_000_000 * MINUTE, cost=0.1) for m in (240, 60, 15, 5, 1))
+    target = SeriesKey("BTCUSDT", "10007m")
+    width = 10007 * MINUTE
+    windows = [(i * width, (i + 1) * width) for i in range(2865, 2993)]
+    results = [plan_fixed_target(target, lo, hi, grids) for lo, hi in windows]
+    first = results[0]
+    with pytest.raises(CoverBudgetExceeded) as caught:
+        plan_fixed_target(target, *windows[0], grids, max_positions=first.planned_rows - 1)
+    assert caught.value.explored_positions == first.planned_rows - 1
+    assert plan_fixed_target(target, *windows[0], grids, max_positions=first.planned_rows) == first
+    monkeypatch.setattr(cover_plan, "_nested_grids", lambda *args: False)
+    assert results == [plan_fixed_target(target, lo, hi, grids) for lo, hi in windows]

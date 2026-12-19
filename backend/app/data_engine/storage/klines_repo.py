@@ -4,7 +4,9 @@ import sqlite3
 import time
 import logging
 import threading
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
+from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -186,6 +188,58 @@ def _connect(
         ),
         logger=logger,
     )
+
+
+_history_batch = ContextVar("kline_history_batch", default=None)
+
+
+@contextmanager
+def history_batch_connections():
+    """Keep up to two idle SQLite handles only for one cold fetch.
+
+    run_storage propagates this scope to worker threads. A late lookahead
+    can outlive its producer, so closing the scope must never close a busy
+    handle or let a returning worker put one back after shutdown.
+    """
+    idle: list[sqlite3.Connection] = []
+    lock = threading.Lock()
+    path = KLINES_DB_PATH
+    closed = False
+
+    @contextmanager
+    def borrow():
+        with lock:
+            eligible = not closed and path == KLINES_DB_PATH
+            conn = idle.pop() if eligible and idle else None
+        if conn is None:
+            conn = _connect()
+        try:
+            yield conn
+            with lock:
+                if eligible and not closed and not conn.in_transaction and len(idle) < 2:
+                    idle.append(conn)
+                    conn = None
+        finally:
+            if conn is not None:
+                conn.close()
+
+    token = _history_batch.set(borrow)
+    try:
+        yield
+    finally:
+        _history_batch.reset(token)
+        with lock:
+            closed = True
+            while idle:
+                idle.pop().close()
+
+
+@contextmanager
+def history_connection():
+    """A lease ends with the transaction. Never keep a cursor across I/O."""
+    borrow = _history_batch.get()
+    with (borrow() if borrow else closing(_connect())) as conn, conn:
+        yield conn
 
 
 def _migrate_kline_series_identity(conn: sqlite3.Connection) -> None:
@@ -479,7 +533,8 @@ def upsert_klines(
         else nullcontext()
     )
     with write_guard:
-        with (nullcontext(_connection) if _connection is not None else _connect()) as conn:
+        connect = history_connection if _history_batch.get() is not None else _connect
+        with (nullcontext(_connection) if _connection is not None else connect()) as conn:
             with guarded_write(conn, series_values(symbol, interval, exchange, market_type, identity),
                                commit=_connection is None, native_rows=rows, source=source):
                 if source in {"backfill_aggregated", "data_manager_composite_closed", "settings_manual_repair", "repair_derived_verified", "manual_history_derived"}:
@@ -986,6 +1041,7 @@ def query_klines(
     exchange: str = DEFAULT_EXCHANGE,
     market_type: str = DEFAULT_MARKET_TYPE,
     series_identity: KlineSeriesIdentity | None = None,
+    _connection: sqlite3.Connection | None = None,
 ) -> list[dict]:
     where, params, _ = _series_where(
         exchange=exchange,
@@ -1017,7 +1073,7 @@ def query_klines(
         sql += " LIMIT ?"
         params.append(limit)
 
-    with _connect() as conn:
+    with (nullcontext(_connection) if _connection is not None else _connect()) as conn:
         rows = conn.execute(sql, params).fetchall()
 
     return [dict(r) for r in rows]
@@ -1601,6 +1657,10 @@ class KlinesRepoAdapter:
         from .kline_sources import closed_components
         return closed_components(series, start_ms, end_ms)
 
+    def retained_compositions(self, exchange: str, market_type: str, symbol: str):
+        from .composed_audit import retained_compositions
+        return retained_compositions(self.revision_store, exchange, market_type, symbol)
+
     def fold_source_window(self, *args):
         from .source_window_summary import fold_source_window
         return fold_source_window(*args)
@@ -2163,8 +2223,31 @@ class AsyncKlinesRepoAdapter:
             exchange=exchange or self._exchange, market_type=market_type or self._market_type,
             series_identity=series_identity)
 
+    @asynccontextmanager
+    async def canonical_pages(self):
+        """Reuse one connection for sequential pages in one planning or folding pass.
+
+        Each SELECT exhausts its cursor. No read transaction spans calls and no
+        connection is held during the network fetch. run_storage drains an
+        executing read on cancellation before the connection can be closed.
+        """
+        connection = None
+
+        def read(*args, **kwargs):
+            nonlocal connection
+            if connection is None:
+                connection = _connect()
+            return query_klines(*args, **kwargs, _connection=connection)
+
+        try:
+            yield partial(self.query_canonical_page, _read=read)
+        finally:
+            if connection is not None:
+                await run_storage(connection.close)
+
     async def query_canonical_page(
         self, symbol: str, interval: str, start_ms: int, end_ms: int, *, limit: int = 256,
+        _read=None,
         exchange: str | None = None, market_type: str | None = None,
         series_identity: KlineSeriesIdentity | None = None,
     ) -> list[dict]:
@@ -2175,7 +2258,7 @@ class AsyncKlinesRepoAdapter:
         """
         if type(limit) is not int or not 1 <= limit <= 256:
             raise ValueError("canonical page limit must be between 1 and 256")
-        return await run_storage(query_klines, symbol, interval, start_ms, end_ms, limit, "ASC",
+        return await run_storage(_read or query_klines, symbol, interval, start_ms, end_ms, limit, "ASC",
             exchange=exchange or self._exchange, market_type=market_type or self._market_type,
             series_identity=series_identity)
 

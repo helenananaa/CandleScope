@@ -212,19 +212,20 @@ The component dependency direction is explicit:
   API, request ids and retained outcomes, and
   [backfill_execution.py](backfill_execution.py) runs one request with retries,
   verifies it and hands its bars to the cache.
-- [symbol_history/](symbol_history/__init__.py) is the per-symbol history
-  planner (ADR-DATA-001): demands from every chart and stream of a symbol are
-  merged on source slots, cut into pieces by urgency and recency, and run by an
-  injected executor. It is off by default (`HISTORY_SYMBOL_PLANNER_ENABLED=0`).
-  When on, `DataManager.enable_history_planner` routes base history for
-  single-base derived intervals on 1m-or-wider Binance/OKX bases (89m on 1m) to
-  it: chart reads' missing base ranges (for a cold mixed read, which reports
-  the closed target buckets themselves, their base slots), and the warm-start seed's forming-bucket
-  components (`forming`) and tail rebuild (`tail`). Pieces run as source-interval
-  coordinator repairs (`coordinator_executor`) and a read's ids go back to the
-  API; a served read or tail then sends its target window to the existing target
-  path, which only derives when the base is present, and a served seed needs
-  nothing more (`router`). Everything else keeps the per-request path.
+- [symbol_history/](symbol_history/__init__.py) implements ADR-DATA-001.
+  The planner is off by default (`HISTORY_SYMBOL_PLANNER_ENABLED=0`).
+  When enabled, native 1m charts and eligible single-base derived charts
+  on Binance and OKX share source slots. The planner also takes verification
+  gaps, forming-bucket components and warm-start tails. The coordinator owns
+  each source repair and returns its request ID to the API. As the newest
+  contiguous inputs commit, complete buckets go to the existing target writer.
+  A bucket straddling two pieces waits for both. Failures return only the
+  unserved range to ordinary repair. Native charts need no derived write.
+  The original deletion permission follows the source and target work.
+  Explicit compositions and targets larger than one 4,000-row source piece
+  keep their bounded, separate path. During a composed read, a periodic
+  audit defers intersecting interior repairs on its sparse input grids.
+  Explicit maintenance and tail checks still run.
 
 `BackfillCoordinator` is deliberately separate from `BackfillEngine`:
 

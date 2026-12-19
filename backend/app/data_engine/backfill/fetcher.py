@@ -30,7 +30,7 @@ import asyncio
 import contextvars
 import logging
 import time
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, replace
 from typing import Callable, Awaitable, Any
 
@@ -127,6 +127,7 @@ class HistoricalFetcher:
 
         # Concurrency control
         self._semaphore = asyncio.Semaphore(self._global_fetch_concurrency())
+        self._overlap_write = asyncio.Lock()
         self._rate_limit_manager = get_shared_rate_limit_manager()
         self._source_router = source_router
         if (
@@ -164,7 +165,7 @@ class HistoricalFetcher:
                 "fetch_binance_spot_concurrency",
                 None,
             ),
-            "binance_futures_concurrency": self._cfg.fetch_binance_futures_concurrency,
+            "binance_futures_concurrency": self._cfg.fetch_binance_futures_kline_concurrency,
             "okx_concurrency": self._cfg.fetch_okx_concurrency,
             "batch_size": self._cfg.fetch_batch_size,
             "rate_limit_delay": self._cfg.fetch_rate_limit_delay,
@@ -267,6 +268,7 @@ class HistoricalFetcher:
 
     async def fetch(
         self, tasks: list[BackfillTask], *,
+        cold_batch=None,
         keep_completed: bool = False,
         on_deferred: Callable[[list[FetchResult]], Awaitable[None]] | None = None,
         on_native_page: Callable[[FetchResult], Awaitable[None]] | None = None,
@@ -326,13 +328,25 @@ class HistoricalFetcher:
             for task, stream in zip(tasks, streaming):
                 if not stream:
                     on_full_task(task)
-        coros = [self._fetch_rest_task(task, consume=on_native_page) if stream
-                 else self._fetch_task(task, route_plan) for task, stream in zip(tasks, streaming)]
+        turn = None
+        if cold_batch and all(streaming):
+            from .lookahead import current_turn
+            turn = current_turn.get()
+        connections = nullcontext()
+        if turn is not None:
+            from app.data_engine.storage.klines_repo import history_batch_connections
+            await turn.receive(*cold_batch)
+            connections = history_batch_connections()
         # Tasks created below inherit this call's gates; concurrent calls
         # (other chunks) get their own and still meet in public admission.
         gates = _SIBLING_GATES.set({})
         try:
-            raw_results = await asyncio.gather(*coros, return_exceptions=True)
+            with connections:
+                if turn is not None:
+                    turn.offer(*cold_batch)
+                coros = [self._fetch_rest_task(task, consume=on_native_page, turn=turn) if stream
+                         else self._fetch_task(task, route_plan) for task, stream in zip(tasks, streaming)]
+                raw_results = await asyncio.gather(*coros, return_exceptions=True)
         finally:
             _SIBLING_GATES.reset(gates)
 
@@ -411,20 +425,125 @@ class HistoricalFetcher:
             return await self._fetch_routed_task(task, refs, route_plan)
         return await self._fetch_rest_task(task)
 
-    async def _fetch_rest_task(self, task: BackfillTask, *, consume=None) -> FetchResult | FetchReceipt:
+    async def _fetch_rest_task(self, task: BackfillTask, *, consume=None, turn=None) -> FetchResult | FetchReceipt:
         """Fetch all REST pages for a single task."""
-        async with self._sibling_gate(task), self._semaphore:
+        staged = await turn.take(self, task) if turn is not None else None
+        # Balanced pools select a route for each page, including retries.
+        # Queue those siblings by the selected IP budget below, not here.
+        gate = nullcontext() if self._route_before_gate(task) else self._sibling_gate(task)
+        async with AsyncExitStack() as permits:
+            await permits.enter_async_context(gate)
+            await permits.enter_async_context(self._semaphore)
             if consume is None:
                 return await self._fetch_rest_task_inner(task)
-            width, slots = stream_grid(task, self._cfg.fetch_batch_size)
-            allowance = self._cfg.fetch_batch_size * PAGE_BYTES_PER_ROW + (slots+7)//8 + 32*1024
+            page_size = self._cfg.fetch_batch_size
+            _, slots = stream_grid(task, page_size)
+            overlap = (task.exchange == "binance" and task.market_type == "futures"
+                       and task.metadata.get("mixed_cold_candidates") and slots <= page_size)
+            if overlap:
+                # USD-M requests at most the number of remaining opens.
+                page_size = slots
+            allowance = page_size * PAGE_BYTES_PER_ROW + (slots+7)//8 + 32*1024
             scope = (self.memory_budget.reserve('history-backfill', allowance)
                      if self.memory_budget is not None else nullcontext())
+
+            async def commit(page):
+                # Only the last forward page can return the download slots
+                # before its write. Keep the page's own memory lease and
+                # await the actual write. At most one extra write may overlap.
+                if (overlap and page.bars[-1].open_time == task.end_ms
+                        and not self._overlap_write.locked()):
+                    async with self._overlap_write:
+                        await permits.aclose()
+                        await consume(page)
+                else:
+                    await consume(page)
+
             with scope:
                 return await self._fetch_rest_task_inner(task, collector=PageConsumer(
-                    task, self._cfg.fetch_batch_size, consume))
+                    task, page_size, commit), staged=staged)
 
-    async def _fetch_rest_task_inner(self, task: BackfillTask, *, collector=None) -> FetchResult | FetchReceipt:
+    async def _request_page(self, task: BackfillTask, req: TransportRequest):
+        # Check without consuming before the endpoint gate. The
+        # consuming admission happens after the gate so a request
+        # queued behind an in-flight 418 cannot slip through with
+        # a stale reservation.
+        reuse = await self._rate_limit_admission(task, req)
+        physical = (callable(getattr(self._transport, "manages_physical_admission", None))
+                    and self._transport.manages_physical_admission(req))
+        exchange_semaphore = nullcontext() if physical else self._get_exchange_semaphore(task, req)
+        gate = self._sibling_gate(task, req) if self._route_before_gate(task) else nullcontext()
+        async with (reuse or nullcontext()), gate, exchange_semaphore:
+            quota_reservation: RateLimitReservation | None = None
+            if self._custom_rate_limiter is None and not physical:
+                quota_reservation = await self._rate_limit(task, req)
+            req.quota_acquired = True
+            req.defer_on_rate_limit = True
+            req.quota_semaphore_held = True
+            req.quota_reservation = quota_reservation
+            try:
+                raw_messages = await self._transport.http_fetch(req)
+            except asyncio.CancelledError:
+                if (
+                    quota_reservation is not None
+                    and not quota_reservation.settled
+                ):
+                    quota_reservation.record_response(
+                        response_unknown=True,
+                    )
+                raise
+            except TransportError as exc:
+                if (
+                    quota_reservation is not None
+                    and not quota_reservation.settled
+                ):
+                    quota_reservation.record_response(
+                        status_code=exc.status_code,
+                        headers=exc.headers,
+                        body_code=exc.body_code,
+                        retry_after=exc.retry_after,
+                        fallback_cooldown_seconds=(
+                            quota_reservation.rule.cooldown_seconds
+                        ),
+                    )
+                    exc.rate_limit_recorded = True
+                await self._record_rate_limit_cooldown(task, exc, req)
+                if self._is_rate_limited(exc):
+                    raise await self._rate_limit_deferred(
+                        task,
+                        req,
+                        reservation=quota_reservation,
+                    ) from exc
+                raise
+            except Exception:
+                if (
+                    quota_reservation is not None
+                    and not quota_reservation.settled
+                ):
+                    quota_reservation.record_response(
+                        response_unknown=True,
+                    )
+                raise
+            finally:
+                if req.quota_reservation is quota_reservation:
+                    req.quota_reservation = None
+            if (
+                quota_reservation is not None
+                and not quota_reservation.settled
+            ):
+                if raw_messages:
+                    message = raw_messages[0]
+                    quota_reservation.record_response(
+                        status_code=getattr(message, "http_status", None),
+                        headers=getattr(message, "http_headers", None),
+                        body_code=getattr(message, "http_body_code", None),
+                    )
+                else:
+                    quota_reservation.record_response(status_code=200)
+        self._metrics.inc("http_pages_fetched")
+        return raw_messages
+
+    async def _fetch_rest_task_inner(self, task: BackfillTask, *, collector=None, staged=None) -> FetchResult | FetchReceipt:
         """Inner fetch logic with pagination and retry."""
         start_time = time.monotonic()
         all_bars: list[FetchedBar] = []
@@ -503,82 +622,9 @@ class HistoricalFetcher:
 
             while retry_count < max_attempts:
                 try:
-                    # Check without consuming before the endpoint gate. The
-                    # consuming admission happens after the gate so a request
-                    # queued behind an in-flight 418 cannot slip through with
-                    # a stale reservation.
-                    await self._rate_limit_admission(task, req)
-                    physical = (callable(getattr(self._transport, "manages_physical_admission", None))
-                                and self._transport.manages_physical_admission(req))
-                    exchange_semaphore = nullcontext() if physical else self._get_exchange_semaphore(task, req)
-                    async with exchange_semaphore:
-                        quota_reservation: RateLimitReservation | None = None
-                        if self._custom_rate_limiter is None and not physical:
-                            quota_reservation = await self._rate_limit(task, req)
-                        req.quota_acquired = True
-                        req.defer_on_rate_limit = True
-                        req.quota_semaphore_held = True
-                        req.quota_reservation = quota_reservation
-                        try:
-                            raw_messages = await self._transport.http_fetch(req)
-                        except asyncio.CancelledError:
-                            if (
-                                quota_reservation is not None
-                                and not quota_reservation.settled
-                            ):
-                                quota_reservation.record_response(
-                                    response_unknown=True,
-                                )
-                            raise
-                        except TransportError as exc:
-                            if (
-                                quota_reservation is not None
-                                and not quota_reservation.settled
-                            ):
-                                quota_reservation.record_response(
-                                    status_code=exc.status_code,
-                                    headers=exc.headers,
-                                    body_code=exc.body_code,
-                                    retry_after=exc.retry_after,
-                                    fallback_cooldown_seconds=(
-                                        quota_reservation.rule.cooldown_seconds
-                                    ),
-                                )
-                                exc.rate_limit_recorded = True
-                            await self._record_rate_limit_cooldown(task, exc, req)
-                            if self._is_rate_limited(exc):
-                                raise await self._rate_limit_deferred(
-                                    task,
-                                    req,
-                                    reservation=quota_reservation,
-                                ) from exc
-                            raise
-                        except Exception:
-                            if (
-                                quota_reservation is not None
-                                and not quota_reservation.settled
-                            ):
-                                quota_reservation.record_response(
-                                    response_unknown=True,
-                                )
-                            raise
-                        finally:
-                            if req.quota_reservation is quota_reservation:
-                                req.quota_reservation = None
-                        if (
-                            quota_reservation is not None
-                            and not quota_reservation.settled
-                        ):
-                            if raw_messages:
-                                message = raw_messages[0]
-                                quota_reservation.record_response(
-                                    status_code=getattr(message, "http_status", None),
-                                    headers=getattr(message, "http_headers", None),
-                                    body_code=getattr(message, "http_body_code", None),
-                                )
-                            else:
-                                quota_reservation.record_response(status_code=200)
-                    self._metrics.inc("http_pages_fetched")
+                    raw_messages, staged = staged, None
+                    if raw_messages is None:
+                        raw_messages = await self._request_page(task, req)
 
                     for msg in raw_messages:
                         if isinstance(msg.payload, dict) and msg.payload.get("trade_candle_page") == f"{task.exchange}.{task.market_type}":
@@ -832,8 +878,15 @@ class HistoricalFetcher:
 
         # A chart waiting on screen gets REST for any object that is not ready
         # in time; the shielded download keeps filling the cache.
-        deadline = (URGENT_ARCHIVE_DEADLINE_SECONDS
-                    if is_urgent_history_demand(task.metadata) else None)
+        deadline = None
+        if is_urgent_history_demand(task.metadata):
+            deadline = URGENT_ARCHIVE_DEADLINE_SECONDS
+            if route_plan.started_at_monotonic is not None:
+                # Spend one budget across route selection, write admission
+                # and the archive wait. Leave a short turn for REST dispatch.
+                elapsed = time.monotonic() - route_plan.started_at_monotonic
+                handoff = min(0.1, deadline / 10)
+                deadline = max(0.0, deadline - elapsed - handoff)
         try:
             archive_values = await asyncio.gather(
                 *(self._await_archive(route_plan.future_for(ref), ref, deadline) for ref in refs),
@@ -1185,15 +1238,16 @@ class HistoricalFetcher:
         self,
         task: BackfillTask,
         request: TransportRequest | None = None,
-    ) -> None:
-        """Preflight quota without reserving tokens or holding concurrency."""
+    ) -> asyncio.Semaphore | None:
+        """Preflight quota and return this page's optional connection reuse gate."""
 
         if self._custom_rate_limiter is not None:
             await self._custom_rate_limiter()
-            return
+            return None
         historical_request = self._historical_request(task, request)
         rule = self._rate_limit_rule(task, historical_request)
         config = getattr(self._transport, "config", None)
+        preferred_groups = set()
         if (
             request is not None
             and getattr(config, "proxy_mode", None) == "pool"
@@ -1203,12 +1257,23 @@ class HistoricalFetcher:
             from app.exchanges.rate_limits import scope_rate_limit_rule
             request.proxy_route = await get_proxy_pool().select_rest(
                 config, historical_request, rule, self._rate_limit_manager,
+                spread_egress=self._route_before_gate(task),
+                preferred_groups=preferred_groups,
             )
             historical_request.egress_group = request.proxy_route.egress_group
             rule = scope_rate_limit_rule(rule, historical_request.egress_group)
         admission = await self._rate_limit_manager.inspect(rule, historical_request)
         if not admission.allowed:
             raise RateLimitDeferred(admission)
+        gates = _SIBLING_GATES.get()
+        if gates is not None and len(preferred_groups) >= self._global_fetch_concurrency():
+            # Keep this soft preference separate from the hard bucket limit:
+            # a later sibling may find another exit cooling or persistently slow.
+            key = "reuse:" + rule.bucket_key
+            if key not in gates:
+                gates[key] = asyncio.Semaphore(1)
+            return gates[key]
+        return None
 
     def _get_exchange_semaphore(
         self,
@@ -1222,20 +1287,28 @@ class HistoricalFetcher:
         )
         return get_shared_rate_limit_semaphore(rule, fallback=max(1, int(limit)))
 
-    def _sibling_gate(self, task: BackfillTask):
+    def _route_before_gate(self, task: BackfillTask) -> bool:
+        config = getattr(self._transport, "config", None)
+        return (
+            task.exchange == "binance" and task.market_type == "futures"
+            and getattr(config, "proxy_mode", None) == "pool"
+            and getattr(config, "proxy_strategy", "failover") == "balanced"
+        )
+
+    def _sibling_gate(self, task: BackfillTask, request: TransportRequest | None = None):
         """Queue one fetch's REST work behind its own siblings on an endpoint.
 
         Physical (CCXT) admission defers a chunk's request when the endpoint
         slot is busy. When the holder is the same chunk, deferring cannot help:
-        the chunk reruns and races itself again. A waiting sibling holds no
-        extra worker, global REST slot or quota, and a slot held by any other
-        owner still defers the chunk through public admission as before.
+        the chunk reruns and races itself again. Balanced routes take the
+        global slot first so selection can see active transfers. A waiting
+        sibling never reserves quota. Other owners still defer as before.
         """
         gates = _SIBLING_GATES.get()
         if gates is None:
             return nullcontext()
         try:
-            rule = self._rate_limit_rule(task, self._historical_request(task))
+            rule = self._rate_limit_rule(task, self._historical_request(task, request))
             limit = rule.max_concurrency or self._rate_limit_policy(task).concurrency_for(task.market_type)
         except Exception:
             return nullcontext()  # No known endpoint limit: keep the old behaviour.

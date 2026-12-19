@@ -19,9 +19,10 @@ PAGE_BYTES_PER_ROW = 8192
 
 class StreamBackfillDeferred(RateLimitDeferred):
     """Existing quota deferral plus already committed, payload-free progress."""
-    def __init__(self, deferred, result):
+    def __init__(self, deferred, result, *, resume_cold_cover=False):
         super().__init__(deferred.admission)
         self.reconcile_result = result
+        self.resume_cold_cover = resume_cold_cover
 
 
 class StreamReconcile:
