@@ -8,6 +8,11 @@ import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 
+/** The first 8 hex digits of a package digest, without its algorithm prefix. */
+function shortDigest(digest: string): string {
+  return digest.replace(/^sha256:/, "").slice(0, 8);
+}
+
 interface Review extends UnifiedReview { manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
 
 /** A reviewed value as people read it and, when that differs, every character
@@ -166,7 +171,11 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           ? unifiedManagementRequest("/change", { action: "disable", id: plugin.id, revision: catalog!.revision })
           : openReview(plugin.desired.packageSha256))}>{t(plugin.desired.enabled ? "extensions.disable" : "extensions.enable")}</Button>
         <Button size="sm" disabled={busy} onClick={() => void run(() => unifiedManagementRequest("/change", { action: "uninstall", id: plugin.id, revision: catalog!.revision }))}>{t("extensions.uninstall")}</Button>
-        {plugin.desired.history.map((digest) => <Button key={digest} size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => openReview(digest))}>{t("extensions.reviewPrevious")}</Button>)}
+        {/* Newest first. The catalog keeps only digests, so the digest tells the links apart;
+            the review it opens shows the version. */}
+        {plugin.desired.history.map((digest) => <Button key={digest} size="sm" variant="ghost" disabled={busy}
+          title={digest} onClick={() => void run(() => openReview(digest))}>
+          {t("extensions.reviewPrevious")} · <code>{shortDigest(digest)}</code></Button>)}
       </div>
     </article>)}
     {!installOnly && state.views.map((item) => <SandboxView key={item.instanceId} item={item} />)}
