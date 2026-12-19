@@ -37,9 +37,11 @@ export interface TradingAccountsPanelProps {
   context: TradingChartContext;
   onOpenQuickReplay(request: QuickReplayRequest): void;
   onRequestClose?: () => void;
+  /** Opens the read-only exchange account view; omitted where the app has none. */
+  onOpenReadOnlyAccounts?: (() => void) | undefined;
 }
 
-export default function TradingAccountsPanel({ context, onOpenQuickReplay, onRequestClose }: TradingAccountsPanelProps) {
+export default function TradingAccountsPanel({ context, onOpenQuickReplay, onRequestClose, onOpenReadOnlyAccounts }: TradingAccountsPanelProps) {
   useLocale();
   const runtime = useTradingAccountsRuntime(true, { journal: true });
   const { selected, summary, trades, entries, journalLoaded, journalRevision } = runtime.view;
@@ -372,7 +374,8 @@ export default function TradingAccountsPanel({ context, onOpenQuickReplay, onReq
       )}
 
       {adding && (
-        <AddAccountDialog onCreate={runtime.actions.createAccount} onClose={() => setAdding(false)} />
+        <AddAccountDialog onCreate={runtime.actions.createAccount} onClose={() => setAdding(false)}
+          onOpenReadOnlyAccounts={onOpenReadOnlyAccounts} />
       )}
       {journal && selected && !forward && (
         <TradeJournalDrawer

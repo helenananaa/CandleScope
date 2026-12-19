@@ -173,6 +173,11 @@ function RightMarketRail({
     if (openViewIds.includes(viewId) && !panelCollapsed) onToggleView(viewId);
   }, [onCloseView, onToggleView, openViewIds, panelCollapsed]);
 
+  // The browser build lists the view only to say it needs the desktop app.
+  const openReadOnlyAccounts = useMemo(() => (browserHost() ? undefined : () => {
+    if (!openViewIds.includes(LIVE_RAIL_VIEW_IDS.readonlyAccounts)) onToggleView(LIVE_RAIL_VIEW_IDS.readonlyAccounts);
+  }), [onToggleView, openViewIds]);
+
   const renderView = useCallback((viewId: string, height: number) => {
     if (viewId === LIVE_RAIL_VIEW_IDS.readonlyAccounts) {
       return <Suspense fallback={<p>{t("account.loading", {}, locale)}</p>}>
@@ -225,12 +230,13 @@ function RightMarketRail({
             context={trading.context}
             onOpenQuickReplay={trading.onOpenQuickReplay}
             onRequestClose={() => closeView(LIVE_RAIL_VIEW_IDS.accounts)}
+            onOpenReadOnlyAccounts={openReadOnlyAccounts}
           />
         </Suspense>
       );
     }
     return renderExtraView?.(viewId, height) ?? null;
-  }, [closeView, locale, orderBook, renderExtraView, timezone, tradeFlow, trading, watchlist]);
+  }, [closeView, locale, openReadOnlyAccounts, orderBook, renderExtraView, timezone, tradeFlow, trading, watchlist]);
 
   return (
     <MarketRightRailFrame

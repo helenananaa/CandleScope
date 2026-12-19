@@ -16,9 +16,12 @@ const PRESETS: ReadonlyArray<{ id: Preset; titleKey: MessageKey; bodyKey: Messag
 export default function AddAccountDialog({
   onCreate,
   onClose,
+  onOpenReadOnlyAccounts,
 }: {
   onCreate(body: Record<string, unknown>): Promise<unknown>;
   onClose(): void;
+  /** Opens the app's read-only exchange account view, where there is one. */
+  onOpenReadOnlyAccounts?: (() => void) | undefined;
 }) {
   useLocale();
   const [preset, setPreset] = useState<Preset>("practice");
@@ -68,20 +71,30 @@ export default function AddAccountDialog({
       </>}
     >
       <div className="trading-preset-grid" role="radiogroup" aria-label={t("trading.add.kind")}>
-        {PRESETS.map((item) => (
-          <OptionButton
-            key={item.id}
-            role="radio"
-            selected={preset === item.id}
-            aria-disabled={item.planned}
-            className="trading-preset"
-            onClick={() => { if (!item.planned) setPreset(item.id); }}
-          >
-            <strong>{t(item.titleKey)}</strong>
-            <span>{t(item.bodyKey)}</span>
-            {item.planned && <Badge className="trading-preset-badge">{t("trading.add.planned")}</Badge>}
-          </OptionButton>
-        ))}
+        {PRESETS.map((item) => {
+          // Read-only exchange sync is not an account of this panel: it has its own view.
+          const opensReadOnly = item.id === "exchange_readonly" && onOpenReadOnlyAccounts !== undefined;
+          const planned = item.planned && !opensReadOnly;
+          return (
+            <OptionButton
+              key={item.id}
+              role="radio"
+              selected={preset === item.id}
+              aria-disabled={planned}
+              className="trading-preset"
+              onClick={() => {
+                if (opensReadOnly) {
+                  onClose();
+                  onOpenReadOnlyAccounts();
+                } else if (!planned) setPreset(item.id);
+              }}
+            >
+              <strong>{t(item.titleKey)}</strong>
+              <span>{t(item.bodyKey)}</span>
+              {planned && <Badge className="trading-preset-badge">{t("trading.add.planned")}</Badge>}
+            </OptionButton>
+          );
+        })}
       </div>
       <Field label={t("trading.add.name")}>
         <Input

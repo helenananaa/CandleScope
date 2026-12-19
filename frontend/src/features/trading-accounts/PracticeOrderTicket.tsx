@@ -139,7 +139,7 @@ export default function PracticeOrderTicket({
         : {
           tone: "ok",
           text: status === "filled"
-            ? t("trading.ticket.filled", { price: formatPrice(response.order.fillPrice) })
+            ? t("trading.ticket.filled", { price: formatPrice(response.order.fillPrice, context.pricePrecision?.()) })
             : t(response.waitsForOpen ? "trading.ticket.waitsForOpen" : "trading.ticket.working"),
         });
       onPlaced();

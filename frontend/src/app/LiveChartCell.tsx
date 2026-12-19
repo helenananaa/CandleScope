@@ -135,6 +135,7 @@ import StatusBar from "./StatusBar.js";
 import TopBar from "./TopBar.js";
 import { CHART_STRATEGY_TESTER_ENABLED } from "../features/backtest/chart-tester/chartStrategyTesterFeature.js";
 import type { ChartStrategyTesterEntryState } from "../features/backtest/chart-tester/chartStrategyTesterUiModel.js";
+import { seriesPricePrecision } from "../chart-adapter/mainSeriesPriceFormat.js";
 import { Icon } from "../components/icons/Icon.js";
 import { chartStrategyChartDataReady } from "../features/backtest/chart-tester/chartStrategyChartData.js";
 import { ContractPriceBadge } from "../features/symbol-search/ContractPriceBadge.js";
@@ -953,6 +954,7 @@ function LiveChartCell({
     cellId: cell.id, workspaceId, sessionKey: chartSession.view.sessionKey,
     marketData: sourceMarketData, surface: chartSurface.actions, links: linkCoordinator });
   const lastClose = sourceMarketData.view.lastPrice?.close;
+  const tradingSeriesStore = sourceMarketData.view.seriesStore;
   const tradingBinding = useMemo<TradingRailBinding>(() => ({
     context: {
       exchange: chartSession.view.exchange,
@@ -961,6 +963,7 @@ function LiveChartCell({
       ...klineSeriesIdentityField(liveSourceSession.exchange, liveSourceSession),
       interval: chartSession.view.interval,
       lastPrice: typeof lastClose === "number" && Number.isFinite(lastClose) ? lastClose : null,
+      pricePrecision: () => (tradingSeriesStore ? seriesPricePrecision(tradingSeriesStore.snapshot()) : undefined),
       captureImage: () => captureChartPng(chartSurface.actions.getExportSnapshot()),
       describeChart: () => ({
         visibleRange: chartSurface.actions.getVisibleRange(),
@@ -982,6 +985,7 @@ function LiveChartCell({
     lastClose,
     liveSourceSession,
     openTradeReplay,
+    tradingSeriesStore,
   ]);
   const tradingOverlay = useTradingChartOverlay({
     enabled: true,

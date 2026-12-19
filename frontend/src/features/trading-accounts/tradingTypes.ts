@@ -301,6 +301,8 @@ export interface TradingChartContext {
   identity?: KlineSeriesIdentityWire;
   interval: string;
   lastPrice: number | null;
+  /** Decimal places the chart shows for prices, for prices that carry slippage digits past the tick. */
+  pricePrecision?: () => number | undefined;
   /** PNG data URL of the current chart, or null when capture is unavailable. */
   captureImage?: () => Promise<string | null>;
   /** Visible range and indicator list for the snapshot's structured state. */
