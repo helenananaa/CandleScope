@@ -152,7 +152,7 @@ def test_shared_host_database_tracks_late_wal_and_checkpoint_without_scanning_pa
     repo.register_publication_scopes(adapter.publication_scopes())
     (tmp_path / "unrelated.bin").write_bytes(b"x" * 100_000)
     reconcile(repo, threading.Event())
-    assert repo.storage_bytes() == path.stat().st_size
+    assert repo.cache_inventory()["shared_host_bytes"] == path.stat().st_size
     connection = sqlite3.connect(path)
     try:
         connection.execute("PRAGMA journal_mode=WAL")
@@ -161,20 +161,41 @@ def test_shared_host_database_tracks_late_wal_and_checkpoint_without_scanning_pa
         assert Path(str(path) + "-wal").exists()
         reconcile(repo, threading.Event())
         physical = sum(p.stat().st_size for p in adapter._host_history_files() if p.exists())
-        assert repo.storage_bytes() == physical
+        assert repo.cache_inventory()["shared_host_bytes"] == physical
     finally:
         connection.close()
     assert not Path(str(path) + "-wal").exists()
     recovered = PreparationRepository(repo.path)
     reconcile(recovered, threading.Event())
-    assert recovered.storage_bytes() == path.stat().st_size
+    assert recovered.cache_inventory()["shared_host_bytes"] == path.stat().st_size
+    # Measured for the cache panel, never charged to the allowance (#949).
+    assert recovered.storage_bytes() == 0
+    assert recovered.cache_inventory()["bytes"] == 0
+
+
+def test_host_database_recorded_by_an_older_build_stops_counting_after_upgrade(tmp_path):
+    """A profile whose ledger already holds the market database must be freed by the view migration."""
+    path = tmp_path / "host.db"
+    path.write_bytes(b"x" * 300_000)
+    repo = PreparationRepository(tmp_path / "jobs.db", cache_budget_bytes=16 * 1024**2)
+    repo.register_publications([(path, "shared_host_history")])
+    with repo.connect() as db:
+        db.execute("DROP VIEW preparation_storage")
+        db.execute("""CREATE VIEW preparation_storage AS
+            SELECT bytes FROM preparation_publications
+            UNION ALL SELECT bytes FROM preparation_publication_writes""")
+    assert repo.storage_bytes() == 300_000
+    upgraded = PreparationRepository(repo.path)
+    assert upgraded.storage_bytes() == 0
+    assert upgraded.cache_inventory()["shared_host_bytes"] == 300_000
 
 
 @async_test
-async def test_host_growth_blocks_snapshot_publication_after_download(tmp_path):
+async def test_host_database_larger_than_the_allowance_does_not_block_preparation(tmp_path):
     path = tmp_path / "host.db"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE history (payload BLOB)")
+        db.execute("INSERT INTO history VALUES (zeroblob(?))", (20 * 1024**2,))
     rows = []
     class Coordinator:
         async def request_and_wait(self, request):
@@ -183,18 +204,35 @@ async def test_host_growth_blocks_snapshot_publication_after_download(tmp_path):
             rows.extend(bars())
     adapter = BarPreparationAdapter(tmp_path / "chunks", coordinator=Coordinator(),
         host_history_path=path, query=lambda *args, **kwargs: rows)
-    repo = PreparationRepository(tmp_path / "jobs.db", cache_budget_bytes=path.stat().st_size + 10_000)
+    repo = PreparationRepository(tmp_path / "jobs.db", cache_budget_bytes=16 * 1024**2)
+    assert path.stat().st_size > repo.cache_budget_bytes
+    repo.register_publications([(path, "shared_host_history")])
     service = PreparationService(repo, adapter)
     await service.start()
     try:
         job = await service.submit(request())
         result = await terminal(service, job["id"])
-        assert result["state"] == "BLOCKED_STORAGE", result
-        assert result["error"]["code"] == "STORAGE_BUDGET"
-        assert not list(adapter.root.glob("*.json.gz"))
-        assert repo.storage_bytes() >= path.stat().st_size > repo.cache_budget_bytes
+        assert result["state"] == "READY", result
+        inventory = repo.cache_inventory()
+        assert inventory["shared_host_bytes"] >= path.stat().st_size > repo.cache_budget_bytes
+        assert 0 < inventory["bytes"] <= repo.cache_budget_bytes
+        assert list(adapter.root.glob("*.json.gz"))
     finally:
         await service.shutdown()
+
+
+def test_own_publications_over_the_allowance_are_still_refused_next_to_a_host_database(tmp_path):
+    host = tmp_path / "host.db"
+    host.write_bytes(b"x" * 200_000)
+    archive = tmp_path / "archive.parquet"
+    archive.write_bytes(b"x" * (17 * 1024**2))
+    repo = PreparationRepository(tmp_path / "jobs.db", cache_budget_bytes=16 * 1024**2)
+    repo.register_publications([(host, "shared_host_history")])
+    repo.check_physical_budget()
+    repo.register_publications([(archive, "trade_archive")])
+    with pytest.raises(PreparationError) as raised:
+        repo.check_physical_budget()
+    assert raised.value.code == "STORAGE_BUDGET"
 
 
 def test_registered_directory_recovers_unjournaled_publication_and_staging_bytes(tmp_path):
