@@ -89,6 +89,9 @@ Fast-forwarding 20 hours of trades one trade at a time is still slow (about 36 s
 - Drawings: text boxes and price labels stay in place while zooming; dragging one segment of a path moves the whole path; a second finger no longer ends a brush stroke.
 - Chart memory cleanup, and its estimate in Settings, counted only the focused chart.
 - The practice account's fill message showed the price with too many decimals.
+- After a backtest with many trades, the fill labels covered the chart and hid the candles. With more than a dozen fills in view the chart now shows arrows only, and the labels return when you zoom in on the market page.
+- Replay training: after you set a stop and a take-profit on a one-way position, its card still said it had no protection orders.
+- Practice accounts: after a partial close, the stop-loss and take-profit orders still showed the full quantity. They now show what is left of the position, which is the most they fill.
 
 **Runs that failed or got stuck**
 
