@@ -9,7 +9,7 @@ import {
   type LocaleId,
 } from "../../i18n/index.js";
 import { normalizeMainChartType } from "../../shared/mainChartTypes.js";
-import { CHART_THEME_COLORS, chartSchemeForBackground } from "../../chart-adapter/chartPalette.js";
+import { CHART_THEME_COLORS, chartSchemeForBackground, marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
 import type { Dispatch, SetStateAction } from "react";
 import type { MainChartType } from "../../shared/mainChartTypes.js";
 
@@ -389,8 +389,10 @@ export function useChartSettingsRuntime(): ChartSettingsRuntime {
     root.style.removeProperty("--surface-0");
     root.style.removeProperty("--surface-1");
     reportDesktopAppearance(root);
-    root.style.setProperty("--candle-up", settings.upColor);
-    root.style.setProperty("--candle-down", settings.downColor);
+    // The chrome (watchlist, order book, tape) draws the default pair one step deeper on the light theme.
+    const chrome = marketColorsForScheme(settings, resolvedTheme === "light" ? "light" : "dark");
+    root.style.setProperty("--candle-up", chrome.upColor);
+    root.style.setProperty("--candle-down", chrome.downColor);
     try {
       if (persistRequested.current) {
         localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));

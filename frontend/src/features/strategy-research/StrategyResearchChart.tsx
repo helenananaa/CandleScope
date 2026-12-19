@@ -1,3 +1,5 @@
+import { marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
+import { paneColorScheme } from "../../chart-adapter/chartPaneLifecycle.js";
 import { findLocalImportCalendar } from "../local-data/localTradingCalendars.js";
 import { formatIntervalLabel } from "../../utils/intervals.js";
 import { Button, InlineAlert } from "../../components/ui/index.js";
@@ -350,8 +352,10 @@ export function StrategyResearchImportedWorkspace({
     bars,
     chartDataMeta: dataMeta,
     seriesVersion,
-    candleUpColor: settings.upColor,
-    candleDownColor: settings.downColor,
+    // Volume bars take the colours the chart draws its candles in.
+    ...(({ upColor, downColor }) => ({ candleUpColor: upColor, candleDownColor: downColor }))(
+      marketColorsForScheme(settings, paneColorScheme({ theme: resolvedTheme, customBg: settings.customBg })),
+    ),
     ...(indicatorPersistence ? { persistence: indicatorPersistence } : {}),
   });
   const drawings = useDrawingRuntime({

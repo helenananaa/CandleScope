@@ -10,9 +10,9 @@
   padding: 0 14px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-control);
-  background: var(--surface-2);
+  background: var(--control-surface);
   color: var(--text-primary);
-  font: 600 var(--font-size-md)/1 var(--font-sans);
+  font: var(--control-weight) var(--font-size-md)/1 var(--font-sans);
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
@@ -41,6 +41,7 @@
   border-color: var(--accent-solid);
   background: var(--accent-solid);
   color: var(--text-on-accent);
+  font-weight: 600;
 }
 
 .ui-btn-primary:hover:not(:disabled) {
@@ -157,9 +158,9 @@
   height: 30px;
   min-width: 0;
   padding: 0 10px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--control-outline);
   border-radius: var(--radius-control);
-  background: var(--surface-2);
+  background: var(--control-surface);
   color: var(--text-secondary);
   font: 500 var(--font-size-sm)/1 var(--font-sans);
   white-space: nowrap;

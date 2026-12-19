@@ -17,6 +17,11 @@
   /* Dialogs, drawers, popovers and menus: what floats above the page. Dark raises it one step;
    * light keeps it white and lets the border and shadow carry the lift. */
   --surface-overlay: var(--surface-1);
+  /* Secondary buttons and toolbar controls. Dark raises them with a lighter fill; on a light page a
+   * grey fill reads as disabled, so light keeps them white with a strong outline and a lighter weight. */
+  --control-surface: var(--surface-2);
+  --control-outline: var(--border-subtle);
+  --control-weight: 600;
 
   /* Lines */
   --border-subtle: #25272c;
@@ -137,6 +142,9 @@
   --surface-2: #f0f1f3;
   --surface-hover: #e6e7ea;
   --surface-overlay: var(--surface-0);
+  --control-surface: var(--surface-0);
+  --control-outline: var(--border-strong);
+  --control-weight: 500;
 
   --border-subtle: #e2e3e7;
   --border-strong: #c8cad0;
