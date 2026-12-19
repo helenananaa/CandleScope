@@ -75,7 +75,7 @@ test("explicit chart themes override extension tokens while inherited charts fol
     assert.equal(getPaneThemeColors({ theme: "light" }).bgColor, "#123456");
     const independent = { theme: "light", inheritApplicationTheme: false };
     assert.equal(getPaneThemeColors(independent).bgColor, "#ffffff");
-    assert.equal(getPaneThemeColors(independent).textColor, "#4a4d55");
+    assert.equal(getPaneThemeColors(independent).textColor, "#3d4048");
     const options = buildChartPaneOptions({ ...independent,
       container: structuralMock<HTMLElement>({ clientWidth: 900, clientHeight: 500 }),
     });
@@ -100,7 +100,7 @@ test("per-chart DOM legend colors follow the candles and stay readable on the pa
   assert.match(palette["--text-up"]!, /^#[a-f0-9]{2}0000$/);
   assert.ok(readable(palette["--text-up"]!, "#ffffff"));
   assert.ok(readable(palette["--text-down"]!, "#ffffff"));
-  assert.equal(palette["--text-muted"], "#4a4d55");
+  assert.equal(palette["--text-muted"], "#3d4048");
   assert.equal(palette["--surface-0"], "#ffffff");
   // Colours that already read on the dark pane are kept as chosen.
   assert.deepEqual(chartPaneCssVariables({ theme: "dark", upColor: "#22c55e", downColor: "#ef4444" }), {
@@ -112,9 +112,9 @@ test("per-chart DOM legend colors follow the candles and stay readable on the pa
 test("custom chart backgrounds pick readable text and grid colours", () => {
   const lightCustom = getPaneThemeColors({ theme: "custom", customBg: "#f4efe2", inheritApplicationTheme: false });
   assert.equal(lightCustom.bgColor, "#f4efe2");
-  assert.equal(lightCustom.textColor, "#4a4d55");
+  assert.equal(lightCustom.textColor, "#3d4048");
   assert.equal(lightCustom.gridColor, "rgba(0, 0, 0, 0.06)");
   const darkCustom = getPaneThemeColors({ theme: "custom", customBg: "#102030", inheritApplicationTheme: false });
-  assert.equal(darkCustom.textColor, "#a6a9b0");
+  assert.equal(darkCustom.textColor, "#b9bcc3");
   assert.equal(getPaneThemeColors({ theme: "dark", inheritApplicationTheme: false }).bgColor, "#0d0e10");
 });

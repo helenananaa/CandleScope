@@ -698,3 +698,11 @@
   .training-hub-field-grid,
   .training-hub-field-grid-three { grid-template-columns: 1fr; }
 }
+
+/* The list's empty, loading and no-match states: the page is otherwise blank, so they sit in the
+ * middle of it with a larger title instead of under the heading. */
+.training-hub-list-empty {
+  min-height: 56vh;
+  gap: 10px;
+}
+.training-hub-list-empty .ui-empty-title { font-size: var(--font-size-lg); }
