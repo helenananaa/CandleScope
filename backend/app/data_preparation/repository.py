@@ -101,6 +101,10 @@ class PreparationRepository:
             """)
             # Coverage receipts can share a physical object. Pending deletion
             # may also overlap a freshly re-adopted receipt after a restart.
+            # The shared market-history database is measured for the cache
+            # panel but never charged: it grows with ordinary chart use, cache
+            # cleanup cannot shrink it, and charging it refused every new
+            # preparation once the database alone passed the allowance (#949).
             db.execute("BEGIN IMMEDIATE")
             db.execute("DROP VIEW IF EXISTS preparation_storage")
             db.execute("""CREATE VIEW preparation_storage AS
@@ -111,6 +115,7 @@ class PreparationRepository:
                 ) c WHERE NOT EXISTS (
                     SELECT 1 FROM preparation_receipt_files f WHERE f.receipt=c.receipt
                 ) GROUP BY receipt UNION ALL SELECT bytes FROM preparation_publications
+                WHERE kind<>'shared_host_history'
                 UNION ALL SELECT bytes FROM preparation_publication_writes""")
             columns = {row[1] for row in db.execute("PRAGMA table_info(preparation_jobs)")}
             if "waiting" not in columns:

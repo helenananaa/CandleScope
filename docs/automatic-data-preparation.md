@@ -563,6 +563,17 @@ This measures the whole shared database, including previously acquired market
 history; a large existing database can require increasing the stored allowance.
 It is still a sampled physical budget, not a hard concurrent-writer quota or a
 complete peak-reservation proof. Those enforcement requirements remain open.
+
+Correction (2026-12-19, #949): the shared market-history database is no longer
+charged to the allowance. It grows with ordinary chart use and cache cleanup
+cannot shrink it, so with the default 2 GiB allowance a database that passed
+2 GiB by itself refused every new preparation, including chart strategy runs.
+The `preparation_storage` view now leaves out `shared_host_history` rows. The
+database is still measured and shown in the cache panel (`shared_host_bytes`),
+and the allowance covers only what preparation itself writes: acquisition
+cache, input copies, replay archives and trade archives. Growth of the market
+database caused by a preparation download is governed by Settings → Data
+management, not by this allowance.
 Frontend TypeScript checks also passed for the shared-usage and budget controls.
 
 Acquisition write-reservation checkpoint (2026-09-22): compressed BAR cache writes
