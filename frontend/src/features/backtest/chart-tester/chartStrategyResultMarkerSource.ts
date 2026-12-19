@@ -75,6 +75,28 @@ export function boundVisibleBacktestMarkers(
   return sampled;
 }
 
+/** Fill labels are about 120 px wide: past a dozen in view they overlap into a block that hides the candles. */
+export const CHART_STRATEGY_TEXT_MARKER_LIMIT = 12;
+
+/**
+ * Keep marker text only while the markers inside the visible range are few enough to
+ * read. Beyond that the arrows stay and the text returns when the user zooms in.
+ * `markers` must be sorted by time.
+ */
+export function declutterMarkerText(
+  markers: readonly ExternalSeriesMarker[],
+  range: { from: number; to: number } | null,
+  limit = CHART_STRATEGY_TEXT_MARKER_LIMIT,
+): readonly ExternalSeriesMarker[] {
+  const inView = range ? upperBound(markers, range.to) - lowerBound(markers, range.from) : markers.length;
+  if (inView <= limit) return markers;
+  return markers.map((marker) => {
+    if (!marker.text) return marker;
+    const { text: _text, ...shape } = marker;
+    return shape;
+  });
+}
+
 export function normalizedTimeRange(
   value: ChartSurfaceVisibleRange | null,
 ): { from: number; to: number } | null {

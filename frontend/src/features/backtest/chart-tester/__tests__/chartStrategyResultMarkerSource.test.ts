@@ -6,8 +6,10 @@ import test from "node:test";
 import { SeriesWindowStore } from "../../../market-data/window/seriesWindowStore.js";
 import type { BacktestChartData, TradeExplanationV1 } from "../../backtestTypes.js";
 import {
+  CHART_STRATEGY_TEXT_MARKER_LIMIT,
   CHART_STRATEGY_VISIBLE_MARKER_LIMIT,
   boundVisibleBacktestMarkers,
+  declutterMarkerText,
   createChartStrategyResultMarkerSource,
 } from "../chartStrategyResultMarkerSource.js";
 
@@ -198,4 +200,22 @@ test("continuous fills wait for chart finality on the same axis without repainti
   assert.strictEqual(source.getSnapshot(), closed);
   unsubscribe();
   source.dispose();
+});
+
+test("fill labels are dropped while too many markers are in view and return when zoomed in", () => {
+  const markers = Array.from({ length: 40 }, (_, index) => ({
+    id: `m${index}`, time: (1_000 + index * 60) as never, position: "belowBar" as const, color: "#0a0",
+    shape: "arrowUp" as const, text: `Open long ${index}`,
+  }));
+  // Whole run in view: arrows only.
+  const wide = declutterMarkerText(markers, { from: 1_000, to: 1_000 + 39 * 60 });
+  assert.equal(wide.length, 40);
+  assert.ok(wide.every((marker) => marker.text === undefined && marker.shape === "arrowUp"));
+  // Zoomed to ten of them: text is back, and the same objects are returned.
+  const near = declutterMarkerText(markers, { from: 1_000, to: 1_000 + 9 * 60 });
+  assert.equal(near, markers);
+  // Before the chart reports a range, the whole list counts.
+  assert.ok(declutterMarkerText(markers, null).every((marker) => marker.text === undefined));
+  assert.equal(declutterMarkerText(markers.slice(0, CHART_STRATEGY_TEXT_MARKER_LIMIT), null).length, CHART_STRATEGY_TEXT_MARKER_LIMIT);
+  assert.equal(declutterMarkerText(markers.slice(0, CHART_STRATEGY_TEXT_MARKER_LIMIT), null)[0]!.text, "Open long 0");
 });

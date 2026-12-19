@@ -6,6 +6,7 @@ import { useLocale } from "../../i18n/useLocale.js";
 import ContinuousRunAccount from "../backtest/continuous/ContinuousRunAccount.js";
 import { useStrategyDataManager } from "../market-data/useStrategyDataManager.js";
 import AddAccountDialog from "./AddAccountDialog.js";
+import { workingOrderEffectiveQty } from "./workingOrderQty.js";
 import ManualFillForm from "./ManualFillForm.js";
 import PracticeOrderTicket, { type PlanDraft } from "./PracticeOrderTicket.js";
 import TradeJournalDrawer, { type JournalTarget } from "./TradeJournalDrawer.js";
@@ -275,7 +276,7 @@ export default function TradingAccountsPanel({ context, onOpenQuickReplay, onReq
                       <DirectionBadge direction={(order.positionSide ? order.positionSide === "LONG" : order.side === "buy") ? "long" : "short"}>
                         {order.positionSide && t(order.positionSide === "LONG" ? "trading.long" : "trading.short")} {t(`trading.orderTag.${order.tag === "stop_loss" ? "stopLoss" : order.tag === "take_profit" ? "takeProfit" : order.type}` as const)}
                       </DirectionBadge>
-                      <span>{formatQty(order.qty)} @ {formatPrice(order.limitPrice ?? order.stopPrice)}</span>
+                      <span>{formatQty(workingOrderEffectiveQty(order, summary?.positions ?? []))} @ {formatPrice(order.limitPrice ?? order.stopPrice)}</span>
                     </div>
                     <div className="trading-row-actions">
                       <Button size="sm" variant="ghost" onClick={() => { void cancelOrder(order.id); }}>{t("trading.cancel")}</Button>
