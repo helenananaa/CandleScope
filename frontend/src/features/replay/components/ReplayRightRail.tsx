@@ -1,4 +1,5 @@
 import { useReplayOperations } from "../useReplayOperations.js";
+import { positionProtectionOrders } from "../positionProtection.js";
 import { describeError } from "../../../i18n/serverErrors.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge, Button, Checkbox, Disclosure, EmptyState, Field, InlineAlert, Input, SegmentedControl, Select, Stat, TabPanel, Tabs, Textarea } from "../../../components/ui/index.js";
@@ -1795,7 +1796,7 @@ export function ReplayTradingWorkbench({ runtime, viewer, formatTime }: Pick<Rep
                 ? t("replay.wb.mmOverCap", { cap: item.maintenance_margin_proof?.last_tier_notional_cap ?? "--" })
                 : t("replay.wb.mmVersioned");
               const marginLabel = item.margin_equity ?? item.isolated_margin ?? null;
-              const protectionOrders = item.protection?.orders ?? [];
+              const protectionOrders = positionProtectionOrders(item, openOrders);
               const itemQtyAsset = baseAsset(item.symbol, settlementAsset);
               const itemCloseQuantity = closeDraft?.trackId === item.track_id
                 && closeDraft.positionSide === hedgePositionSide

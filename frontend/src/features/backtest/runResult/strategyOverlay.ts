@@ -12,7 +12,7 @@ import type { ChartSurfaceVisibleRange } from "../../../chart-adapter/useChartSu
 import type { ChartLayerSource, PluginChartLayerSnapshot, PluginChartRenderEntry } from "../../plugins/pluginChartLayerSource.js";
 import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import {
-  boundVisibleBacktestMarkers, CHART_STRATEGY_MARKER_OVERSCAN_BARS, CHART_STRATEGY_VISIBLE_MARKER_LIMIT, normalizedTimeRange,
+  boundVisibleBacktestMarkers, CHART_STRATEGY_MARKER_OVERSCAN_BARS, declutterMarkerText, CHART_STRATEGY_VISIBLE_MARKER_LIMIT, normalizedTimeRange,
 } from "../chart-tester/chartStrategyResultMarkerSource.js";
 import type { SeriesWindowView } from "../../market-data/window/seriesWindowView.js";
 import type { StrategyTradeFocus } from "../chart-tester/strategyTradeReview.js";
@@ -357,7 +357,9 @@ export class StrategyOverlaySource {
     const loaded = series ? this.overlay.markers.filter((marker) => series.hasTime(marker.time)) : this.overlay.markers;
     const focus = series ? this.focus.filter((marker) => series.hasTime(marker.time)) : this.focus;
     this.markerSnapshot = {
-      markers: [...boundVisibleBacktestMarkers(loaded, this.visibleRange, this.intervalSeconds), ...focus],
+      // The trade under review keeps its labels; the rest lose theirs while too many are in view.
+      markers: [...declutterMarkerText(boundVisibleBacktestMarkers(loaded, this.visibleRange, this.intervalSeconds),
+        this.visibleRange), ...focus],
       revision: this.revision,
     };
     if (layerChanged) {
