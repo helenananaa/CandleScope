@@ -1,3 +1,3 @@
 """Product version shared by the API and frontend build."""
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
