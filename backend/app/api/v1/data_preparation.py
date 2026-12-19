@@ -205,7 +205,7 @@ async def prepare_native_strategy(request: Request, payload: NativePreparationPa
                 != canonical(preparation_identity(submission, field="execution"))):
             raise HTTPException(409, detail={"code": "IDEMPOTENCY_CONFLICT", "message": "Key belongs to a different native preparation"})
         if follow_of is not None:
-            await invoke_async(lambda: _link_follow(request, prior, follow_of))
+            await invoke_async(lambda: service(request).storage(_link_follow, request, prior, follow_of))
         return prior
     runtime = getattr(request.app.state, "backtest_runtime", None)
     if runtime is None or not runtime.settings.bar_effective or not runtime.settings.chart_context_effective:
