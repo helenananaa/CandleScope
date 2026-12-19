@@ -71,6 +71,7 @@ def main() -> int:
         # ADR-BACKTEST-015 P4: FOLLOW equals FIXED; chart FOLLOW runs fed by the DataManager.
         "test_follow_session.py", "test_strategy_follows.py", "test_strategy_experiments.py", "test_strategy_run_derive.py", "test_strategy_experiment_robustness.py",
         # ADR O2: Pine FOLLOW keeps the results of the 8 most recently active follows.
+        "test_native_follow_link_route.py",
         "test_native_follow_results.py",
         # B-157a: Pine FOLLOW rebuilds extend a warm engine session.
         "test_native_follow_sessions.py",
