@@ -139,6 +139,8 @@ import { seriesPricePrecision } from "../chart-adapter/mainSeriesPriceFormat.js"
 import { Icon } from "../components/icons/Icon.js";
 import { chartStrategyChartDataReady } from "../features/backtest/chart-tester/chartStrategyChartData.js";
 import { ContractPriceBadge } from "../features/symbol-search/ContractPriceBadge.js";
+import { marketColorsForScheme } from "../chart-adapter/chartPalette.js";
+import { paneColorScheme } from "../chart-adapter/chartPaneLifecycle.js";
 
 const ChartTimeNavigationDialog = lazy(() => import("../features/market-data/ChartTimeNavigationDialog.js"));
 const ExportPanel = lazy(() => import("../features/export/ExportPanel.js"));
@@ -589,6 +591,13 @@ function LiveChartCell({
     ...cell.chartSettings,
   }), [cell.chartSettings, globalSettings.settings]);
   const resolvedTheme = useCellChartTheme(cell.chartSettings.theme, globalSettings.resolvedTheme);
+  // What this chart draws: the default pair takes its light values on a light background.
+  const drawnColors = marketColorsForScheme(
+    { upColor: combinedSettings.upColor, downColor: combinedSettings.downColor },
+    paneColorScheme({ theme: resolvedTheme, customBg: combinedSettings.customBg, inheritApplicationTheme: cell.chartSettings.theme === undefined }),
+  );
+  const drawnUpColor = drawnColors.upColor;
+  const drawnDownColor = drawnColors.downColor;
   const combinedSettingsRef = useRef(combinedSettings);
   useLayoutEffect(() => {
     combinedSettingsRef.current = combinedSettings;
@@ -654,8 +663,8 @@ function LiveChartCell({
     autoAddVolume: false,
     session: chartSession,
     marketData: sourceMarketData,
-    candleUpColor: combinedSettings.upColor,
-    candleDownColor: combinedSettings.downColor,
+    candleUpColor: drawnUpColor,
+    candleDownColor: drawnDownColor,
     getCurrentVisibleRange: chartSurface.actions.getVisibleRange,
     onIndicatorRemoved: drawings.actions.handleIndicatorRemoved,
     indicatorPersistence,
@@ -752,8 +761,8 @@ function LiveChartCell({
     },
     interval: chartSession.view.interval,
     seriesStore: sourceMarketData.view.seriesStore,
-    buyColor: combinedSettings.upColor,
-    sellColor: combinedSettings.downColor,
+    buyColor: drawnUpColor,
+    sellColor: drawnDownColor,
     tradeFlowOpen,
     capability: activeExchangeCapability,
   });
@@ -995,13 +1004,13 @@ function LiveChartCell({
     symbol: chartSession.view.symbol,
     interval: chartSession.view.interval,
     seriesStore: sourceMarketData.view.seriesStore,
-    upColor: combinedSettings.upColor,
-    downColor: combinedSettings.downColor,
+    upColor: drawnUpColor,
+    downColor: drawnDownColor,
     themeKey: resolvedTheme,
   });
   const quickReplayStyle = useMemo(() => ({
-    upColor: combinedSettings.upColor,
-    downColor: combinedSettings.downColor,
+    upColor: drawnUpColor,
+    downColor: drawnDownColor,
     chartType: combinedSettings.chartType,
     theme: resolvedTheme,
     inheritApplicationTheme: cell.chartSettings.theme === undefined,
@@ -1010,8 +1019,8 @@ function LiveChartCell({
     cell.chartSettings.theme,
     combinedSettings.chartType,
     combinedSettings.customBg,
-    combinedSettings.downColor,
-    combinedSettings.upColor,
+    drawnDownColor,
+    drawnUpColor,
     resolvedTheme,
   ]);
 

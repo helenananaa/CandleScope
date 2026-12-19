@@ -4,6 +4,7 @@ import type { AppShellViewModelContext } from "../appShellContracts.js";
 import { isMarketMetricId } from "../../features/advanced-market-data/marketMetricSelectionTypes.js";
 import { isTradeFlowIndicatorId } from "../../features/trade-flow/tradeFlowTypes.js";
 import { requestAlertPanelOpen } from "../../features/alerts/alertDeliveryClient.js";
+import { marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
 
 function errorMessage(error: unknown): string | null {
   if (error == null) return null;
@@ -213,8 +214,11 @@ export function buildChartWorkspaceViewModel({
       subscriptionTiers: watchlistView.subscriptionTiers,
       subscriptionResourceSummaries: watchlistView.subscriptionResourceSummaries,
       onTierChange: watchlistActions.handleTierChange,
-      upColor: chartSettings.upColor,
-      downColor: chartSettings.downColor,
+      // The rail is application chrome: its up/down colours follow the application theme.
+      ...marketColorsForScheme(
+        { upColor: chartSettings.upColor, downColor: chartSettings.downColor },
+        resolvedTheme === "light" ? "light" : "dark",
+      ),
     },
     orderBook: {
       view: orderBookView,

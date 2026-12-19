@@ -15,6 +15,37 @@ export const CHART_THEME_COLORS: Readonly<Record<"dark" | "light", ChartSchemeCo
   light: { background: "#ffffff", text: "#4a4d55", grid: "rgba(0, 0, 0, 0.06)", border: "rgba(0, 0, 0, 0.1)" },
 });
 
+/** The up/down pair a new profile starts with; tuned for the dark background. */
+export const DEFAULT_MARKET_COLORS = Object.freeze({ up: "#22c55e", down: "#ef4444" });
+/** The same hues one step deeper: on a white background the dark pair's thin wicks wash out. */
+export const LIGHT_DEFAULT_MARKET_COLORS = Object.freeze({ up: "#16a34a", down: "#dc2626" });
+
+export interface MarketColors {
+  readonly upColor: string;
+  readonly downColor: string;
+}
+
+const sameHex = (value: string, hex: string): boolean => value.trim().toLowerCase() === hex;
+
+/**
+ * The up/down colours to draw on a background of the given scheme. The saved colours are returned
+ * as they are, except the default pair (green up or red up) on a light background, which takes its
+ * light values. Only what is drawn changes: the saved setting stays the default pair, so the dark
+ * theme keeps its own values and colours a user chose are never touched.
+ */
+export function marketColorsForScheme<T extends MarketColors>(colors: T, scheme: "dark" | "light"): T {
+  if (scheme !== "light") return colors;
+  const { up, down } = DEFAULT_MARKET_COLORS;
+  const light = LIGHT_DEFAULT_MARKET_COLORS;
+  if (sameHex(colors.upColor, up) && sameHex(colors.downColor, down)) {
+    return { ...colors, upColor: light.up, downColor: light.down };
+  }
+  if (sameHex(colors.upColor, down) && sameHex(colors.downColor, up)) {
+    return { ...colors, upColor: light.down, downColor: light.up };
+  }
+  return colors;
+}
+
 export const CHART_CROSSHAIR_COLORS = Object.freeze({
   line: "rgba(20, 115, 230, 0.45)",
   label: "#1473e6",

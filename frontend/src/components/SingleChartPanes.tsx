@@ -45,10 +45,12 @@ import {
   createDrawingViewportSignature,
 } from "../chart-adapter/drawingFrameSnapshot";
 import type { DrawingFrameSnapshot } from "../chart-adapter/drawingFrameSnapshot.js";
+import { marketColorsForScheme } from "../chart-adapter/chartPalette.js";
 import {
   applyChartPaneAppearance,
   buildChartPaneOptions,
   getPaneThemeColors,
+  paneColorScheme,
   chartPaneCssVariables,
   buildCrosshairOptions,
 } from "../chart-adapter/chartPaneLifecycle";
@@ -876,8 +878,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   canRestoreLatestWindow = true,
   rightWindowTruncated,
   datasetKey,
-  upColor,
-  downColor,
+  upColor: savedUpColor,
+  downColor: savedDownColor,
   chartType = "candlestick",
   renkoBoxSizeMode = "atr",
   renkoAtrLength = 14,
@@ -939,6 +941,11 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   onPriceScaleModeChange,
   onAddAlertAtPrice = null,
 }: SingleChartPanesProps, ref) {
+  // The default up/down pair is drawn one step deeper on a light background; chosen colours pass through.
+  const { upColor, downColor } = marketColorsForScheme(
+    { upColor: savedUpColor, downColor: savedDownColor },
+    paneColorScheme({ theme, customBg, inheritApplicationTheme }),
+  );
   const sourceDisplaySubscription = useChartDisplaySubscription(seriesStore, suspended, displayScheduler);
   const extensionTheme = useSyncExternalStore(subscribeExtensions, () => getExtensionState().theme, () => null);
   const locale = useLocale();

@@ -187,6 +187,16 @@ export function buildCrosshairOptions(visible = true): DeepPartial<CrosshairOpti
   };
 }
 
+/** Whether a chart with this appearance shows a dark or a light background. */
+export function paneColorScheme({ theme, customBg, inheritApplicationTheme = true }: PaneAppearanceOptions): "dark" | "light" {
+  const extension = inheritApplicationTheme ? getExtensionState().theme : null;
+  const background = extension?.tokens?.["bg-primary"];
+  if (background) return chartSchemeForBackground(background);
+  theme = extension?.base ?? theme;
+  if (theme === "custom" && customBg) return chartSchemeForBackground(customBg);
+  return theme === "light" ? "light" : "dark";
+}
+
 export function getPaneThemeColors({ theme, customBg, inheritApplicationTheme = true }: PaneAppearanceOptions): {
   bgColor: string;
   textColor: string;
