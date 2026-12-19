@@ -2,6 +2,146 @@
 
 ## Unreleased
 
+## 1.2.0 (2026-12-19)
+
+This release makes replay and backtests faster, adds Alpaca as a second source of US stock data, moves every plugin onto one plugin system, and fixes the bugs found in a second review of the whole app, among them several that could lose drawings, drafts or replay runs. Install it over 1.1.0: your data and settings carry over. 1.1.0 cannot open the replay data once 1.2.0 has opened it, so read [Going back to 1.1.0](#going-back-to-110-after-upgrading) before you return to it.
+
+### New
+
+**Alpaca for US stocks**
+
+- Alpaca is a built-in data source for US stocks listed on the exchanges (not OTC). Add its API key ID and Secret key in **Settings → Data sources**. It gives history at 1m, 5m, 15m, 30m, 1h, 2h, 4h, 1d, 1w and 1M, and live candles from 1m to 4h. Prices are unadjusted and cover the regular session, 9:30 to 16:00 New York time.
+- It works in charts, practice accounts, Pine backtests, price alerts and the watchlist's Full tier. It does not yet work for Data Workbench downloads, live indicators, Pine alerts or alerts with indicator conditions.
+- On Alpaca's free plan the newest 15 minutes of consolidated data can't be read. A live candle is drawn from IEX trades first and replaced by the consolidated one about 16 minutes after it ends, so a thinly traded stock can show "Loading" for a while. The free plan also allows one live connection and 30 live symbols.
+- Alpaca support was tested against a simulated service, not yet with a live Alpaca account. Please report what you find.
+- **Settings → Data sources** shows each key of a source on its own line, with one **Test connection** per source.
+
+**Plugins**
+
+- Installing a plugin now shows what it asks to access and what it adds to CandleScope, and you approve that before it runs. The app asks again after you disable, uninstall or update the plugin.
+- A plugin can supply symbols and market data, using only the network access and keys you approve. Its keys are entered under **Settings → Data sources → From plugins** and the plugin never sees them. No such plugin ships with the app yet.
+- The plugin list tells earlier versions of a plugin apart.
+- Plugins that run in a sandbox need Windows. macOS refuses them with a reason; plugins you approve as fully trusted install on macOS.
+
+**Charts and accounts**
+
+- The built-in MA can be copied as a custom JavaScript indicator that keeps its period, price source and colour.
+- In the desktop app, **Exchange · read-only** in the Add account dialog opens the read-only accounts panel.
+
+### Faster
+
+Measured on Windows with data already downloaded (median of four runs):
+
+- Starting a four-market training: about 12.6 s before, 3.5 s now.
+- Fast-forwarding 4 hours of trades (377,000 trades): 12.7 s to 5.9 s in one-way mode, 28.2 s to 13.3 s in hedge mode.
+- A backtest that decides on every trade, over 10,000 trades: 14.5 s to 2.9 s.
+- Opening a large backtest result: about 1.1 s to 0.5 s.
+Measured on an Apple M1:
+
+- Training Results with 2,000 trades opens in about 0.05 s instead of more than a second.
+- Each step of a long training took up to 0.8 s once the session had grown; it now stays near 15 ms.
+
+Fast-forwarding 20 hours of trades one trade at a time is still slow (about 36 s one-way, 84 s in hedge mode).
+
+### Changed
+
+- CandleScope now has one plugin system. A plugin made for the earlier format stays on disk and in the list, marked as needing an update, and does not run. A marketplace plugin can be moved to its updated version with its settings and files. Plugin paper trading and plugin live brokers are retired; if you had one installed, the plugin page says so.
+- The Pine plugin runs on the published pine-compat-runtime 0.4.0. Plot output is unchanged.
+- The "alpaca" crypto exchange is replaced by the built-in Alpaca stock source. Bars already stored for it stay but no longer update.
+- Data Workbench no longer offers stocks, ETFs, forex, indices or commodities, because it could not download them.
+- A custom 5m interval on Gate spot is refused, because the chart was always empty.
+- Backtests that decide on every bar close are refused before they start when the chart has more than 50,000 bars, instead of failing after a long wait.
+- Pine and external-model runs that were interrupted before the update must be started again.
+- For programs that call the local API: `/stream/klines_multi` is removed; use `/stream/klines_batch`.
+
+### Fixed
+
+**Data and work that could be lost**
+
+- A drawing made just before closing the window could be lost. Drawing edits over the size limit are now refused as a whole instead of leaving the drawing half-changed.
+- A strategy draft is kept when saving fails, with a notice and a retry, and a slow save can no longer turn a Pine strategy back into Python. A stale save can no longer overwrite a newer script draft.
+- Importing an old project backup could overwrite the notes on a local dataset.
+- Deleting one replay run could remove another run's newest saved state. Importing several symbols for replay no longer keeps the earlier ones when a later one fails.
+- Manual database cleanup deletes only what its preview showed.
+- Forking a replay keeps linked chart groups and drawings in sub-panes.
+
+**Money and results**
+
+- Replay: a stop-loss or take-profit left from a position closed by a limit order could close your next position. A withdrawal counted as drawdown, and a withdrawal across several markets could leave the account negative.
+- Replay training skipped funding payments and rule changes during playback, and could end while another market still had trades.
+- With markets of very different price precision in one training, account equity, peak and drawdown could miss one market's price moves.
+- Practice accounts: a market order could fill at a price several minutes old when the feed was behind, and retrying an order after a lost reply placed it twice.
+- Backtests: with latency set, an order could fill on the very next trade after the bar close; partial fills could leave a position that could not be closed; a refused long could become a short; the last, still forming bar was used as if it had closed; warm-up was wrong across daylight-saving changes.
+- Pine: a drawdown stop could cancel an exit due at the bar's open and force a worse close a bar later. Pine backtests on US stock 1h, 2h and 4h bars now act at the real session close.
+- Equity curves on Heikin Ashi and the other special chart types left out the final closing fill.
+
+**Charts, live data and alerts**
+
+- Two Twelve Data symbols with the same name on different exchanges could show each other's prices.
+- RSI jumped between 0 and 100 on flat prices. EMA and other indicators could be calculated from too little history after live data arrived. Pine on a perpetual contract could mix in spot data.
+- A chart left in the background for a long time (about 83 minutes on a 1s chart) stayed on "Reconnecting…" for good. A chart could also stay on "Loading" after minimising during the first load, jumping to the latest bar during Go to date, or switching symbol.
+- Live data now comes back by itself after a proxy problem clears, and exchange rate limits are waited out correctly.
+- History paging stopped before a symbol's listing date.
+- A watchlist row or an alert on a market's non-default series, such as Gate BTC-settled perpetuals, reopened as the wrong series: the chart was refused, the Full tier never started and the alert never fired.
+- A one-time alert could lose deliveries already accepted, a webhook that had succeeded could be sent twice, and a crossing inside a bar could be missed.
+- A stale order book was shown as live.
+- Quick review showed monthly bars too early. Replay now follows the market's own calendar on 23-hour and 25-hour days.
+- Drawings: text boxes and price labels stay in place while zooming; dragging one segment of a path moves the whole path; a second finger no longer ends a brush stroke.
+- Chart memory cleanup, and its estimate in Settings, counted only the focused chart.
+- The practice account's fill message showed the price with too many decimals.
+- After a backtest with many trades, the fill labels covered the chart and hid the candles. With more than a dozen fills in view the chart now shows arrows only, and the labels return when you zoom in on the market page.
+- Replay training: after you set a stop and a take-profit on a one-way position, its card still said it had no protection orders.
+- Practice accounts: after a partial close, the stop-loss and take-profit orders still showed the full quantity. They now show what is left of the position, which is the most they fill.
+
+**Runs that failed or got stuck**
+
+- Running a chart strategy failed with a storage budget message once the stored candles passed 2 GiB. The candle database no longer counts against that budget.
+- Running the same chart strategy again without changing it showed "Run failed".
+- A large trading journal froze the practice order panel, the account panel and the chart's trade markers on old figures.
+- Replay training: playback stopped on the first tick after a restart; a healthy hedge run could be paused by its own account check; the 2-hour stock chart failed at the session close; monthly and weekly stock candles disappeared.
+- Blind training could give away the real start date.
+- Result replay refused Pine runs that fill at the bar close.
+- Strategy research: a rerun that switched between bars and trades was refused, and a study with the default cost check could end with no candidate.
+- Experiment progress and forward-run status reconnect after their connection drops, and a reopened chart resumes its Pine follow run.
+
+**Plugins**
+
+- The bundled Pine and Python runtimes stayed on the old version after an app update if they had been disabled or interrupted during it.
+- One damaged plugin package stopped every plugin. It is now listed with its error and can be removed or reinstalled without a restart.
+- A brief backend problem closed an open plugin command form and lost what you had typed.
+
+**Windows**
+
+- Trade archives failed to save in ordinary Windows folders with long paths.
+
+### Known problems
+
+- A newly added Pine indicator, or any Pine indicator after a restart, can show "Pine state restarted because its inputs or history changed; prior intrabar state was cleared." although nothing changed. The values on the chart are correct.
+- A drawing change can still be lost on close if the browser storage refuses the write.
+
+### For plugin developers
+
+- Packages in the earlier format, the `v2` commands of the plugin tool, the Java and TypeScript SDKs and their examples are retired. Build packages with the Python SDK and `unified build` or `v3 build`; sources scaffolded for the earlier format need scaffolding again.
+- Manifest version 2 adds what a plugin provides and the access it asks for. `mock-fx-provider` and `keyed-fx-provider` are the data source examples.
+- An indicator routes file that uses the `legacy` or `shadow` mode is refused and the app uses its built-in routes; the file is not changed.
+
+### Data folder
+
+1.2.0 changes the format of the replay database (`replay.db`: replay schema 7, training schema 33). Before it changes the file, the app keeps a copy next to it, named after the old schema, for example `replay.db.pre-replay-v5-to-v7.sqlite`. The watchlist, alerts, practice accounts and backtests gain tables or fields but keep their format, and no other database is converted.
+
+### Going back to 1.1.0 after upgrading
+
+1.1.0 does not start on a data folder that 1.2.0 has opened: it stops with "The backend stopped while starting" because it cannot read the new replay database. Putting back the copy that 1.2.0 kept lets 1.1.0 start again. This was checked on a copy of a real 4 GB data folder.
+
+Before you start, quit CandleScope and copy the whole profile folder somewhere safe: `~/Library/Application Support/CandleScope Replay` on macOS, or `%APPDATA%\CandleScope Replay` on Windows. To return to 1.2.0 with your work as it was, put that copy back.
+
+1. Quit CandleScope.
+2. Open the `data` folder inside the profile folder and look for `replay.db.pre-replay-v5-to-v7.sqlite`. If it is not there, your replay data was first made by 1.2.0 and 1.1.0 cannot open it.
+3. Move `replay.db` and any `replay.db-wal` and `replay.db-shm` files into another folder, and keep them. Then rename `replay.db.pre-replay-v5-to-v7.sqlite` to `replay.db`. Do not use a `replay.db.pre-replay-training-…` copy: it is already in the new replay format.
+4. Start 1.1.0.
+
+Replay trainings and progress made after 1.2.0 first opened the folder then exist only in the files you moved aside. 1.1.0 also does not know about what 1.2.0 adds: a watchlist row or alert on a non-default series falls back to the exchange's default series there, and 1.1.0 still has the bugs fixed above.
+
 ## 1.1.0 (2026-12-05)
 
 This release brings stocks and other markets that close into replay, practice accounts and strategy runs, adds A-share research on imported data, lets chart strategies keep following live bars, and adds drawing tools. It also fixes more than 60 serious bugs found in a review of the whole app, some of which could lose data or work. Install it over 1.0.1: your data and settings carry over. If you may want to return to 1.0.1, read [Going back to 1.0.1](#going-back-to-101-after-upgrading) first.
