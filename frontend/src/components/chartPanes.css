@@ -458,3 +458,10 @@
     display: none;
   }
 }
+
+/* The chart library cuts a time label that reaches the left edge mid-glyph ("11月29日" reads as
+ * "1月29日"). Fade the tick labels out there instead. Only the tick canvas is masked: the crosshair's
+ * time label is drawn on the canvas above it and stays whole at the edge. */
+.chart-pane .tv-lightweight-charts tr:last-child > td:nth-child(2) canvas:first-of-type {
+  mask-image: linear-gradient(to right, transparent, #000 18px);
+}
