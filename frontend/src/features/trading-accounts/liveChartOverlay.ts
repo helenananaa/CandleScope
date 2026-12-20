@@ -1,5 +1,6 @@
 import type { ExternalPriceLine } from "../../chart-adapter/externalPriceLineSource.js";
 import { floorTo } from "./quickReplayModel.js";
+import { workingOrderEffectiveQty } from "./workingOrderQty.js";
 import type { AccountSummary, JournalEntry, PracticeOrder, Trade, TradeLeg } from "./tradingTypes.js";
 
 /** Live chart overlay for the selected account: fills on this symbol, open position lines. */
@@ -124,7 +125,7 @@ export function positionPriceLines(
       id: `trading:order:${order.id}`,
       price,
       color: kind === "stopLoss" ? colors.stopLoss : colors.takeProfit,
-      title: label(kind, order.qty),
+      title: label(kind, workingOrderEffectiveQty(order, summary.positions)),
       style: "dashed",
       width: 1,
     });

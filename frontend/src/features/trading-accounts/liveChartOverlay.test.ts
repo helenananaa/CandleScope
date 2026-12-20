@@ -174,6 +174,27 @@ test("position lines: entry plus reduce-only exits on this instrument", () => {
   assert.deepEqual(positionPriceLines(null, BTC, colors, label), []);
 });
 
+test("exit lines show the quantity each leg can still fill after a partial close", () => {
+  const long = trade("long", [leg("buy", "buy", "open", "0.01", "46500", 0)], {
+    status: "open", openQty: "0.003", positionSide: "LONG", avgEntryPrice: "46500",
+  });
+  const short = trade("short", [leg("sell", "sell", "open", "0.002", "46500", 0)], {
+    status: "open", direction: "short", openQty: "0.002", positionSide: "SHORT", avgEntryPrice: "46500",
+  });
+  const orders = [
+    order("stop", { qty: "0.006", positionSide: "LONG", stopPrice: "43000" }),
+    order("target", { qty: "0.006", positionSide: "LONG", type: "limit", limitPrice: "50000" }),
+    order("small", { qty: "0.001", positionSide: "LONG", stopPrice: "42000" }),
+    order("short-stop", { qty: "0.006", positionSide: "SHORT", side: "buy", stopPrice: "51000" }),
+  ];
+  const lines = positionPriceLines({ positions: [long, short], workingOrders: orders }, BTC,
+    { entry: "blue", stopLoss: "red", takeProfit: "green" }, (kind, qty) => `${kind} ${qty}`);
+  assert.deepEqual(lines.filter(line => line.style === "dashed").map(line => line.title), [
+    "stopLoss 0.003", "takeProfit 0.003", "stopLoss 0.001", "stopLoss 0.002",
+  ]);
+  assert.equal(orders[0]!.qty, "0.006");
+});
+
 test("same-side fills in one candle share a marker with exact qty and weighted price", () => {
   const groups = fillMarkerGroups([
     leg("f1", "buy", "open", "0.001", "82000.5", 10 * HOUR + 60),

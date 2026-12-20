@@ -158,11 +158,26 @@ test("protection orders enter and leave on the same exclusive cut as fills", () 
   const target = { id: "target", kind: "takeProfit" as const, price: "105", qty: "1", activeFromMs: 2500, inactiveFromMs: null };
   const immediate = { ...stop, id: "immediate", inactiveFromMs: stop.activeFromMs };
   const orders = [stop, target, immediate];
-  assert.deepEqual(protectionOrdersAt(orders, 2), []);
-  assert.deepEqual(protectionOrdersAt(orders, 2.5), [stop]);
-  assert.deepEqual(protectionOrdersAt(orders, 4), [stop, target]);
-  assert.deepEqual(protectionOrdersAt(orders, 4.001), [target]);
-  assert.deepEqual(protectionOrdersAt(orders, 3), [stop, target]);
+  assert.deepEqual(protectionOrdersAt(orders, 2, 1), []);
+  assert.deepEqual(protectionOrdersAt(orders, 2.5, 1), [stop]);
+  assert.deepEqual(protectionOrdersAt(orders, 4, 1), [stop, target]);
+  assert.deepEqual(protectionOrdersAt(orders, 4.001, 1), [target]);
+  assert.deepEqual(protectionOrdersAt(orders, 3, 1), [stop, target]);
+});
+
+test("protection quantities follow the position at the cursor in both directions", () => {
+  const trade = { direction: "long" as const, legs: [
+    leg("open", "buy", "open", "1", "100", 1000),
+    leg("partial", "sell", "reduce", "0.75", "105", 3000),
+  ] };
+  const stop = { id: "stop", kind: "stopLoss" as const, price: "98", qty: "0.5", activeFromMs: 1500, inactiveFromMs: null };
+  const qtyAt = (cursor: number) => {
+    const position = positionAt(trade, [], cursor, HOUR);
+    return protectionOrdersAt([stop], cursor, position.qty)[0]?.qty;
+  };
+  assert.equal(qtyAt(3), "0.5");
+  assert.equal(qtyAt(3.001), "0.25");
+  assert.equal(qtyAt(2), "0.5");
 });
 
 test("position, P&L and excursions are computed as of the cursor", () => {
