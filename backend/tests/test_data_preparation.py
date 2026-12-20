@@ -1188,6 +1188,52 @@ class ContextAdapter(Adapter):
         return [{"open_time": chunk["requirement"]["start_ms"]}]
 
 
+@pytest.mark.parametrize("recovers", [True, False])
+@async_test
+async def test_replay_read_joining_a_running_download_can_retry_its_late_failure(tmp_path, recovers):
+    from app.data_preparation.replay_context import ReplayHistoryContext
+
+    class LateTimeout(ContextAdapter):
+        async def acquire(self, requirement, key):
+            receipt = await super().acquire(requirement, key)
+            if self.calls == 1 or not recovers:
+                raise TimeoutError("earlier download timed out")
+            return receipt
+
+    adapter = LateTimeout()
+    service = PreparationService(PreparationRepository(tmp_path / "jobs.db"), adapter)
+    history = ReplayHistoryContext(service, wait_seconds=5)
+    part = request().requirements[0]
+    await service.start()
+    try:
+        # One daily observer leaves when a sibling fails, but its download lives on.
+        first = asyncio.create_task(history._prepared_rows(part))
+        await asyncio.wait_for(adapter.entered.wait(), 5)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+        submit = service.submit
+
+        async def join_before_timeout(req):
+            job = await submit(req)
+            assert job["state"] == "RUNNING"
+            adapter.release.set()
+            return job
+
+        service.submit = join_before_timeout
+        if recovers:
+            assert await history._prepared_rows(part) == [{"open_time": START}]
+        else:
+            with pytest.raises(PreparationError) as error:
+                await history._prepared_rows(part)
+            assert error.value.code == "HISTORY_DOWNLOAD_FAILED" and error.value.retryable
+        assert adapter.calls == 2
+    finally:
+        adapter.release.set()
+        await service.shutdown()
+
+
 @pytest.mark.parametrize("visible", [False, True])
 @async_test
 async def test_only_visible_cold_context_stays_pinned_before_first_read(tmp_path, visible):

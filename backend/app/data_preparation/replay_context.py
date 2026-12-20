@@ -200,18 +200,30 @@ class ReplayHistoryContext:
                 raise PreparationError("HISTORY_CACHE_UNAVAILABLE", "Earlier history is not cached", retryable=True)
         else:
             job = await service.submit(request)
-        if job["state"] in {"FAILED", "CANCELLED", "BLOCKED_STORAGE"}:
+
+        async def retry(job_id):
             try:
-                job = await service.retry(job["id"])
+                return await service.retry(job_id)
             except PreparationError:
                 # Another chart may already have retried this shared job.
-                current = await service.storage(service.repository.get, job["id"])
+                current = await service.storage(service.repository.get, job_id)
                 if current["state"] not in {"QUEUED", "RUNNING", "READY"}:
                     raise
-                job = current
+                return current
+
+        # A failed daily batch cancels its observers, not the shared downloads.
+        # A new read can join one just before its earlier timeout is recorded.
+        joined_running = job["state"] == "RUNNING"
+        if job["state"] in {"FAILED", "CANCELLED", "BLOCKED_STORAGE"}:
+            job = await retry(job["id"])
         deadline = time.monotonic() + self.wait_seconds if deadline is None else deadline
         while job["state"] != "READY":
             if job["state"] in {"FAILED", "CANCELLED", "BLOCKED_STORAGE"}:
+                if (joined_running and job["state"] == "FAILED"
+                        and job["error"]["retryable"] and time.monotonic() < deadline):
+                    joined_running = False
+                    job = await retry(job["id"])
+                    continue
                 raise PreparationError("HISTORY_DOWNLOAD_FAILED",
                     "Earlier history could not be prepared; retry to continue", retryable=True)
             if time.monotonic() >= deadline:
