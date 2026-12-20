@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n/index.js";
+import { fetchExchangeInfo } from "../../services/api.js";
 import { API_BASE, httpBaseToWsBase } from "../../services/apiConfig.js";
 import { parseIntervalSeconds } from "../../utils/intervals.js";
 import type { IntervalString } from "../../utils/intervals.js";
@@ -32,6 +33,31 @@ function normalizeIdentity(identity: TradeFlowIdentity): TradeFlowIdentity {
     marketType: identity.marketType.trim().toLowerCase(),
     symbol: identity.symbol.trim().toUpperCase(),
   };
+}
+
+export function useTradeFlowQuoteAsset(identity: TradeFlowIdentity, enabled: boolean): string {
+  const { exchange, marketType, symbol } = identity;
+  const key = JSON.stringify([exchange, marketType, symbol]);
+  const [quote, setQuote] = useState<{ key: string; asset: string } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    void fetchExchangeInfo(marketType, exchange, { search: symbol, signal: controller.signal }).then(payload => {
+      if (controller.signal.aborted || !payload || typeof payload !== "object" || !("symbols" in payload)
+        || !Array.isArray(payload.symbols)) return;
+      for (const row of payload.symbols as unknown[]) {
+        if (!row || typeof row !== "object") continue;
+        const item = row as Record<string, unknown>;
+        if (item.exchange === exchange && item.marketType === marketType && item.symbol === symbol
+          && typeof item.quoteAsset === "string" && item.quoteAsset.trim()) {
+          setQuote({ key, asset: item.quoteAsset.trim() });
+          break;
+        }
+      }
+    }, () => { /* Keep amounts in unlabeled quote units when metadata is unavailable. */ });
+    return () => controller.abort();
+  }, [enabled, exchange, key, marketType, symbol]);
+  return quote?.key === key ? quote.asset : "";
 }
 
 function supportMessage(
@@ -80,6 +106,7 @@ export function useTradeFlowRuntime({
   // Prefer explicit rail open state; fall back to legacy dockView exclusivity.
   const streamOpen = tradeFlowOpen ?? preferences.dockView !== "order-book";
   const enabled = supported && streamOpen;
+  const quoteAsset = useTradeFlowQuoteAsset(identity, enabled);
 
   useEffect(() => {
     if (!supported) {
@@ -134,6 +161,7 @@ export function useTradeFlowRuntime({
   return useMemo<TradeFlowRuntime>(() => ({
     view: {
       identity,
+      quoteAsset,
       interval,
       supported,
       supportMessage: message,
@@ -155,6 +183,7 @@ export function useTradeFlowRuntime({
     markerSource,
     message,
     preferences,
+    quoteAsset,
     store,
     supported,
   ]);

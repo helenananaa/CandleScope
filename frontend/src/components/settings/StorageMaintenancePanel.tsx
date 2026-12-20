@@ -120,11 +120,9 @@ export default function StorageMaintenancePanel({
     onExchangeRefresh,
 }: StorageMaintenancePanelProps) {
     useLocale();
-    const scopeLabel = maintenanceScope === 'watchlist' ? t("settings.maint.scopeWatchlist") : t("settings.maint.scopeCurrent");
-
     const scopeLine = (result: MaintenanceResult) => [
         t("settings.maint.scopeLine", {
-            scope: scopeLabel,
+            scope: (result.scope ?? maintenanceScope) === 'watchlist' ? t("settings.maint.scopeWatchlist") : t("settings.maint.scopeCurrent"),
             exchange: exchangeLabel(result.exchange || currentExchange),
             market: result.market_type || currentMarketType,
         }),
@@ -193,7 +191,7 @@ export default function StorageMaintenancePanel({
                         >
                             {gapScanLoading && maintenanceScope === 'current'
                                 ? t("settings.maint.scanning")
-                                : gapScanResult?.has_more && maintenanceScope === 'current'
+                                : gapScanResult?.has_more && (gapScanResult.scope ?? maintenanceScope) === 'current'
                                 ? t("settings.maint.continueScan")
                                 : t("settings.maint.currentChart", { symbol: currentSymbol || '-' })}
                         </Button>
@@ -203,7 +201,7 @@ export default function StorageMaintenancePanel({
                         >
                             {gapScanLoading && maintenanceScope === 'watchlist'
                                 ? t("settings.maint.scanning")
-                                : gapScanResult?.has_more && maintenanceScope === 'watchlist'
+                                : gapScanResult?.has_more && (gapScanResult.scope ?? maintenanceScope) === 'watchlist'
                                 ? t("settings.maint.continueScan")
                                 : t("settings.maint.watchlistCurrent", { count: watchlistScopeSymbols.length })}
                         </Button>

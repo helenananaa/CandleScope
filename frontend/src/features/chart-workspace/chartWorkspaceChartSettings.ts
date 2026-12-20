@@ -42,7 +42,8 @@ export function applicationSettingsPatch(current: ChartSettings, next: ChartSett
   return Object.fromEntries(Object.entries(next).filter(([key, value]) => {
     if (cellKeys.has(key)) return false;
     // Normalization reconstructs row limits even during a color-only edit.
-    if (key === "cacheLimits") return next.cacheLimits.minutes !== current.cacheLimits.minutes
+    if (key === "cacheLimits") return next.cacheLimits.seconds !== current.cacheLimits.seconds
+      || next.cacheLimits.minutes !== current.cacheLimits.minutes
       || next.cacheLimits.hours !== current.cacheLimits.hours || next.cacheLimits.daily !== current.cacheLimits.daily;
     return value !== current[key];
   }));

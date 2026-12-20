@@ -375,7 +375,7 @@ class SubscriptionService:
         consumer_id: str | None = None,
         storage_intent: bool = True,
         series_identity: Any = None,
-        only_if_tier: SubscriptionTier | None = None,
+        only_if_missing: bool = False,
     ) -> dict:
         """Set a symbol's tier.
 
@@ -383,15 +383,15 @@ class SubscriptionService:
         follows (ADR-DATA-002); absent, or the exchange's own, keeps the
         exchange's own series. Other tiers follow no candle series.
         ``storage_intent=False`` means the symbol has left the watchlist, so
-        its retention intents go too. With ``only_if_tier``, nothing changes
-        unless the symbol still has that tier when its turn comes.
+        its retention intents go too. With ``only_if_missing``, an existing
+        subscription (even an explicit NONE) is never overwritten.
 
         A change that has started runs to the end even if its caller is
         cancelled, so the stored subscription always names the streams it holds.
         """
         key = self.normalize_symbol(symbol)
         async with self._symbol_lock(key):
-            if only_if_tier is not None and self.get_tier(key) != only_if_tier:
+            if only_if_missing and key in self._subs:
                 return {"symbol": key, "tier": self.get_tier(key).value, "changed": False}
             return await finish_cleanup(self._commit_tier(
                 key,
@@ -567,7 +567,13 @@ class SubscriptionService:
         else:
             self._unregister_watchlist_storage_intents(key)
         self._subs[key] = sub
-        await run_storage(self._save_to_db, key, sub)
+        if not storage_intent and tier == SubscriptionTier.NONE:
+            # Removing an active row releases it. Re-adding it later is a new
+            # subscription, unlike choosing Off while keeping the row.
+            await run_storage(self._delete_from_db, key)
+            self._subs.pop(key)
+        else:
+            await run_storage(self._save_to_db, key, sub)
 
         result = {"symbol": key, "tier": tier.value, "changed": True, **self._series_fields(sub)}
         if warning:

@@ -63,9 +63,13 @@ function formatQuantity(value: number): string {
 function formatNotional(value: number): string {
   const sign = value < 0 ? "-" : "";
   const absolute = Math.abs(value);
-  if (absolute >= 1_000_000) return `${sign}$${trimZeros((absolute / 1_000_000).toFixed(2))}M`;
-  if (absolute >= 1_000) return `${sign}$${trimZeros((absolute / 1_000).toFixed(1))}K`;
-  return `${sign}$${trimZeros(absolute.toFixed(0))}`;
+  if (absolute >= 1_000_000) return `${sign}${trimZeros((absolute / 1_000_000).toFixed(2))}M`;
+  if (absolute >= 1_000) return `${sign}${trimZeros((absolute / 1_000).toFixed(1))}K`;
+  return String(Number(value.toPrecision(4)));
+}
+
+function quoteUnit(runtime: TradeFlowRuntime): string {
+  return runtime.view.quoteAsset || t("search.quoteAsset");
 }
 
 function TradeFlowStatus({ store, timezone }: { store: TradeFlowExternalStore; timezone: string | undefined }) {
@@ -124,17 +128,19 @@ const TapeRow = React.memo(function TapeRow({
   && previous.timezone === next.timezone
 ));
 
-function TradeFlowSummary({ snapshot }: {
+function TradeFlowSummary({ snapshot, unit }: {
+  unit: string;
   snapshot: ReturnType<TradeFlowExternalStore["getSnapshot"]>;
 }) {
+  const amount = (value: number) => `${formatNotional(value)} ${unit}`;
   const total = snapshot.stats.buyQuote + snapshot.stats.sellQuote;
   const buyIntensity = total > 0 ? snapshot.stats.buyQuote / total * 100 : 0;
   return (
     <div className="tf-summary">
-      <span className="tf-summary-buy">{t("trade.buySummary", { notional: formatNotional(snapshot.stats.buyQuote), count: snapshot.stats.buyCount })}</span>
-      <span className="tf-summary-sell">{t("trade.sellSummary", { notional: formatNotional(snapshot.stats.sellQuote), count: snapshot.stats.sellCount })}</span>
+      <span className="tf-summary-buy">{t("trade.buySummary", { notional: amount(snapshot.stats.buyQuote), count: snapshot.stats.buyCount })}</span>
+      <span className="tf-summary-sell">{t("trade.sellSummary", { notional: amount(snapshot.stats.sellQuote), count: snapshot.stats.sellCount })}</span>
       <span>{t("trade.intensity", { value: buyIntensity.toFixed(1) })}</span>
-      <span>{t("trade.max", { value: formatNotional(snapshot.stats.maxTradeNotional) })}</span>
+      <span>{t("trade.max", { value: amount(snapshot.stats.maxTradeNotional) })}</span>
     </div>
   );
 }
@@ -181,11 +187,11 @@ function TradeFlowTape({ runtime, timezone }: { runtime: TradeFlowRuntime; timez
 
   return (
     <div className="tf-body">
-      <TradeFlowSummary snapshot={snapshot} />
+      <TradeFlowSummary snapshot={snapshot} unit={quoteUnit(runtime)} />
       {/* The side column has no heading: its B / S marks are coloured and each has a name, and
           no language's word for "side" fits its 28 px ("Сторона"). */}
       <div className="tf-tape-header" aria-hidden="true">
-        <span /><span>{t("trade.price")}</span><span>{t("trade.qty")}</span><span>{t("trade.notional")}</span><span>{t("trade.time")}</span>
+        <span /><span>{t("trade.price")}</span><span>{t("trade.qty")}</span><span title={t("trade.notional")}>{quoteUnit(runtime)}</span><span>{t("trade.time")}</span>
       </div>
       {rows.length > 0 ? (
         <div className="tf-tape-list" role="log" aria-live="off">
@@ -262,9 +268,9 @@ function TradeFlowProfileBody({ runtime }: { runtime: TradeFlowRuntime }) {
   const profile = useMemo(() => buildTradeFlowProfile(records), [records]);
   return (
     <div className="tf-body">
-      <TradeFlowSummary snapshot={snapshot} />
+      <TradeFlowSummary snapshot={snapshot} unit={quoteUnit(runtime)} />
       <div className="tf-profile-caption">
-        <span>{t("trade.footprint")}</span>
+        <span>{t("trade.footprint")} · {quoteUnit(runtime)}</span>
         <span>{t("trade.profileMeta", { trades: profile.trades, step: profile.priceStep ? formatPrice(profile.priceStep) : "—" })}</span>
       </div>
       <div className="tf-profile-header" aria-hidden="true">
@@ -349,7 +355,7 @@ function TradeFlowDock({
             <label title={t("trade.filterTitle")}>
               <span>{t("trade.filter")}</span>
               <Select size="sm" value={preferences.minNotional} onChange={(event) => runtime.actions.setMinNotional(Number(event.target.value))}>
-                {TRADE_FLOW_NOTIONAL_OPTIONS.map((value) => <option key={value} value={value}>{value ? `≥ ${formatNotional(value)}` : t("trade.all")}</option>)}
+                {TRADE_FLOW_NOTIONAL_OPTIONS.map((value) => <option key={value} value={value}>{value ? `≥ ${formatNotional(value)} ${quoteUnit(runtime)}` : t("trade.all")}</option>)}
               </Select>
             </label>
             <label title={t("trade.bubbleTitle")}>
@@ -357,7 +363,7 @@ function TradeFlowDock({
               <Select size="sm" value={preferences.largeTradeNotional} onChange={(event) => runtime.actions.setLargeTradeNotional(Number(event.target.value))}>
                 {TRADE_FLOW_BUBBLE_OPTIONS.map((value) => (
                   <option key={value} value={value}>
-                    {value ? `≥ ${formatNotional(value)}` : t("trade.off")}
+                    {value ? `≥ ${formatNotional(value)} ${quoteUnit(runtime)}` : t("trade.off")}
                   </option>
                 ))}
               </Select>

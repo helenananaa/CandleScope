@@ -44,6 +44,7 @@ function backend(
   stored: Array<Record<string, unknown>>,
   holdList: Array<Promise<void>> = [],
   holdPut: Array<Promise<Response | null>> = [],
+  holdSync: Array<Promise<void>> = [],
 ) {
   const calls: Call[] = [];
   const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200,
@@ -59,7 +60,10 @@ function backend(
       await holdList.shift();
       return json({ subscriptions: snapshot });
     }
-    if (method === "POST" && url.endsWith("/subscriptions/sync")) return json({ synced: 1, auto_registered: 0 });
+    if (method === "POST" && url.endsWith("/subscriptions/sync")) {
+      await holdSync.shift();
+      return json({ synced: 1, auto_registered: 0 });
+    }
     if (method === "PUT") {
       const held = await holdPut.shift();
       if (held) return held;
@@ -287,4 +291,32 @@ test("a list read that started before an automatic resync was confirmed keeps th
   assert.equal(runtimeRef.current!.subscriptionSeries[GATE_INVERSE]?.identity.volumeSemantics, "contract_count");
   assert.equal(calls.filter((call) => call.method === "PUT").length, 1);
   await act(async () => { root.unmount(); });
+});
+
+test("emptying the last watchlist sends the empty desired membership to the backend", async () => {
+  const calls = backend([{ symbol: GATE_INVERSE, tier: "price", intervals: [] }]);
+  const { render, root } = mount(options);
+  try {
+    await render();
+    await render({ ...options, watchlists: [{ ...options.watchlists[0]!, symbols: [] }] });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    assert.deepEqual(calls.filter(call => call.url.endsWith("/subscriptions/sync")).map(call => call.body), [{ symbols: [] }]);
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("the final empty sync cannot overtake a slow initial registration", async () => {
+  let release!: () => void;
+  const calls = backend([], [], [], [new Promise<void>(resolve => { release = resolve; })]);
+  const syncs = () => calls.filter(call => call.url.endsWith("/subscriptions/sync")).map(call => call.body);
+  const { root, render } = mount(options);
+  try {
+    await render();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    await render({ ...options, watchlists: [] });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    assert.deepEqual(syncs(), [{ symbols: [GATE_INVERSE] }]);
+    release();
+    await settle();
+    assert.deepEqual(syncs(), [{ symbols: [GATE_INVERSE] }, { symbols: [] }]);
+  } finally { release(); await act(async () => root.unmount()); }
 });

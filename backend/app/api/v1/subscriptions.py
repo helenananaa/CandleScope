@@ -99,13 +99,12 @@ async def sync_watchlist(request: Request, body: SyncWatchlistRequest):
     if callable(sync_intents):
         sync_intents(watchlist_set)
 
-    # Auto-register new symbols as PRICE_ONLY. The tier is checked again when
-    # the symbol's turn comes, so a Full choice made meanwhile is kept.
+    # A stored NONE is an explicit choice. Recheck absence under the symbol
+    # lock so a concurrent user choice always wins over auto-registration.
     results = []
     for sym in watchlist_set:
-        current = mgr.get_tier(sym)
-        if current == SubscriptionTier.NONE:
-            r = await mgr.set_tier(sym, SubscriptionTier.PRICE_ONLY, only_if_tier=SubscriptionTier.NONE)
+        if mgr.get(sym) is None:
+            r = await mgr.set_tier(sym, SubscriptionTier.PRICE_ONLY, only_if_missing=True)
             if r.get("changed"):
                 results.append(r)
 

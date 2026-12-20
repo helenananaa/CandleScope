@@ -735,8 +735,9 @@ function LiveChartCell({
     updateUserPref,
   });
 
-  const orderBookOpen = active && marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.orderBook);
-  const tradeFlowOpen = active && (
+  const liveRail = active && !study.masked;
+  const orderBookOpen = liveRail && marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.orderBook);
+  const tradeFlowOpen = liveRail && (
     marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.tape)
     || marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.profile)
   );
@@ -1367,6 +1368,7 @@ function LiveChartCell({
       {active && portalHosts.rightRail && createPortal(
         <Suspense fallback={<div className="right-market-rail market-rail-loading" aria-hidden="true" />}>
           <RightMarketRail
+            studyMasked={study.masked}
             watchlist={model.chartWorkspace.watchlist}
             orderBook={model.chartWorkspace.orderBook}
             tradeFlow={model.chartWorkspace.tradeFlow}

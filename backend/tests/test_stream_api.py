@@ -143,7 +143,7 @@ class _SubscriptionService:
         consumer_id=None,
         storage_intent=True,
         series_identity=None,
-        only_if_tier=None,
+        only_if_missing=False,
     ) -> dict:
         self.set_tier_calls.append({
             "symbol": symbol,
@@ -152,7 +152,7 @@ class _SubscriptionService:
             "consumer_id": consumer_id,
             "storage_intent": storage_intent,
             **({} if series_identity is None else {"series_identity": series_identity}),
-            **({} if only_if_tier is None else {"only_if_tier": only_if_tier}),
+            **({"only_if_missing": True} if only_if_missing else {}),
         })
         self.subscriptions[symbol] = {
             "symbol": symbol,
@@ -386,6 +386,26 @@ def test_set_subscription_tier_forwards_the_series_a_full_subscription_follows()
     assert refused.status_code == 422
 
 
+def test_watchlist_sync_preserves_explicit_off_and_releases_the_last_subscription(tmp_path):
+    from app.data_engine.data_manager.subscriptions import SubscriptionService
+
+    service = SubscriptionService(tmp_path / "watchlist.sqlite")
+    client = _subscription_client(_SubscriptionDataManager(service))
+    path = "/api/v1/subscriptions"
+    key = "spot:BTCUSDT"
+    assert client.post(f"{path}/sync", json={"symbols": [key]}).json()["auto_registered"] == 1
+    assert client.put(f"{path}/{key}", json={"tier": "none"}).status_code == 200
+    # A rename, then a reload, both submit unchanged membership.
+    for current in (service, SubscriptionService(tmp_path / "watchlist.sqlite")):
+        sync = _subscription_client(_SubscriptionDataManager(current))
+        assert sync.post(f"{path}/sync", json={"symbols": [key]}).json()["auto_registered"] == 0
+        assert current.get_tier(key) == SubscriptionTier.NONE
+    assert client.put(f"{path}/{key}", json={"tier": "price"}).status_code == 200
+    assert client.post(f"{path}/sync", json={"symbols": []}).status_code == 200
+    assert service.get_tier(key) == SubscriptionTier.NONE
+    assert client.post(f"{path}/sync", json={"symbols": [key]}).json()["auto_registered"] == 1
+
+
 def test_sync_watchlist_does_not_forward_interval_details() -> None:
     service = _SubscriptionService()
     client = _subscription_client(_SubscriptionDataManager(service))
@@ -403,7 +423,7 @@ def test_sync_watchlist_does_not_forward_interval_details() -> None:
         "intervals": None,
         "consumer_id": None,
         "storage_intent": True,
-        "only_if_tier": SubscriptionTier.NONE,
+        "only_if_missing": True,
     }]
 
 

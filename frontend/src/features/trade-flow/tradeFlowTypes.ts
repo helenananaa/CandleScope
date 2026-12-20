@@ -124,6 +124,7 @@ export interface TradeFlowPreferenceActions {
 export interface TradeFlowRuntime {
   view: {
     identity: TradeFlowIdentity;
+    quoteAsset?: string;
     interval: string;
     supported: boolean;
     supportMessage: string | null;
