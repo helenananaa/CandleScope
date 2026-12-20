@@ -5,11 +5,16 @@ from __future__ import annotations
 from app.market_dataset.snapshot import MarketDatasetError, MarketEvent
 
 
+def trade_source_sequence(event: MarketEvent) -> int:
+    sequence = event.payload.get("source_sequence")
+    return int(event.sequence if sequence is None else sequence)
+
+
 def trade_sort_key(event: MarketEvent) -> tuple[int, int, str]:
     payload = event.payload
     return (
         int(event.event_time_ms),
-        int(payload.get("source_sequence") or event.sequence),
+        trade_source_sequence(event),
         str(payload.get("tie_break") or ""),
     )
 

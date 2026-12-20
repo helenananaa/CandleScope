@@ -306,6 +306,13 @@ async def _init_data_manager() -> None:
         logger.error("DataManager initialization failed: %s", exc, exc_info=True)
         print(f"[startup] DataManager init failed: {exc}")
         app.state.data_manager = None
+        # The next startup step must bind these services to the engine.
+        # Preserve the original failure instead of dereferencing a missing core.
+        if getattr(app.state, "data_manager_core", None) is None and (
+            getattr(app.state, "replay_service", None) is not None
+            or getattr(app.state, "backtest_service", None) is not None
+        ):
+            raise
 
 
 async def _init_trading_accounts() -> None:

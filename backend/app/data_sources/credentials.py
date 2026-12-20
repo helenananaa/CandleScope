@@ -182,7 +182,12 @@ class DataSourceCredentials:
                 if exc.code != "CREDENTIAL_RECORD_INVALID":
                     remaining.append(record)
         if remaining != index["retired"]:
-            self._write_index({"fields": index["fields"], "retired": remaining})
+            try:
+                self._write_index({"fields": index["fields"], "retired": remaining})
+            except OSError as exc:
+                # The binding was committed before cleanup. Keep the durable
+                # retirement list for an idempotent retry on the next load.
+                raise DataSourceCredentialError("OLD_CREDENTIAL_CLEANUP_FAILED") from exc
         if remaining:
             raise DataSourceCredentialError("OLD_CREDENTIAL_CLEANUP_FAILED")
 

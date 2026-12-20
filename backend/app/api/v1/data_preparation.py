@@ -772,7 +772,10 @@ async def configure_cache(request: Request, payload: CacheSettingsPayload):
     result = await invoke_async(lambda: instance.storage(instance.repository.configure, **payload.model_dump()))
     if not payload.prefetch_enabled:
         for job in await invoke_async(lambda: instance.storage(instance.repository.list, active=True)):
-            if job["request"]["consumer"] == "PREFETCH" and job["stage"] != "STARTING":
+            # On-demand trade downloads and replay chart reads also use
+            # PREFETCH. Only the speculative planner owns these keys.
+            if (job["request"]["consumer"] == "PREFETCH" and not job["request"].get("intent")
+                    and job["idempotency_key"].startswith("prefetch-v1:") and job["stage"] != "STARTING"):
                 await invoke_async(lambda: instance.cancel(job["id"]))
     return result
 

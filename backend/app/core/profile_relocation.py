@@ -97,7 +97,7 @@ _NAMESPACE_FILE = ".secret-namespace.json"
 _NAMESPACE_SCHEMA = "candlescope.secret-namespace/1"
 
 
-def _read_namespace(path: Path) -> tuple[str, str] | None:
+def _read_namespace(path: Path) -> tuple[str, str, str | None] | None:
     try:
         if path.is_symlink() or not path.is_file():
             return None
@@ -108,38 +108,46 @@ def _read_namespace(path: Path) -> tuple[str, str] | None:
             or not all(isinstance(payload.get(key), str) and Path(payload[key]).is_absolute()
                        for key in ("origin", "directory"))):
         return None
-    return payload["origin"], payload["directory"]
+    return payload["origin"], payload["directory"], payload.get("folder_id")
 
 
 def secret_namespace_origin(directory: Path) -> str:
     """The path whose hash names this folder's secrets in the OS secret store.
 
-    Earlier versions hashed the folder's current path, so secrets were lost
-    when the folder moved. The first path is now saved in the folder and kept
-    when it moves. A copy whose original folder still holds the same origin is
-    another live profile: it starts its own namespace, as before, so two
-    profiles never share or delete each other's secrets.
+    A same-volume rename preserves the directory identity. A backup
+    duplicates the marker but not that identity, even if the original
+    subsequently moves away from the recorded path.
     """
     directory = directory.resolve()
     current = str(directory)
     marker = directory / _NAMESPACE_FILE
+    if not directory.is_dir():
+        return current
+    info = directory.stat()
+    folder_id = f"{info.st_dev}-{info.st_ino}" if info.st_ino else None
     saved = _read_namespace(marker)
+    origin = current
     if saved is not None:
-        origin, recorded = saved
-        if recorded == current:
-            return origin
-        original = _read_namespace(Path(recorded) / _NAMESPACE_FILE)
-        if original is None or original[0] != origin:
-            _write_namespace(marker, origin, current)
-            return origin
+        prior, recorded, owner = saved
+        if owner is not None and owner == folder_id:
+            if recorded == current:
+                return prior
+            origin = prior
+        elif owner is None and recorded == current:
+            # Upgrade a path-only marker in place. At any other path it
+            # cannot prove a move, so do not claim the original secrets.
+            origin = prior
+        elif prior == current:
+            # A backup restored to the original name after a rename must
+            # not inherit the namespace still held by the moved folder.
+            origin = str(directory / f".copy-{folder_id or uuid4().hex}")
     elif marker.exists() or marker.is_symlink():
-        return current  # Unreadable: keep the path-derived namespace, change nothing.
-    if directory.is_dir():
-        _write_namespace(marker, current, current)
-    return current
+        return current
+    _write_namespace(marker, origin, current, folder_id)
+    return origin
 
 
-def _write_namespace(marker: Path, origin: str, directory: str) -> None:
+def _write_namespace(marker: Path, origin: str, directory: str, folder_id: str | None) -> None:
     import tempfile
     try:
         descriptor, name = tempfile.mkstemp(prefix=".secret-namespace-", dir=marker.parent)
@@ -148,7 +156,8 @@ def _write_namespace(marker: Path, origin: str, directory: str) -> None:
     temporary = Path(name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            json.dump({"schema": _NAMESPACE_SCHEMA, "origin": origin, "directory": directory}, output, sort_keys=True)
+            json.dump({"schema": _NAMESPACE_SCHEMA, "origin": origin, "directory": directory,
+                       "folder_id": folder_id}, output, sort_keys=True)
             output.flush()
             os.fsync(output.fileno())
         temporary.replace(marker)

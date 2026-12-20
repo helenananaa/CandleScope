@@ -223,6 +223,13 @@ class LocalDatasetService:
         self.start()
         return self.root / ".uploads" / f"{uuid.uuid4().hex}.csv"
 
+    def _dataset_id_reserved(self, dataset_id: str) -> bool:
+        # Explicit IDs may be new, but a queued import can start parsing
+        # after its target has already moved to Trash.
+        return (self.root / dataset_id).exists() or any(
+            (entry / dataset_id).is_dir() for entry in (self.root / ".trash").iterdir()
+        )
+
     def import_csv(
         self,
         csv_path: Path,
@@ -249,7 +256,7 @@ class LocalDatasetService:
             raise LocalDatasetError("Symbol is required")
         instrument = self._import_instrument(options)
         calendar_id = (options.calendar_id or "").strip() or None
-        revising = require_existing or (options.dataset_id is not None and (self.root / dataset_id).exists())
+        revising = require_existing or (options.dataset_id is not None and self._dataset_id_reserved(dataset_id))
         if revising:
             current = self.get_manifest(dataset_id)
             if current.get("market_trade_input") is not None:
@@ -391,7 +398,7 @@ class LocalDatasetService:
                 },
                 market_trades=(row.storage_row() for row in rows),
             )
-            return self._publish(staging, dataset_id, epoch_hex, manifest)
+            return self._publish(staging, dataset_id, epoch_hex, manifest, require_existing=options.dataset_id is not None)
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
@@ -477,7 +484,8 @@ class LocalDatasetService:
             )
         if DATASET_ID_RE.fullmatch(dataset_id) is None:
             raise LocalDatasetError("dataset_id must match local-<32 lowercase hex>")
-        if (self.root / dataset_id).exists():
+        revising = self._dataset_id_reserved(dataset_id)
+        if revising:
             current = self.get_manifest(dataset_id)
             identity = (
                 str(current.get("exchange") or "").lower(),
@@ -666,7 +674,7 @@ class LocalDatasetService:
                     **identity_metadata,
                 },
             )
-            published = self._publish(staging, dataset_id, epoch_hex, manifest)
+            published = self._publish(staging, dataset_id, epoch_hex, manifest, require_existing=revising)
             staging = None
             return published
         finally:
@@ -859,7 +867,7 @@ class LocalDatasetService:
                 "bundle_hash": descriptor.bundle_hash,
             }
             self._write_json(staging / "import-receipt.json", receipt)
-            published = self._publish(staging, dataset_id, epoch_hex, manifest)
+            published = self._publish(staging, dataset_id, epoch_hex, manifest, require_existing=True)
             staging = None
             return published
         except MarketDatasetError as exc:
@@ -1917,6 +1925,11 @@ class LocalDatasetService:
         data_epoch: str,
     ) -> tuple[dict[str, Any], Path]:
         """Resolve one caller-pinned immutable revision without a second current lookup."""
+        manifest, revision_dir = self._selected_revision_dir(dataset_id, data_epoch)
+        return self._validated_revision_payload(manifest, revision_dir)
+
+    def _selected_revision_dir(self, dataset_id: str, data_epoch: str) -> tuple[dict[str, Any], Path]:
+        """Check the active identity; checksum verification may run outside the publication lock."""
         manifest = self.get_manifest(dataset_id)
         if manifest["data_epoch"] != data_epoch:
             raise LocalDatasetError(
@@ -1934,7 +1947,7 @@ class LocalDatasetService:
             raise LocalDatasetError(
                 "Dataset revision not found", code="dataset_corrupt"
             )
-        return self._validated_revision_payload(manifest, revision_dir)
+        return manifest, revision_dir
 
     def _validated_pinned_revision_dir(self, dataset_id: str, data_epoch: str) -> tuple[dict[str, Any], Path]:
         revision_dir = self._specific_revision_dir(dataset_id, data_epoch)
@@ -2609,18 +2622,25 @@ class LocalDatasetService:
         client_state: dict[str, Any],
     ) -> Path:
         """Create a portable package pinned to the caller's current revision."""
-        manifest, _ = self._validated_revision_dir(dataset_id, data_epoch)
         dataset_root = self.root / dataset_id
+        # Capture the mutable pointers and the set of immutable revisions
+        # before streaming. Do not block imports for the duration of the ZIP.
+        with _PUBLICATION_LOCK:
+            manifest, revision_dir = self._selected_revision_dir(dataset_id, data_epoch)
+            metadata = {
+                "dataset/current.json": json.dumps(
+                    {"data_epoch": data_epoch, "revision": revision_dir.name}
+                ).encode("utf-8"),
+            }
+            library = dataset_root / "library.json"
+            if library.is_file():
+                metadata["dataset/library.json"] = library.read_bytes()
+            revisions = [path for path in dataset_root.iterdir() if EPOCH_RE.fullmatch(path.name) and path.is_dir()]
+        self._validated_revision_payload(manifest, revision_dir)
         package_path = (
             self.root / ".exports" / f"{dataset_id}-{uuid.uuid4().hex}.csproject"
         )
-        files: dict[str, str] = {}
-        selected: list[tuple[Path, str]] = []
-        for path in dataset_root.rglob("*"):
-            if path.is_file() and "indicator-cache" not in path.parts:
-                archive_name = f"dataset/{path.relative_to(dataset_root).as_posix()}"
-                selected.append((path, archive_name))
-                files[archive_name] = self._file_sha256(path)
+        files = {name: hashlib.sha256(data).hexdigest() for name, data in metadata.items()}
         client_bytes = json.dumps(
             client_state,
             ensure_ascii=False,
@@ -2639,20 +2659,39 @@ class LocalDatasetService:
             "name": manifest["name"],
             "files": files,
         }
-        with zipfile.ZipFile(
-            package_path,
-            "w",
-            compression=zipfile.ZIP_DEFLATED,
-            compresslevel=6,
-        ) as archive:
-            archive.writestr("client-state.json", client_bytes)
-            for path, archive_name in selected:
-                archive.write(path, archive_name)
-            archive.writestr(
-                "package.json",
-                json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True)
-                + "\n",
-            )
+        try:
+            with zipfile.ZipFile(
+                package_path,
+                "w",
+                compression=zipfile.ZIP_DEFLATED,
+                compresslevel=6,
+            ) as archive:
+                archive.writestr("client-state.json", client_bytes)
+                for name, data in metadata.items():
+                    archive.writestr(name, data)
+                for revision in revisions:
+                    for path in revision.rglob("*"):
+                        if not path.is_file() or "indicator-cache" in path.parts:
+                            continue
+                        name = f"dataset/{path.relative_to(dataset_root).as_posix()}"
+                        digest = hashlib.sha256()
+                        with path.open("rb") as source, archive.open(name, "w", force_zip64=True) as target:
+                            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                                digest.update(chunk)
+                                target.write(chunk)
+                        files[name] = digest.hexdigest()
+                    if f"dataset/{revision.name}/manifest.json" not in files:
+                        raise LocalDatasetError("Dataset revision disappeared during export", code="dataset_not_found")
+                archive.writestr(
+                    "package.json",
+                    json.dumps(package, ensure_ascii=False, indent=2, sort_keys=True)
+                    + "\n",
+                )
+        except (OSError, LocalDatasetError) as exc:
+            package_path.unlink(missing_ok=True)
+            if isinstance(exc, FileNotFoundError):
+                raise LocalDatasetError("Dataset moved during export", code="dataset_not_found") from exc
+            raise
         return package_path
 
     def import_project_package(self, package_path: Path) -> dict[str, Any]:
@@ -2746,9 +2785,7 @@ class LocalDatasetService:
                 )
             # Trashing keeps the browser's notes, indicators and drawings
             # under the original dataset ID and epoch until it is restored.
-            reserved = (self.root / old_dataset_id).exists() or any(
-                (entry / old_dataset_id).is_dir() for entry in (self.root / ".trash").iterdir()
-            )
+            reserved = self._dataset_id_reserved(old_dataset_id)
             new_dataset_id = f"local-{uuid.uuid4().hex}" if reserved else old_dataset_id
             revision_count = 0
             for revision_dir in source_root.iterdir():
