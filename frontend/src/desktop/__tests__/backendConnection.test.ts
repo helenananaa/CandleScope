@@ -103,3 +103,16 @@ test("restored callbacks fire once per outage, not on first load", async () => {
   assert.equal(restored, 1);
   stop();
 });
+
+
+test("a stalled backend may recover on the same generation", () => {
+  const { bridge, emit } = fakeBridge(running(1));
+  const store = createBackendConnectionStore(bridge);
+  let restored = 0;
+  const unsubscribe = watchBackendRestored(store, () => { restored++; });
+  emit({ ...running(1), phase: "unresponsive" });
+  assert.equal(isBackendLive(store.getSnapshot()), false);
+  emit(running(1));
+  assert.equal(restored, 1);
+  unsubscribe();
+});

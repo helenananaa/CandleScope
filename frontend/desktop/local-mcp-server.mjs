@@ -56,7 +56,10 @@ function authorized(request, secret) {
  * invoke receives an AbortSignal. Cancellation is advisory after admission:
  * adapters must either reject before mutation or return the committed receipt.
  */
-export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () => {}, timeoutMs = 15_000 }) {
+export async function startLocalMcpServer({
+  mode = "read", invoke, onAudit = () => {}, timeoutMs = 15_000,
+  sessionIdleMs = 30 * 60_000, now = Date.now,
+}) {
   if (!["read", "control"].includes(mode) || typeof invoke !== "function") throw new TypeError("Invalid MCP configuration");
   const secret = randomBytes(32).toString("base64url");
   const sessions = new Map();
@@ -79,6 +82,15 @@ export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () 
     for (const entry of pending.values()) if (entry.sessionId === id) entry.controller.abort();
   }
 
+  // HTTP clients may reconnect between any two calls. Reclaim only
+  // idle sessions, never the owner of a still-pending operation.
+  function expireIdleSessions(stamp) {
+    const busy = new Set([...pending.values()].map(entry => entry.sessionId));
+    for (const [id, session] of sessions) {
+      if (!busy.has(id) && stamp - session.lastUsed >= sessionIdleMs) dropSession(id);
+    }
+  }
+
   async function dispatch(request, response, message) {
     const id = message?.id;
     const hasId = Object.hasOwn(message ?? {}, "id");
@@ -87,6 +99,8 @@ export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () 
       || (message.params !== undefined && !object(message.params))) {
       return finish(response, 400, rpcError(null, -32600, "Invalid JSON-RPC request"));
     }
+    const stamp = now();
+    expireIdleSessions(stamp);
     if (message.method === "initialize") {
       const p = message.params;
       if (!hasId || !object(p) || typeof p.protocolVersion !== "string" || !object(p.capabilities)
@@ -95,7 +109,7 @@ export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () 
       }
       if (sessions.size >= MAX_SESSIONS) return finish(response, 429, rpcError(id, -32000, "Close an existing MCP session first"));
       const sessionId = randomBytes(24).toString("base64url");
-      sessions.set(sessionId, { initialized: false, operations: new Map() });
+      sessions.set(sessionId, { initialized: false, operations: new Map(), lastUsed: stamp });
       return finish(response, 200, rpcResult(id, {
         protocolVersion: MCP_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "CandleScope Local Control", version: "1.0.0" },
@@ -106,6 +120,7 @@ export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () 
     const session = sessions.get(sessionId);
     if (!session) return finish(response, sessionId ? 404 : 400, rpcError(hasId ? id : null, -32000, "MCP session required"));
     if (request.headers["mcp-protocol-version"] !== MCP_PROTOCOL_VERSION) return finish(response, 400, rpcError(hasId ? id : null, -32600, "Unsupported MCP protocol version"));
+    session.lastUsed = stamp;
     if (!hasId) {
       if (message.method === "notifications/initialized") session.initialized = true;
       if (message.method === "notifications/cancelled") {
@@ -161,7 +176,12 @@ export async function startLocalMcpServer({ mode = "read", invoke, onAudit = () 
         // Never log data, bearer/session tokens, market prices, or input payloads.
         try { onAudit({ tool: name, windowId: args.windowId ?? null, viewId: args.viewId ?? null, outcome: receipt.isError ? "error" : "complete", elapsedMs: Date.now() - startedAt }); } catch { /* Observability cannot change a committed result. */ }
         return receipt;
-      }).finally(() => { clearTimeout(timer); controller.signal.removeEventListener("abort", stopWaiting); pending.delete(pendingKey); });
+      }).finally(() => {
+        session.lastUsed = now();
+        clearTimeout(timer);
+        controller.signal.removeEventListener("abort", stopWaiting);
+        pending.delete(pendingKey);
+      });
     if (args.operationId) session.operations.set(args.operationId, { key, result });
     return finish(response, 200, rpcResult(id, await result));
   }

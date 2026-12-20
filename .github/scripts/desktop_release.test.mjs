@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { publishDraft } from "./desktop_release_publish.mjs";
 import { absoluteLinks, assembleRelease, checkRelease, EXPECTED_PACKAGES, releaseBody, releaseNotesSection } from "./desktop_release.mjs";
 
 const NOTES = `# Release notes
@@ -105,4 +106,100 @@ test("the release body lists every package, the first-launch steps and the versi
   const dry = releaseBody({ version: "0.3.0", notes: NOTES, repository: "owner/repo", ref: "abc", dryRun: true });
   assert.match(dry, /^> Dry run/);
   assert.match(dry, /Not this one\./);
+});
+
+
+function mockDraft({ existing = true, extra = false, annotated = false, published = false } = {}) {
+  const root = mkdtempSync(path.join(tmpdir(), "desktop-publish-"));
+  const version = "1.2.3", commit = "a".repeat(40), tag = "v" + version;
+  fakeBuilds(path.join(root, "in"), version, commit);
+  const directory = path.join(root, "out");
+  assembleRelease({ input: path.join(root, "in"), output: directory, version, commit });
+  writeFileSync(path.join(directory, "release-notes.md"), "mock release");
+  const state = {
+    writes: [], commit, extra, existing, uploaded: [], afterUpload: () => {},
+    gh(...args) {
+      const [command, action] = args;
+      if (command === "api") {
+        if (action.endsWith("/git/ref/tags/" + tag)) return JSON.stringify({ ref: "refs/tags/" + tag,
+          object: annotated ? { type: "tag", sha: "b".repeat(40) } : { type: "commit", sha: state.commit } });
+        if (action.endsWith("/git/tags/" + "b".repeat(40))) return JSON.stringify({ object: { type: "commit", sha: state.commit } });
+        assert.ok(args.includes("--paginate") && args.includes("--slurp"));
+        if (action.endsWith("/releases?per_page=100")) return JSON.stringify([[], state.existing
+          ? [{ id: 7, tag_name: tag, draft: !published, html_url: "fixture" }] : []]);
+        if (action.endsWith("/releases/7/assets?per_page=100")) return JSON.stringify([state.uploaded,
+          state.extra ? [{ name: "unverified.exe" }] : []]);
+      }
+      assert.equal(command, "release");
+      assert.ok(["create", "upload", "edit"].includes(action));
+      state.writes.push(action);
+      if (action === "edit") return;
+      if (action === "create") {
+        assert.ok(args.includes("--draft") && args.includes("--verify-tag"));
+        state.existing = true;
+      }
+      state.uploaded = args.filter(file => path.dirname(file) === directory && !file.endsWith("release-notes.md"))
+        .map(file => ({ name: path.basename(file), state: "uploaded",
+          digest: "sha256:" + createHash("sha256").update(readFileSync(file)).digest("hex") }));
+      state.afterUpload();
+    },
+    publish() { return publishDraft({ version, tag, commit, directory, gh: state.gh }); },
+  };
+  return state;
+}
+
+test("publication refuses moved lightweight and annotated tags before either draft write", () => {
+  for (const existing of [false, true]) for (const annotated of [false, true]) {
+    const mock = mockDraft({ existing, annotated });
+    mock.commit = "f".repeat(40);
+    assert.throws(() => mock.publish(), /tag.*commit/i);
+    assert.deepEqual(mock.writes, []);
+  }
+});
+
+test("draft refresh refuses unlisted assets, including on another page, and never replaces a published release", () => {
+  for (const options of [{ extra: true }, { published: true }]) {
+    const mock = mockDraft(options);
+    assert.throws(() => mock.publish(), /unexpected asset|published/i);
+    assert.deepEqual(mock.writes, []);
+  }
+});
+
+test("create and refresh require the exact verified draft and an unchanged tag after upload", () => {
+  for (const existing of [false, true]) {
+    const mock = mockDraft({ existing, annotated: true });
+    assert.equal(mock.publish(), "fixture");
+    assert.equal(mock.uploaded.length, 8);
+    assert.deepEqual(mock.writes, existing ? ["upload", "edit"] : ["create"]);
+  }
+  for (const change of [
+    m => { m.extra = true; }, m => { m.commit = "f".repeat(40); },
+    m => { m.uploaded.pop(); }, m => { m.uploaded[0].digest = "sha256:tampered"; },
+  ]) {
+    const mock = mockDraft();
+    mock.afterUpload = () => change(mock);
+    assert.throws(() => mock.publish(), /tag.*commit|asset/i);
+    assert.deepEqual(mock.writes, ["upload"]);
+  }
+});
+
+test("publish runs the verifier from the assembled commit, behind the tag-push gate", () => {
+  const workflow = readFileSync(new URL("../workflows/desktop-release.yml", import.meta.url), "utf8");
+  const publish = workflow.split("\n  publish:")[1];
+  assert.match(publish, /if: github.event_name == 'push' && github.ref_type == 'tag'/);
+  assert.match(publish, /ref: \$\{\{ needs.version.outputs.commit \}\}/);
+  assert.match(publish, /COMMIT: \$\{\{ needs.version.outputs.commit \}\}/);
+  assert.match(publish, /node \.github\/scripts\/desktop_release_publish\.mjs/);
+  assert.doesNotMatch(publish, /gh release (?:upload|edit|create)/);
+});
+
+
+test("a changed local package is refused even when the draft has not been created", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "desktop-publish-"));
+  const version = "1.2.3", commit = "a".repeat(40), directory = path.join(root, "out");
+  fakeBuilds(path.join(root, "in"), version, commit);
+  const { files } = assembleRelease({ input: path.join(root, "in"), output: directory, version, commit });
+  writeFileSync(path.join(directory, files[0]), "changed after assembly");
+  assert.throws(() => publishDraft({ version, commit, directory, tag: "v" + version,
+    gh: () => assert.fail("unexpected release access") }), /checksum mismatch/i);
 });

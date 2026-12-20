@@ -42,3 +42,20 @@ test("catalog exposes only bounded identity metadata", () => {
   assert.throws(() => broker.publish("window-1", [view, view]), /INVALID_CONTROL_VIEW/);
   assert.throws(() => broker.publish("window-1", [{ ...view, revision: "invalid whitespace" }]), /INVALID_CONTROL_VIEW/);
 });
+
+
+test("renderer crash retires MCP views and pending work, including after a reload", async () => {
+  const { EventEmitter } = await import("node:events");
+  const { trackControlWindowLifecycle } = await import("./control-window-lifecycle.mjs");
+  const contents = new EventEmitter();
+  const broker = new LocalControlBroker();
+  trackControlWindowLifecycle(contents, () => broker.remove("window-1"));
+  for (let i = 0; i < 2; i++) {
+    broker.register("window-1", () => {});
+    broker.publish("window-1", [view]);
+    const pending = broker.invoke("candlescope_read_view", args, new AbortController().signal);
+    contents.emit("render-process-gone", {}, { reason: "crashed" });
+    assert.deepEqual(broker.list().views, []);
+    await assert.rejects(pending, /CONTROL_WINDOW_CLOSED/);
+  }
+});

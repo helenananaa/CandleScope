@@ -57,7 +57,10 @@ export class DesktopControlService {
     window.once("closed", () => this.disconnect(windowId));
   }
 
-  allWindows() { return new Map([...this.manager.windows, ...(this.manager.appWindows ?? [])]); }
+  allWindows() {
+    return new Map([...this.manager.windows, ...(this.manager.appWindows ?? [])]
+      .filter(([, window]) => !window.isDestroyed() && !window.webContents.isCrashed?.()));
+  }
 
   disconnect(windowId) {
     this.files.clear(windowId);
