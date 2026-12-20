@@ -273,6 +273,26 @@ jobs:
           --executable "$RUNNER_TEMP/CandleScope Relocated/CandleScope.app/Contents/MacOS/CandleScope"
           --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core"
           --out ../output/macos-package-smoke
+      - name: Copy the app from the DMG, verify it, launch and restart
+        timeout-minutes: 10
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          image="desktop-dist/CandleScope-${version}-macos-${EXPECTED_ARCH}.dmg"
+          mount_dir=$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")
+          app="$RUNNER_TEMP/Installed from DMG/CandleScope.app"
+          mkdir -p "$(dirname "$app")"
+          (
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$image"
+            trap 'hdiutil detach "$mount_dir"' EXIT
+            ditto "$mount_dir/CandleScope.app" "$app"
+          )
+          node scripts/verify-macos-package.mjs "$app" "$EXPECTED_ARCH"
+          node scripts/desktop-package-smoke.mjs \
+            --executable "$app/Contents/MacOS/CandleScope" \
+            --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
+            --out ../output/macos-dmg-smoke
       - name: Record checksums and source identity
         env:
           BUILD_ARCH: ${{ matrix.arch }}
@@ -299,6 +319,7 @@ jobs:
           name: macOS-evidence-${{ matrix.arch }}-${{ github.run_attempt }}
           path: |
             output/macos-package-smoke/**
+            output/macos-dmg-smoke/**
             output/replay-range-regression.xml
             frontend/desktop-dist/builder-debug.yml
           if-no-files-found: ignore
