@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-## 1.2.0 (2026-12-19)
+## 1.2.0 (2026-12-20)
 
-This release makes replay and backtests faster, adds Alpaca as a second source of US stock data, moves every plugin onto one plugin system, and fixes the bugs found in a second review of the whole app, among them several that could lose drawings, drafts or replay runs. Install it over 1.1.0: your data and settings carry over. 1.1.0 cannot open the replay data once 1.2.0 has opened it, so read [Going back to 1.1.0](#going-back-to-110-after-upgrading) before you return to it.
+This release makes replay and backtests faster, adds Alpaca as a second source of US stock data, moves every plugin onto one plugin system, and fixes bugs found in a second review of the whole app, including several that could lose drawings, drafts or replay runs.
+
+**Before upgrading from 1.1.0**, quit CandleScope and back up the whole profile folder (`%APPDATA%\CandleScope Replay` on Windows or `~/Library/Application Support/CandleScope Replay` on macOS). Install 1.2.0 over 1.1.0 to keep your data and settings. The first launch upgrades the replay database. [Going back to 1.1.0](#going-back-to-110-after-upgrading) requires the old database, and Windows users may also encounter a path length limit in 1.1.0.
 
 ### New
 
@@ -91,7 +93,7 @@ Fast-forwarding 20 hours of trades one trade at a time is still slow (about 36 s
 - The practice account's fill message showed the price with too many decimals.
 - After a backtest with many trades, the fill labels covered the chart and hid the candles. With more than a dozen fills in view the chart now shows arrows only, and the labels return when you zoom in on the market page.
 - Replay training: after you set a stop and a take-profit on a one-way position, its card still said it had no protection orders.
-- Practice accounts: after a partial close, the stop-loss and take-profit orders still showed the full quantity. They now show what is left of the position, which is the most they fill.
+- After a partial close in a practice account, the order list and chart now show how much each reduce-only stop-loss or take-profit order can fill. For example, a stop for 0.006 BTC shows 0.003 BTC when only 0.003 BTC remains. Quick replay uses the position at the replay cursor. The original orders and fill rules are unchanged.
 
 **Runs that failed or got stuck**
 
@@ -131,16 +133,23 @@ Fast-forwarding 20 hours of trades one trade at a time is still slow (about 36 s
 
 ### Going back to 1.1.0 after upgrading
 
-1.1.0 does not start on a data folder that 1.2.0 has opened: it stops with "The backend stopped while starting" because it cannot read the new replay database. Putting back the copy that 1.2.0 kept lets 1.1.0 start again. This was checked on a copy of a real 4 GB data folder.
+1.1.0 cannot read the new replay database and may show "The backend stopped while starting".
 
-Before you start, quit CandleScope and copy the whole profile folder somewhere safe: `~/Library/Application Support/CandleScope Replay` on macOS, or `%APPDATA%\CandleScope Replay` on Windows. To return to 1.2.0 with your work as it was, put that copy back.
-
-1. Quit CandleScope.
-2. Open the `data` folder inside the profile folder and look for `replay.db.pre-replay-v5-to-v7.sqlite`. If it is not there, your replay data was first made by 1.2.0 and 1.1.0 cannot open it.
-3. Move `replay.db` and any `replay.db-wal` and `replay.db-shm` files into another folder, and keep them. Then rename `replay.db.pre-replay-v5-to-v7.sqlite` to `replay.db`. Do not use a `replay.db.pre-replay-training-…` copy: it is already in the new replay format.
+1. Quit CandleScope completely. Save a separate copy of your **1.2.0 profile** so you can return to it later. Keep your pre-upgrade backup too.
+2. Inside the profile's `data` folder, look for `replay.db.pre-replay-v5-to-v7.sqlite`. If it is missing, stop and check your pre-upgrade backup. A profile first created in 1.2.0 has no 1.1.0 replay database to restore.
+3. Move `replay.db` and any `replay.db-wal` and `replay.db-shm` files into another folder and keep them. Rename `replay.db.pre-replay-v5-to-v7.sqlite` to `replay.db`. A `pre-replay-training` copy already uses the new replay format and cannot be used here.
 4. Start 1.1.0.
 
-Replay trainings and progress made after 1.2.0 first opened the folder then exist only in the files you moved aside. 1.1.0 also does not know about what 1.2.0 adds: a watchlist row or alert on a non-default series falls back to the exchange's default series there, and 1.1.0 still has the bugs fixed above.
+**If 1.1.0 still fails to start on Windows**, check `logs\backend-sidecar.log` in the profile folder. On systems with long paths disabled, 1.1.0 can fail to write a temporary file under `replay-agg-trades\_remote_metadata` even with the old database restored. If the log shows `FileNotFoundError` there, close CandleScope, open a new PowerShell window in the folder containing `CandleScope.exe` for **1.1.0**, and run these two lines.
+
+```powershell
+$env:REPLAY_AGG_TRADE_ENABLED = "0"
+.\CandleScope.exe
+```
+
+This started 1.1.0 in our Windows test with the trade archive disabled. Replay that depends on this archive will be unavailable. Close that PowerShell window after launching the app. The setting does not persist, so starting from the usual shortcut may hit the same limit again. 1.2.0 fixes this path length issue.
+
+The restored database only contains replay training and progress from before the upgrade. To recover your later progress, quit CandleScope, save any work you did in 1.1.0 separately, and restore the whole 1.2.0 profile from step 1 before launching 1.2.0. In 1.1.0, a watchlist row or alert on a non-default series falls back to the exchange's default series. The bugs fixed above still apply in 1.1.0.
 
 ## 1.1.0 (2026-12-05)
 

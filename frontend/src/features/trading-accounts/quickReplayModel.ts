@@ -11,6 +11,7 @@
  */
 import { addUtcCalendarMonths, type IntervalTimeline } from "../../utils/intervalTimeline.js";
 import type { JournalEntry, Trade, TradeLeg, TradeProtectionOrder } from "./tradingTypes.js";
+import { reduceOnlyQty } from "./workingOrderQty.js";
 
 export interface ReplayBar {
   time: number;
@@ -134,10 +135,12 @@ export function legsBefore(legs: readonly TradeLeg[], cursorSec: number): TradeL
 export function protectionOrdersAt(
   orders: readonly TradeProtectionOrder[],
   cursorSec: number,
+  openQty: number,
 ): TradeProtectionOrder[] {
   const cut = cursorSec * 1000;
   return orders.filter((order) => order.activeFromMs < cut
-    && (order.inactiveFromMs === null || order.inactiveFromMs >= cut));
+    && (order.inactiveFromMs === null || order.inactiveFromMs >= cut))
+    .map(order => ({ ...order, qty: reduceOnlyQty(order.qty, openQty) }));
 }
 
 /** Position, P&L and excursions as they stood at the cursor. */

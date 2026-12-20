@@ -347,7 +347,7 @@ export default function QuickReplayOverlay({
       title: t(trade.direction === "long" ? "trading.chart.long" : "trading.chart.short", { qty: formatQty(position.qty) }),
       style: "solid",
       width: 2,
-    }, ...protectionOrdersAt(protectionOrders ?? [], cursor).flatMap(order => {
+    }, ...protectionOrdersAt(protectionOrders ?? [], cursor, position.qty).flatMap(order => {
       const level = Number(order.price);
       if (!Number.isFinite(level) || level <= 0) return [];
       return [{

@@ -12,9 +12,12 @@ export function workingOrderEffectiveQty(order: PracticeOrder, positions: readon
     && trade.marketType === order.marketType && trade.symbol === order.symbol
     && trade.direction === reduces
     && (order.positionSide === undefined || trade.positionSide === undefined || trade.positionSide === order.positionSide));
-  if (!position) return order.qty;
-  const open = Number(position.openQty);
-  const own = Number(order.qty);
-  if (!Number.isFinite(open) || !Number.isFinite(own) || open <= 0) return order.qty;
-  return open < own ? position.openQty : order.qty;
+  return position ? reduceOnlyQty(order.qty, position.openQty) : order.qty;
+}
+
+export function reduceOnlyQty(orderQty: string, openQty: string | number): string {
+  const open = Number(openQty);
+  const own = Number(orderQty);
+  if (!Number.isFinite(open) || !Number.isFinite(own) || open <= 0) return orderQty;
+  return open < own ? String(openQty) : orderQty;
 }
