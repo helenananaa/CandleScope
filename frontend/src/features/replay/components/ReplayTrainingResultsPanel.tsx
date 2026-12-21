@@ -18,6 +18,7 @@ import type { ReplayIntegrityRuntime } from "../useReplayIntegrityRuntime.js";
 
 interface ReplayTrainingResultsPanelProps {
   readonly runId: string;
+  readonly accountAsset: string;
   readonly integrityRuntime: ReplayIntegrityRuntime;
   readonly trainingState: string | null;
   readonly liveTrackIds: readonly string[];
@@ -81,7 +82,7 @@ export function TradeRow({
       </div>
       <dl className="replay-training-result-facts">
         <div><dt>{t("replay.results.entryExit")}</dt><dd>{decimal(item.entry_price, 8, locale)} / {decimal(item.exit_price, 8, locale)}</dd></div>
-        <div><dt>MAE / MFE</dt><dd>{decimal(item.mae, 2, locale)} / {decimal(item.mfe, 2, locale)} {item.settlement_asset}</dd></div>
+        <div><dt>MAE / MFE</dt><dd>{decimal(item.mae, 6, locale)} / {decimal(item.mfe, 6, locale)} {item.settlement_asset}</dd></div>
         <div><dt>{t("replay.results.hold")}</dt><dd>{duration(item.holding_duration_ms, locale)}</dd></div>
         <div><dt>{t("replay.results.qty")}</dt><dd>{decimal(item.quantity, 8, locale)}</dd></div>
         <div><dt>{t("replay.results.risk")}</dt><dd>{decimal(item.initial_risk_amount, 2, locale)} {item.settlement_asset}</dd></div>
@@ -107,6 +108,7 @@ export function TradeRow({
 
 export default function ReplayTrainingResultsPanel({
   runId,
+  accountAsset,
   integrityRuntime,
   trainingState,
   liveTrackIds,
@@ -187,7 +189,8 @@ export default function ReplayTrainingResultsPanel({
     command("fork", "Fork from a listed trade's review event using the existing domain workflow.", object({ tradeId: text(128) }), ({ tradeId }) => { const item = results?.items.find((item) => item.trade_id === tradeId); if (!item || item.review_event_id === null) throw new Error("TRADE_REVIEW_UNAVAILABLE"); return fork(item); }, { available: () => canReview && !jumpingId && !forkingId }),
     command("close", "Close training results.", empty, onClose),
   ] }));
-  const summaryAsset = results?.items[0]?.settlement_asset ?? "";
+  // An open position has entry fees even before the first trade closes.
+  const summaryAsset = results?.items[0]?.settlement_asset ?? accountAsset;
   const net = summary === null ? 0 : Number(summary.net_realized_pnl);
   return (
     <section className="replay-drawer-panel" data-replay-panel="training-results" aria-labelledby={`${controlId}-title`}>
@@ -214,8 +217,8 @@ export default function ReplayTrainingResultsPanel({
             <Stat label={t("replay.results.drawdown")} value={summary.max_drawdown === null ? "--" : `${decimal(summary.max_drawdown, 2, locale)} ${summaryAsset}`.trim()} />
             <Stat label={t("replay.results.avgR")} value={summary.average_r_multiple === null ? "--" : `${decimal(summary.average_r_multiple, 2, locale)}R`} />
             <Stat label={t("replay.results.avgHold")} value={duration(summary.average_holding_duration_ms, locale)} />
-            <Stat label={t("replay.results.avgMae")} value={`${decimal(summary.average_mae, 2, locale)} ${summaryAsset}`.trim()} />
-            <Stat label={t("replay.results.avgMfe")} value={`${decimal(summary.average_mfe, 2, locale)} ${summaryAsset}`.trim()} />
+            <Stat label={t("replay.results.avgMae")} value={`${decimal(summary.average_mae, 6, locale)} ${summaryAsset}`.trim()} />
+            <Stat label={t("replay.results.avgMfe")} value={`${decimal(summary.average_mfe, 6, locale)} ${summaryAsset}`.trim()} />
           </div>
         )}
 

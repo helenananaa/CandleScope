@@ -1473,6 +1473,7 @@ export default function ReplayTrainingPageShell({
           >
             <ReplayTrainingResultsPanel
               runId={integrityRuntime.runId}
+              accountAsset={runtime.store.account?.quote_asset ?? activeSelectedTrack?.settlement_asset ?? ""}
               integrityRuntime={integrityRuntime}
               trainingState={effectiveState}
               liveTrackIds={viewer.marketTracks?.tracks.map((track) => track.track_id) ?? []}

@@ -172,6 +172,21 @@ test("training results can omit the drawdown value for a multi-market run", () =
   assert.equal(parsed.summary.max_drawdown, null);
 });
 
+test("a small trade shows gains and adverse movement at the same precision", () => {
+  const item = parseReplayTrainingResultsResponse(trainingResults()).items[0]!;
+  const html = renderToStaticMarkup(createElement(TradeRow, {
+    item: { ...item, gross_realized_pnl: "0.035736", mae: "-0.002007", mfe: "0.044601" },
+    liveTrackIds: [item.track_id],
+    canReview: true,
+    jumping: false,
+    forking: false,
+    onJump() {},
+    onFork() {},
+  }));
+  assert.match(html, /0\.035736 USDT/);
+  assert.match(html, /-0\.002007 \/ 0\.044601 USDT/);
+});
+
 test("a detached trade cannot jump to Review but can still fork its saved frame", () => {
   const item = parseReplayTrainingResultsResponse(trainingResults()).items[0]!;
   const buttons = (liveTrackIds: readonly string[], reviewEventId = item.review_event_id) => {
