@@ -72,9 +72,12 @@ class BinancePlugin(BuiltinExchangePlugin):
             getattr(config, "fetch_rate_limit_delay", 0.5),
             0.5,
         )
-        futures_concurrency = _configured_concurrency(
-            getattr(config, "fetch_binance_futures_concurrency", 1),
-            1,
+        futures_override = getattr(config, "fetch_binance_futures_concurrency", None)
+        futures_concurrency = _configured_concurrency(futures_override, 1)
+        # Independent kline requests may overlap within the same IP budget.
+        # Metadata, snapshots and other endpoints keep their serial default.
+        kline_concurrency = _configured_concurrency(
+            getattr(config, "fetch_binance_futures_kline_concurrency", futures_override), 2,
         )
         premium_index_history_concurrency = _configured_concurrency(
             getattr(
@@ -199,7 +202,7 @@ class BinancePlugin(BuiltinExchangePlugin):
                     capacity=futures_capacity,
                     refill_interval_seconds=60.0,
                     cost=_futures_kline_cost,
-                    max_concurrency=futures_concurrency,
+                    max_concurrency=kline_concurrency,
                     cooldown_seconds=backoff,
                 ),
                 RateLimitRule(

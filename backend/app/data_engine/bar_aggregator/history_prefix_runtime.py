@@ -159,17 +159,22 @@ class HistoryPrefixRuntime:
             storage_rows=prefix.storage_rows, cache_hits=prefix.cache_hits)
         return result
 
-    async def seed(self, source, interval, start_ms, through_ms):
-        """Return False outside qualified scope; partial coverage stays explicit."""
+    def supports_grid(self, source, interval):
+        """Whether this target uses bounded prefixes once its current bucket grows."""
         target = parse_interval_spec(interval)
         base = parse_interval_spec(source.interval)
+        return (target is not None and base is not None
+                and target.alignment is IntervalAlignment.FIXED_EPOCH
+                and target.phase_ms == 0 and target.nominal_ms % base.nominal_ms == 0
+                and self.MIN_ROWS <= target.nominal_ms // base.nominal_ms <= MAX_PREFIX_ROWS)
+
+    async def seed(self, source, interval, start_ms, through_ms):
+        """Return False outside qualified scope; partial coverage stays explicit."""
         token = self.aggregator.history_target_token(source, interval)
-        if (token is None or target is None or base is None
-                or target.alignment is not IntervalAlignment.FIXED_EPOCH
-                or target.phase_ms != 0 or target.nominal_ms % base.nominal_ms
-                or target.nominal_ms // base.nominal_ms > MAX_PREFIX_ROWS
-                or target.nominal_ms // base.nominal_ms < self.MIN_ROWS
-                or (through_ms - start_ms) // base.nominal_ms < self.MIN_ROWS):
+        if token is None or not self.supports_grid(source, interval):
+            return False
+        base = parse_interval_spec(source.interval)
+        if (through_ms - start_ms) // base.nominal_ms < self.MIN_ROWS:
             return False
         key = token[0]
         slot = self.targets.get(key)
@@ -371,11 +376,15 @@ class HistoryPrefixRuntime:
         closed_rebuild = (self.flush_delivery is not None and state.status == BarStatus.CLOSED
                           and state.finality == BarFinality.AUTHORITATIVE)
         through = state.bucket_end_ms if closed_rebuild else prefix.through_ms
+
+        def current():
+            return self._current(slot) and pipeline.bar_state.get_state(
+                state.exchange, state.market_type, state.symbol, state.bucket_start_ms) is state
+
         try:
             async with self.reader.stage(slot.source, prefix.start_ms, through,
-                                         require_complete=False) as fresh:
-                if pipeline.bar_state.get_state(state.exchange, state.market_type,
-                                                state.symbol, state.bucket_start_ms) is not state:
+                                         require_complete=False, retry_current=current) as fresh:
+                if not current():
                     raise BlockRevisionChanged('history builder replaced during refresh')
                 adopted = self._adopt(slot, fresh, refresh=True)
         except EmptyHistoryPrefix:
@@ -845,11 +854,11 @@ class HistoryPrefixRuntime:
         if state is not None and all(item is not state for item in states):
             states.append(state)
         if (self.flush_delivery is not None and incoming.is_closed
-                and any(item._history_prefix is not None for item in states)):
+                and (slot.recovering or any(item._history_prefix is not None for item in states))):
             # Native-first dispatch promises admission, not commit. Even a new
             # tail outside the prefix changes its source-series revision. Drain
-            # that predecessor before validating/refreshing any retained prefix,
-            # including a covered correction which would otherwise be ignored.
+            # that predecessor before validating a retained prefix or reading
+            # the first canonical pages after an empty seed.
             async with asyncio.timeout(1.5):
                 await self.flush_delivery()
             if not self._current(slot):
@@ -868,12 +877,25 @@ class HistoryPrefixRuntime:
             _, end = pipeline.time_bucket.compute_bucket_range(start)
             through = min(end, spec.floor_ms(int(time.time() * 1000)))
             if incoming.open_time_ms < through:
+                key = (incoming.exchange, incoming.market_type, incoming.symbol, start)
+                owner = pipeline.bar_state.get_state(*key)
+
+                def recovering():
+                    return (self._current(slot) and slot.recovering
+                            and pipeline.bar_state.get_state(*key) is owner)
+
                 try:
-                    async with self.reader.stage(slot.source, start, through, require_complete=False) as prefix:
-                        current = pipeline.bar_state.get_state(incoming.exchange, incoming.market_type, incoming.symbol, start)
-                        adopted = self._adopt(slot, prefix, refresh=bool(current and current._history_prefix))
+                    # A historical page can still commit after the native close.
+                    # Use the refresh reader's single restart and original floor.
+                    async with self.reader.stage(slot.source, start, through, require_complete=False,
+                                                 retry_current=recovering) as prefix:
+                        if not recovering():
+                            raise BlockRevisionChanged('history target changed during recovery')
+                        adopted = self._adopt(slot, prefix, refresh=bool(owner and owner._history_prefix))
                         slot.recovering = False
                 except EmptyHistoryPrefix:
+                    if not recovering():
+                        raise BlockRevisionChanged('empty history target changed during recovery')
                     reader = self.aggregator.source_recovery_reader
                     if (incoming.merge_mode == MergeMode.COMPONENT and incoming.extra.get('source_ref')
                             and reader is not None and reader.available()):

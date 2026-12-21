@@ -29,6 +29,13 @@ def _candidates(sources, base_width):
     groups.extend(tuple(source for source in sources
                         if source.width_ms in {widths[0], middle, widths[-1]})
                   for middle in widths[1:-1])
+    if base_width == 0:
+        # Explicit composition has no single-base fallback. A single interior
+        # grid with fine edges can cost three requests, where filling every
+        # intermediate grid at both edges takes five or more.
+        groups.extend(tuple(source for source in sources
+                            if source.width_ms in {interior, widths[-1]})
+                      for interior in widths[:-1])
     for group in groups:
         if group not in seen:
             seen.add(group)
@@ -67,7 +74,10 @@ def choose_cold_sources(target, first, stop, sources, *, required_fields,
     reason = 'source_row_budget'
     targets = (stop - first) // target_width
     for candidate in _candidates(sources, base_width):
-        if targets * _minimum_rows(target_width, candidate) > max_rows:
+        least_rows = targets * _minimum_rows(target_width, candidate)
+        if least_rows > max_rows:
+            continue
+        if best_score is not None and least_rows > best_score[0] * page_size:
             continue
         width = max(source.width_ms for source in candidate)
         cursor, rows, requests, tasks = first, 0, 0, 0

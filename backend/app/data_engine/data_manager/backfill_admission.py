@@ -120,6 +120,10 @@ class BackfillAdmission:
             if not waiters:
                 self._progress_waiters.pop(canonical_id, None)
 
+    def update_piece_priority(self, request_id: str, owner_id: str, reason: str, priority: int) -> None:
+        """The planner's current readers changed while its source piece was queued."""
+        self._scheduler.update_piece_priority(self._canonical_request_id(request_id), owner_id, reason, priority)
+
     async def acquire_demand(
         self,
         request_id: str,
@@ -223,7 +227,8 @@ class BackfillAdmission:
 
         Called as ``listener("scope", scope, generation)`` when a newer
         generation supersedes a scope, and ``listener("owner", owner_id)``
-        when an owner is revoked.
+        when an owner is revoked. A shared source's newest verified page
+        arrives as ``listener("source_page", request)`` before the parent settles.
         """
         self.__dict__.setdefault("_demand_listeners", []).append(listener)
 
@@ -241,6 +246,14 @@ class BackfillAdmission:
         current = self._scope_generations.get(normalized_scope)
         return current is None or int(generation) >= current
 
+    def acquisition_floor(self) -> int | None:
+        """Deletion permission at admission, also used by deferred planner work."""
+        store = getattr(self._storage, "revision_store", None)
+        if store is None:
+            return None
+        from app.data_engine.storage.revisions import acquisition_delete_floor
+        return acquisition_delete_floor(store.observed_revision)
+
     def _request_in_loop(
         self,
         request: RepairRequest,
@@ -248,10 +261,9 @@ class BackfillAdmission:
         if self._shutdown:
             raise RuntimeError("BackfillCoordinator is shut down")
 
-        store = getattr(self._storage, "revision_store", None)
-        if store is not None:
-            from app.data_engine.storage.revisions import acquisition_delete_floor
-            request.metadata.setdefault("acquisition_revision", acquisition_delete_floor(store.observed_revision))
+        floor = self.acquisition_floor()
+        if floor is not None:
+            request.metadata.setdefault("acquisition_revision", floor)
 
         self._prune_retained_state()
         rejected_reason = self._demand_rejection_reason(request)

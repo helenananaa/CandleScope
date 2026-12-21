@@ -1157,6 +1157,29 @@ test("requestBeforePage owns pending and cooldown state", async () => {
   assert.equal(calls, 1);
 });
 
+test("a pending page keeps its throttle without a proven older cursor or while the server suppresses it", async () => {
+  for (const change of [
+    { data: [] },
+    { all_rows_final: false },
+    { history_state: "exhausted" as const, has_more: false },
+    { retry_at_ms: Date.now() + 60_000, terminal_reason: "gap_ledger_failed" },
+  ]) {
+    let calls = 0;
+    const feed = new SeriesDataFeed({
+      api: { fetchKlinesBefore: async () => ++calls === 1 ? { data: [], has_more: true } : {
+        data: rows([100]), has_more: true, history_state: "ready", complete: true,
+        retryable: false, has_tail_gap: false, verified_contiguous: true, missing_ranges: [],
+        all_rows_final: true, ...change,
+      } },
+      getActiveSeries: () => SERIES,
+    });
+    await feed.requestBeforePage(SERIES, { before: epochSeconds(200), pendingCooldownMs: 10_000 });
+    await feed.pollPendingRepairs(SERIES, { force: true });
+    assert.equal(calls, 2);
+    assert.equal(feed.isBeforePageCoolingDown(SERIES), true);
+  }
+});
+
 test("terminal before-page availability prevents repeated left-edge HTTP requests", async () => {
   let calls = 0;
   const feed = new SeriesDataFeed({

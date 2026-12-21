@@ -10,6 +10,7 @@ from app.data_engine.aggregation.blocks import BlockRevisionChanged, BlockUnavai
 from app.data_engine.aggregation.source_window import (
     SOURCE_SUMMARY_BYTES,
     EmptySourceWindow,
+    SourceFoldExpired,
 )
 from app.data_engine.market_data.kline_metrics import (
     kline_available_fields,
@@ -186,22 +187,40 @@ class SourceRecoveryReader:
                         raise BlockRevisionChanged(
                             "source recovery binding changed during drain"
                         )
-                    with budget.reserve("history-query", SOURCE_PAGE_WORK_BYTES):
-                        summary = await run_storage(
-                            fold,
-                            incoming.extra["source_ref"]["series"],
-                            start,
-                            end,
-                            incoming.close_time_ms + 1 - incoming.open_time_ms,
-                            incoming,
-                            cancel,
-                        )
-                    if not await run_storage(
-                        validate, summary.version, target_interval=target_interval
+                    async def reconstruct():
+                        with budget.reserve("history-query", SOURCE_PAGE_WORK_BYTES):
+                            return await run_storage(
+                                fold, incoming.extra["source_ref"]["series"], start, end,
+                                incoming.close_time_ms + 1 - incoming.open_time_ms,
+                                incoming, cancel,
+                            )
+
+                    try:
+                        summary = await reconstruct()
+                    except SourceFoldExpired as expired:
+                        # Retain only the bounded comparison data, not the
+                        # failed worker's traceback or decoded page.
+                        version, parts, excluded = expired.version, expired.parts, expired.excluded_open_ms
+                        summary = None
+                    else:
+                        version, parts, excluded = summary.version, summary.parts, summary.excluded_open_ms
+                    if summary is None or not await run_storage(
+                        validate, version, target_interval=target_interval
                     ):
-                        raise BlockRevisionChanged(
-                            "source reconstruction expired before adoption"
-                        )
+                        # A native close can commit while the selected source
+                        # is being folded. Re-read once, under the same owner.
+                        # Only the acquisition clock may advance. Keep the
+                        # original deletion floor and revalidate the new view.
+                        if not bound():
+                            raise BlockRevisionChanged("source recovery binding changed before retry")
+                        fresh = await reconstruct()
+                        acquired = fresh.version.acquisition_revision
+                        if (acquired <= version.acquisition_revision
+                                or fresh.version != replace(version, acquisition_revision=acquired)
+                                or fresh.parts != parts or fresh.excluded_open_ms != excluded
+                                or not await run_storage(validate, fresh.version, target_interval=target_interval)):
+                            raise BlockRevisionChanged("source reconstruction expired before adoption")
+                        summary = fresh
                     if not bound():
                         raise BlockRevisionChanged(
                             "source recovery binding changed before adoption"

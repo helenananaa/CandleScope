@@ -1034,18 +1034,17 @@ class BarCache:
                 },
             }
 
-    def invalidate_dependents(self, key):
-        """Conservative family invalidation for derived projections/tokens.
-
-        The dependency/block owner may narrow this later. Cache-only ephemeral
-        streams are not durable materializations and retain their own lifetime.
-        """
+    def invalidate_dependents(self, key, *, content_only=False):
+        """Fence dependents and in-flight refills using the same rule as the revision consumer."""
+        from .revisions import wider_sibling
         with self._lock:
             keys = set(self._series) | set(self._read_tokens)
             for candidate in keys:
                 if (candidate != key
                         and candidate.exchange == key.exchange and candidate.market_type == key.market_type
                         and candidate.symbol == key.symbol and candidate.identity == key.identity):
+                    if content_only and wider_sibling(key, candidate):
+                        continue
                     self._invalidate_read_tokens(candidate)
                     series = self._series.get(candidate)
                     if series is not None and series.retain_native_forming_tail(candidate):

@@ -100,6 +100,8 @@ def test_the_planner_hands_out_coordinator_request_ids():
             source_for=lambda interval: ("1m", MINUTE), closed_until=lambda source: T0 + 30 * DAY)
         ids = plan.register_now(Demand(DemandOwner("chart-89m"), "89m", T0, T0 + 4 * DAY, DemandKind.FIRST_SCREEN))
         assert ids == ["rq1", "rq2"]
+        assert [entry[-1]["metadata"]["symbol_history_demand_bars"]
+                for entry in coordinator.calls] == [4 * 1440, 4 * 1440]
         assert plan.register_now(Demand(DemandOwner("chart-97m"), "97m", T0 + DAY, T0 + 3 * DAY,
                                         DemandKind.VIEWPORT)) == ["rq1", "rq2"]
         assert len(coordinator.calls) == 2

@@ -77,7 +77,7 @@ RateLimitRule(
     capacity=2400,
     refill_interval_seconds=60.0,
     cost=binance_futures_kline_cost,
-    max_concurrency=1,
+    max_concurrency=2,
     cooldown_seconds=60.0,
 )
 ```
@@ -117,7 +117,9 @@ limit < 100       -> 1
 limit > 1000      -> 10
 ```
 
-当前 backfill 默认 page size 通常是 `1000`，所以 futures 每页默认成本是 `5`，不是 `1`。
+Binance USD-M 固定宽度 K 线按剩余闭区间能容纳的开盘时间数申请每页 `limit`，仍受分页上限约束。比如 83 根分钟线申请 83，权重为 1。自然月沿用原分页大小。
+
+USD-M K 线默认每个 IP 预算允许 2 个并发请求，其他合约端点保留各自的限制。设置 `BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY=1` 可恢复每出口串行。均衡模式在可用线路中优先选择在途请求较少的出口组。相同出口 IP 的线路必须配置相同的 `egress_group`。所有组仍共享全局并发上限，默认合计 2 个请求。CCXT 节流、准入、权重反馈和冷却保持启用。
 
 ### OKX market candles
 

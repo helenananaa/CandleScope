@@ -1394,6 +1394,15 @@ export class SeriesDataFeed {
         || !this.isCurrent(series, epoch)
         || this.currentGapRepairGeneration(series) !== repairContext.generation
       ) return false;
+      // A poll can prove the page before its pending cooldown expires. Release
+      // that throttle before notifying the chart, or the very next drag at
+      // the new left edge can be consumed without requesting the next page.
+      if (this.getPendingBeforePage(series) === pending && result.active !== false
+          && result.history_state === "ready" && result.quality?.complete
+          && result.has_more === true && result.retry_at_ms == null
+          && result.data.some(row => row.time < pending.before)) {
+        this.resetBeforePageCooldown(series);
+      }
       this.updatePendingBeforePageFromResult(
         series,
         pending.before,

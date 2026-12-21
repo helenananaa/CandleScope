@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import importlib.resources
+import json
+from contextlib import closing, nullcontext
 from functools import lru_cache
-from contextlib import closing
 
 from . import klines_repo
 
@@ -21,18 +21,30 @@ def _provenance():
     )
 
 
+def _has_provenance(conn):
+    return any(
+        row[1] == "provenance_json"
+        for row in conn.execute("PRAGMA table_info(market_source_observations)")
+    )
+
+
 def _schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS market_source_observations (
         id INTEGER PRIMARY KEY AUTOINCREMENT, stream_key TEXT NOT NULL,
         transport TEXT NOT NULL, received_at INTEGER NOT NULL, endpoint TEXT NOT NULL,
-        payload_json TEXT NOT NULL, sha256 TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)""")
-    columns = {
-        row[1] for row in conn.execute("PRAGMA table_info(market_source_observations)")
-    }
-    if "provenance_json" not in columns:
-        conn.execute(
-            "ALTER TABLE market_source_observations ADD COLUMN provenance_json TEXT"
-        )
+        payload_json TEXT NOT NULL, sha256 TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0,
+        provenance_json TEXT)""")
+    if not _has_provenance(conn):
+        # REST and WS can discover the same legacy table on first use.
+        # Recheck under SQLite's writer lock without committing caller work.
+        own = not conn.in_transaction
+        with conn if own else nullcontext():
+            if own:
+                conn.execute("BEGIN IMMEDIATE")
+            if not _has_provenance(conn):
+                conn.execute(
+                    "ALTER TABLE market_source_observations ADD COLUMN provenance_json TEXT"
+                )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS market_source_age ON market_source_observations(archived,received_at)"
     )

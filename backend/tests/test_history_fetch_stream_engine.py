@@ -8,7 +8,9 @@ from app.data_engine.backfill.fetcher import HistoricalFetcher
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
 from app.data_engine.backfill.models import BackfillStatus, FetchReceipt, FetchResult
 from app.data_engine.ingestion.config import IngestionConfig
-from tests.test_default_mixed_history_query import mixed_query
+from tests.test_default_mixed_history_query import (
+    mixed_query as mixed_query,  # noqa: PLC0414 - re-export shared pytest fixture
+)
 from tests.test_mixed_backfill_plan import engine_for
 from tests.test_binance_backfill_fetcher import _FakeBinanceTransport, _make_binance_rows
 from tests.test_backfill_coordinator import _quota_deferral
@@ -149,6 +151,61 @@ def test_quota_deferral_preserves_committed_pages_and_retry_fetches_only_missing
     asyncio.run(check())
 
 
+def test_composed_retry_keeps_the_qualified_interior_and_only_fetches_missing_edges(mixed_query, monkeypatch):
+    from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator, RepairRequest
+    from app.data_engine.interval_policy import parse_interval_ms
+    from tests.test_backfill_coordinator import _DataManager
+
+    width = 10007 * 60_000
+    start = 112 * width
+    calls = []
+    deferred = []
+    fetch = HistoricalFetcher._fetch_rest_task
+
+    async def defer_edges(self, task, **kwargs):
+        # Defer both edges before public admission. A transport-level error
+        # would also exercise the shared endpoint's cold-probe timer.
+        if task.interval == "1m" and len(deferred) < 2:
+            deferred.append(task.start_ms)
+            raise _quota_deferral(.05)
+        return await fetch(self, task, **kwargs)
+
+    monkeypatch.setattr(HistoricalFetcher, "_fetch_rest_task", defer_edges)
+
+    class Transport:
+        async def http_fetch(self, req):
+            interval = req.descriptor.interval
+            step = parse_interval_ms(interval)
+            rows = _make_binance_rows((req.end_ms - req.start_ms) // step + 1, step)
+            for row in rows:
+                row[0] += req.start_ms
+                row[6] += req.start_ms
+            calls.append((interval, req.start_ms, len(rows)))
+            return await _FakeBinanceTransport(rows).http_fetch(req)
+
+    async def run():
+        engine = engine_for(mixed_query)
+        engine.config.fetch_binance_futures_rate_limit_delay = 0
+        engine._fetcher = HistoricalFetcher(engine.config, Transport(), IngestionConfig())
+        dm = _DataManager()
+        coord = BackfillCoordinator(storage=mixed_query.storage, bars_backfilled=dm.on_bars_backfilled,
+            emit_event=dm.event_bus.emit, engine=engine, loop=asyncio.get_running_loop())
+        try:
+            request = RepairRequest("BTCUSDT", "10007m", start, start,
+                reason="initial_history", requester="klines_history", market_type="futures",
+                metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                          "history_calendar_id": "crypto.24x7.utc"})
+            outcome = await asyncio.wait_for(coord.request_and_wait(request), 15)
+            assert outcome.status == "completed", outcome.error
+            assert len(deferred) == 2
+            assert sorted(calls) == sorted([
+                ("4h", start + 16 * 60_000, 41), ("1m", start, 16), ("1m", start + width - 151 * 60_000, 151)])
+            assert mixed_query.storage.count_bars("BTCUSDT", "10007m", start, start, market_type="futures") == 1
+        finally:
+            await coord.shutdown()
+    asyncio.run(run())
+
+
 def test_cancellation_waits_for_physical_sqlite_work_before_releasing_page_admission(mixed_query,monkeypatch):
     from app.data_engine.storage import klines_repo
     engine, transport = native_engine(mixed_query)
@@ -269,3 +326,61 @@ def test_partial_fetch_work_budget_is_not_reported_as_completed(mixed_query):
     assert [item.bars_count for item in report.fetch_results] == [3,3,3,3,2]
     assert all(item.retryable and not item.source_complete for item in report.fetch_results[:4])
     assert report.fetch_results[-1].status == BackfillStatus.COMPLETED
+
+
+def test_partial_group_preserves_per_candle_sources_after_quota_deferral(mixed_query, monkeypatch):
+    from app.data_engine.data_manager.backfill_coordinator import (
+        BackfillCoordinator,
+        RepairRequest,
+    )
+    from app.data_engine.interval_policy import parse_interval_ms
+
+    from tests.test_backfill_coordinator import _DataManager
+
+    width = 10007 * 60_000
+    deferred = []
+    fetch = HistoricalFetcher._fetch_rest_task
+
+    async def defer_edges(self, task, **kwargs):
+        gap = task.parent_gap
+        if (gap.start_ms // width, gap.end_ms // width) == (2988, 2991) and task.interval == "1m":
+            deferred.append(task.start_ms)
+            raise _quota_deferral(.05)
+        return await fetch(self, task, **kwargs)
+
+    monkeypatch.setattr(HistoricalFetcher, "_fetch_rest_task", defer_edges)
+
+    class Transport:
+        async def http_fetch(self, req):
+            step = parse_interval_ms(req.descriptor.interval)
+            rows = _make_binance_rows((req.end_ms - req.start_ms) // step + 1, step)
+            for row in rows:
+                row[0] += req.start_ms
+                row[6] += req.start_ms
+            return await _FakeBinanceTransport(rows).http_fetch(req)
+
+    async def run():
+        engine = engine_for(mixed_query)
+        engine._fetcher = HistoricalFetcher(engine.config, Transport(), IngestionConfig())
+        # Only the injected deferral should affect grouping.
+        engine._fetcher.set_rate_limiter(lambda: asyncio.sleep(0))
+        dm = _DataManager()
+        coord = BackfillCoordinator(storage=mixed_query.storage, bars_backfilled=dm.on_bars_backfilled,
+            emit_event=dm.event_bus.emit, engine=engine, loop=asyncio.get_running_loop(), max_concurrency=1)
+        try:
+            request = RepairRequest("BTCUSDT", "10007m", 2981 * width, 2992 * width,
+                reason="initial_history", requester="klines_history", market_type="futures",
+                metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                          "history_calendar_id": "crypto.24x7.utc", "query_reason": "query_empty"})
+            outcome = await asyncio.wait_for(coord.request_and_wait(request), 30)
+            assert outcome.status == "completed", outcome.error
+            assert deferred
+            # The 4h interiors committed before the 1m edges deferred.
+            # A warm replan would mix in 5m or daily bars and change trade sums.
+            for interval in ("1d", "5m"):
+                assert mixed_query.storage.count_bars("BTCUSDT", interval, 2988 * width, 2992 * width - 1,
+                                                      market_type="futures") == 0
+        finally:
+            await coord.shutdown()
+
+    asyncio.run(run())

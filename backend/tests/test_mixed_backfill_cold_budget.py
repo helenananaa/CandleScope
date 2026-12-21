@@ -46,6 +46,23 @@ def test_later_search_budget_does_not_discard_an_already_feasible_choice():
     assert plan_fixed_batch(TARGET, 0, WIDTH, choice.sources).planned_range == (0, WIDTH)
 
 
+@pytest.mark.parametrize("index", [0, 1, 2, 5, 59, 88, 2987])
+def test_required_large_cover_can_use_one_interior_grid_and_two_exact_edges(index):
+    start = index * WIDTH
+    stop = start + WIDTH
+    sources = tuple(FixedHistorySource(SeriesKey('BTCUSDT', interval, market_type='futures'),
+        minutes * MINUTE, 0, ((start, stop),), FIELDS, 'fixture/qualified')
+        for interval, minutes in [('1m', 1), ('5m', 5), ('15m', 15), ('1h', 60), ('4h', 240), ('1d', 1440)])
+    choice = choose_cold_sources(TARGET, start, stop, sources, required_fields=FIELDS,
+        target_width=WIDTH, base_width=0, page_size=1000, task_page_size=1000,
+        max_rows=16_384, max_tasks=4096, max_positions=65_536)
+    batch = plan_fixed_batch(TARGET, start, stop, choice.sources, required_fields=FIELDS)
+    assert batch.planned_range == (start, stop)
+    assert choice.requests <= 3 and choice.rows <= 280
+    assert sum(span.end_ms - span.start_ms for cover in batch.covers for span in cover.spans) == WIDTH
+    assert 0 < choice.positions <= 65_536 and 0 < choice.candidates <= 32
+
+
 def test_planning_does_not_rewalk_all_earlier_tasks_for_every_new_span(mixed_query, monkeypatch):
     original = mixed_plan.retained_size
     visited = 0

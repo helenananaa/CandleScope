@@ -1,14 +1,21 @@
 """R129 prefix preparation against canonical SQLite, H127 and B130."""
 import asyncio
-from dataclasses import replace
 import threading
+from dataclasses import replace
 
 import pytest
 
 from app.data_engine.aggregation.blocks import BlockRevisionChanged, BlockUnavailable
-from app.data_engine.data_manager.history_prefix import HistoryPrefixReader, PREFIX_BYTES
-from tests.test_shared_blocks_integration import dm, write, read_rows, KEY, DAY
+from app.data_engine.aggregation.history_prefix import (
+    PREFIX_BYTES,
+    EmptyHistoryPrefix,
+)
+from app.data_engine.data_manager.history_prefix import HistoryPrefixReader
+from tests import test_shared_blocks_integration
 from tests.test_shared_aggregation_blocks import assert_idle
+from tests.test_shared_blocks_integration import DAY, KEY, read_rows, write
+
+dm = test_shared_blocks_integration.dm
 
 
 @pytest.mark.parametrize('page_rows', [1, 7, 16, 33, 256])
@@ -30,6 +37,121 @@ def test_complete_prefix_folds_without_retaining_pages_and_reuses_shared_blocks(
             assert warm.summary == prefix.summary
             assert warm.storage_rows == 0 and warm.cache_hits > 0
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("first", [79, 80, 119, 120])
+def test_sparse_live_prefix_skips_only_empty_pages_and_keeps_the_gap(
+    dm, monkeypatch, first
+):
+    storage = dm.query_engine.storage
+    storage.delete_bars(
+        "BTCUSDT", "1d", start_ms=0, end_ms=first * DAY - 1, market_type="futures"
+    )
+    reader = HistoryPrefixReader(dm.query_engine)
+    read = reader._read_page
+    seen = []
+
+    def counted(*args):
+        value, receipt = read(*args)
+        seen.append(receipt.page_range[0] // DAY)
+        return value, receipt
+
+    monkeypatch.setattr(reader, "_read_page", counted)
+
+    async def stage():
+        async with reader.stage(
+            KEY, 0, 120 * DAY, page_rows=16, require_complete=False
+        ) as prefix:
+            assert not prefix.complete and prefix.start_ms == 0
+            assert prefix.summary.coverage.ranges == ((first * DAY, 120 * DAY),)
+            assert prefix.pages == len(seen)
+            return prefix.summary
+
+    if first == 120:
+        with pytest.raises(EmptyHistoryPrefix):
+            asyncio.run(stage())
+        assert seen == [0, 112]
+    else:
+        actual = asyncio.run(stage())
+        assert seen == [0, *range(first // 16 * 16, 120, 16)]
+        seen.clear()
+        monkeypatch.setattr(storage, "query_bars_range_presence", None)
+        assert asyncio.run(stage()) == actual
+        assert seen == list(range(0, 120, 16))
+    assert_idle(dm.shared_blocks)
+    assert dm.memory_budget.snapshot()["reserved_bytes"] == 0
+
+
+@pytest.mark.parametrize("bad_result", ["short", "non_boolean", "failed"])
+def test_failed_sparse_probe_is_not_an_empty_prefix(dm, monkeypatch, bad_result):
+    storage = dm.query_engine.storage
+    storage.delete_bars(
+        "BTCUSDT", "1d", start_ms=0, end_ms=80 * DAY - 1, market_type="futures"
+    )
+
+    def broken(symbol, interval, ranges, **kwargs):
+        if bad_result == "failed":
+            raise OSError("cannot read canonical ranges")
+        if bad_result == "short":
+            return [False] * (len(ranges) - 1)
+        return [0] * len(ranges)
+
+    monkeypatch.setattr(storage, "query_bars_range_presence", broken)
+
+    async def check():
+        reader = HistoryPrefixReader(dm.query_engine)
+        with pytest.raises(BlockUnavailable, match="presence"):
+            async with reader.stage(
+                KEY, 0, 120 * DAY, page_rows=16, require_complete=False
+            ):
+                pytest.fail("an unverified page skip was adopted")
+
+    asyncio.run(check())
+    assert_idle(dm.shared_blocks)
+    assert dm.memory_budget.snapshot()["reserved_bytes"] == 0
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_sparse_prefix_detects_a_commit_inside_a_skipped_page(dm, monkeypatch, retry):
+    storage = dm.query_engine.storage
+    rows = read_rows(dm)
+    storage.delete_bars(
+        "BTCUSDT", "1d", start_ms=0, end_ms=80 * DAY - 1, market_type="futures"
+    )
+    floor = storage.revision_store.head()
+    probe = storage.query_bars_range_presence
+    attempts = []
+
+    def racing_probe(*args, **kwargs):
+        flags = probe(*args, **kwargs)
+        attempts.append(flags)
+        if len(attempts) == 1:
+            write([rows[20]])
+        return flags
+
+    monkeypatch.setattr(storage, "query_bars_range_presence", racing_probe)
+
+    async def stage():
+        reader = HistoryPrefixReader(dm.query_engine)
+        async with reader.stage(
+            KEY, 0, 120 * DAY, page_rows=16, require_complete=False,
+            retry_current=lambda: retry,
+        ) as prefix:
+            assert prefix.acquisition_revision == floor
+            assert prefix.summary.coverage.count == 41
+            assert prefix.summary.coverage.ranges == (
+                (20 * DAY, 21 * DAY), (80 * DAY, 120 * DAY)
+            )
+
+    if retry:
+        asyncio.run(stage())
+        assert len(attempts) == 2
+    else:
+        with pytest.raises(BlockRevisionChanged):
+            asyncio.run(stage())
+        assert len(attempts) == 1
+    assert_idle(dm.shared_blocks)
+    assert dm.memory_budget.snapshot()["reserved_bytes"] == 0
 
 
 def test_gap_discards_partial_prefix_without_inventing_completion(dm):

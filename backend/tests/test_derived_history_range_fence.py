@@ -26,7 +26,10 @@ def write(t=200000, *, interval='1s', close=105, **kwargs):
         source='backfill_aggregated' if interval=='7s' else 'backfill', **kwargs)
 
 
-def run_repair(*, stage=None, mutate=lambda: None, batch=500):
+def run_repair(*, stage=None, mutate=lambda: None, batch=500, interval='7s'):
+    duration = int(interval[:-1]) * 1000
+    first = 91_000 // duration * duration
+    last = first + duration
     fired = []
     def inject(where):
         if where == stage and not fired:
@@ -42,7 +45,7 @@ def run_repair(*, stage=None, mutate=lambda: None, batch=500):
 
     class Storage(klines_repo.AsyncKlinesRepoAdapter):
         async def upsert_bars(self, symbol, interval, rows, source='backfill', **kwargs):
-            if interval == '7s':
+            if interval != '1s':
                 inject('commit')
             count = await super().upsert_bars(symbol, interval, rows, source, **kwargs)
             if interval == '1s':
@@ -51,21 +54,21 @@ def run_repair(*, stage=None, mutate=lambda: None, batch=500):
 
     class Detector:
         async def detect(self, **kwargs):
-            return [GapInfo(symbol='BTCUSDT', interval='7s', gap_type=GapType.INTERIOR,
-                            start_ms=91000, end_ms=98000, missing_bars=2,
+            return [GapInfo(symbol='BTCUSDT', interval=interval, gap_type=GapType.INTERIOR,
+                            start_ms=first, end_ms=last, missing_bars=2,
                             exchange='binance', market_type='spot')]
 
     async def execute():
         engine = BackfillEngine(BackfillConfig(fetch_rate_limit_delay=0,
                                 reconcile_write_batch_size=batch), storage=Storage(),
-                                transport=Transport(_make_binance_rows(106,1000)))
+                                transport=Transport(_make_binance_rows((last + duration) // 1000 + 1, 1000)))
         async def admission(*args):
             pass  # Synthetic transport never touches the host's HTTP quota.
         engine.fetcher._rate_limit_admission = admission
         engine.fetcher._rate_limit = admission
         engine._detector = Detector()
         try:
-            return await engine.run('BTCUSDT',['7s'],91000,98000)
+            return await engine.run('BTCUSDT',[interval],first,last)
         finally:
             await engine.close()
     report = asyncio.run(execute())
@@ -89,6 +92,33 @@ def test_own_native_writes_can_invalidate_and_rebuild_existing_targets(store):
     report = run_repair(stage='input',mutate=write)
     assert report.errors == []
     assert [r['close'] for r in store.query_bars('BTCUSDT','7s')] == [105,105]
+
+
+@pytest.mark.parametrize('stage', ['http', 'input', 'commit'])
+def test_ninety_seconds_repair_can_finish_during_a_disjoint_one_second_append(store, stage):
+    report = run_repair(interval='90s', stage=stage, mutate=lambda: write(300_000))
+    assert not report.errors
+    bars = store.query_bars('BTCUSDT', '90s')
+    assert [bar['open_time'] for bar in bars] == [90_000, 180_000]
+    assert all(bar['volume'] == 135 and bar['trades'] == 900 for bar in bars)
+
+
+@pytest.mark.parametrize("mutation", ["input", "delete-input", "delete-target", "target"])
+def test_ninety_seconds_repair_rejects_overlapping_changes_and_explicit_delete(store, mutation):
+    def mutate():
+        if mutation == "input":
+            write(187_000, close=109)
+        elif mutation == "target":
+            store.upsert_bars("BTCUSDT", "90s", [dict(open_time=90_000, close_time=179_999,
+                open=100, high=110, low=90, close=108, volume=10, quote_volume=1080, trades=10,
+                taker_buy_base=5, taker_buy_quote=540)], source="backfill_aggregated")
+        else:
+            store.delete_bars("BTCUSDT", "90s" if mutation == "delete-target" else "1s", 90_000, 269_999)
+    report = run_repair(interval="90s", stage="commit", mutate=mutate)
+    assert report.errors
+    assert [bar["close"] for bar in store.query_bars("BTCUSDT", "90s")] == (
+        [108] if mutation == "target" else []
+    )
 
 
 @pytest.mark.parametrize('stage',['input','commit'])

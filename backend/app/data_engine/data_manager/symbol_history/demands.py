@@ -78,6 +78,9 @@ class DemandOwner:
     owner_id: str
     scope: str | None = None
     generation: int | None = None
+    # One HTTP owner can report several disjoint holes plus verification
+    # gaps. They are independent ranges but cancel together by owner id.
+    gap: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)

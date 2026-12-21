@@ -212,6 +212,38 @@ def test_multiple_unseen_history_edits_revoke_the_series_without_inventing_an_ex
     assert notice.revision == storage.revision_store.head()
 
 
+@pytest.mark.parametrize("case", ["complete", "missing", "deleted", "overrun"])
+def test_coalesced_history_import_only_narrows_readback_with_a_complete_footprint(storage, case):
+    from app.data_engine.storage.revisions import BLOCK_CHANGE_WINDOW
+
+    write()
+    manager = DataManager()
+    manager.set_storage(storage)
+    consumer = manager.cache.revision_consumer
+    consumer.readbacks_enabled = True
+    previous = consumer.sync(force=True)
+    if case == "deleted":
+        storage.delete_bars("BTCUSDT", "1m")
+    count = BLOCK_CHANGE_WINDOW + 1 if case == "overrun" else 30
+    # A 10007m chart imports a minute edge far before the other charts.
+    first = START - 20_000 * STEP
+    storage.upsert_bars("BTCUSDT", "1m", [_row(first + i * STEP) for i in range(count)], source=SOURCE)
+    revision = storage.revision_store.head()
+    write(symbol="ETHUSDT")
+    if case == "missing":
+        with klines_repo._connect() as conn:
+            conn.execute("DELETE FROM kline_block_changes WHERE revision=?", (previous + 2,))
+            conn.commit()
+    consumer.sync(force=True)
+    reset, notices = consumer.pending_readbacks()
+    assert reset is None and len(notices) == 2
+    by_symbol = {notice.key.symbol: notice for notice in notices}
+    assert by_symbol["ETHUSDT"].bounds == (START, START)
+    assert by_symbol["BTCUSDT"].revision == revision
+    assert by_symbol["BTCUSDT"].bounds == ((first, first + (count - 1) * STEP)
+                                           if case == "complete" else None)
+
+
 def test_durable_revision_rewind_during_query_retires_stream_epoch(storage, monkeypatch):
     write()
     dm = DataManager()
@@ -329,6 +361,45 @@ def test_base_mutations_invalidate_materialized_dependents(storage):
     assert storage.query_bars("BTCUSDT", "5m") == []
     changed = storage.revision_store.changes_since(0)["changes"]
     assert {row["interval"] for row in changed} == {"1m", "5m"}
+
+
+def test_wider_import_keeps_smaller_cache_and_refill_but_delete_and_finer_changes_fence(storage):
+    dm = DataManager()
+    dm.set_storage(storage)
+    target = SeriesKey("BTCUSDT", "89m")
+    consumer = dm.cache.revision_consumer
+    day = 86_400_000
+    start = START - START % day
+
+    def import_day(close):
+        storage.upsert_bars("BTCUSDT", "1d", [{**_row(start, close), "close_time": start + day - 1}],
+                            source=SOURCE)
+
+    try:
+        before = consumer.sync(force=True)
+        bar = BarData.from_storage_row({**_row(start), "source": "backfill_aggregated"})
+        dm.cache.bulk_load(target, [bar])
+        with dm.cache.read_token(target) as token:
+            import_day(100)
+            consumer.sync(force=True)
+            assert dm.cache.get_latest(target, 1) == [bar] and not token.invalidated
+            assert not consumer.conflicts(before, target)
+            assert consumer.conflicts(before, SeriesKey("BTCUSDT", "1d"))
+            assert consumer.conflicts(before, SeriesKey("BTCUSDT", "10007m"))
+        before = consumer.sync(force=True)
+        with dm.cache.read_token(target) as token:
+            storage.delete_bars("BTCUSDT", "1d")
+            import_day(110)
+            consumer.sync(force=True)
+            assert token.invalidated and consumer.conflicts(before, target)
+            assert not dm.cache.get_latest(target, 1)
+        before = consumer.sync(force=True)
+        with dm.cache.read_token(target) as token:
+            write()
+            consumer.sync(force=True)
+            assert token.invalidated and consumer.conflicts(before, target)
+    finally:
+        asyncio.run(dm.shutdown())
 
 
 def test_duplicate_changes_are_coalesced_and_lagging_consumer_resets(storage):

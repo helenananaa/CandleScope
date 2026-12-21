@@ -167,6 +167,7 @@ class RateLimitAdmission:
     status_code: int | None = None
     body_code: str | None = None
     circuit_key: str | None = None
+    initial_probe_wait: bool = False
 
 
 class RateLimitDeferred(RuntimeError):
@@ -802,6 +803,12 @@ class RateLimitManager:
                 else bucket.last_body_code
             ),
             circuit_key=(circuit.key if circuit is not None else None),
+            initial_probe_wait=(
+                reason in {"budget", "probe_in_flight"}
+                and not bucket.circuit_generation
+                and not bucket.recovery_probe_pending
+                and (bucket.cold_start_probe_pending or bucket.probe_kind == "cold_start")
+            ),
         )
 
     def _record_global_circuit(
