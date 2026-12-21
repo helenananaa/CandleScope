@@ -12,7 +12,8 @@ import type { ChartSurfaceVisibleRange } from "../../../chart-adapter/useChartSu
 import type { ChartLayerSource, PluginChartLayerSnapshot, PluginChartRenderEntry } from "../../plugins/pluginChartLayerSource.js";
 import { parseIntervalSeconds } from "../../../utils/intervals.js";
 import {
-  boundVisibleBacktestMarkers, CHART_STRATEGY_MARKER_OVERSCAN_BARS, declutterMarkerText, CHART_STRATEGY_VISIBLE_MARKER_LIMIT, normalizedTimeRange,
+  CHART_STRATEGY_MARKER_OVERSCAN_BARS, CHART_STRATEGY_VISIBLE_MARKER_LIMIT, layoutStrategyMarkers,
+  normalizedTimeRange, sameMarkerRange, type StrategyMarkerRange,
 } from "../chart-tester/chartStrategyResultMarkerSource.js";
 import type { SeriesWindowView } from "../../market-data/window/seriesWindowView.js";
 import type { StrategyTradeFocus } from "../chart-tester/strategyTradeReview.js";
@@ -220,7 +221,7 @@ export function tradeFocusMarkers(focus: {
     if (time === null) continue;
     markers.push({ id: `review:${trade.id}:${kind}`, time, position: kind === "entry" ? "belowBar" : "aboveBar",
       color: kind === "entry" ? STRATEGY_OVERLAY_COLORS.focusEntry : STRATEGY_OVERLAY_COLORS.focusExit,
-      shape: kind === "entry" ? "arrowUp" : "arrowDown", text: `${label}${price === null ? "" : ` ${price}`}`, size: 2 });
+      shape: kind === "entry" ? "arrowUp" : "arrowDown", text: `${label}${price === null ? "" : ` ${price}`}`, size: 1 });
   }
   return markers;
 }
@@ -230,7 +231,7 @@ const NO_OVERLAY: StrategyOverlay = { markers: [], entries: [], connectors: [], 
 const EMPTY_MARKERS: ExternalMarkerSnapshot = Object.freeze({ markers: Object.freeze([]), revision: 0 });
 const EMPTY_LAYER: PluginChartLayerSnapshot = Object.freeze({ entries: Object.freeze([]), revision: 0 });
 
-type OverlaySeries = Pick<SeriesWindowView, "hasTime" | "axisRevision" | "subscribe"> & Partial<Pick<SeriesWindowView, "snapshot">>;
+type OverlaySeries = Pick<SeriesWindowView, "hasTime" | "axisRevision" | "subscribe"> & Partial<Pick<SeriesWindowView, "snapshot" | "indexOfTime">>;
 
 /** An overlay, or one built for the chart's price precision (rebuilt when its bars change it). */
 export type StrategyOverlayInput = StrategyOverlay | ((pricePrecision: number | undefined) => StrategyOverlay);
@@ -250,7 +251,7 @@ export class StrategyOverlaySource {
   private seriesAxis = -1;
   private stopSeries: (() => void) | null = null;
   private intervalSeconds = 1;
-  private visibleRange: { from: number; to: number } | null = null;
+  private visibleRange: StrategyMarkerRange | null = null;
   private markerSnapshot: ExternalMarkerSnapshot = EMPTY_MARKERS;
   private layerSnapshot: PluginChartLayerSnapshot = EMPTY_LAYER;
   private revision = 0;
@@ -324,7 +325,7 @@ export class StrategyOverlaySource {
 
   setVisibleRange(range: ChartSurfaceVisibleRange | null): void {
     const next = normalizedTimeRange(range);
-    if (next?.from === this.visibleRange?.from && next?.to === this.visibleRange?.to) return;
+    if (sameMarkerRange(next, this.visibleRange)) return;
     this.visibleRange = next;
     this.publish(this.overlay.connectors.length > 0);
   }
@@ -357,14 +358,18 @@ export class StrategyOverlaySource {
     const loaded = series ? this.overlay.markers.filter((marker) => series.hasTime(marker.time)) : this.overlay.markers;
     const focus = series ? this.focus.filter((marker) => series.hasTime(marker.time)) : this.focus;
     this.markerSnapshot = {
-      // The trade under review keeps its labels; the rest lose theirs while too many are in view.
-      markers: [...declutterMarkerText(boundVisibleBacktestMarkers(loaded, this.visibleRange, this.intervalSeconds),
-        this.visibleRange), ...focus],
+      markers: layoutStrategyMarkers(loaded, focus, this.visibleRange, this.intervalSeconds, series),
       revision: this.revision,
     };
     if (layerChanged) {
-      this.layerSnapshot = { entries: [...this.overlay.entries,
-        ...boundVisibleConnectors(this.overlay.connectors, this.visibleRange, this.intervalSeconds)], revision: this.revision };
+      // The run contains plots and open order prices far outside a focused
+      // trade. Let the visible candles set the scale when navigating the run.
+      const entries = [...this.overlay.entries,
+        ...boundVisibleConnectors(this.overlay.connectors, this.visibleRange, this.intervalSeconds)];
+      this.layerSnapshot = {
+        entries: entries.map(entry => ({ ...entry, affectsPriceScale: false })),
+        revision: this.revision,
+      };
     }
     for (const listener of [...this.listeners]) listener();
   }

@@ -9,6 +9,8 @@ export interface PluginChartRenderEntry {
   id: string;
   item: Exclude<PluginChartRenderItem, { type: "marker" }>;
   zOrder: "above-series" | "below-series";
+  /** Price-following overlays can opt out of expanding the candle scale. */
+  affectsPriceScale?: boolean;
 }
 
 export interface PluginChartLayerSnapshot {

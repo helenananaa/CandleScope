@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useChartSurfaceRuntime } from "../../chart-adapter/useChartSurfaceRuntime.js";
+import { useChartSurfaceRuntime, type ChartSurfaceVisibleRange } from "../../chart-adapter/useChartSurfaceRuntime.js";
 import { useChartSession } from "../chart-session/useChartSession.js";
 import type { ChartSession } from "../chart-session/chartSessionTypes.js";
 import { useMarketDataRuntime } from "../market-data/useMarketDataRuntime.js";
@@ -65,13 +65,16 @@ export default function StrategyResearchLiveChart({ session, result, focusReques
   }, [anchorTimeMs, centerVisibleTime, chartReady, result, seek, subscribeLinkedViewportReady]);
   useEffect(() => {
     overlaySource?.setSeries(seriesStore ?? null);
-    return () => overlaySource?.setSeries(null);
-  }, [overlaySource, seriesStore]);
+    const chart = surface.ref.current;
+    const unsubscribe = overlaySource && chart
+      ? chart.subscribeLinkedViewportReady(() => overlaySource.setVisibleRange(chart.getVisibleRange()))
+      : undefined;
+    return () => { unsubscribe?.(); overlaySource?.setSeries(null); };
+  }, [chartReady, overlaySource, seriesStore, surface.ref]);
   const onVisibleRangeChange = source.marketData.actions.onVisibleRangeChange;
-  const handleVisibleRange = useCallback((range: Parameters<typeof onVisibleRangeChange>[0]) => {
-    onVisibleRangeChange(range);
-    overlaySource?.setVisibleRange(range as Parameters<StrategyOverlaySource["setVisibleRange"]>[0]);
-  }, [onVisibleRangeChange, overlaySource]);
+  const handleViewport = useCallback((range: ChartSurfaceVisibleRange) => {
+    overlaySource?.setVisibleRange(range);
+  }, [overlaySource]);
   const markerSources = useMemo(() => [overlaySource?.markers], [overlaySource]);
   if (!source.marketData.status.activeChartReady || !source.marketData.view.seriesStore) {
     return <EmptyState className="local-chart-empty" compact role={source.marketData.view.error ? "alert" : "status"}
@@ -84,6 +87,6 @@ export default function StrategyResearchLiveChart({ session, result, focusReques
       source={source} markerSources={markerSources} chartLayerSource={overlaySource?.layer ?? null} errorBoundary={ChartErrorBoundary}
       chartProps={{ ref: surface.ref, symbol: source.session.symbol, interval: source.session.interval, datasetKey: source.datasetKey,
         ...researchChartAppearance(appearance.settings, appearance.resolvedTheme),
-        followLatest: result === null && anchorTimeMs === null, onVisibleRangeChange: handleVisibleRange }} />}
+        followLatest: result === null && anchorTimeMs === null, onViewportRangeChange: handleViewport, onVisibleRangeChange }} />}
   </div>;
 }

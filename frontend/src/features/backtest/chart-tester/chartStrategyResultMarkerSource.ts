@@ -97,20 +97,65 @@ export function declutterMarkerText(
   });
 }
 
+export interface StrategyMarkerRange {
+  from: number;
+  to: number;
+  barSpacing?: number;
+}
+
 export function normalizedTimeRange(
   value: ChartSurfaceVisibleRange | null,
-): { from: number; to: number } | null {
+): StrategyMarkerRange | null {
   const from = Number(value?.time?.from);
   const to = Number(value?.time?.to);
   if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
-  return from <= to ? { from, to } : { from: to, to: from };
+  const spacing = value?.barSpacing;
+  return {
+    from: Math.min(from, to), to: Math.max(from, to),
+    ...(spacing !== undefined && Number.isFinite(spacing) && spacing > 0 ? { barSpacing: spacing } : {}),
+  };
 }
 
-function sameRange(
-  left: { from: number; to: number } | null,
-  right: { from: number; to: number } | null,
+export function sameMarkerRange(
+  left: StrategyMarkerRange | null,
+  right: StrategyMarkerRange | null,
 ): boolean {
-  return left?.from === right?.from && left?.to === right?.to;
+  return left?.from === right?.from && left?.to === right?.to && left?.barSpacing === right?.barSpacing;
+}
+
+/** Reserve the reviewed trade first. Each side of the candles has its own
+ * lane. The full, unsampled trades and their evidence stay in the run. */
+export function layoutStrategyMarkers(
+  markers: readonly ExternalSeriesMarker[],
+  focus: readonly ExternalSeriesMarker[],
+  range: StrategyMarkerRange | null,
+  intervalSeconds: number,
+  series?: Partial<Pick<SeriesWindowView, "indexOfTime">> | null,
+): readonly ExternalSeriesMarker[] {
+  const visible = declutterMarkerText(boundVisibleBacktestMarkers(markers, range, intervalSeconds), range);
+  if (!range?.barSpacing) return [...visible, ...focus];
+  const spacing = range.barSpacing;
+  const x = (marker: ExternalSeriesMarker) => {
+    const index = series?.indexOfTime?.(marker.time);
+    return (index !== undefined && index >= 0 ? index : Number(marker.time) / intervalSeconds) * spacing;
+  };
+  const reserved = focus.map(marker => ({ position: marker.position, x: x(marker) }));
+  const last = new Map<ExternalSeriesMarker["position"], number>();
+  const plotted: ExternalSeriesMarker[] = [];
+  const iconGap = Math.max(22, Math.min(30, spacing) + 4);
+  const labelGap = 120;
+  for (const marker of visible) {
+    const at = x(marker);
+    const previous = last.get(marker.position) ?? -Infinity;
+    const distance = at - previous;
+    if (distance < iconGap) continue;
+    if (reserved.some(point => point.position === marker.position && Math.abs(point.x - at) < labelGap)) continue;
+    last.set(marker.position, at);
+    const { text, ...icon } = marker;
+    const roomForText = text && distance >= labelGap && focus.length === 0;
+    plotted.push({ ...icon, size: Math.min(marker.size ?? 1, 0.85), ...(roomForText ? { text } : {}) });
+  }
+  return [...plotted, ...focus];
 }
 
 export interface ChartStrategyResultMarkerSource
@@ -150,7 +195,7 @@ export function createChartStrategyResultMarkerSource({
   // chart for a continuous run whose committed result is not ready.
   let continuous: BacktestMarkerChart | null | undefined;
   const selectedChart = () => continuous === undefined ? history : continuous;
-  let visibleRange: { from: number; to: number } | null = null;
+  let visibleRange: StrategyMarkerRange | null = null;
   let projected: readonly ExternalSeriesMarker[] = [];
   let eligible: readonly ExternalSeriesMarker[] = [];
   let checkedSeriesVersion = -1;
@@ -206,7 +251,6 @@ export function createChartStrategyResultMarkerSource({
     }
     const chart = selectedChart();
     const intervalSeconds = chart ? Math.max(1, parseIntervalSeconds(chart.interval) ?? 1) : 1;
-    const markers = boundVisibleBacktestMarkers(eligible, visibleRange, intervalSeconds);
     const focused: ExternalSeriesMarker[] = [];
     if (focus && continuous === undefined) {
       const { trade, interval, entryLabel, exitLabel } = focus;
@@ -216,10 +260,10 @@ export function createChartStrategyResultMarkerSource({
         if (time === null || !seriesStore.hasTime(time)) continue;
         focused.push({ id: `review:${trade.id}:${kind}`, time, position: kind === "entry" ? "belowBar" : "aboveBar",
           color: kind === "entry" ? "#38bdf8" : "#f59e0b", shape: kind === "entry" ? "arrowUp" : "arrowDown",
-          text: `${label}${price === null ? "" : ` ${price}`}`, size: 2 });
+          text: `${label}${price === null ? "" : ` ${price}`}`, size: 1 });
       }
     }
-    snapshot = { markers: [...markers, ...focused], revision };
+    snapshot = { markers: layoutStrategyMarkers(eligible, focused, visibleRange, intervalSeconds, seriesStore), revision };
     snapshotRevision = revision;
     return snapshot;
   };
@@ -284,7 +328,7 @@ export function createChartStrategyResultMarkerSource({
     setVisibleRange(next) {
       if (disposed) return;
       const normalized = normalizedTimeRange(next);
-      if (sameRange(visibleRange, normalized)) return;
+      if (sameMarkerRange(visibleRange, normalized)) return;
       visibleRange = normalized;
       invalidate();
     },

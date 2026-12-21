@@ -10,10 +10,40 @@ import {
   CHART_STRATEGY_VISIBLE_MARKER_LIMIT,
   boundVisibleBacktestMarkers,
   declutterMarkerText,
+  layoutStrategyMarkers,
   createChartStrategyResultMarkerSource,
 } from "../chartStrategyResultMarkerSource.js";
 
 const labels = { actions: { OPEN_LONG: "open" }, rejection: "rejected" };
+
+test("a dense run leaves room for candles and prioritizes the selected trade", () => {
+  const markers = Array.from({ length: 500 }, (_, index) => ({
+    id: `fill:${index}`, time: 600 + index * 60, position: "belowBar" as const,
+    color: "green", shape: "arrowUp" as const, text: "Buy 101",
+  }));
+  const range = { from: 600, to: 600 + 499 * 60, barSpacing: 1.5 };
+  const entry = { ...markers[60]!, id: "review:entry", text: "Entry 101" };
+  const small = layoutStrategyMarkers(markers, [entry], range, 60);
+  assert.ok(small.length > 1 && small.length < 40);
+  assert.equal(small.at(-1), entry);
+  assert.equal(small.filter(marker => marker.text).length, 1);
+  assert.equal(small.filter(marker => marker.time === entry.time).length, 1);
+  assert.equal(markers.length, 500);
+  assert.equal(markers[0]?.text, "Buy 101");
+  const near = layoutStrategyMarkers(markers, [], { from: 600, to: 900, barSpacing: 45 }, 60);
+  assert.equal(near[0]?.text, "Buy 101");
+  assert.equal(near[1]?.text, undefined);
+});
+
+test("marker spacing follows logical bar indices, not weekends or missing buckets", () => {
+  const fill = { id: "a", time: 60, position: "belowBar" as const, shape: "arrowUp" as const, color: "green" };
+  const second = { ...fill, id: "b", time: 86400 };
+  const above = { ...second, id: "c", position: "aboveBar" as const };
+  const range = { from: 0, to: 86400, barSpacing: 6 };
+  const series = { indexOfTime: (time: unknown) => time === 60 ? 0 : 1 };
+  const result = layoutStrategyMarkers([fill, second, above], [], range, 60, series);
+  assert.deepEqual(result.map(marker => marker.id), ["a", "c"]);
+});
 
 function explanation(): TradeExplanationV1 {
   const fixture = JSON.parse(readFileSync(resolve(

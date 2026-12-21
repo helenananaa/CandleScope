@@ -168,6 +168,20 @@ test("the reviewed trade is highlighted on top of the run's markers, only on loa
   assert.equal(source.markers.getSnapshot().markers.filter((marker) => marker.id.startsWith("review:")).length, 0);
 });
 
+test("the run follows the candle scale and updates its marker spacing without changing the time range", () => {
+  const source = new StrategyOverlaySource();
+  const overlay = buildStrategyOverlay(fixture("native-pine"), { labels: LABELS, idPrefix: "r" });
+  source.setOverlay(overlay, "1m");
+  const entries = source.layer.getSnapshot().entries;
+  assert.ok(entries.length > 0);
+  assert.ok(entries.every(entry => entry.affectsPriceScale === false));
+  const time = { from: 0, to: 7200 };
+  source.setVisibleRange({ time, barSpacing: 2 });
+  const before = source.markers.getSnapshot();
+  source.setVisibleRange({ time, barSpacing: 25 });
+  assert.notEqual(source.markers.getSnapshot(), before);
+});
+
 test("a stale host result is cleared by owner without touching a native overlay", () => {
   const source = new StrategyOverlaySource();
   source.setOverlay(buildStrategyOverlay(fixture("native-pine"), { labels: LABELS, idPrefix: "run:native:n" }), "1m", "run:native:n");

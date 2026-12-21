@@ -12,7 +12,7 @@ import type { KlineBar } from "../market-data/marketDataTypes.js";
 import { localChartMarketData } from "../local-data/localChartMarketData.js";
 import { researchChartAppearance } from "./researchChartAppearance.js";
 import type { MainSeriesCrosshairValue } from "../../chart-adapter/chartAdapterTypes.js";
-import { useChartSurfaceRuntime } from "../../chart-adapter/useChartSurfaceRuntime.js";
+import { useChartSurfaceRuntime, type ChartSurfaceVisibleRange } from "../../chart-adapter/useChartSurfaceRuntime.js";
 import { ChartErrorBoundary } from "../../app/AppProviders.js";
 import { drawingToolWhenInteractionReady } from "../../app/drawingInteractionReadiness.js";
 import DrawingToolbar from "../../components/DrawingToolbar.js";
@@ -179,12 +179,18 @@ function StrategyResearchChartPanes({
   });
   useEffect(() => {
     overlaySource?.setSeries(runtime.seriesStore);
-    return () => overlaySource?.setSeries(null);
-  }, [overlaySource, runtime.seriesStore]);
-  const handleVisibleRange = useCallback((range: unknown) => {
-    onVisibleRangeChange(range);
-    overlaySource?.setVisibleRange(range as Parameters<StrategyOverlaySource["setVisibleRange"]>[0]);
-  }, [onVisibleRangeChange, overlaySource]);
+    // A run may finish after the first viewport event. Use the painted
+    // range immediately, without waiting for a user scroll or a saved range.
+    const surface = chartSurfaceRef.current;
+    const unsubscribe = overlaySource && surface
+      ? surface.subscribeLinkedViewportReady(() => overlaySource.setVisibleRange(surface.getVisibleRange()))
+      : undefined;
+    return () => { unsubscribe?.(); overlaySource?.setSeries(null); };
+  }, [chartSurfaceRef, overlaySource, runtime.seriesStore]);
+  const handleViewport = useCallback((range: ChartSurfaceVisibleRange) => {
+    indicators.actions.ensureVisibleIndicatorRange(range);
+    overlaySource?.setVisibleRange(range);
+  }, [indicators.actions, overlaySource]);
   useEffect(() => {
     if (focusRequest === null) return undefined;
     let active = true;
@@ -229,8 +235,8 @@ function StrategyResearchChartPanes({
           ...researchChartAppearance(settings, resolvedTheme),
           timezone: settings.timezone ?? manifest.timezone,
           savedVisibleRange,
-          onViewportRangeChange: indicators.actions.ensureVisibleIndicatorRange,
-          onVisibleRangeChange: handleVisibleRange,
+          onViewportRangeChange: handleViewport,
+          onVisibleRangeChange,
           followLatest: false,
           drawingTool,
           onDrawingToolChange: drawings.actions.setDrawingTool,
