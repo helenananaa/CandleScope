@@ -896,6 +896,13 @@ class AlertRuntimeEngine:
 
         condition = ""
         trace = evaluation.get("trace")
+        # The editor wraps even a single condition in an AND group. Use the
+        # actual predicate in messages, while preserving NOT and compound rules.
+        while isinstance(trace, dict) and trace.get("op") in ("AND", "OR"):
+            children = trace.get("children")
+            if not isinstance(children, list) or len(children) != 1:
+                break
+            trace = children[0]
         if isinstance(trace, dict):
             condition = str(trace.get("summary") or "")
 

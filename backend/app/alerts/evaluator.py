@@ -363,7 +363,9 @@ class AlertEvaluator:
             elif right_spec.get("type") == "percent":
                 right = f"{right_spec.get('value', '?')}%"
             else:
-                right = right_spec.get("value") or right_spec.get("field") or "?"
+                right = right_spec.get("value")
+                if right is None:
+                    right = right_spec.get("field") or "?"
         else:
             right = right_spec
         return f"{left_key} {comparator} {right}"

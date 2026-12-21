@@ -197,6 +197,30 @@ def test_alert_runtime_subscribes_and_triggers_on_bar_event(tmp_path: Path) -> N
     asyncio.run(_run())
 
 
+def test_alert_message_includes_single_comparison_instead_of_group_size(tmp_path: Path) -> None:
+    async def _run() -> None:
+        facade = AlertFacade(store_path=tmp_path / "alerts.json")
+        for threshold in (1000, 0):
+            rule = facade.save_rule(_rule_payload(
+                expression={"op": "AND", "children": [
+                    {"left": "close", "comparator": ">", "right": {"type": "number", "value": threshold}},
+                ]},
+                actions=[{"type": "in_app", "enabled": True,
+                          "config": {"template": "{{symbol}} {{interval}} {{condition}} = {{value}}"}}],
+            ))
+            runtime = AlertRuntimeEngine(facade=facade, data_manager=FakeDataManager([]))
+            await runtime.start()
+            try:
+                event = await runtime.evaluate_event(rule["id"], _bar_event(1001))
+                assert event is not None
+                assert event["message"] == f"BTCUSDT 1m close > {threshold} = 1001"
+                assert facade.list_history(rule_id=rule["id"])[0]["message"] == event["message"]
+            finally:
+                await runtime.stop()
+
+    asyncio.run(_run())
+
+
 def test_alert_runtime_respects_max_triggers(tmp_path: Path) -> None:
     async def _run() -> None:
         facade = AlertFacade(store_path=tmp_path / "alerts.json")
