@@ -1,3 +1,5 @@
+import { DISPLAY_DEADLINE_MS, scheduleDisplayFrame, type DisplayFrameClock } from "../../shared/displayFrame.js";
+
 export type ChartWorkTier = "focused" | "hidden" | "minimized" | "visible-secondary";
 
 export type ChartWorkLane =
@@ -123,8 +125,7 @@ export class ChartWorkScheduler {
   private readonly maxFrameTasksPerFrame: number;
   private readonly maxFrameWorkMs: number;
   private readonly now: () => number;
-  private readonly requestFrame: (callback: () => void) => number;
-  private readonly cancelFrame: (handle: number) => void;
+  private readonly frameClock: DisplayFrameClock<number>;
   private readonly yieldFrameBetweenTasks: boolean;
   private readonly appBudget: ChartWorkSchedulerOptions["appBudget"];
   private readonly cells = new Map<string, CellState>();
@@ -133,7 +134,7 @@ export class ChartWorkScheduler {
   private readonly lastServedCell = new Map<string, string>();
   private activeAsync = 0;
   private activeHydration = 0;
-  private frameHandle: number | null = null;
+  private cancelFrame: (() => void) | null = null;
   private yieldNextFrame = false;
   private nextSequence = 0;
   private nextFrameHandle = 0;
@@ -161,8 +162,10 @@ export class ChartWorkScheduler {
     );
     this.maxFrameWorkMs = Math.max(1, options.maxFrameWorkMs ?? 8);
     this.now = options.now || Date.now;
-    this.requestFrame = options.requestFrame || defaultRequestFrame;
-    this.cancelFrame = options.cancelFrame || defaultCancelFrame;
+    this.frameClock = {
+      request: options.requestFrame ?? defaultRequestFrame,
+      cancel: options.cancelFrame ?? defaultCancelFrame,
+    };
     this.yieldFrameBetweenTasks = options.yieldFrameBetweenTasks ?? false;
     this.appBudget = options.appBudget ?? null;
   }
@@ -343,13 +346,13 @@ export class ChartWorkScheduler {
       task.reject(new ChartWorkDroppedError(`Cell ${cellId} was unregistered`));
     }
     this.cells.delete(cellId);
+    this.reconcileFrame();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.frameHandle !== null) this.cancelFrame(this.frameHandle);
-    this.frameHandle = null;
+    this.cancelPendingFrame();
     this.yieldNextFrame = false;
     this.frameQueue.clear();
     const error = new ChartWorkDroppedError("Chart work scheduler was disposed");
@@ -409,11 +412,6 @@ export class ChartWorkScheduler {
       state.diagnostics.dropped += 1;
       this.incrementPending(state, task.lane, -1);
     }
-    if (this.frameQueue.size === 0 && this.frameHandle !== null) {
-      this.cancelFrame(this.frameHandle);
-      this.frameHandle = null;
-      this.yieldNextFrame = false;
-    }
   }
 
   private isDisplayEligible(task: FrameTask): boolean {
@@ -422,32 +420,44 @@ export class ChartWorkScheduler {
   }
 
   private reconcileFrame(): void {
-    if (![...this.frameQueue.values()].some(task => this.isDisplayEligible(task)) && this.frameHandle !== null) {
-      this.cancelFrame(this.frameHandle);
-      this.frameHandle = null;
+    if (![...this.frameQueue.values()].some(task => this.isDisplayEligible(task))) {
+      this.cancelPendingFrame();
       this.yieldNextFrame = false;
+      return;
     }
     this.scheduleFrame();
   }
 
+  private cancelPendingFrame(): void {
+    this.cancelFrame?.();
+    this.cancelFrame = null;
+  }
+
   private scheduleFrame(): void {
-    if (this.frameHandle !== null || this.disposed
+    if (this.cancelFrame || this.disposed
       || ![...this.frameQueue.values()].some(task => this.isDisplayEligible(task))) return;
-    this.frameHandle = this.requestFrame(() => {
-      this.frameHandle = null;
-      this.flushFrames();
+    this.cancelFrame = scheduleDisplayFrame(this.frameClock, () => {
+      this.cancelFrame = null;
+      try {
+        this.flushFrames();
+      } finally {
+        this.scheduleFrame();
+      }
     });
   }
 
   private flushFrames(): void {
     if (this.yieldNextFrame) {
       this.yieldNextFrame = false;
-      this.scheduleFrame();
       return;
     }
     const sortTime = this.now();
     const tasks = [...this.frameQueue.values()].filter(task => this.isDisplayEligible(task)).sort((left, right) => {
-      // Candle publication cannot be starved by a focused indicator preview.
+      // Prefer candles normally. Once overdue, preserve queue order across lanes
+      // so a stream of expensive candle updates cannot starve indicator previews.
+      if (sortTime - Math.min(left.createdAt, right.createdAt) >= DISPLAY_DEADLINE_MS) {
+        return left.sequence - right.sequence;
+      }
       const laneDelta = Number(left.lane !== "candle-display") - Number(right.lane !== "candle-display");
       if (laneDelta) return laneDelta;
       // A continuously busy focused chart must still let older secondary work run.
@@ -473,7 +483,6 @@ export class ChartWorkScheduler {
     if (committed > 0 && this.frameQueue.size > 0 && this.yieldFrameBetweenTasks) {
       this.yieldNextFrame = true;
     }
-    this.scheduleFrame();
   }
 
   private scheduleDrain(): void {

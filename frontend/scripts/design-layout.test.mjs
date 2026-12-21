@@ -38,7 +38,7 @@ test("the audit covers four widths and the longest languages, dark theme unless 
   const args = parseArgs(["--locales", "en,ru", "--viewports", "1024x768"]);
   assert.deepEqual(args.locales, ["en", "ru"]);
   assert.deepEqual(args.themes, ["dark"]);
-  assert.match(args.out, /output\/design-layout\//);
+  assert.match(args.out.replaceAll("\\", "/"), /output\/design-layout\//);
   // Scroll containers do not cut text; a chevron drawn over a select takes its room; overlaps are
   // measured on what is shown, and a button a field keeps room for is not on top of it.
   assert.match(AUDIT, /scrolls\(ns\)\) break/);

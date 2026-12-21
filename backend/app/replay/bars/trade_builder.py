@@ -594,7 +594,20 @@ class TradeReplayBarBuilder:
         virtual_time_ms: int,
     ) -> Mapping[str, object]:
         del open_order_disposition, position_disposition
-        return self.finalize_bars(virtual_time_ms=virtual_time_ms)
+        cutoff = validate_timestamp_ms(virtual_time_ms, field_name="virtual_time_ms")
+        if cutoff == self._replay_end_time_ms:
+            return self.finalize_bars(virtual_time_ms=cutoff)
+        if not self._replay_start_ms <= cutoff < self._replay_end_time_ms or (
+            self._last_trade_time_ms is not None and cutoff < self._last_trade_time_ms
+        ):
+            raise ReplayDomainError(
+                ReplayErrorCode.DATASET_MISMATCH,
+                "aggregate-trade session end is outside the revealed range",
+            )
+        # A manual stop seals the observed prefix. Only exhaustion proves the
+        # last bucket complete and permits filling gaps to the frozen terminal.
+        self._finalized = True
+        return {}
 
     def replace_projection(self) -> dict[str, object]:
         return self._with_preview(self._bar_builder.replace_projection())

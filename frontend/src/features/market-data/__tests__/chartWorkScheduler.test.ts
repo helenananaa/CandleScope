@@ -59,6 +59,74 @@ test("display precedes preview and an expensive frame yields without an empty fr
   assert.deepEqual(painted, ["a", "b", "a-next", "preview"]);
 });
 
+test("a stalled animation frame publishes the latest visible data once, without delaying newer work", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const frames: Array<() => void> = [];
+  const painted: number[] = [];
+  const cancelled: number[] = [];
+  const scheduler = new ChartWorkScheduler({
+    requestFrame: cb => frames.push(cb),
+    cancelFrame: id => cancelled.push(id),
+  });
+  scheduler.registerCell("a", "focused");
+  scheduler.enqueueFrame("a", "candle-display", "bars", () => painted.push(1));
+  t.mock.timers.tick(200);
+  scheduler.enqueueFrame("a", "candle-display", "bars", () => painted.push(2));
+  assert.equal(painted.length, 0);
+  t.mock.timers.tick(50);
+  assert.deepEqual(painted, [2]);
+  assert.deepEqual(cancelled, [1]);
+  scheduler.enqueueFrame("a", "candle-display", "bars", () => painted.push(3));
+  frames[0]!(); // Already queued by the host when the timer won.
+  assert.deepEqual(painted, [2]);
+  frames[1]!();
+  t.mock.timers.tick(500);
+  assert.deepEqual(painted, [2, 3]);
+  assert.equal(scheduler.diagnostics().pendingFrames, 0);
+});
+
+test("frame deadlines respect hidden windows, cancelled previews and disposal", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const frames: Array<() => void> = [];
+  const painted: string[] = [];
+  const scheduler = new ChartWorkScheduler({ requestFrame: cb => frames.push(cb), cancelFrame: () => {} });
+  scheduler.registerCell("a", "focused");
+  const preview = scheduler.frameScheduler("a");
+  scheduler.enqueueFrame("a", "candle-display", "bars", () => painted.push("bars"));
+  const request = preview.request(() => painted.push("cancelled"));
+  scheduler.setWindowVisible(false);
+  t.mock.timers.tick(1000);
+  preview.cancel(request);
+  scheduler.setWindowVisible(true);
+  frames[0]!();
+  assert.equal(painted.length, 0);
+  t.mock.timers.tick(250);
+  assert.deepEqual(painted, ["bars"]);
+  preview.request(() => painted.push("disposed"));
+  scheduler.dispose();
+  t.mock.timers.tick(1000);
+  frames.forEach(frame => frame());
+  assert.deepEqual(painted, ["bars"]);
+});
+
+test("continuous expensive candle updates cannot starve a pending indicator preview", () => {
+  let now = 0;
+  const frames: Array<() => void> = [];
+  const painted: string[] = [];
+  const scheduler = new ChartWorkScheduler({
+    now: () => now, requestFrame: cb => frames.push(cb), cancelFrame: () => {}, maxFrameTasksPerFrame: 1,
+  });
+  scheduler.registerCell("a", "focused");
+  scheduler.frameScheduler("a").request(() => painted.push("preview"));
+  for (; now <= 260; now += 20) {
+    scheduler.enqueueFrame("a", "candle-display", "bars", () => painted.push("bars"));
+    frames.shift()!();
+  }
+  assert.equal(painted[0], "bars");
+  assert.ok(painted.includes("preview"));
+  scheduler.dispose();
+});
+
 test("replaceable Canvas fan-out is staggered across bounded animation frames", () => {
   const frames: Array<() => void> = [];
   const commits: string[] = [];

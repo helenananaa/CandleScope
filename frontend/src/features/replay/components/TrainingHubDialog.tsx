@@ -158,8 +158,9 @@ function TrainingRunCreatePanel({ runtime, onPrepareData, launchLabel }: Trainin
     patchDraft(runtime, { allowedMutations: [...new Set(next)] });
   };
   const aggEnabled = Boolean(runtime.capabilities?.sources.agg_trade.enabled);
+  const aggSyncing = !aggEnabled && runtime.capabilities?.sources.agg_trade.reason === "OFFICIAL_CATALOG_SYNCING";
   const aggHint = t(
-    !aggEnabled && runtime.capabilities?.sources.agg_trade.reason === "OFFICIAL_CATALOG_SYNCING"
+    aggSyncing
       ? "replay.hub.catalogSyncing"
       : runtime.capabilities?.sources.agg_trade.fidelity === "USER_MARKET_TRADE_COVERAGE"
         ? "local.localOnly" : "replay.hub.aggHint",
@@ -592,7 +593,7 @@ function TrainingRunCreatePanel({ runtime, onPrepareData, launchLabel }: Trainin
             </dl>
           </section>
           {evaluation.errors.length > 0 && (
-            <InlineAlert tone="danger">
+            <InlineAlert tone={draft.sourceKind === "AGG_TRADE" && aggSyncing && evaluation.errors.length === 1 ? "info" : "danger"}>
               <ul className="training-hub-error-list">{evaluation.errors.map((message) => <li key={message}>{message}</li>)}</ul>
             </InlineAlert>
           )}

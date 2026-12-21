@@ -28,3 +28,10 @@ test("the new alert form is numbered sections of kit fields, with the dry run fo
   assert.match(html, /当前价 69,318\.23/, "the current chart's price sits under the product");
   assert.match(html, /class="alert-panel-footer".*创建警报/s);
 });
+
+test("the preview uses the same effective period as the form when the chart has none", () => {
+  const html = renderToStaticMarkup(<AlertsPanel isOpen onClose={() => undefined}
+    currentSymbol="ETHUSDT" currentMarketType="spot" currentExchange="binance" currentInterval="" displayPrice={1500} />);
+  assert.match(html, /<option selected="">1m<\/option>/);
+  assert.match(html, /ETHUSDT 1m：当/);
+});

@@ -31,6 +31,15 @@ const entries: PluginChartRenderEntry[] = [
   },
 ];
 
+test("price-following overlays do not expand the chart beyond other plugins", () => {
+  const primitive = new PluginChartLayerPrimitive("above-series");
+  const overlay = { ...entries[0]!, affectsPriceScale: false };
+  primitive.setEntries([overlay]);
+  assert.equal(primitive.autoscaleInfo(), null);
+  primitive.setEntries([overlay, ...entries]);
+  assert.deepEqual(primitive.autoscaleInfo()?.priceRange, { minValue: 10, maxValue: 14 });
+});
+
 test("plugin chart primitives isolate z-order and contribute bounded autoscale ranges", () => {
   const above = new PluginChartLayerPrimitive("above-series");
   const below = new PluginChartLayerPrimitive("below-series");

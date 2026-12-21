@@ -110,6 +110,34 @@ def test_every_trade_builds_exchange_parity_bars(display_interval: str) -> None:
     assert report.checked_bars == len(reference)
 
 
+def test_manual_stop_seals_only_observed_trades_and_keeps_full_range_checks() -> None:
+    end = START_MS + 5 * MINUTE_MS - 1
+    builder = TradeReplayBarBuilder(
+        base_interval="1m",
+        display_interval="1m",
+        replay_start_ms=START_MS,
+        replay_end_time_ms=end,
+    )
+    trade = _trade(0, minute=0)
+    builder.apply_trade(trade)
+    prefix = builder.replace_projection()
+    with pytest.raises(ReplayDomainError, match="terminal time"):
+        builder.finalize_bars(virtual_time_ms=trade.trade_time_ms)
+    for cutoff in (START_MS - 1, trade.trade_time_ms - 1, end + 1):
+        with pytest.raises(ReplayDomainError) as exc:
+            builder.finalize_session(
+                virtual_time_ms=cutoff, open_order_disposition="expire", position_disposition="keep"
+            )
+        assert exc.value.code is ReplayErrorCode.DATASET_MISMATCH
+    builder.finalize_session(
+        virtual_time_ms=trade.trade_time_ms, open_order_disposition="expire", position_disposition="keep"
+    )
+    assert builder.replace_projection() == prefix
+    assert not builder.closed_bars
+    with pytest.raises(ReplayDomainError, match="finalized"):
+        builder.apply_trade(_trade(1, minute=0, offset_ms=1_000))
+
+
 def test_empty_minutes_use_previous_close_without_execution_volume() -> None:
     first = _trade(0, minute=0, price="100")
     second = _trade(1, minute=3, price="103", raw_count=4)

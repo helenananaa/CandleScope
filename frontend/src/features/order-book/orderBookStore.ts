@@ -1,3 +1,4 @@
+import { scheduleDisplayFrame } from "../../shared/displayFrame.js";
 import type {
   OrderBookBook,
   OrderBookConnectionStatus,
@@ -36,7 +37,7 @@ export function createOrderBookStore(
   const listeners = new Set<() => void>();
   let current = initialSnapshot();
   let pendingBook: OrderBookBook | null = null;
-  let frameHandle: number | null = null;
+  let cancelFrame: (() => void) | null = null;
   let destroyed = false;
 
   const notify = () => {
@@ -51,12 +52,12 @@ export function createOrderBookStore(
 
   const cancelPending = () => {
     pendingBook = null;
-    if (frameHandle !== null) scheduler.cancel(frameHandle);
-    frameHandle = null;
+    cancelFrame?.();
+    cancelFrame = null;
   };
 
   const flush = () => {
-    frameHandle = null;
+    cancelFrame = null;
     const book = pendingBook;
     pendingBook = null;
     if (!book || destroyed) return;
@@ -80,7 +81,7 @@ export function createOrderBookStore(
       const latest = pendingBook?.topic === book.topic ? pendingBook : current.book;
       if (latest?.topic === book.topic && latest.revision >= book.revision) return;
       pendingBook = book;
-      if (frameHandle === null) frameHandle = scheduler.request(flush);
+      if (!cancelFrame) cancelFrame = scheduleDisplayFrame(scheduler, flush);
     },
     publishStatus: (status, options = {}) => {
       cancelPending();

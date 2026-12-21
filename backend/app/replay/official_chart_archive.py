@@ -106,7 +106,7 @@ class OfficialChartArchive:
                 self._day_bindings.move_to_end(path)
                 return selected
         try:
-            payload = json.loads(path.read_text())
+            payload = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         month = payload.get("month")

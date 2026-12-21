@@ -2,6 +2,7 @@ import { formatUtcDateTimeInput, parseUtcDateTimeInput } from "../../utils/utcDa
 export const formatUtcReplayStartInput = formatUtcDateTimeInput;
 export const parseUtcReplayStartInput = parseUtcDateTimeInput;
 import { t } from "../../i18n/index.js";
+import { trainingSourceKindLabel } from "./trainingHubLabels.js";
 import type { ReplayCapabilities, ReplayCatalog, ReplayCatalogEntry } from "./replayTypes.js";
 import { capabilityRoleContract, HEDGE_PUBLIC_HISTORY } from "../exchange-support/capabilityRoles.js";
 import { isDerivativeMarketType } from "../exchange-support/exchangeSupportModel.js";
@@ -279,20 +280,27 @@ export function requiresBlindTrainingCatalog(
 }
 
 
+function sourceErrors(kind: ReplayV2SourceKind, capabilities: ReplayCapabilities): string[] {
+  const errors: string[] = [];
+  const source = kind === "BAR" ? capabilities.sources.bar : capabilities.sources.agg_trade;
+  if (!capabilities.enabled || !capabilities.available) errors.push(t("replay.err.unavailable"));
+  if (capabilities.persistence.degraded) errors.push(t("replay.err.degraded"));
+  if (!source.enabled) {
+    errors.push(source.reason === "OFFICIAL_CATALOG_SYNCING"
+      ? t("replay.hub.catalogSyncing")
+      : t("replay.err.sourceOff", { kind: trainingSourceKindLabel(kind) }));
+  }
+  return errors;
+}
+
 export function evaluateTrainingRunDraft(
   draft: TrainingRunDraft,
   capabilities: ReplayCapabilities,
   catalog: ReplayCatalog,
   segmentPlan: ReplaySegmentPreparePlan | null = null,
 ): TrainingRunDraftEvaluation {
-  const errors: string[] = [];
+  const errors = sourceErrors(draft.sourceKind, capabilities);
   const entry = matchingEntry(draft, catalog);
-  const source = draft.sourceKind === "BAR"
-    ? capabilities.sources.bar
-    : capabilities.sources.agg_trade;
-  if (!capabilities.enabled || !capabilities.available) errors.push(t("replay.err.unavailable"));
-  if (capabilities.persistence.degraded) errors.push(t("replay.err.degraded"));
-  if (!source.enabled) errors.push(t("replay.err.sourceOff", { kind: draft.sourceKind }));
   if (!entry) errors.push(t("replay.err.notInCatalog"));
   if (entry && !entry.base_intervals.includes(draft.baseInterval)) {
     errors.push(t("replay.err.baseNotCovered"));
@@ -478,12 +486,7 @@ export function evaluateTrainingRunSetupDraft(
     && Math.ceil((lastStart + draft.forwardCacheMs) / 60_000) * 60_000 > Math.floor(nowMs / 60_000) * 60_000) {
     errors.push(t("replay.err.futureInput"));
   }
-  const source = draft.sourceKind === "BAR"
-    ? capabilities.sources.bar
-    : capabilities.sources.agg_trade;
-  if (!capabilities.enabled || !capabilities.available) errors.push(t("replay.err.unavailable"));
-  if (capabilities.persistence.degraded) errors.push(t("replay.err.degraded"));
-  if (!source.enabled) errors.push(t("replay.err.sourceOff", { kind: draft.sourceKind }));
+  errors.push(...sourceErrors(draft.sourceKind, capabilities));
   if (draft.startMode === "MANUAL" && draft.requestedStartMs === null) {
     errors.push(t("replay.err.manualUtc"));
   }

@@ -77,6 +77,7 @@ import { handleReplayShortcut } from "./replayShortcuts.js";
 import { buildReplayPositionHlines } from "./replayPositionHlines.js";
 import { replayChartEventBarTime, replayChartNotePoints, replayHeaderPrice, useReplayChartNoteVersions } from "./replayChartAnnotations.js";
 import { replayChartTradeInputs, replayFillMarkerText } from "./replayChartTradeInputs.js";
+import { currentProtectionQuantity } from "./positionProtection.js";
 import type { ChartAccountOverlaySettings } from "../chart-workspace/chartAccountOverlaySettings.js";
 import {
   formatReplayTimeAxisLabel,
@@ -1015,11 +1016,13 @@ export default function ReplayTrainingPageShell({
         : order.order_type === "TAKE_PROFIT_MARKET"
           ? t("replay.shell.takeProfit", {}, locale)
           : t("replay.shell.order", {}, locale);
+      const quantity = currentProtectionQuantity(portfolio?.positions ?? [], selectedTrackId, order)
+        ?? order.remaining_quantity;
       lines.push({
         id: `replay-order-${order.order_id}`,
         pane: "main",
         price: orderPrice,
-        title: `${protection} ${order.side === "BUY" ? t("replay.shell.buy", {}, locale) : t("replay.shell.sell", {}, locale)} ${order.remaining_quantity}`,
+        title: `${protection} ${order.side === "BUY" ? t("replay.shell.buy", {}, locale) : t("replay.shell.sell", {}, locale)} ${quantity}`,
         color: order.order_type === "STOP_MARKET"
           ? "#e11d48"
           : order.order_type === "TAKE_PROFIT_MARKET"
@@ -1470,6 +1473,7 @@ export default function ReplayTrainingPageShell({
           >
             <ReplayTrainingResultsPanel
               runId={integrityRuntime.runId}
+              accountAsset={runtime.store.account?.quote_asset ?? activeSelectedTrack?.settlement_asset ?? ""}
               integrityRuntime={integrityRuntime}
               trainingState={effectiveState}
               liveTrackIds={viewer.marketTracks?.tracks.map((track) => track.track_id) ?? []}

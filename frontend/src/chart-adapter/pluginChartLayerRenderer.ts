@@ -336,6 +336,7 @@ export class PluginChartLayerPrimitive {
       maxValue = Math.max(maxValue, price);
     };
     for (const entry of this.entries) {
+      if (entry.affectsPriceScale === false) continue;
       const item = entry.item;
       if (item.type === "polyline") {
         for (const point of item.points) include(point.price);

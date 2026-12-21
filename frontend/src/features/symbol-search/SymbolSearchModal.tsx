@@ -166,6 +166,12 @@ export default function SymbolSearchModal(props: SymbolSearchModalProps) {
             {t("search.failed")}
           </InlineAlert>
         )}
+        {assetClass === "stock" && scope === "all" && !status.error && !status.loading && !status.refreshing
+          && filteredSymbols.length > 0 && filteredSymbols.every(symbol => venueContractUnderlying(symbol)) && (
+          <InlineAlert tone="info" className="sym-modal-alert">
+            {t("search.stockSourceHint", { path: `${t("settings.title")} → ${t("settings.category.dataSources")}` })}
+          </InlineAlert>
+        )}
 
         <div className="sym-modal-table-header" aria-hidden="true">
           <span className="sym-modal-col-fav" />

@@ -2922,6 +2922,8 @@ export function useIndicatorRuntime(
       chartDataLength: chartData.length,
       chartDataReady,
       initialHistoryPending,
+      indicatorWindowDeferred: chartDataMeta?.indicatorWindowDeferred === true,
+      initialHydrationSettled: hostedSubscriptionUpdatesReady,
     })) return;
     const hostedIndicators = getVisibleHostedIndicators(activeIndicators);
     if (hostedIndicators.length === 0) return;
@@ -2987,7 +2989,8 @@ export function useIndicatorRuntime(
     chartData,
     chartDataReady,
     currentInitialHydrationSignature,
-    historyWindowPending,
+    chartDataMeta?.indicatorWindowDeferred,
+    hostedSubscriptionUpdatesReady,
     initialHistoryPending,
     interval,
     requestIndicatorRange,

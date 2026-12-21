@@ -33,6 +33,23 @@ function createManualScheduler() {
   };
 }
 
+test("a stalled frame cannot pin a visible quote or resurrect cancelled ticks", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const manual = createManualScheduler();
+  const controller = createWatchlistPriceStore(manual.scheduler);
+  const symbol = "binance:spot:ETHUSDT";
+  controller.enqueue([{ symbol, price: 100 }]);
+  controller.enqueue([{ symbol, price: 101 }]);
+  t.mock.timers.tick(250);
+  assert.equal(controller.store.getSymbolSnapshot(symbol)?.price, 101);
+  assert.equal(manual.cancelCount, 1);
+  controller.enqueue([{ symbol, price: 102 }]);
+  controller.cancelPending();
+  t.mock.timers.tick(250);
+  assert.equal(controller.store.getSymbolSnapshot(symbol)?.price, 101);
+  controller.dispose();
+});
+
 test("watchlist price store coalesces packets and publishes the latest symbol tick once per frame", () => {
   const manual = createManualScheduler();
   const controller = createWatchlistPriceStore(manual.scheduler);

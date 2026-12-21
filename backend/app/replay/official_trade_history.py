@@ -60,7 +60,7 @@ class OfficialTradeHistoryRepository:
         return self._path(revision).is_file()
 
     def _load(self, revision, symbol, interval, exchange=None, market_type=None):
-        payload = json.loads(self._path(revision).read_text())
+        payload = json.loads(self._path(revision).read_text(encoding="utf-8"))
         if (
             canonical_sha256(payload) != revision
             or payload["identity"]

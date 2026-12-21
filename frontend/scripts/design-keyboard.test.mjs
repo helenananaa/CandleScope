@@ -36,7 +36,7 @@ test("the audit runs the dark theme unless asked, and only spinners may keep mov
   const args = parseArgs(["--states", "market", "--max-stops", "40"]);
   assert.deepEqual(args.themes, ["dark"]);
   assert.equal(args.maxStops, 40);
-  assert.match(args.out, /output\/design-keyboard\//);
+  assert.match(args.out.replaceAll("\\", "/"), /output\/design-keyboard\//);
   assert.ok(ALLOWED_REDUCED_MOTION.test("sym-spin"));
   assert.ok(!ALLOWED_REDUCED_MOTION.test("ui-fade-in"));
   // Focus styles that fade in are read once their transition has finished.

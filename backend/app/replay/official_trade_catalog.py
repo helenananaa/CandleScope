@@ -64,7 +64,7 @@ class OfficialAggTradeArchive(RemoteRawAggTradeArchive):
 
     def needs_catalog_refresh(self):
         try:
-            state = json.loads((self.catalog_root / "discovery.json").read_text())
+            state = json.loads((self.catalog_root / "discovery.json").read_text(encoding="utf-8"))
             return (state["symbols"] != list(self.symbols)
                     or time.time() - state["completed_at"] > 3600)
         except (OSError, ValueError, KeyError):
@@ -122,7 +122,8 @@ class OfficialAggTradeArchive(RemoteRawAggTradeArchive):
     def _prune_catalog(self):
         with self._catalog_io_lock, _archive_mutation_lock(self.catalog_root / ".metadata.lock"):
             try:
-                index = RemoteAggTradeIndex.from_dict(json.loads((self.catalog_root / "trade-index.json").read_text()))
+                current = self.catalog_root / "trade-index.json"
+                index = RemoteAggTradeIndex.from_dict(json.loads(current.read_text(encoding="utf-8")))
             except (OSError, ValueError, ReplayHistoryArchiveError):
                 return
             paths = [item.path for item in (*index.compatibility_indexes,
@@ -184,7 +185,7 @@ class OfficialAggTradeArchive(RemoteRawAggTradeArchive):
             # listing is temporarily unavailable. Never erase the whole catalog.
             current = self.catalog_root / "trade-index.json"
             if current.exists():
-                payload = json.loads(current.read_text())
+                payload = json.loads(current.read_text(encoding="utf-8"))
                 for item in payload.get("official_availability_indexes", []):
                     if stop.is_set():
                         return

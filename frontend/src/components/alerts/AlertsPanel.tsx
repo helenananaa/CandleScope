@@ -1510,7 +1510,7 @@ export default function AlertsPanel({
                 draft={draft}
                 product={selectedProduct}
                 fallbackSymbol={symbolLabel}
-                interval={intervalLabel}
+                interval={effectiveInterval}
               />
 
               <RuleTestPanel

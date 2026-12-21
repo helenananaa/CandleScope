@@ -273,11 +273,20 @@ export default function TradingAccountsPanel({ context, onOpenQuickReplay, onReq
                   <article key={order.id} className="trading-row" data-compact="true">
                     <div className="trading-row-main">
                       <strong>{order.symbol}</strong>
-                      <DirectionBadge direction={(order.positionSide ? order.positionSide === "LONG" : order.side === "buy") ? "long" : "short"}>
-                        {order.positionSide && t(order.positionSide === "LONG" ? "trading.long" : "trading.short")} {t(`trading.orderTag.${order.tag === "stop_loss" ? "stopLoss" : order.tag === "take_profit" ? "takeProfit" : order.type}` as const)}
+                      <DirectionBadge direction={order.side === "buy" ? "long" : "short"}>
+                        {t(order.side === "buy" ? "trading.ticket.buy" : "trading.ticket.sell")}
+                        {order.positionSide && ` · ${t(order.positionSide === "LONG" ? "trading.long" : "trading.short")}`}
                       </DirectionBadge>
+                      <span>{t(`trading.orderTag.${order.tag === "stop_loss" ? "stopLoss" : order.tag === "take_profit" ? "takeProfit" : order.type}` as const)}</span>
                       <span>{formatQty(workingOrderEffectiveQty(order, summary?.positions ?? []))} @ {formatPrice(order.limitPrice ?? order.stopPrice)}</span>
                     </div>
+                    {(order.bracketStop || order.bracketTarget) && (
+                      <div className="trading-row-levels">
+                        {order.bracketStop && <span>{t("trading.ticket.stopLoss")} {formatPrice(order.bracketStop)}</span>}
+                        {order.bracketStop && order.bracketTarget && " · "}
+                        {order.bracketTarget && <span>{t("trading.ticket.takeProfit")} {formatPrice(order.bracketTarget)}</span>}
+                      </div>
+                    )}
                     <div className="trading-row-actions">
                       <Button size="sm" variant="ghost" onClick={() => { void cancelOrder(order.id); }}>{t("trading.cancel")}</Button>
                     </div>

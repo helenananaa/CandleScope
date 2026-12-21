@@ -184,6 +184,23 @@ test("latest-only store coalesces frames and stale status cancels pending books"
   assert.equal(store.getSnapshot().lastReceivedAtMs, null);
 });
 
+test("a delayed book paint publishes the newest revision and respects a reconnect", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const frames: Array<() => void> = [];
+  const store = createOrderBookStore({ request: cb => frames.push(cb), cancel: () => {} });
+  store.publishBook(parsedBook("partial", 1));
+  store.publishBook(parsedBook("partial", 2));
+  t.mock.timers.tick(250);
+  assert.equal(store.getSnapshot().book?.revision, 2);
+  store.publishBook(parsedBook("partial", 3));
+  store.publishStatus("reconnecting", { clearBook: true });
+  t.mock.timers.tick(500);
+  frames.forEach(frame => frame());
+  assert.equal(store.getSnapshot().status, "reconnecting");
+  assert.equal(store.getSnapshot().book, null);
+  store.destroy();
+});
+
 test("preference loading clamps height and rejects corrupt enum values", () => {
   const values = new Map<string, string>([
     ["candlescope-order-book-height", "9999"],
