@@ -41,6 +41,16 @@ test("metrics flag unstyled classes, raw buttons and native dialogs", () => {
   assert.equal(metrics.nativeDialogs, 1);
 });
 
+test("style metrics treat Windows and POSIX paths consistently", () => {
+  for (const separator of ["/", "\\"]) {
+    const files = ["src/test/fixture.tsx", "src/components/ui/Button.tsx", "src/features/Card.tsx"]
+      .map(file => file.replaceAll("/", separator));
+    const metrics = collectMetrics(files, () => "<button />");
+    assert.equal(metrics.rawButtons, 1);
+    assert.equal(metrics.rawButtonFiles[0].file, files[2]);
+  }
+});
+
 test("metrics count legacy colour token names in stylesheets and components, not theme contract keys", () => {
   const files = {
     "/src/a.css": ".panel { background: var(--bg-primary); border: 1px solid var(--border-color); border-color: red; }",

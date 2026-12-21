@@ -66,7 +66,7 @@ export const RATCHETS = { buttonClassFamilies: 13 };
 
 /** A component's path under src/, with forward slashes (the keys of RAW_BUTTON_EXCEPTIONS). */
 function srcRelative(file) {
-  const normalized = file.split(path.sep).join("/");
+  const normalized = file.replaceAll("\\", "/");
   const at = normalized.lastIndexOf("/src/");
   return at === -1 ? normalized.replace(/^src\//, "") : normalized.slice(at + "/src/".length);
 }
@@ -171,7 +171,7 @@ export function collectMetrics(files, read = (file) => fs.readFileSync(file, "ut
   const styleFiles = files.filter((file) => file.endsWith(".css") || file.endsWith("Styles.tsx"));
   // Components the app ships: not tests, not browser-test harnesses (*.browser.tsx, src/test/).
   const componentFiles = files.filter((file) => file.endsWith(".tsx") && !file.endsWith("Styles.tsx")
-    && !/\.(?:test|browser)\.tsx$/.test(file) && !file.includes(`${path.sep}src${path.sep}test${path.sep}`) && !file.startsWith(`src${path.sep}test${path.sep}`));
+    && !/\.(?:test|browser)\.tsx$/.test(file) && !srcRelative(file).startsWith("test/"));
   const defined = new Set();
   let important = 0;
   let legacyColorTokens = 0;
@@ -198,9 +198,9 @@ export function collectMetrics(files, read = (file) => fs.readFileSync(file, "ut
     const missing = [...classNamesInTsx(source)]
       .filter((name) => !defined.has(name) && !HOOK_CLASSES.has(name) && !/^(is|has)-/.test(name));
     if (missing.length) unstyled.push({ file, classes: missing.sort() });
-    if (!file.includes(`${path.sep}components${path.sep}ui${path.sep}`)) {
+    const relative = srcRelative(file);
+    if (!relative.startsWith("components/ui/")) {
       const count = (source.match(/<button\b/g) ?? []).length;
-      const relative = srcRelative(file);
       const allowed = RAW_BUTTON_EXCEPTIONS[relative] ?? 0;
       if (relative in exceptionUse) exceptionUse[relative] = Math.min(count, allowed);
       if (count > allowed) {
