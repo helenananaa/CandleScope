@@ -95,7 +95,7 @@ export default function ReplayControlBar({ runtime, viewer, playbackRef, publicT
   const [positionDisposition, setPositionDisposition] = useState<"keep" | "mark_close">("keep");
   const [requestedAdvanceBasis, setRequestedAdvanceBasis] = useState<ReplayV2AdvanceBasis | null>(null);
   const [advanceAmount, setAdvanceAmount] = useState(1);
-  const [controlError, setControlError] = useState<string | null>(null);
+  const [controlError, setControlError] = useState<{ message: string; retryEnd?: boolean } | null>(null);
   const [requestedPlaybackRate, setRequestedPlaybackRate] = useState<number | null>(null);
   const endCancelRef = useRef<HTMLButtonElement | null>(null);
   const store = runtime.store;
@@ -168,14 +168,18 @@ export default function ReplayControlBar({ runtime, viewer, playbackRef, publicT
   const summaryBuild = viewer.periodSummary?.status.active_set
     ?? viewer.periodSummary?.status.latest_build
     ?? null;
+  const reportControlError = (cause: unknown, retryEnd = false) => {
+    setControlError({
+      message: cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.control"),
+      retryEnd,
+    });
+  };
   const phase3Command = (
     type: ReplayPhase3ControlType,
     payload: Readonly<Record<string, ReplayV2Json>> = {},
   ) => {
     setControlError(null);
-    void viewer.actions.submitControl(type, payload).catch((cause: unknown) => {
-      setControlError(cause instanceof Error ? describeError(cause, cause.message) : t("replay.rt.control"));
-    });
+    void viewer.actions.submitControl(type, payload).catch(reportControlError);
   };
   const submitCanonicalAdvance = (
     basis: ReplayV2AdvanceBasis,
@@ -195,6 +199,7 @@ export default function ReplayControlBar({ runtime, viewer, playbackRef, publicT
     && !(supportedBases.includes("DISPLAY_BAR") && displayInterval !== null && displayInterval === config?.base_interval);
   const confirmEnd = () => {
     setShowEnd(false);
+    setControlError(null);
     void (async () => {
       const payload = {
         open_order_disposition: openOrderDisposition,
@@ -202,7 +207,7 @@ export default function ReplayControlBar({ runtime, viewer, playbackRef, publicT
       };
       if (effectiveState === "PLAYING") await viewer.actions.submitControl("pause", {});
       await viewer.actions.submitControl("end", payload);
-    })().catch(() => undefined);
+    })().catch((cause: unknown) => reportControlError(cause, true));
   };
 
   return (
@@ -250,7 +255,14 @@ export default function ReplayControlBar({ runtime, viewer, playbackRef, publicT
       )}
       {controlError && (
         <div className="replay-command-error" data-replay-control-error>
-          <InlineAlert tone="danger">{controlError}</InlineAlert>
+          <InlineAlert
+            tone="danger"
+            action={controlError.retryEnd && effectiveState !== "ENDED" && !runtime.commandRecoveryPending ? (
+              <Button size="sm" disabled={disabled} aria-haspopup="dialog" onClick={() => setShowEnd(true)}>
+                {t("shell.retry")}
+              </Button>
+            ) : undefined}
+          >{controlError.message}</InlineAlert>
         </div>
       )}
       {(runtime.commandError || store.error) && (
@@ -344,7 +356,7 @@ export default function ReplayControlBar({ runtime, viewer, playbackRef, publicT
           <Select size="sm" value={displayInterval ?? "1m"}
             disabled={disabled || effectiveState !== "PAUSED"}
             onChange={(event) => { void viewer.actions.setDisplayInterval(event.target.value)
-              .catch((cause: unknown) => setControlError(String(cause))); }}>
+              .catch(reportControlError); }}>
             {replayDisplayIntervalOptions(config?.base_interval ?? "1m", displayInterval ?? "1m")
               .map((interval) => <option key={interval} value={interval}>{interval}</option>)}
           </Select>

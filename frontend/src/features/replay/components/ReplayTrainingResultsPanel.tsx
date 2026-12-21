@@ -76,7 +76,7 @@ export function TradeRow({
           {item.position_side === "BUY" ? t("replay.results.long") : t("replay.results.short")}
         </Badge>
         <span className="replay-training-result-pnl">
-          {decimal(item.gross_realized_pnl, 2, locale)} {item.settlement_asset} · {item.r_multiple === null ? t("replay.results.noPlanR") : `${decimal(item.r_multiple, 2, locale)}R`}
+          {t("replay.results.gross")} {decimal(item.gross_realized_pnl, 6, locale)} {item.settlement_asset} · {item.r_multiple === null ? t("replay.results.noPlanR") : `${decimal(item.r_multiple, 2, locale)}R`}
         </span>
       </div>
       <dl className="replay-training-result-facts">
@@ -207,7 +207,9 @@ export default function ReplayTrainingResultsPanel({
           <div className="replay-training-result-summary">
             <Stat label={t("replay.results.winRate")} value={percent(summary.win_rate)} />
             <Stat label={t("replay.results.payoff")} value={decimal(summary.payoff_ratio, 2, locale)} />
-            <Stat label={t("replay.results.net")} value={`${decimal(summary.net_realized_pnl, 2, locale)} ${summaryAsset}`.trim()}
+            <Stat label={t("replay.results.gross")} value={`${decimal(summary.gross_realized_pnl, 6, locale)} ${summaryAsset}`.trim()} />
+            <Stat label={t("replay.wb.feesPaid")} value={`${decimal(summary.fees_paid, 6, locale)} ${summaryAsset}`.trim()} />
+            <Stat label={t("replay.results.net")} value={`${decimal(summary.net_realized_pnl, 6, locale)} ${summaryAsset}`.trim()}
               tone={net > 0 ? "success" : net < 0 ? "danger" : "neutral"} />
             <Stat label={t("replay.results.drawdown")} value={summary.max_drawdown === null ? "--" : `${decimal(summary.max_drawdown, 2, locale)} ${summaryAsset}`.trim()} />
             <Stat label={t("replay.results.avgR")} value={summary.average_r_multiple === null ? "--" : `${decimal(summary.average_r_multiple, 2, locale)}R`} />

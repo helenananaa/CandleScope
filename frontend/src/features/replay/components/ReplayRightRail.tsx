@@ -1,5 +1,5 @@
 import { useReplayOperations } from "../useReplayOperations.js";
-import { positionProtectionOrders } from "../positionProtection.js";
+import { currentProtectionQuantity, positionProtectionOrders } from "../positionProtection.js";
 import { describeError } from "../../../i18n/serverErrors.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge, Button, Checkbox, Disclosure, EmptyState, Field, InlineAlert, Input, SegmentedControl, Select, Stat, TabPanel, Tabs, Textarea } from "../../../components/ui/index.js";
@@ -2056,6 +2056,9 @@ export function ReplayTradingWorkbench({ runtime, viewer, formatTime }: Pick<Rep
                 const orderTypeValue = recordText(order, "order_type");
                 const orderSide = recordText(order, "side");
                 const reduceOnlyOrder = recordBoolean(order, "reduce_only");
+                const protectedQty = activeTab === "open-orders"
+                  ? currentProtectionQuantity(portfolioPositions, trackId, order)
+                  : null;
                 return (
                   <article className="replay-compact-record" key={`${trackId}:${orderId}`} data-order-status={status}>
                     <header className="replay-record-head">
@@ -2072,6 +2075,7 @@ export function ReplayTradingWorkbench({ runtime, viewer, formatTime }: Pick<Rep
                       <Badge className="replay-order-status" tone={orderStatusTone(status)}>{orderStatusLabel(status)}</Badge>
                     </header>
                     <dl className="replay-metric-flat">
+                      {protectedQty !== null && <div><dt>{t("replay.wb.protectedQty")}</dt><dd>{formatDecimal(protectedQty)}</dd></div>}
                       <div><dt>{t("replay.wb.orderQty")}</dt><dd>{formatDecimal(recordText(order, "quantity"))}</dd></div>
                       <div><dt>{t("replay.wb.filled")}</dt><dd>{formatDecimal(recordText(order, "filled_quantity", "0"))}</dd></div>
                       <div><dt>{t("replay.wb.orderPrice")}</dt><dd>{formatDecimal(orderPrice(order), 6)}</dd></div>
@@ -2090,7 +2094,7 @@ export function ReplayTradingWorkbench({ runtime, viewer, formatTime }: Pick<Rep
                     {editable && (
                       <div className="replay-order-card-actions">
                         {!editing && (
-                          <Button size="sm" variant="ghost" disabled={!commandReady} onClick={() => setReplaceDraft({ trackId, orderId, quantity: recordText(order, "remaining_quantity", recordText(order, "quantity")), price: recordText(order, "limit_price", recordText(order, "stop_price", "")) })}>{t("replay.wb.replace")}</Button>
+                          <Button size="sm" variant="ghost" disabled={!commandReady} onClick={() => setReplaceDraft({ trackId, orderId, quantity: protectedQty ?? recordText(order, "remaining_quantity", recordText(order, "quantity")), price: recordText(order, "limit_price", recordText(order, "stop_price", "")) })}>{t("replay.wb.replace")}</Button>
                         )}
                         <Button size="sm" variant="danger" disabled={!commandReady} onClick={() => void runTrade("cancel_order", { order_id: orderId }, t("replay.paper.cancelPending"), t("replay.paper.cancelOk"))}>{t("replay.wb.cancelOrder")}</Button>
                       </div>

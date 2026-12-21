@@ -10,7 +10,7 @@ function decimalParts(text: string): { units: bigint; scale: number } | null {
 }
 
 /** Order two plain decimal strings (digits with an optional fraction) exactly. */
-function comparePlainDecimals(a: string, b: string): number {
+export function comparePlainDecimals(a: string, b: string): number {
   const [aWhole = "", aFraction = ""] = a.split(".");
   const [bWhole = "", bFraction = ""] = b.split(".");
   const wholeA = aWhole.replace(/^0+(?=\d)/, "");
