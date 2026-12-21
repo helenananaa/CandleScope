@@ -2214,7 +2214,9 @@ class ConservativeBarBroker:
             )
         bar_update: Mapping[str, object] | None = None
         if isinstance(self._bar_builder, TradeReplayBarBuilder):
-            finalized = self._bar_builder.finalize_bars(
+            finalized = self._bar_builder.finalize_session(
+                open_order_disposition=open_order_disposition,
+                position_disposition=position_disposition,
                 virtual_time_ms=virtual_time_ms,
             )
             if finalized:

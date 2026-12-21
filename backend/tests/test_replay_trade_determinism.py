@@ -190,6 +190,59 @@ async def _run(path: str) -> dict[str, object]:
     return result
 
 
+@pytest.mark.parametrize("count,disposition", [(0, "keep"), (2, "keep"), (2, "mark_close")])
+async def test_end_trade_session_at_revealed_cursor_and_restore(count, disposition) -> None:
+    actor, broker = _actor()
+    await actor.start()
+    try:
+        await actor.submit(_command("acquire", CommandType.ACQUIRE_CONTROLLER, 0))
+        if count:
+            await actor.submit(_command("buy", CommandType.PLACE_ORDER, 1, _market_payload()))
+            await actor.submit(_command("step", CommandType.STEP, 2, {"count": count}))
+        before = await actor.snapshot()
+        bars = broker.bar_builder.replace_projection()
+        before_fills = broker.fills
+        before_quantity = broker.position.quantity
+        end = _command("manual", CommandType.END_SESSION, before.revision, {
+            "open_order_disposition": "expire", "position_disposition": disposition,
+        })
+        result = await actor.submit(end)
+        assert result.state is SessionState.ENDED
+        assert result.cursor == before.cursor
+        assert result.cursor.source_sequence == count
+        assert broker.bar_builder.replace_projection() == bars
+        if count:
+            assert len(bars["bars"]) == 1
+            assert not bars["bars"][0]["is_closed"]
+            assert before_fills and before_quantity not in {"0", "2"}
+            assert broker.fills[:len(before_fills)] == before_fills
+            assert not broker.open_orders
+            if disposition == "mark_close":
+                assert len(broker.fills) == len(before_fills) + 1
+                assert broker.fills[-1].quantity == before_quantity
+                assert broker.fills[-1].reason.value == "SESSION_END_MARK_CLOSE"
+                assert broker.fills[-1].event_time_ms == before.cursor.virtual_time_ms
+                assert broker.position.quantity == "0"
+            else:
+                assert broker.fills == before_fills
+                assert broker.position.quantity == before_quantity
+        else:
+            assert not bars["bars"] and not broker.fills
+        assert (await actor.submit(end)).revision == result.revision
+        expected = await _result(actor, broker)
+        checkpoint = await actor.checkpoint()
+    finally:
+        await actor.shutdown()
+
+    reopened, restored = _actor(restore_checkpoint=checkpoint)
+    await reopened.start()
+    try:
+        assert (await reopened.snapshot()).state is SessionState.ENDED
+        assert await _result(reopened, restored) == expected
+    finally:
+        await reopened.shutdown()
+
+
 async def test_trade_step_play_advance_max_and_restore_are_identical(monkeypatch) -> None:
     import threading
 
@@ -304,6 +357,9 @@ async def test_idle_page_read_waits_for_a_quiet_mailbox_and_ends_before_the_acto
     await actor.start()
     scheduled = actor._idle_page_at
     assert scheduled is not None and actor._background_page is None
+    # Both requests can land on one Windows clock tick. A different delay
+    # makes rescheduling observable without sleeping through the first read.
+    monkeypatch.setattr(session, "IDLE_PAGE_READ_DELAY_SECONDS", 0.1)
     await actor.submit(_command("idle-acquire", CommandType.ACQUIRE_CONTROLLER, 0))
     # Every request moves the start; nothing was read ahead yet.
     assert actor._idle_page_at is not None and actor._idle_page_at > scheduled
