@@ -1,3 +1,5 @@
+import { scheduleDisplayFrame } from "../../shared/displayFrame.js";
+
 export interface WatchlistPriceTick extends Record<string, unknown> {
   symbol: string;
   price?: number;
@@ -78,14 +80,14 @@ export function createWatchlistPriceStore(
   scheduler: WatchlistPriceStoreScheduler = defaultScheduler(),
 ): WatchlistPriceStoreController {
   let snapshot = EMPTY_PRICE_SNAPSHOT;
-  let scheduledHandle: unknown | null = null;
+  let cancelFrame: (() => void) | null = null;
   let disposed = false;
   const pending = new Map<string, WatchlistPriceTick>();
   const listeners = new Set<() => void>();
   const symbolListeners = new Map<string, Set<() => void>>();
 
   const flush = (): void => {
-    scheduledHandle = null;
+    cancelFrame = null;
     if (disposed || pending.size === 0) return;
 
     const queued = [...pending.values()];
@@ -134,8 +136,8 @@ export function createWatchlistPriceStore(
   });
 
   const cancelPending = (): void => {
-    if (scheduledHandle !== null) scheduler.cancel(scheduledHandle);
-    scheduledHandle = null;
+    cancelFrame?.();
+    cancelFrame = null;
     pending.clear();
   };
 
@@ -144,8 +146,8 @@ export function createWatchlistPriceStore(
     enqueue(ticks) {
       if (disposed) return;
       for (const tick of ticks) pending.set(tick.symbol, tick);
-      if (pending.size === 0 || scheduledHandle !== null) return;
-      scheduledHandle = scheduler.request(flush);
+      if (pending.size === 0 || cancelFrame) return;
+      cancelFrame = scheduleDisplayFrame(scheduler, flush);
     },
     cancelPending,
     dispose() {

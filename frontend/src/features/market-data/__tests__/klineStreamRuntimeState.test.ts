@@ -338,7 +338,10 @@ for (const [label, freshness, expected] of [
     const bar: KlineBar = { time: epochSeconds(1_800_000_000), open: 1, high: 1, low: 1, close: 1, volume: 1, is_closed: false };
     const feed = partialMock<SeriesDataFeed>({
       subscribeBars: (_series, options) => { stream = options; return socket; },
-      getLatest: async () => { polls += 1; throw new Error("not polled in this test"); },
+      getLatest: async () => {
+        polls += 1;
+        return partialMock<AppliedKlineResult>({ data: [bar], rows: [bar], stale: false, active: true });
+      },
       pendingRepairCount: () => 0,
       pollPendingRepairs: async () => 0,
       seriesKey: () => asSeriesKey("test"),
@@ -366,9 +369,28 @@ for (const [label, freshness, expected] of [
         }, socket);
       });
       assert.equal(status, "live");
-      await act(async () => { t.mock.timers.tick(70_000); });
+      // The last tick arrives halfway between socket pings. At the next
+      // heartbeat the data is still fresh, but at 45s it has aged by 30s.
+      const sendBar = () => stream!.onKline?.({
+        interval: "5m", tick: bar,
+        message: { type: "kline", interval: "5m", data: bar, event_type: "bar.updated" },
+      }, socket);
+      await act(async () => { t.mock.timers.tick(15_000); sendBar(); });
+      await act(async () => { t.mock.timers.tick(15_000); });
+      await act(async () => { t.mock.timers.tick(14_999); });
+      assert.equal(status, "live");
+      assert.equal(polls, 0);
+      await act(async () => { t.mock.timers.tick(501); });
+      assert.equal(status, expected, "expiry must not wait for another socket heartbeat");
+      await act(async () => { t.mock.timers.tick(1_000); });
+      assert.equal(polls, expected === "live" ? 0 : 1);
+      await act(async () => { t.mock.timers.tick(38_500); });
       assert.equal(status, expected);
       if (expected === "live") assert.equal(polls, 0);
+      const observed = polls;
+      await act(async () => { sendBar(); t.mock.timers.tick(2_000); });
+      assert.equal(status, "live");
+      assert.equal(polls, observed, "new realtime data releases the HTTP fallback");
     } finally {
       await act(async () => { root.unmount(); });
     }

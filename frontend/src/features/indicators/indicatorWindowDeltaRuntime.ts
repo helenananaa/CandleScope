@@ -69,12 +69,19 @@ export function canStartIndicatorProgressiveHydration({
   chartDataLength,
   chartDataReady,
   initialHistoryPending,
+  indicatorWindowDeferred = false,
+  initialHydrationSettled = false,
 }: {
   chartDataLength: number;
   chartDataReady: boolean;
   initialHistoryPending: boolean;
+  indicatorWindowDeferred?: boolean;
+  initialHydrationSettled?: boolean;
 }): boolean {
-  return chartDataReady && chartDataLength > 0 && initialHistoryPending;
+  // A repair can outlive the initial viewport retry. New indicators still
+  // need a preview, but an already hydrated set must not replay it on prepend.
+  return chartDataReady && chartDataLength > 0 && !initialHydrationSettled
+    && (initialHistoryPending || indicatorWindowDeferred);
 }
 
 export function canStartIndicatorAutoRightCatchup({

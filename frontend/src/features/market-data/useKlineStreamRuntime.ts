@@ -52,9 +52,8 @@ export function sharedKlineFreshnessMsFor(protocolFeatures: ReadonlySet<string>)
 }
 const WS_INITIAL_FALLBACK_DELAY = 4_000;
 const POLLING_INTERVAL_MS = 1_000;
-// This timer only checks whether an exact-range repair is due. The feed keeps
-// the network backoff and single-flight ownership, so a short scheduler tick
-// removes three-second completion quantization without increasing request rate.
+// Check repair deadlines and stream freshness locally. The feed still owns
+// network backoff and single-flight requests.
 const PENDING_REPAIR_POLL_INTERVAL_MS = 500;
 const HELD_WINDOW_GAP_SCAN_INTERVAL_MS = 15_000;
 const WS_RECOVERY_COUNT_BACK = 1_500;
@@ -306,10 +305,11 @@ export function useKlineStreamRuntime({
       nowMs = Date.now(),
       sharedStreamCurrent = false,
     ) => getKlineStreamIntervalStatus(state, interval, nowMs, sharedStreamCurrent, klineFreshnessMs);
-    const startPendingRepairPolling = (recoverConsumer?: () => void) => {
+    const startPendingRepairPolling = (recoverConsumer?: () => void, checkFreshness?: () => void) => {
       let inFlight = false;
       // Query-triggered repairs may not emit a stream completion event.
       const timer = setInterval(() => {
+        checkFreshness?.();
         if (inFlight) return;
         recoverConsumer?.();
         const series = { ...streamSeries, interval: intervalRef.current };
@@ -732,7 +732,14 @@ export function useKlineStreamRuntime({
       setTransportStatus("fallback");
     }
 
-    const stopPendingRepairPolling = startPendingRepairPolling(recoverConsumer);
+    const stopPendingRepairPolling = startPendingRepairPolling(recoverConsumer, () => {
+      // A feed can go silent just after a heartbeat. Expire its live label on
+      // the existing local maintenance tick, even if a history repair is slow.
+      // The shared stream and minute-cadence freshness rules still apply.
+      if (!active || !webSocketEnabled || !windowVisible || upstreamOffline
+        || pingTimer === null || pollInterval !== null) return;
+      if (currentStatus(intervalRef.current) === "loading") applyAcknowledgedStatus();
+    });
 
     heldWindowGapScanInterval = setInterval(() => {
       if (!active) return;

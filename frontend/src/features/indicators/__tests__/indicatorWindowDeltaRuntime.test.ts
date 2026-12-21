@@ -640,6 +640,21 @@ test("progressive hydration starts only for a ready partial window", () => {
   }), false, "the settled window belongs to authoritative initial hydration");
 });
 
+test("indicators added during a deferred repair can preview without opening the live stream", () => {
+  const inputs = {
+    chartDataLength: 1501,
+    chartDataReady: true,
+    initialHistoryPending: false,
+    indicatorWindowDeferred: true,
+    initialHydrationSettled: false,
+  };
+  assert.equal(canStartIndicatorProgressiveHydration(inputs), true);
+  assert.equal(canStartIndicatorProgressiveHydration({ ...inputs, initialHydrationSettled: true }), false);
+  assert.equal(canStartIndicatorProgressiveHydration({ ...inputs, indicatorWindowDeferred: false }), false);
+  assert.equal(canStartIndicatorInitialHydration({ ...inputs, historyWindowPending: true }), false);
+  assert.equal(canRunHostedIndicatorStream({ ...inputs, streamStartedForSeries: false }), false);
+});
+
 test("hosted stream waits for the settled initial owner and stays open during later prepends", () => {
   const canStream = (initialHydrationSettled: boolean, streamStartedForSeries: boolean) => (
     canRunHostedIndicatorStream({
