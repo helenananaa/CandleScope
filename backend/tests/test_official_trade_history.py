@@ -383,6 +383,43 @@ def test_all_symbols_discovered_and_partial_failure_retains_old_symbol(
     assert archive.catalog_failed == 1
 
 
+def test_catalog_retry_reads_utf8_indexes_under_legacy_windows_encoding(tmp_path, monkeypatch):
+    from datetime import date
+    from pathlib import Path
+
+    import app.replay.official_trade_catalog as builtin
+    import app.replay.remote_trade_archive as remote
+
+    # Reproduce the Windows default even on UTF-8 hosts.
+    read_text = Path.read_text
+
+    def local_read(path, encoding=None, **kwargs):
+        if path.name in {"trade-index.json", "discovery.json"} and encoding is None:
+            encoding = "gbk"
+        return read_text(path, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", local_read)
+    symbols = ("我踏马来了USDT", "DOTUSDT")
+    failed = {"DOTUSDT"}
+
+    def listing(*, symbol, **_):
+        if symbol in failed:
+            raise OSError("temporary failure")
+        return (date(2026, 1, 1),)
+
+    monkeypatch.setattr(remote, "list_official_agg_trade_days", listing)
+    archive = builtin.OfficialAggTradeArchive(tmp_path, symbols=symbols)
+    assert archive.catalog_failed == 1
+    assert archive.needs_catalog_refresh()
+    assert [item["symbol"] for item in archive.list_verified_identities()] == [symbols[0]]
+    failed.clear()
+    archive.refresh_official_catalog()
+    assert not archive.needs_catalog_refresh()
+    assert {item["symbol"] for item in archive.list_verified_identities()} == set(symbols)
+    reopened = builtin.OfficialAggTradeArchive(tmp_path, symbols=symbols)
+    assert reopened.list_verified_identities() == archive.list_verified_identities()
+
+
 def test_symbol_discovery_paginates_and_ignores_invalid_prefixes():
     import io
     from urllib.parse import parse_qs, urlparse

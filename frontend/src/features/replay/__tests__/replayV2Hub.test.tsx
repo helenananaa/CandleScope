@@ -42,7 +42,7 @@ import {
 import { parseReplaySegmentPreparePlan } from "../replaySegmentTypes.js";
 import { t } from "../../../i18n/index.js";
 import { parseReplayCapabilities, parseReplayCatalog } from "../replayParser.js";
-import { enabledCapabilities } from "./fixtures.js";
+import { enabledAggTradeCapabilities, enabledCapabilities } from "./fixtures.js";
 import type { PreparationJob } from "../../data-preparation/api.js";
 import { PreparationApiError, PreparedReplayDeletedError } from "../../data-preparation/api.js";
 
@@ -1879,6 +1879,68 @@ test("coverage refresh preserves manual and random time choices across account/s
   assert.equal(lifecycle.getSnapshot().draft?.randomRangeStartMs, rangeStart);
   assert.equal(lifecycle.getSnapshot().draft?.randomRangeEndMs, rangeEnd);
   assert.ok(lifecycle.getSnapshot().evaluation?.errors.includes("随机区间与当前历史源的可用覆盖范围不相交"));
+});
+
+function syncingTradeCapabilities() {
+  const capabilities = enabledCapabilities();
+  capabilities.sources.agg_trade.reason = "OFFICIAL_CATALOG_SYNCING";
+  return parseReplayCapabilities(capabilities);
+}
+
+test("a trade draft becomes submittable when background discovery finishes without another edit", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  const lifecycle = new TrainingHubLifecycle({ draftStorage: null, api: {
+    async listRuns() { return parseTrainingRunListResponse(listResponse([])); },
+    async capabilities() { return ++calls === 1 ? syncingTradeCapabilities() : parseReplayCapabilities(enabledAggTradeCapabilities()); },
+    async preparationCapabilities() { return { enabled: true, replay_sources: { BAR: true, AGG_TRADE: true } }; },
+    async catalog() { return hedgeCatalog(); },
+    async prepareReplay() { throw new Error("not used"); },
+    async createRun() { throw new Error("not used"); },
+  } });
+  context.after(() => lifecycle.dispose());
+  await lifecycle.openCreate();
+  lifecycle.setDraft({ ...lifecycle.getSnapshot().draft!, name: "ADA practice", sourceKind: "AGG_TRADE",
+    accountDataMode: "APPROX_PROXY", requestedStartMs: 1_700_000_040_000 });
+  await settle();
+  const draft = lifecycle.getSnapshot().draft;
+  assert.equal(lifecycle.getSnapshot().evaluation?.canSubmit, false);
+  assert.deepEqual(lifecycle.getSnapshot().evaluation?.errors, ["正在同步官方历史商品目录，完成后自动启用。"]);
+  context.mock.timers.tick(3_000);
+  await settle();
+  assert.equal(lifecycle.getSnapshot().capabilities?.sources.agg_trade.enabled, true);
+  assert.deepEqual(lifecycle.getSnapshot().draft, draft);
+  assert.deepEqual(lifecycle.getSnapshot().evaluation?.errors, []);
+  assert.equal(lifecycle.getSnapshot().evaluation?.canSubmit, true);
+  context.mock.timers.tick(9_000);
+  assert.equal(calls, 2);
+});
+
+test("discovery from a closed editor cannot replace a reopened editor's readiness", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  let resolveOld!: () => void;
+  const old = new Promise<void>(resolve => { resolveOld = resolve; });
+  const lifecycle = new TrainingHubLifecycle({ draftStorage: null, api: {
+    async listRuns() { return parseTrainingRunListResponse(listResponse([])); },
+    async capabilities() {
+      const request = ++calls;
+      if (request === 2) await old;
+      return request <= 2 ? syncingTradeCapabilities() : parseReplayCapabilities(enabledAggTradeCapabilities());
+    },
+    async catalog() { return hedgeCatalog(); },
+    async createRun() { throw new Error("not used"); },
+  } });
+  context.after(() => lifecycle.dispose());
+  await lifecycle.openCreate();
+  context.mock.timers.tick(3_000);
+  lifecycle.closeCreate();
+  await lifecycle.openCreate();
+  resolveOld();
+  await settle();
+  assert.equal(lifecycle.getSnapshot().capabilities?.sources.agg_trade.enabled, true);
+  context.mock.timers.tick(3_000);
+  assert.equal(calls, 3);
 });
 
 test("account-mode changes replace the automatic catalog and abort stale responses", async (context) => {

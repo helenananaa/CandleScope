@@ -289,6 +289,7 @@ export class TrainingHubLifecycle {
 
   async openCreate(): Promise<void> {
     if (this.disposed) return;
+    this.cancelCapabilityRefresh();
     const preservedDraft = this.draft;
     this.createOpen = true;
     this.error = null;
@@ -344,20 +345,40 @@ export class TrainingHubLifecycle {
     }
   }
 
-  private scheduleCapabilityRefresh(): void {
+  private cancelCapabilityRefresh(): void {
     if (this.capabilityRefreshTimer !== null) clearTimeout(this.capabilityRefreshTimer);
+    this.capabilityRefreshTimer = null;
+  }
+
+  private scheduleCapabilityRefresh(): void {
+    this.cancelCapabilityRefresh();
     const source = this.capabilities?.sources.agg_trade;
-    if (!this.createOpen || source?.enabled || source?.reason !== "OFFICIAL_CATALOG_SYNCING") return;
-    this.capabilityRefreshTimer = setTimeout(async () => {
-      this.capabilityRefreshTimer = null;
-      if (this.disposed || !this.createOpen) return;
+    if (this.disposed || !this.createOpen || source?.enabled || source?.reason !== "OFFICIAL_CATALOG_SYNCING") return;
+    // Keep ownership through the request. The user can reopen the editor while
+    // an earlier capability poll is in flight.
+    const timer = setTimeout(async () => {
+      if (this.capabilityRefreshTimer !== timer) return;
+      let capabilities: ReplayCapabilities;
       try {
-        this.capabilities = await this.api.capabilities(this.abortController.signal);
-        if (this.disposed || !this.createOpen) return;
-        this.publish();
-      } catch { /* Keep the draft intact; the next refresh retries discovery. */ }
+        capabilities = await this.api.capabilities(this.abortController.signal);
+      } catch {
+        if (this.capabilityRefreshTimer === timer) this.scheduleCapabilityRefresh();
+        return;
+      }
+      if (this.capabilityRefreshTimer !== timer) return;
+      this.capabilities = capabilities;
       this.scheduleCapabilityRefresh();
+      if (this.draft?.sourceKind === "AGG_TRADE" && this.operation === null && this.catalog) {
+        if (capabilities.sources.agg_trade.enabled && !this.canPrepare(this.draft)) {
+          // A local-only run must check the newly available coverage first.
+          void this.loadCreateCatalog(this.draft);
+          return;
+        }
+        this.evaluation = this.evaluateSourceCoverage(this.draft, this.catalog);
+      }
+      this.publish();
     }, 3_000);
+    this.capabilityRefreshTimer = timer;
   }
 
   closeCreate(): void {
@@ -370,6 +391,7 @@ export class TrainingHubLifecycle {
       this.requestToken += 1;
       this.operation = null;
     }
+    this.cancelCapabilityRefresh();
     this.createOpen = false;
     this.publish();
   }
@@ -705,7 +727,7 @@ export class TrainingHubLifecycle {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.capabilityRefreshTimer !== null) clearTimeout(this.capabilityRefreshTimer);
+    this.cancelCapabilityRefresh();
     this.abortController.abort();
     this.storageAbortController.abort();
     this.catalogAbortController.abort();
