@@ -81,6 +81,8 @@ test("live and replay top/status adapters share exact source-neutral DOM owners"
       />,
     );
     assert.match(top, /class="top-bar app-header"/);
+    assert.match(top, /<img [^>]*src="\/brand\/candlescope-mark-compact\.svg"[^>]*width="24" height="24"/);
+    assert.match(top, /class="logo-text brand-wordmark" dir="ltr">CandleScope<\/span>/);
     assert.match(top, /data-market-shell-owner="top-bar"/);
     assert.match(top, new RegExp(`data-runtime-source="${source}"`));
     // Context and tools on the left; actions, extras, panels and Settings (always last) on the right.

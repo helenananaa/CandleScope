@@ -100,6 +100,7 @@ function createManager(store, multiWindowEnabled = true) {
     store,
     channels: { lifecycle: "lifecycle", placement: "placement", closeRequested: "close", researchReturn: "research-return" },
     preloadPath: "preload.cjs",
+    windowIcon: "brand/candlescope-window.png",
     backendPort: 28081,
     appUrl: "http://127.0.0.1:15287/",
     multiWindowEnabled,
@@ -113,9 +114,11 @@ test("cached four-window topology restores four native windows with scoped URLs"
   assert.deepEqual(manager.diagnostics().windowIds, ["main-window", "window-2", "window-3", "window-4"]);
   assert.match(manager.windows.get("window-3").url, /windowId=window-3/);
   for (const [id, window] of manager.windows) {
+    assert.equal(window.options.icon, "brand/candlescope-window.png");
     assert.deepEqual(window.options.webPreferences.additionalArguments, ["--candlescope-backend-port=28081", `--candlescope-window-id=${id}`]);
   }
   const appPage = await manager.openAppPage("http://127.0.0.1:15287/replay.html");
+  assert.equal(manager.appWindows.get(appPage.windowId).options.icon, "brand/candlescope-window.png");
   assert.deepEqual([...manager.appWindows.values()][0].options.webPreferences.additionalArguments,
     ["--candlescope-backend-port=28081", `--candlescope-window-id=${appPage.windowId}`]);
 });

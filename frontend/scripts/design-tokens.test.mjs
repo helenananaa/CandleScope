@@ -9,7 +9,7 @@ const TOKENS = join(SRC, "styles", "tokens.css");
 
 // Ratchet: raw color literals outside tokens.css may only go down.
 // When a migration lowers the count, lower these numbers in the same change.
-const MAX_RAW_HEX = 16;
+const MAX_RAW_HEX = 15;
 const MAX_RAW_RGB = 49;
 
 function styleSources(dir = SRC) {

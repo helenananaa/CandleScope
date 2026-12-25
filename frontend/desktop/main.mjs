@@ -201,6 +201,8 @@ async function boot() {
     store,
     channels: DESKTOP_IPC,
     preloadPath: path.join(desktopDir, "preload.cjs"),
+    // The window uses the compact transparent prism. Launchers use the white desktop tile.
+    windowIcon: path.join(desktopDir, "..", app.isPackaged ? "dist" : "public", "brand", "candlescope-window.png"),
     backendPort,
     appUrl: evidenceSession?.instrumentAppUrl(appUrl) ?? new URL(appUrl).href,
     multiWindowEnabled,

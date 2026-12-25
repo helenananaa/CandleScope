@@ -29,6 +29,7 @@
 
   /* Text */
   --text-primary: #e9eaec;
+  --brand-wordmark: #ffffff;
   --text-secondary: #a6a9b0;
   --text-muted: #9094a0;
   --text-on-accent: #ffffff;
@@ -58,8 +59,6 @@
   --candle-up: #22c55e;
   --candle-down: #ef4444;
   /* Price text derived from the user's candle colors so custom choices stay legible */
-  /* The "Scope" half of the wordmark. */
-  --brand-scope: #12bfae;
   --text-up: var(--candle-up);
   --text-down: var(--candle-down);
 
@@ -150,6 +149,7 @@
   --border-strong: #c8cad0;
 
   --text-primary: #17181b;
+  --brand-wordmark: var(--text-primary);
   --text-secondary: #4a4d55;
   --text-muted: #5b5f69;
 
@@ -173,7 +173,6 @@
   --shadow-drawer: -16px 0 40px rgba(23, 24, 27, 0.12), -1px 0 2px rgba(23, 24, 27, 0.06);
   --backdrop: rgba(23, 24, 27, 0.32);
 
-  --brand-scope: #0f766e;
   --text-up: color-mix(in srgb, var(--candle-up) 55%, var(--text-primary));
   --text-down: color-mix(in srgb, var(--candle-down) 55%, var(--text-primary));
 }

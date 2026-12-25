@@ -97,6 +97,7 @@ export class ElectronWindowManager {
     target.searchParams.set("windowId", id);
     const window = new this.options.BrowserWindow({
       width: 1280, height: 850, show: false, title: "CandleScope", backgroundColor: this.backgroundColor,
+      icon: this.options.windowIcon,
       webPreferences: { preload: this.options.preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
         additionalArguments: [`--candlescope-backend-port=${this.options.backendPort}`, `--candlescope-window-id=${id}`, ...(this.options.controlEnabled ? ["--candlescope-control-enabled", ...(this.options.controlScopes ? [`--candlescope-control-scopes=${this.options.controlScopes.join(",")}`] : [])] : [])] },
     });
@@ -173,6 +174,7 @@ export class ElectronWindowManager {
       show: false,
       backgroundColor: this.backgroundColor,
       title: saved.id === "main-window" ? "CandleScope" : `CandleScope — ${saved.id}`,
+      icon: this.options.windowIcon,
       webPreferences: {
         preload: this.options.preloadPath,
         contextIsolation: true,

@@ -61,8 +61,8 @@ export default function AboutSettingsPanel(props: AboutSettingsPanelProps) {
     return <>
         <div className="st-group">
             <div className="st-about-header">
-                <div className="st-about-logo"><BrandMark size={64} label="CandleScope" variant="full" /></div>
-                <div className="st-about-name"><span>Candle</span><span className="st-about-name-accent">Scope</span></div>
+                <div className="st-about-logo"><BrandMark size={64} variant="full" /></div>
+                <div className="st-about-name" dir="ltr">CandleScope</div>
                 <div className="st-about-version">{APP_VERSION}</div>
                 <div className="st-about-tagline">{t("settings.support.tagline")}</div>
             </div>

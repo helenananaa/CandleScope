@@ -38,7 +38,9 @@ Neutral greys with almost no hue, brand blue as the only accent. Values below ar
 
 Status text keeps its meaning across themes: success, danger, warning and purple are defined in `tokens.css`. Chrome status colours stay muted; only the chart uses full-strength up/down colours.
 
-Brand marks (`public/brand/`) use ink `#07182b`, blue `#1473e6` and teal `#12bfae`. Teal appears only in the mark and must never be confused with the user's up colour.
+The CandleScope prism has two treatments. Use the A6 blue-violet gradients for large marks, including About and the README. The desktop launcher and touch icon place A6 on a white rounded square. Use the transparent A0 solid facets (`#4338FF`, `#23C8FF`, `#7955FF`) for the favicon, window icon and 24 px header mark. The wordmark is white on dark surfaces and uses primary text on light surfaces. Keep market and control colours independent of the logo.
+
+Edit `frontend/scripts/generate-brand.mjs` and run `npm run brand:generate` from `frontend/` to regenerate the SVGs and PNGs in `public/brand/`. Commit those files together. The web and desktop builds consume them directly.
 
 ## Type
 

@@ -50,8 +50,6 @@
 .logo-icon {
   width: 24px;
   height: 24px;
-  background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple));
-  border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -62,13 +60,8 @@
   color: var(--text-primary);
 }
 .brand-wordmark {
-  display: inline-flex;
-  /* A Latin name: a right-to-left page would otherwise lay its two parts out as "ScopeCandle". */
-  direction: ltr;
+  color: var(--brand-wordmark);
   letter-spacing: -0.025em;
-}
-.brand-wordmark-scope {
-  color: var(--brand-scope);
 }
 
 /* ── 价格信息 ────────────────────────────────────────────── */
