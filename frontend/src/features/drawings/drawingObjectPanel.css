@@ -44,7 +44,18 @@
 .drawing-toolbar > * {
   flex-shrink: 0;
 }
-@media (max-height: 560px) {
+@media (max-height: 860px) {
+  .drawing-toolbar {
+    gap: 2px;
+    padding: 4px 0;
+  }
+  .drawing-toolbar .drawing-tool-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .drawing-toolbar-divider { margin: 2px 0; }
+}
+@media (max-height: 740px) {
   .drawing-toolbar {
     gap: 1px;
     padding: 4px 0;
@@ -58,4 +69,5 @@
   .drawing-toolbar-divider {
     margin: 1px 0;
   }
+  .drawing-toolbar .drawing-size-slider { height: 56px; }
 }

@@ -4,6 +4,7 @@ import {
 } from "../performance/drawingPerfCounters.js";
 import type {
   DrawingDisplayEntity,
+  DrawingFreehandRasterBitmap,
   DrawingFreehandRasterLayer,
   DrawingScreenDisplayList,
 } from "./drawingDisplayList.js";
@@ -267,7 +268,6 @@ function drawShape(
   emptyDashScratch: number[],
   dashedScratch: number[],
   dottedScratch: number[],
-  selectionScratch: number[],
 ): void {
   const spec = entity.renderSpec;
   if (!spec || spec.op !== "shape") return;
@@ -351,18 +351,6 @@ function drawShape(
   }
 
   if (spec.selected) {
-    context.strokeStyle = "#3b82f6";
-    context.lineWidth = minimumRatio;
-    selectionScratch[0] = 4 * horizontalPixelRatio;
-    selectionScratch[1] = 3 * horizontalPixelRatio;
-    context.setLineDash(selectionScratch);
-    context.strokeRect(
-      left - 0.5 * horizontalPixelRatio,
-      top - 0.5 * verticalPixelRatio,
-      width + horizontalPixelRatio,
-      height + verticalPixelRatio,
-    );
-    context.setLineDash(emptyDashScratch);
     const middleX = left + width / 2;
     const middleY = top + height / 2;
     const handleSize = 7 * minimumRatio;
@@ -494,25 +482,74 @@ function drawFreehandRasterLayer(
   context.restore();
 }
 
+/**
+ * The synchronous commit plan can precede the new worker bitmap by a few
+ * frames. Re-stroking old curves in that gap changes their antialiasing.
+ * Keep the previous tiles only if every stroke they cover still paints the
+ * same pixels at the same position in the new list. A tile may group strokes.
+ */
+function canKeepInkRaster(
+  raster: DrawingFreehandRasterBitmap,
+  previous: DrawingScreenDisplayList,
+  next: DrawingScreenDisplayList,
+): boolean {
+  const a = previous.stamp;
+  const b = next.stamp;
+  if (a.scopeKey !== b.scopeKey || a.surfaceGeneration !== b.surfaceGeneration
+    || a.viewportRevision !== b.viewportRevision || a.projectionRevision !== b.projectionRevision
+    || a.lineageIndexRevision !== b.lineageIndexRevision || a.themeRevision !== b.themeRevision
+    || a.dpr !== b.dpr || a.widthCssPx !== b.widthCssPx || a.heightCssPx !== b.heightCssPx
+    || raster.bitmap.width !== raster.atlasWidthPhysicalPx || raster.bitmap.height !== raster.atlasHeightPhysicalPx) {
+    return false;
+  }
+  for (const layer of raster.layers) {
+    for (let i = layer.entityIndex; i <= layer.lastEntityIndex; i += 1) {
+      const before = previous.entities[i];
+      const after = next.entities[i];
+      if (!before || !after || before.id !== after.id || before.kind !== after.kind
+        || before.geometryRevision !== after.geometryRevision || before.styleRevision !== after.styleRevision
+        || before.pointCount !== after.pointCount) return false;
+      const left = before.renderSpec;
+      const right = after.renderSpec;
+      if (left?.op !== "freehand" || right?.op !== "freehand"
+        || left.selected !== right.selected || left.selectionHighlightColor !== right.selectionHighlightColor
+        || left.strokeColor !== right.strokeColor || left.lineWidthCssPx !== right.lineWidthCssPx
+        || left.opacity !== right.opacity || left.compositeOperation !== right.compositeOperation
+        || left.brushShape !== right.brushShape || left.pathInterpolation !== right.pathInterpolation) return false;
+      // Revisions alone do not identify projected coordinates or LOD gaps.
+      // NaN separators compare equal only at identical positions.
+      for (let k = 0; k < before.pointCount * 2; k += 1) {
+        if (!Object.is(previous.points[before.pointOffset * 2 + k], next.points[after.pointOffset * 2 + k])) return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** Pure canvas consumer: no document, projection, adapter, JSON, or React access. */
 export class DrawingSceneRenderer implements PrimitivePaneRenderer {
   readonly #emptyDashScratch: number[] = [];
   readonly #dashedScratch = [6, 4];
   readonly #dottedScratch = [1, 4];
-  readonly #selectionScratch = [4, 3];
   readonly #onPainted: ((plan: DrawingScreenDisplayList) => void) | null;
   #plan: DrawingScreenDisplayList | null = null;
+  #inkRaster: DrawingFreehandRasterBitmap | undefined;
 
   constructor(onPainted: ((plan: DrawingScreenDisplayList) => void) | null = null) {
     this.#onPainted = onPainted;
   }
 
   setPlan(plan: DrawingScreenDisplayList | null): void {
-    const previousBitmap = this.#plan?.freehandRaster?.bitmap;
-    const nextBitmap = plan?.freehandRaster?.bitmap;
-    if (previousBitmap && previousBitmap !== nextBitmap) {
-      try { previousBitmap.close(); } catch { /* already released */ }
+    const previous = this.#inkRaster;
+    let next = plan?.freehandRaster;
+    if (!next && previous && this.#plan && plan && canKeepInkRaster(previous, this.#plan, plan)) {
+      next = previous;
     }
+    if (previous && previous.bitmap !== next?.bitmap) {
+      try { previous.bitmap.close(); } catch { /* already released */ }
+    }
+    // Keep the exact incoming plan for hit testing and paint acknowledgements.
+    this.#inkRaster = next;
     this.#plan = plan;
   }
 
@@ -528,7 +565,7 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
       target.useBitmapCoordinateSpace((scope) => {
         const horizontalPixelRatio = scope.horizontalPixelRatio;
         const verticalPixelRatio = scope.verticalPixelRatio;
-        const raster = plan.freehandRaster;
+        const raster = this.#inkRaster;
         const matchingRaster = raster !== undefined
           && raster.widthCssPx === plan.stamp.widthCssPx
           && raster.heightCssPx === plan.stamp.heightCssPx
@@ -614,7 +651,6 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
               this.#emptyDashScratch,
               this.#dashedScratch,
               this.#dottedScratch,
-              this.#selectionScratch,
             );
           } else if (op === "freehand") {
             const layer = matchingRaster?.layers[rasterLayerCursor];

@@ -1,4 +1,5 @@
 import type { DrawingStylePatch } from "./drawingInteractionController.js";
+import { MAX_HIGHLIGHTER_WIDTH } from "./drawingModel.js";
 
 export type StyleFamily = "stroke" | "shape" | "fibonacci" | "highlighter";
 export interface DrawingStyleTemplate { name: string; family: StyleFamily; style: DrawingStylePatch }
@@ -32,7 +33,7 @@ function finite(value: unknown, min: number, max: number): value is number {
 export function templateStyle(family: StyleFamily, value: unknown): DrawingStylePatch | null {
   if (!record(value)) return null;
   const stroke = color(value.color);
-  if (!stroke || !finite(value.lineWidth, 1, 10)) return null;
+  if (!stroke || !finite(value.lineWidth, 1, family === "highlighter" ? MAX_HIGHLIGHTER_WIDTH : 10)) return null;
   const style: DrawingStylePatch = { color: stroke, lineWidth: value.lineWidth };
   if (family === "shape") {
     const fill = color(value.fillColor);

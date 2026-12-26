@@ -240,6 +240,17 @@ test("renderer consumes explicit ops in document order and uses native ellipse p
   assert.ok(calls.some((call) => call.name === "setLineDash"
     && call.values[0] === 9 && call.values[1] === 6));
   assert.equal(calls.filter((call) => call.name === "fill").length, 3);
+
+  assert.ok(shape.renderSpec?.op === "shape");
+  renderer.setPlan(createDrawingScreenDisplayList(stamp, [{
+    ...shape, renderSpec: { ...shape.renderSpec, selected: true },
+  }]));
+  const selected = recordingTarget();
+  renderer.draw(selected.target);
+  assert.equal(selected.calls.filter(call => call.name === "rect").length, 8, "resize handles");
+  assert.equal(selected.calls.some(call => call.name === "strokeRect"), false, "no selection frame");
+  assert.ok(selected.calls.some(call => call.name === "setLineDash"
+    && call.values[0] === 9 && call.values[1] === 6), "the ellipse retains its own dash pattern");
 });
 
 test("rays and infinite lines paint the projected segment even with distant and steep anchors", () => {
@@ -443,6 +454,80 @@ test("worker freehand raster is consumed once and released when its plan is repl
   assert.equal(closeCount, 1);
   renderer.setPlan(null);
   assert.equal(closeCount, 1);
+});
+
+function inkStroke(id: string, y = 20, selected = false) {
+  return freehandEntity({
+    id, kind: "freehand", points: new Float64Array([0, 0, 10, y, 20, 0]),
+    opacity: 1, compositeOperation: "source-over", brushShape: "round", selected,
+  });
+}
+
+function groupedInkPlan() {
+  let closes = 0;
+  const bitmap = { width: 60, height: 60, close() { closes += 1; } } as unknown as ImageBitmap;
+  const plan = withDrawingFreehandRaster(createDrawingScreenDisplayList(stamp, [inkStroke("a"), inkStroke("b")]), {
+    bitmap, widthCssPx: stamp.widthCssPx, heightCssPx: stamp.heightCssPx, dpr: stamp.dpr,
+    atlasWidthPhysicalPx: 60, atlasHeightPhysicalPx: 60,
+    layers: [{
+      entityIndex: 0, lastEntityIndex: 1,
+      sourceXPhysicalPx: 0, sourceYPhysicalPx: 0, sourceWidthPhysicalPx: 60, sourceHeightPhysicalPx: 60,
+      destinationXCssPx: 0, destinationYCssPx: 0, destinationWidthCssPx: 40, destinationHeightCssPx: 40,
+      opacity: 1, compositeOperation: "source-over",
+    }],
+  });
+  return { plan, closes: () => closes };
+}
+
+test("pen-up keeps old worker pixels while drawing the new stroke and acknowledging the new plan", () => {
+  const old = groupedInkPlan();
+  const painted: unknown[] = [];
+  const renderer = new DrawingSceneRenderer(plan => painted.push(plan));
+  renderer.setPlan(old.plan);
+  const strokes = [inkStroke("a"), inkStroke("b"), freehandEntity({
+    id: "marker", kind: "highlighter", points: new Float64Array([25, 25, 60, 50]),
+    opacity: 0.35, compositeOperation: "source-over", brushShape: "square",
+  })];
+  for (const revision of [2, 3]) {
+    const appended = createDrawingScreenDisplayList({ ...stamp, documentRevision: revision },
+      revision === 2 ? strokes : [...strokes, inkStroke("d")]);
+    renderer.setPlan(appended);
+    const { calls, target } = recordingTarget();
+    renderer.draw(target);
+    assert.deepEqual(calls.filter(call => ["drawImage", "moveTo"].includes(call.name)).map(call => call.name),
+      revision === 2 ? ["drawImage", "moveTo"] : ["drawImage", "moveTo", "moveTo"]);
+    assert.equal(painted.at(-1), appended);
+    assert.equal(renderer.plan(), appended);
+    assert.equal(old.closes(), 0);
+  }
+  const replacement = groupedInkPlan();
+  renderer.setPlan(replacement.plan);
+  assert.equal(old.closes(), 1);
+  renderer.setPlan(null);
+  renderer.setPlan(null);
+  assert.equal(replacement.closes(), 1);
+});
+
+test("ink tiles retire on undo, reordering, selection, reprojection, or surface changes", () => {
+  const both = [inkStroke("a"), inkStroke("b")];
+  const changed = (patch: Partial<DrawingRenderRevisionStamp>) => createDrawingScreenDisplayList({ ...stamp, ...patch }, both);
+  for (const next of [
+    createDrawingScreenDisplayList(stamp, [inkStroke("a")]),
+    createDrawingScreenDisplayList(stamp, [inkStroke("b"), inkStroke("a")]),
+    createDrawingScreenDisplayList(stamp, [inkStroke("a"), inkStroke("b", 20, true)]),
+    createDrawingScreenDisplayList(stamp, [inkStroke("a"), inkStroke("b", 20.5)]),
+    changed({ scopeKey: "other" }), changed({ viewportRevision: 2 }), changed({ surfaceGeneration: 2 }),
+    changed({ themeRevision: 2 }), changed({ dpr: 2 }),
+  ]) {
+    const old = groupedInkPlan();
+    const renderer = new DrawingSceneRenderer();
+    renderer.setPlan(old.plan);
+    renderer.setPlan(next);
+    const { calls, target } = recordingTarget();
+    renderer.draw(target);
+    assert.equal(calls.some(call => call.name === "drawImage"), false);
+    assert.equal(old.closes(), 1);
+  }
 });
 
 test("selected worker raster preserves the selected highlight compositing contract", () => {

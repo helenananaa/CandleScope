@@ -66,6 +66,13 @@ export async function checkRangeMeasurements() {
   try {
     await act(async () => render());
     await until(() => !!api()?.control?.isReady(), "Drawing control not ready");
+    await pointer("pointerdown", 180, 220, 1);
+    await pointer("pointermove", 340, 120, 1);
+    await pointer("pointerup", 340, 120);
+    await until(() => objects()?.entities.size === 1, "Drag and release did not create a ruler");
+    await act(async () => { assert(api()?.control?.history("undo"), "Drag ruler undo rejected"); });
+    await settle();
+    tool = "measure-price-time"; await act(async () => render()); await settle();
     await click(180, 220); await click(340, 120);
     await until(() => objects()?.entities.size === 1, "Two clicks did not create a ruler");
     const trigger = controls.querySelector<HTMLButtonElement>(".drawing-object-trigger");

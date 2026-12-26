@@ -67,11 +67,11 @@ export function ColorControl({ color, label, onCommit }: { color: string; label:
   </div>;
 }
 
-export function WidthControl({ value, onCommit }: { value: number; onCommit(value: number): void }) {
+export function WidthControl({ value, max = 10, onCommit }: { value: number; max?: number; onCommit(value: number): void }) {
   return <label className="drawing-width-control" title={t("drawing.settings.lineWidth", { size: value })}>
-    <span className="drawing-line-sample" style={{ borderTopWidth: value }} aria-hidden="true" />
+    <span className="drawing-line-sample" style={{ borderTopWidth: Math.min(value, 10) }} aria-hidden="true" />
     <select aria-label={t("drawing.settings.lineWidth", { size: value })} value={value} onChange={(event) => onCommit(Number(event.target.value))}>
-      {Array.from({ length: 10 }, (_, index) => index + 1).map((width) => <option key={width} value={width}>{width} px</option>)}
+      {Array.from({ length: max }, (_, index) => index + 1).map((width) => <option key={width} value={width}>{width} px</option>)}
     </select>
   </label>;
 }

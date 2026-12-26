@@ -3,12 +3,14 @@ import { flushSync } from "react-dom";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { Button, IconButton } from "../ui/index.js";
+import { MAX_HIGHLIGHTER_WIDTH } from "../../features/drawings/drawingModel.js";
 
 const FONT_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32];
 const COLOR_INPUT_FALLBACK_COMMIT_MS = 400;
 
 export interface DrawingStyleControlsProps {
   freehandOptionLabel: string;
+  highlighter?: boolean;
   onOpenPositionSettings(): void;
   onPenColorChange(color: string): void;
   onPenSizeChange(size: number): void;
@@ -154,6 +156,7 @@ function DrawingColorPicker({
 
 export default function DrawingStyleControls({
   freehandOptionLabel,
+  highlighter = false,
   onOpenPositionSettings,
   onPenColorChange,
   onPenSizeChange,
@@ -186,7 +189,7 @@ export default function DrawingStyleControls({
               type="range"
               className="drawing-size-slider"
               min="1"
-              max="10"
+              max={highlighter ? MAX_HIGHLIGHTER_WIDTH : 10}
               value={penSize}
               onChange={(event) => onPenSizeChange(Number(event.target.value))}
             />

@@ -15,6 +15,28 @@ export function drawingPaneScopeKey(base: string, paneId: string): string {
   return `${base}__${paneId}`;
 }
 
+/**
+ * Linked panes in one window subscribe to the same document. Publication
+ * order depends on each chart's paint schedule, not on which chart drew the
+ * stroke. Acknowledge the notification without detaching an up-to-date host.
+ * Only a missing or behind pane needs the existing reload path.
+ */
+export function receiveLinkedDrawingRevision(
+  received: Map<string, number>,
+  panes: Iterable<{ objects?: { getObjectDocument(): { scopeKey: string; documentRevision: number } } }>,
+  scopeKey: string,
+  revision: number,
+): "invalid" | "current" | "reload" {
+  if (!scopeKey || !Number.isSafeInteger(revision) || revision < 0) return "invalid";
+  if (revision <= (received.get(scopeKey) ?? -1)) return "current";
+  received.set(scopeKey, revision);
+  for (const pane of panes) {
+    const document = pane.objects?.getObjectDocument();
+    if (document?.scopeKey === scopeKey && document.documentRevision >= revision) return "current";
+  }
+  return "reload";
+}
+
 /** Resolve the one pane that owns idle drawing-tool input. */
 export function resolveDrawingInteractionPaneId({
   drawingToolActive,

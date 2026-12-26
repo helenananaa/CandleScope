@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { getLocale, setLocale, setLocaleAsync } from "../../i18n/index.js";
 import DrawingToolbar from "../DrawingToolbar.js";
+import { LINE_VARIANTS } from "../drawing/drawingToolbarDefinitions.js";
 
 function buttonTag(html: string, attribute: string): string {
   return html.match(new RegExp(`<button[^>]*${attribute}[^>]*>`))?.[0] ?? "";
@@ -105,11 +106,26 @@ test("auto-select defaults off and reflects an enabled preference beside continu
   }
 });
 
-test("source range variants keep their own toolbar identity and translated title", () => {
-  for (const [tool, label] of [["measure-price", "Price range"], ["measure-time", "Time range"], ["measure-price-time", "Price and time range"]] as const) {
+test("a single main ruler replaces the three line variants and recognizes older measuring tools", () => {
+  assert.ok(!LINE_VARIANTS.some(item => item.id.startsWith("measure-")));
+  for (const tool of ["cursor-default", "measure-price", "measure-time", "measure-price-time"] as const) {
     const html = renderInEnglish(<DrawingToolbar activeTool={tool} penColor="#f59e0b" penSize={2}
       onClearAll={() => {}} onToggleDrawingsHidden={() => {}} onPositionSizeChange={() => {}} />);
-    assert.ok(buttonTag(html, `data-drawing-tool="${tool}"`).includes(label));
+    const button = buttonTag(html, 'data-drawing-tool="measure-price-time"');
+    assert.ok(button.includes("Measure (drag or click two points)"));
+    assert.ok(button.includes(`aria-pressed="${tool !== "cursor-default"}"`));
+    assert.equal(html.match(/data-drawing-tool="measure-/g)?.length, 1);
+    assert.ok(html.includes('data-drawing-tool="line-segment"'));
+  }
+});
+
+test("both path tools have explicitly sized icons in the menu and main button", () => {
+  for (const tool of ["path-line", "path-arrow"] as const) {
+    const variant = LINE_VARIANTS.find(item => item.id === tool)!;
+    assert.match(renderToStaticMarkup(<>{variant.icon}</>), /<svg width="18" height="18"/);
+    const html = renderInEnglish(<DrawingToolbar activeTool={tool} penColor="#f59e0b" penSize={2}
+      onClearAll={() => {}} onToggleDrawingsHidden={() => {}} onPositionSizeChange={() => {}} />);
+    assert.match(html.split(`data-drawing-tool="${tool}"`)[1]!.split("</button>")[0]!, /<svg width="18" height="18"/);
   }
 });
 

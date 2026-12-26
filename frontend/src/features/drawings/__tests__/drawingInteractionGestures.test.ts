@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { useDrawingToolbarController } from "../../../components/drawing/useDrawingToolbarController.js";
 import { importSavedDrawings } from "../core/drawingCodec.js";
 import { useDrawingPointerEvents } from "../drawingPointerController.js";
+import { useDrawingToolState } from "../drawingToolState.js";
 import type { DrawingToolId, SavedDrawing } from "../drawingTypes.js";
 import { useDrawingMultiSelection, type DrawingMultiSelectionDeps } from "../interaction/useDrawingMultiSelection.js";
 
@@ -39,6 +40,28 @@ function touch(target: EventTarget, type: string, pointerId: number) {
     pointerType: "touch", pointerId, clientX: 10 * pointerId, clientY: 20,
   }));
 }
+
+test("switching to the highlighter uses an independent wide marker and restores the pen", async () => {
+  const host = mount();
+  let tools!: ReturnType<typeof useDrawingToolState>;
+  function Tools() {
+    const state = useDrawingToolState();
+    useLayoutEffect(() => { tools = state; }, [state]);
+    return null;
+  }
+  await host.render(Tools);
+  try {
+    await act(async () => tools.actions.setDrawingTool("pen"));
+    await act(async () => { tools.actions.setPenColor("#123456"); tools.actions.setPenSize(4); });
+    await act(async () => tools.actions.setDrawingTool("highlighter"));
+    assert.deepEqual([tools.view.penColor, tools.view.penSize], ["#ffda38", 20]);
+    await act(async () => { tools.actions.setPenColor("#ff00aa"); tools.actions.setPenSize(32); });
+    await act(async () => tools.actions.setDrawingTool("pen"));
+    assert.deepEqual([tools.view.penColor, tools.view.penSize], ["#123456", 4]);
+    await act(async () => tools.actions.setDrawingTool("highlighter"));
+    assert.deepEqual([tools.view.penColor, tools.view.penSize], ["#ff00aa", 32]);
+  } finally { await host.unmount(); }
+});
 
 test("a pen stroke keeps its pointer through a rerender and unrelated document touches", async () => {
   const host = mount();

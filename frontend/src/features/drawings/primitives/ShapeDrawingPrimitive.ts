@@ -251,12 +251,6 @@ class ShapeRenderer implements PrimitivePaneRenderer {
       }
 
       if (selected) {
-        ctx.strokeStyle = "#3b82f6";
-        ctx.lineWidth = 1 * minRatio;
-        ctx.setLineDash([4 * hRatio, 3 * hRatio]);
-        ctx.strokeRect(left - 0.5 * hRatio, top - 0.5 * vRatio, width + hRatio, height + vRatio);
-        ctx.setLineDash([]);
-
         const handles = computeHandlePositions(left, top, width, height);
         const handleSize = 7 * minRatio;
         ctx.fillStyle = "#ffffff";

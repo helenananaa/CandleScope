@@ -6,7 +6,6 @@ import type {
   CalculatedToolId,
   ChannelToolId,
   PathToolId,
-  RangeMeasureToolId,
   FreehandToolId,
   PassiveCursorToolId,
   PositionToolId,
@@ -27,7 +26,6 @@ export type LineToolbarToolId = BasicLineToolId
   | ArrowToolId
   | PathToolId
   | ChannelToolId
-  | RangeMeasureToolId
   | "line-horizontal"
   | "line-vertical"
   | "line-cross"
@@ -455,12 +453,31 @@ const FREEHAND_VARIANTS: ToolbarVariant<FreehandToolId>[] = [
 
 const FREEHAND_TOOL_IDS = new Set(FREEHAND_VARIANTS.map((v) => v.id));
 
+export const RulerIcon = (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M2.5 15.5 15.5 2.5 21.5 8.5 8.5 21.5Z" />
+    <path d="m6 12 2 2m1-5 3 3m0-6 2 2" />
+  </svg>
+);
+
+function PathIcon({ arrow = false }: { arrow?: boolean }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 18 8 7l6 10 7-13" />
+      <g fill="currentColor" stroke="none">
+        <circle cx="3" cy="18" r="2" /><circle cx="8" cy="7" r="2" /><circle cx="14" cy="17" r="2" />
+      </g>
+      {arrow ? <path d="m15 6 6-2 1 6" /> : <circle cx="21" cy="4" r="2" fill="currentColor" stroke="none" />}
+    </svg>
+  );
+}
+
 const LINE_VARIANTS: ToolbarVariant<LineToolbarToolId>[] = [
   { id: "line-segment", label: "Segment", icon: SegmentIcon },
   { id: "line-ray", label: "Ray", icon: RayIcon },
   { id: "line-infinite", label: "Infinite line", icon: InfiniteLineIcon },
-  { id: "path-line", label: "Polyline", description: "Click to add vertices, double-click or press Enter to finish", icon: <svg viewBox="0 0 24 24"><path d="m3 18 6-12 5 9 7-11" fill="none" stroke="currentColor" strokeWidth="1.6"/></svg> },
-  { id: "path-arrow", label: "Arrow path", description: "Click to add vertices, double-click or press Enter to finish", icon: <svg viewBox="0 0 24 24"><path d="m3 18 6-12 5 9 7-11m-6 2 6-2-1 6" fill="none" stroke="currentColor" strokeWidth="1.6"/></svg> },
+  { id: "path-line", label: "Polyline", description: "Click to add vertices. Right-click, double-click or press Enter to finish", icon: <PathIcon /> },
+  { id: "path-arrow", label: "Arrow path", description: "Click to add vertices. Right-click, double-click or press Enter to finish", icon: <PathIcon arrow /> },
   { id: "line-arrow", label: "Arrow", icon: ArrowIcon },
   { id: "line-horizontal", label: "Horizontal line", icon: HorizontalLineIcon },
   { id: "line-vertical", label: "Vertical line", icon: VerticalLineIcon },
@@ -477,9 +494,6 @@ const LINE_VARIANTS: ToolbarVariant<LineToolbarToolId>[] = [
     description: "Click the baseline start and end, then click to set the width",
     icon: ParallelChannelIcon,
   },
-  { id: "measure-price", label: "Price range", icon: VerticalLineIcon },
-  { id: "measure-time", label: "Time range", icon: HorizontalLineIcon },
-  { id: "measure-price-time", label: "Price and time range", icon: RectangleIcon },
 ];
 
 const LINE_TOOL_IDS = new Set(LINE_VARIANTS.map((v) => v.id));

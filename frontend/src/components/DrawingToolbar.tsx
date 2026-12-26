@@ -41,6 +41,7 @@ import {
   LINE_VARIANTS,
   MagnetIcon,
   POSITION_VARIANTS,
+  RulerIcon,
   SHAPE_VARIANTS,
   TEXT_VARIANTS,
 } from "./drawing/drawingToolbarDefinitions.js";
@@ -184,7 +185,7 @@ const DrawingToolbar = memo(function DrawingToolbar({
   }, [drawingAnchorMode, onToolChange]);
   const isVariantDisabled = useCallback(
     (variant: ToolbarVariant<DrawingToolId>) => !supportsDrawingTool(drawingAnchorMode, variant.id)
-      || ((variant.id.startsWith("measure-") || isCalculatedToolId(variant.id)
+      || ((isCalculatedToolId(variant.id)
         || variant.id === "callout" || variant.id === "price-label")
         && resolveDrawingHostInteractionSurfaceMode() !== "overlay"),
     [drawingAnchorMode],
@@ -292,6 +293,11 @@ const DrawingToolbar = memo(function DrawingToolbar({
     || !supportsDrawingTool(drawingAnchorMode, "eraser");
   const lineToolsDisabled = drawingGestureToolsDisabled
     || !hasSupportedDrawingVariant(drawingAnchorMode, LINE_VARIANTS);
+  const measuring = effectiveActiveTool === "measure-price-time"
+    || effectiveActiveTool === "measure-price" || effectiveActiveTool === "measure-time";
+  const rulerDisabled = drawingGestureToolsDisabled
+    || !supportsDrawingTool(drawingAnchorMode, "measure-price-time")
+    || resolveDrawingHostInteractionSurfaceMode() !== "overlay";
   const shapeToolsDisabled = drawingGestureToolsDisabled
     || !hasSupportedDrawingVariant(drawingAnchorMode, SHAPE_VARIANTS);
   const textDisabled = drawingGestureToolsDisabled
@@ -477,6 +483,18 @@ const DrawingToolbar = memo(function DrawingToolbar({
         favorites={favorites}
       />
 
+      <DrawingToolButton
+        active={measuring}
+        dataDrawingTool="measure-price-time"
+        disabled={rulerDisabled}
+        icon={RulerIcon}
+        onClick={() => {
+          closeFlyout();
+          handleCapabilityToolChange(measuring ? null : "measure-price-time");
+        }}
+        title={rulerDisabled ? drawingToolTitle : t("drawing.ruler.title")}
+      />
+
       <DrawingVariantToolButton
         active={isShapeActive}
         anchorRef={shapeBtnRef}
@@ -647,6 +665,7 @@ const DrawingToolbar = memo(function DrawingToolbar({
 
       {!drawingCapabilitiesDisabled && <DrawingStyleControls
         freehandOptionLabel={freehandOptionLabel}
+        highlighter={effectiveActiveTool === "highlighter"}
         onOpenPositionSettings={handleTogglePositionSettings}
         onPenColorChange={handleStrokeColorChange}
         onPenSizeChange={handleStrokeSizeChange}
@@ -657,7 +676,7 @@ const DrawingToolbar = memo(function DrawingToolbar({
         penSize={penSize}
         positionSize={positionSize}
         showFibonacciOptions={showFibonacciOptions}
-        showLineOptions={showLineOptions}
+        showLineOptions={showLineOptions || measuring}
         showPenOptions={showPenOptions}
         showPositionOptions={showPositionOptions}
         showShapeOptions={showShapeOptions}

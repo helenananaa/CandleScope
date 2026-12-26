@@ -88,11 +88,16 @@ export const DRAWING_ENGINE_TOOL_IDS = new Set<DrawingToolId>([
   ...POSITION_TOOL_IDS,
 ]);
 
+export const DEFAULT_HIGHLIGHTER_COLOR = "#ffda38";
+export const DEFAULT_HIGHLIGHTER_WIDTH = 20;
+export const MAX_HIGHLIGHTER_WIDTH = 48;
 export const DEFAULT_HIGHLIGHTER_OPACITY = 0.35;
+// Multiply makes new strokes nearly invisible on dark charts. Keep the
+// historical fallback for saved strokes separate from the creation policy.
+export const DEFAULT_HIGHLIGHTER_COMPOSITE_OPERATION = "source-over";
+export const DEFAULT_HIGHLIGHTER_BRUSH_SHAPE = "square";
 /** Zone names are short captions, not notes. */
 export const MAX_SHAPE_LABEL_CHARS = 64;
-export const DEFAULT_HIGHLIGHTER_COMPOSITE_OPERATION = "multiply";
-export const DEFAULT_HIGHLIGHTER_BRUSH_SHAPE = "square";
 
 let idCounter = 0;
 

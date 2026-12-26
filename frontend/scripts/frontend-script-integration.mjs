@@ -92,6 +92,9 @@ try {
     + (replayNotes ? "?backend=" + encodeURIComponent(process.env.CANDLESCOPE_QA_BACKEND_URL ?? "") : captureScreens ? "?capture=1" : "");
   const log = fs.openSync(path.join(output, "chrome.log"), "w");
   let args = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, url];
+  // Both drawing fixtures use a 1000px chart and elementFromPoint. A headless
+  // browser's default viewport can clip the right-hand pointer targets.
+  if (rangeMeasure) args.unshift("--window-size=1440,950");
   if (native) {
     const host = path.join(output, "electron-host.cjs");
     fs.writeFileSync(host, `const {app,BrowserWindow}=require("electron");

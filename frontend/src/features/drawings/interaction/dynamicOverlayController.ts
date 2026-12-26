@@ -1,4 +1,6 @@
 import { arrowHeadScreenGeometry, clipParametricLine } from "../geometry/drawingToolGeometry.js";
+import { rangeLabelBounds } from "../rangeMeasurement.js";
+import { paintRange, type RangePaint } from "../rendering/drawingSceneRangePainter.js";
 import { accumulateDrawingPerfFrameWork } from "../performance/drawingPerfCounters.js";
 import type {
   AxisLineType,
@@ -52,6 +54,7 @@ export type DynamicFibonacciOverlayDecoration = Readonly<{
 }>;
 
 export type DynamicOverlayDecoration =
+  | Readonly<{ type: "range-measure"; from: ScreenPoint; to: ScreenPoint; paint: RangePaint }>
   | Readonly<{
       type: "freehand";
       points: readonly ScreenPoint[];
@@ -570,7 +573,16 @@ export function createDynamicOverlayController({
     context.lineCap = "round";
     context.lineJoin = "round";
     for (const item of frame.decorations) {
-      if (item.type === "freehand") {
+      if (item.type === "range-measure") {
+        if (!finitePoint(item.from) || !finitePoint(item.to)) continue;
+        const rect = layout.rect;
+        const from = { x: item.from.x - rect.x, y: item.from.y - rect.y };
+        const to = { x: item.to.x - rect.x, y: item.to.y - rect.y };
+        context.font = "bold 12px sans-serif";
+        const box = rangeLabelBounds(from, to, item.paint.labelText, rect.width, rect.height,
+          text => layout.context.measureText(text).width);
+        paintRange(context, from, to, item.paint, box);
+      } else if (item.type === "freehand") {
         if (item.points.length < 2 || !item.points.every(finitePoint)) continue;
         context.save();
         context.strokeStyle = item.color;

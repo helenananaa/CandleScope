@@ -9,6 +9,7 @@ import {
   isDrawingInteractionReady,
   isDrawingEditorPointerBoundary,
   ownsDrawingApiRegistrationCleanup,
+  receiveLinkedDrawingRevision,
   reconcileRegisteredDrawingPaneMountKeys,
   reconcileDrawingPaneHostMountKeys,
   resolveDrawingInteractionPaneId,
@@ -49,6 +50,35 @@ function lease(
     restore: options.restore ?? (async () => {}),
   }) as unknown as DrawingExportLease;
 }
+
+test("linked 15m and 1h panes keep their mounted canvases whichever chart publishes first", () => {
+  const scopeKey = "workspace-link:market:group:layer-1:binance:spot:BTCUSDT__main";
+  let shared = { scopeKey, documentRevision: 1 };
+  const pane = { objects: { getObjectDocument: () => shared } };
+  const left = new Map<string, number>();
+  const right = new Map<string, number>();
+  for (const receiver of [right, left, right]) {
+    shared = { scopeKey, documentRevision: shared.documentRevision + 1 };
+    assert.equal(receiveLinkedDrawingRevision(receiver, [{}, pane], scopeKey, shared.documentRevision), "current");
+    assert.equal(receiver.get(scopeKey), shared.documentRevision, "do not echo the same publication");
+  }
+  assert.equal(receiveLinkedDrawingRevision(left, [pane], scopeKey, 2), "current");
+  assert.equal(receiveLinkedDrawingRevision(new Map(), [pane], scopeKey, 3), "current");
+});
+
+test("only missing or older linked documents request reload and invalid revisions never advance the watermark", () => {
+  const received = new Map<string, number>();
+  const main = { objects: { getObjectDocument: () => ({ scopeKey: "main", documentRevision: 7 }) } };
+  assert.equal(receiveLinkedDrawingRevision(received, [main], "main", 7), "current");
+  assert.equal(receiveLinkedDrawingRevision(received, [main], "indicator", 1), "reload");
+  assert.equal(receiveLinkedDrawingRevision(received, [main], "main", 8), "reload");
+  assert.equal(receiveLinkedDrawingRevision(received, [main], "main", 8), "current");
+  assert.equal(receiveLinkedDrawingRevision(received, [], "missing", 2), "reload");
+  for (const revision of [NaN, -1, 1.5, Infinity]) {
+    assert.equal(receiveLinkedDrawingRevision(received, [main], "main", revision), "invalid");
+  }
+  assert.equal(received.get("main"), 8);
+});
 
 test("pane drawing scope keys retain the pre-native-pane persistence contract", () => {
   assert.equal(drawingPaneScopeKey("BTCUSDT", "rsi-14"), "BTCUSDT__rsi-14");

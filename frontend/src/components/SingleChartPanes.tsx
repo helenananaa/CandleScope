@@ -145,6 +145,7 @@ import {
   isDrawingInteractionReady,
   isDrawingEditorPointerBoundary,
   ownsDrawingApiRegistrationCleanup,
+  receiveLinkedDrawingRevision,
   reconcileRegisteredDrawingPaneMountKeys,
   reconcileDrawingPaneHostMountKeys,
   resolveDrawingInteractionPaneId,
@@ -1133,8 +1134,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   const drawingApisByPaneRef = useRef<Map<string, DrawingEngineApi>>(new Map());
   const drawingPublicationUnsubscribesByPaneRef = useRef<Map<string, () => void>>(new Map());
   const drawingRevisionListenersRef = useRef<Set<(scopeKey: string, revision: number) => void>>(new Set());
-  const linkedDrawingRevisionsRef = useRef<Record<string, number>>({});
-  const [linkedDrawingRevisions, setLinkedDrawingRevisions] = useState<Record<string, number>>({});
+  const receivedDrawingRevisionsRef = useRef(new Map<string, number>());
+  const [drawingReloadRevisions, setDrawingReloadRevisions] = useState<Record<string, number>>({});
   const drawingApiMountKeysByPaneRef = useRef<Map<string, string>>(new Map());
   const drawingAdaptersByPaneRef = useRef<Map<
     string,
@@ -5556,13 +5557,14 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     listener: (scopeKey: string, revision: number) => void,
   ) => subscribeSurfaceListener(drawingRevisionListenersRef.current, listener), []);
   const setLinkedDrawingRevision = useCallback((scopeKey: string, revision: number) => {
-    if (!scopeKey || !Number.isSafeInteger(revision) || revision < 0) return false;
-    const current = linkedDrawingRevisionsRef.current[scopeKey] ?? -1;
-    if (revision <= current) return true;
-    const next = { ...linkedDrawingRevisionsRef.current, [scopeKey]: revision };
-    linkedDrawingRevisionsRef.current = next;
-    setLinkedDrawingRevisions(next);
-    return true;
+    const action = receiveLinkedDrawingRevision(
+      receivedDrawingRevisionsRef.current, drawingApisByPaneRef.current.values(), scopeKey, revision,
+    );
+    if (action === "reload") {
+      // Never copy acknowledged revisions from other panes into their React keys.
+      setDrawingReloadRevisions(previous => ({ ...previous, [scopeKey]: revision }));
+    }
+    return action !== "invalid";
   }, []);
   const handleDrawingApiChange = useCallback((
     paneId: string,
@@ -5574,7 +5576,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     if (api) {
       drawingPublicationUnsubscribesByPaneRef.current.get(paneId)?.();
       drawingPublicationUnsubscribesByPaneRef.current.set(paneId, api.subscribePublication((stamp) => {
-        if (stamp.documentRevision <= (linkedDrawingRevisionsRef.current[stamp.scopeKey] ?? -1)) return;
+        if (stamp.documentRevision <= (receivedDrawingRevisionsRef.current.get(stamp.scopeKey) ?? -1)) return;
         for (const listener of [...drawingRevisionListenersRef.current]) {
           listener(stamp.scopeKey, stamp.documentRevision);
         }
@@ -5902,7 +5904,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         .filter((surface) => drawingPaneMountKeys.has(surface.drawingKey))
         .map((surface) => (
           <NativePaneDrawingHost
-            key={`${surface.drawingKey}:${linkedDrawingRevisions[surface.drawingKey] ?? 0}:${drawingDocumentGeneration}`}
+            key={`${surface.drawingKey}:${drawingReloadRevisions[surface.drawingKey] ?? 0}:${drawingDocumentGeneration}`}
             component={DrawingEngineHost}
             {...(surface.paneId === "main" ? { chartAdapter } : {})}
             paneId={surface.paneId}
