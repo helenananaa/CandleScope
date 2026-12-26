@@ -200,14 +200,13 @@ test("text scene painter applies center/right alignment and underline widths", (
   }
 });
 
-test("text scene painter draws the selected legacy bbox and eight square handles", () => {
+test("selected text retains eight resize handles without an extra outline", () => {
   const { entity, list } = textFixture({ selected: true, underline: false });
   const { calls, context } = recordingContext();
   drawTextSceneEntity(context, entity, list, 1, 1);
 
-  assert.ok(findCall(calls, "setLineDash", [4, 3]));
+  assert.equal(calls.some(call => call.name === "strokeRect"), false);
   assert.ok(findCall(calls, "setLineDash", []));
-  assert.ok(findCall(calls, "strokeRect", [9.5, 19.5, 121, 53]));
   assert.ok(findCall(calls, "fillStyle", ["#ffffff"]));
   assert.ok(findCall(calls, "strokeStyle", ["#3b82f6"]));
   assert.ok(findCall(calls, "lineWidth", [1.25]));

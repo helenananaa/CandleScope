@@ -181,7 +181,7 @@ export function createPrimitiveFromSavedDrawing(
       ...(item.color === undefined ? {} : { color: item.color }),
       ...(item.lineWidth === undefined ? {} : { lineWidth: item.lineWidth }),
       opacity: item.opacity ?? DEFAULT_HIGHLIGHTER_OPACITY,
-      compositeOperation: item.compositeOperation || DEFAULT_HIGHLIGHTER_COMPOSITE_OPERATION,
+      compositeOperation: item.compositeOperation || "multiply",
       brushShape: item.brushShape || DEFAULT_HIGHLIGHTER_BRUSH_SHAPE,
     });
   }

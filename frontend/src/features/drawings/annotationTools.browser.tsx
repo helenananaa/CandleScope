@@ -71,6 +71,19 @@ export async function checkAnnotationTools() {
     await click(650, 215);
     await press("Escape");
     assert(saved().length === 0, "Esc committed a path draft");
+    for (const variant of ["path-line", "path-arrow"] as const) {
+      await selectTool(variant);
+      await click(460, 130); await click(525, 180); await click(580, 150);
+      await pointer("pointermove", 700, 255);
+      await pointer("contextmenu", 700, 255);
+      const completed = byType("path");
+      assert(completed?.dataPoints.length === 3 && !!completed.arrowEnd === (variant === "path-arrow"),
+        "Right-click must finish at the last fixed vertex");
+      assert(!document.querySelector('[role="menu"]'), "Finishing a path opened a menu");
+      await act(async () => { assert(api()?.control?.history("undo"), "Path undo rejected"); });
+      await settle();
+      assert(saved().length === 0, "Finishing a path must be one undo step");
+    }
     await selectTool("path-arrow");
     await click(600, 240);
     await click(600, 195);

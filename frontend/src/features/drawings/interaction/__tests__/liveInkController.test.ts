@@ -4,6 +4,7 @@ import test from "node:test";
 import { createLiveInkController } from "../liveInkController.js";
 
 interface ContextLog {
+  fills: number[][];
   clears: number;
   lineTos: Array<readonly [number, number]>;
   moveTos: Array<readonly [number, number]>;
@@ -11,7 +12,7 @@ interface ContextLog {
 }
 
 function canvasFixture() {
-  const log: ContextLog = { clears: 0, lineTos: [], moveTos: [], strokes: 0 };
+  const log: ContextLog = { fills: [], clears: 0, lineTos: [], moveTos: [], strokes: 0 };
   const context = {
     lineCap: "butt",
     lineJoin: "miter",
@@ -23,6 +24,7 @@ function canvasFixture() {
     restore() {},
     setTransform() {},
     clearRect() { log.clears += 1; },
+    fillRect(...args: number[]) { log.fills.push(args); },
     beginPath() {},
     moveTo(x: number, y: number) { log.moveTos.push([x, y]); },
     lineTo(x: number, y: number) { log.lineTos.push([x, y]); },
@@ -82,6 +84,26 @@ test("4096 live samples grow in fixed typed chunks without historical redraw", (
   assert.equal(controller.snapshot().appendedSegmentCount, 4095);
   assert.equal(controller.snapshot().historicalReplayCount, 0);
   assert.equal(log.strokes, 4095);
+});
+
+test("a square highlighter shows its nib on press and paints one translucent band", () => {
+  const { canvas, context, log } = canvasFixture();
+  const controller = createLiveInkController({ canvas, getPlotRect: () => rect });
+  assert.ok(controller.start({
+    tool: "highlighter", color: "#ffda38", lineWidth: 20, opacity: 0.35,
+    blendMode: "source-over", brushShape: "square",
+  }, { x: 70, y: 35 }));
+  assert.deepEqual(log.fills, [[20, 20, 20, 20]]);
+  assert.equal(canvas.style.mixBlendMode, "normal");
+  assert.equal(canvas.style.opacity, "0.35");
+  const clears = log.clears;
+  controller.appendFrame([{ x: 110, y: 35 }]);
+  controller.appendFrame([{ x: 125, y: 42 }]);
+  assert.equal(log.clears, clears + 1);
+  assert.equal(context.lineCap, "square");
+  assert.equal(context.lineWidth, 20);
+  assert.equal(context.globalAlpha, 1);
+  assert.equal(log.strokes, 2);
 });
 
 test("highlighter applies opacity once to its whole dedicated canvas", () => {

@@ -150,7 +150,7 @@ export function createLiveInkController({
     target.globalAlpha = 1;
     target.globalCompositeOperation = "source-over";
     canvas.style.opacity = String(current.tool === "highlighter" ? current.opacity : 1);
-    canvas.style.mixBlendMode = current.blendMode ?? "normal";
+    canvas.style.mixBlendMode = current.blendMode === "source-over" ? "normal" : current.blendMode ?? "normal";
   };
 
   const drawRange = (
@@ -215,12 +215,18 @@ export function createLiveInkController({
       clear();
       style = Object.freeze({ ...nextStyle });
       active = true;
-      if (!ensureLayout()) {
+      if (!ensureLayout() || !context || !rect) {
         clear();
         return false;
       }
       appendSample(firstPoint);
-      configurePaint(context as CanvasRenderingContext2D, style);
+      configurePaint(context, style);
+      // Show the nib immediately, even before the first accepted drag sample.
+      if (style.tool === "highlighter" && style.brushShape === "square") {
+        const width = style.lineWidth;
+        context.fillStyle = style.color;
+        context.fillRect(firstPoint.x - rect.x - width / 2, firstPoint.y - rect.y - width / 2, width, width);
+      }
       return true;
     },
     appendFrame(points) {
@@ -230,6 +236,10 @@ export function createLiveInkController({
         return 0;
       }
       const startIndex = sampleCount;
+      if (startIndex === 1 && style.tool === "highlighter" && style.brushShape === "square") {
+        // The first segment replaces the nib with a cap aligned to the drag.
+        clearDrawingOverlayCanvas(canvas, context);
+      }
       let appended = 0;
       for (const point of points) {
         appendSample(point);

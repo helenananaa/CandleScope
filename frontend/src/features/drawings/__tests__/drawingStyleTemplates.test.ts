@@ -13,6 +13,13 @@ function memoryStorage() {
   return { values, getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
 }
 
+test("wide highlighter templates round-trip without widening other stroke controls", () => {
+  const marker = { color: "#ffda38", lineWidth: 48, opacity: 0.35 };
+  assert.deepEqual(templateStyle("highlighter", marker), marker);
+  assert.equal(templateStyle("highlighter", { ...marker, lineWidth: 49 }), null);
+  assert.equal(templateStyle("stroke", marker), null);
+});
+
 test("templates retain only supported style fields and isolate compatible families", () => {
   assert.equal(styleFamily("rectangle"), styleFamily("ellipse"));
   assert.equal(styleFamily("position-long"), null);

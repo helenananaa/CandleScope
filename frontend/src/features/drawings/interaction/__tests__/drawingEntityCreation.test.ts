@@ -224,7 +224,7 @@ test("finalized pen and highlighter strokes keep lineage, future points, and pai
   assert.deepEqual(pen.stroke?.points, finalizedStroke().points);
   assert.equal(highlighter.type, "highlighter");
   assert.equal(highlighter.opacity, 0.35);
-  assert.equal(highlighter.compositeOperation, "multiply");
+  assert.equal(highlighter.compositeOperation, "source-over");
   assert.equal(highlighter.brushShape, "square");
   const futureStrokePoint = highlighter.stroke?.points[1];
   assert.equal(futureStrokePoint && "time" in futureStrokePoint

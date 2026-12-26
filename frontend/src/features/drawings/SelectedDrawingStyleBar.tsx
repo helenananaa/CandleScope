@@ -14,7 +14,7 @@ import { ColorControl as CommitColorInput, WidthControl, LineStyleControl, Style
 import DrawingCoordinateInputs from "./DrawingCoordinateInputs.js";
 import DrawingStyleTemplates from "./DrawingStyleTemplates.js";
 import { coordinateDraft, parseCoordinateDraft, sameCoordinates, type CoordinateDraft, type DrawingCoordinate } from "./drawingProperties.js";
-import { MAX_SHAPE_LABEL_CHARS } from "./drawingModel.js";
+import { MAX_HIGHLIGHTER_WIDTH, MAX_SHAPE_LABEL_CHARS } from "./drawingModel.js";
 import { DEFAULT_DRAWING_RENDER_COLOR } from "./rendering/drawingRenderDefaults.js";
 import {
   DEFAULT_REGRESSION_DEVIATION,
@@ -120,6 +120,7 @@ function DrawingStyleEditor({ drawing: selected, onPatch: commitPatch, onSave, o
   const isFib = drawing.type === "fibonacci";
   const isPosition = drawing.type === "position" || drawing.type === "position-long" || drawing.type === "position-short";
   const hasStroke = typeof drawing.color === "string" && typeof drawing.lineWidth === "number";
+  const maxWidth = drawing.type === "highlighter" ? MAX_HIGHLIGHTER_WIDTH : 10;
   const invalidLevel = newLevel.trim() !== "" && (!Number.isFinite(Number(newLevel))
     || (drawing.levels ?? []).length >= 32
     || (drawing.levels ?? []).some((item) => Math.abs(item.level - Number(newLevel)) < 0.0001));
@@ -159,7 +160,7 @@ function DrawingStyleEditor({ drawing: selected, onPatch: commitPatch, onSave, o
           label={t("drawing.settings.lineColor")}
           onCommit={(color) => onPatch({ color })}
         />
-        <WidthControl value={drawing.lineWidth ?? 2} onCommit={(lineWidth) => onPatch({ lineWidth })} />
+        <WidthControl value={drawing.lineWidth ?? 2} max={maxWidth} onCommit={(lineWidth) => onPatch({ lineWidth })} />
       </>}
       {isShape && <LineStyleControl value={drawing.lineStyle ?? "solid"} onCommit={(lineStyle) => onPatch({ lineStyle })} />}
       <span className="drawing-toolbar-divider" />
@@ -184,7 +185,7 @@ function DrawingStyleEditor({ drawing: selected, onPatch: commitPatch, onSave, o
       {currentInterval && onSave && <DrawingVisibilityInputs value={drawing.visibleIntervals} currentInterval={currentInterval} onChange={visibleIntervals => onPatch({ visibleIntervals })} />}
       {hasStroke && <div className="drawing-property-row"><span>{t("drawing.settings.lineColor")}</span><CommitColorInput color={drawing.color ?? DEFAULT_DRAWING_RENDER_COLOR} label={t("drawing.settings.lineColor")} onCommit={(color) => onPatch({ color })} /></div>}
       {hasStroke && <label>{t("drawing.settings.lineWidth", { size: drawing.lineWidth ?? 2 })}
-        <CommitNumberInput key={resetRevision} value={drawing.lineWidth ?? 2} min={1} max={10} step={1}
+        <CommitNumberInput key={resetRevision} value={drawing.lineWidth ?? 2} min={1} max={maxWidth} step={1}
           onCommit={(lineWidth) => onPatch({ lineWidth })} />
       </label>}
       {isShape && <>

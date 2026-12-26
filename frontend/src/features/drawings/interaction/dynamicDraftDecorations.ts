@@ -17,7 +17,8 @@ import type {
   ScreenPoint,
 } from "../drawingTypes.js";
 import { parallelChannelScreenGeometry } from "../geometry/drawingToolGeometry.js";
-import { measureDrawingRange, rangeMeasurementLabel } from "../rangeMeasurement.js";
+import { measureDrawingRange, rangeBarCount, rangeMeasurementLabel } from "../rangeMeasurement.js";
+import type { DrawingCoordinateIndex } from "../../../chart-adapter/drawingCoordinateIndex.js";
 import { DEFAULT_FIBONACCI_RENDER_LEVELS } from "../rendering/drawingRenderDefaults.js";
 import { calculatedSelectionHandles } from "./drawingCalculatedInteraction.js";
 import { textAnnotationDraftDecorations } from "./drawingTextAnnotations.js";
@@ -45,6 +46,7 @@ export function dynamicDecorationsForSavedDrawingDraft(
   themePalette: DrawingFrameThemePalette = DEFAULT_DRAWING_POSITION_THEME_PALETTE,
   currentPrice: number | null = null,
   projectStroke?: (saved: SavedStroke) => readonly ScreenPoint[] | null,
+  coordinateIndex?: DrawingCoordinateIndex | null,
 ): readonly DynamicOverlayDecoration[] {
   const color = "color" in saved && typeof saved.color === "string"
     ? saved.color
@@ -148,16 +150,10 @@ export function dynamicDecorationsForSavedDrawingDraft(
     if (saved.type === "range-measure") {
       const measurement = measureDrawingRange(saved.dataPoints);
       if (!measurement) return [];
-      const corner = Object.freeze({ x: last.x, y: first.y });
-      const label = Object.freeze({
-        anchor: Object.freeze({ x: (first.x + last.x) / 2, y: Math.min(first.y, last.y) - 12 }),
-        text: rangeMeasurementLabel(measurement, saved.measureType),
-      });
-      return [
-        Object.freeze({ type: "box", box: { x: Math.min(first.x, last.x), y: Math.min(first.y, last.y), width: Math.abs(last.x - first.x), height: Math.abs(last.y - first.y) }, color, dashed: true }),
-        Object.freeze({ type: "line", from: first, to: corner, color, lineWidth, dashed: saved.measureType === "price", label, handles: Object.freeze([first, last]) }),
-        Object.freeze({ type: "line", from: corner, to: last, color, lineWidth, dashed: saved.measureType === "time" }),
-      ];
+      return [{ type: "range-measure", from: first, to: last, paint: {
+        measureType: saved.measureType, strokeColor: color, lineWidthCssPx: lineWidth, selected: true,
+        labelText: rangeMeasurementLabel(measurement, saved.measureType, rangeBarCount(saved.dataPoints, coordinateIndex)),
+      } }];
     }
     if (saved.type === "angle-measure") {
       const decoration = buildAngleDynamicOverlayDecoration(
@@ -235,12 +231,15 @@ export function commitSavedDrawingAfterDynamicFrame<T>(
   commit: () => T,
   themePalette: DrawingFrameThemePalette = DEFAULT_DRAWING_POSITION_THEME_PALETTE,
   currentPrice: number | null = null,
+  coordinateIndex?: DrawingCoordinateIndex | null,
 ): T {
   const decorations = dynamicDecorationsForSavedDrawingDraft(
     saved,
     dataToScreen,
     themePalette,
     currentPrice,
+    undefined,
+    coordinateIndex,
   );
   if (decorations.length > 0) renderDynamicFrame(decorations);
   return commit();

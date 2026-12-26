@@ -1448,33 +1448,13 @@ test("position handle hit testing shares the current viewport fallback geometry"
   }), null, "the old viewport handle coordinate is no longer interactive");
 });
 
-test("passive feedback does not paint a blue selection box after drawing completion", () => {
-  let screenBoxReads = 0;
-  const selectedOnly = dynamicPassiveFeedbackDecorations({
-    selectedId: "completed-line",
-    hover: null,
-    getScreenBox() {
-      screenBoxReads += 1;
-      return { x: 10, y: 20, width: 40, height: 30 };
-    },
-  });
-
-  assert.deepEqual(selectedOnly, []);
-  assert.equal(screenBoxReads, 0, "selection bounds are not read for passive painting");
-
-  const hover = dynamicPassiveFeedbackDecorations({
-    selectedId: "completed-line",
-    hover: { id: "other-line", point: { x: 30, y: 40 }, eraser: false },
-    getScreenBox() {
-      screenBoxReads += 1;
-      return { x: 20, y: 30, width: 50, height: 10 };
-    },
-  });
-  assert.deepEqual(hover, [{
-    type: "box",
-    box: { x: 20, y: 30, width: 50, height: 10 },
-    color: "#ff6b6b",
-  }], "red hover feedback remains available");
+test("hovering a drawing never paints a bounding box and the eraser keeps its ring", () => {
+  const point = { x: 30, y: 40 };
+  assert.deepEqual(dynamicPassiveFeedbackDecorations(null), []);
+  assert.deepEqual(dynamicPassiveFeedbackDecorations({ id: "arrow", point, eraser: false }), []);
+  assert.deepEqual(dynamicPassiveFeedbackDecorations({ id: "arrow", point, eraser: true }), [
+    { type: "cursor-ring", center: point, color: "#ff6b6b", radius: 8 },
+  ]);
 });
 
 test("selected feedback keeps drag handles without a bounding box", () => {

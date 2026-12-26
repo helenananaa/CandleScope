@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { measureDrawingRange, rangeMeasurementLabel } from "../rangeMeasurement.js";
+import { measureDrawingRange, rangeBarCount, rangeMeasurementLabel } from "../rangeMeasurement.js";
+import { createDrawingCoordinateIndex } from "../../../chart-adapter/drawingCoordinateIndex.js";
 import { createTwoPointSavedDrawing } from "../interaction/drawingEntityCreation.js";
 import { exportDrawingDocument, importSavedDrawings } from "../core/drawingCodec.js";
 import { drawingCommandsForSavedDrawing } from "../core/drawingDocumentRuntime.js";
@@ -17,12 +18,22 @@ const sample: SavedRangeMeasureDrawing = {
 test("range values use source elapsed time and price, including reversal and zero baseline", () => {
   const value = measureDrawingRange(sample.dataPoints);
   assert.deepEqual(value, { priceDelta: 25, percentDelta: 25, elapsedSeconds: 3660 });
-  assert.equal(rangeMeasurementLabel(value!, "price-time"), "Δ +25 (+25%) · Δt +1h 1m");
-  assert.equal(rangeMeasurementLabel(measureDrawingRange([...sample.dataPoints].reverse())!, "price-time"), "Δ -25 (-20%) · Δt −1h 1m");
-  assert.equal(rangeMeasurementLabel(measureDrawingRange([{ time: 0, price: 0 }, { time: 86400 * 3, price: -4 }])!, "price"), "Δ -4 (—)");
-  assert.equal(rangeMeasurementLabel(measureDrawingRange([{ time: 0, price: -100 }, { time: 86400 * 3, price: -75 }])!, "price-time"), "Δ +25 (+25%) · Δt +3d");
+  assert.equal(rangeMeasurementLabel(value!, "price-time"), "价差 +25   ·   涨跌幅 +25%\n时长 1小时 1分钟");
+  assert.equal(rangeMeasurementLabel(measureDrawingRange([...sample.dataPoints].reverse())!, "price-time"), "价差 -25   ·   涨跌幅 -20%\n时长 ← 1小时 1分钟");
+  assert.equal(rangeMeasurementLabel(measureDrawingRange([{ time: 0, price: 0 }, { time: 86400 * 3, price: -4 }])!, "price"), "价差 -4   ·   涨跌幅 —");
+  assert.equal(rangeMeasurementLabel(measureDrawingRange([{ time: 0, price: -100 }, { time: 86400 * 3, price: -75 }])!, "price-time"), "价差 +25   ·   涨跌幅 +25%\n时长 3天");
   assert.equal(measureDrawingRange([{ logical: 1, price: 100 }, { time: 1, price: 125 }]), null);
   assert.equal(measureDrawingRange([{ time: 0, price: -Number.MAX_VALUE }, { time: 1, price: Number.MAX_VALUE }]), null);
+});
+
+test("the ruler counts loaded bar boundaries without extrapolating across gaps or into the future", () => {
+  const index = createDrawingCoordinateIndex([100, 160, 880, 940].map(time => ({ time, close: 20 })));
+  const anchors = (a: number, b: number) => [{ time: a, price: 20 }, { time: b, price: 21 }];
+  assert.equal(rangeBarCount(anchors(100, 880), index), 2);
+  assert.equal(rangeBarCount(anchors(880, 100), index), 2);
+  assert.equal(rangeBarCount(anchors(110, 150), index), 0);
+  assert.equal(rangeBarCount(anchors(100, 1000), index), null);
+  assert.equal(rangeMeasurementLabel(measureDrawingRange(anchors(100, 880))!, "time", 2), "时长 13分钟   ·   跨越 2 根 K 线");
 });
 
 test("all ruler variants round-trip without changing anchors; invalid geometry fails closed", () => {

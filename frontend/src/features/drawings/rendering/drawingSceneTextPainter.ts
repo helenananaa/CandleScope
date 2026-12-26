@@ -213,10 +213,6 @@ export function drawTextSceneEntity(
 
   if (spec.selected) {
     context.globalAlpha = 1;
-    context.strokeStyle = spec.selectionColor;
-    context.lineWidth = 1;
-    context.setLineDash([4, 3]);
-    context.strokeRect(boxX - 0.5, boxY - 0.5, boxWidth + 1, boxHeight + 1);
     context.setLineDash([]);
 
     const handles = handlePositions(boxX, boxY, boxWidth, boxHeight);

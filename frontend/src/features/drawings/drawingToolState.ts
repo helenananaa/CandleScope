@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { CURSOR_TOOL_IDS, DEFAULT_CURSOR_TOOL } from "./drawingModel.js";
+import {
+  CURSOR_TOOL_IDS, DEFAULT_CURSOR_TOOL, DEFAULT_HIGHLIGHTER_COLOR, DEFAULT_HIGHLIGHTER_WIDTH,
+} from "./drawingModel.js";
 import type { DrawingToolId, FibonacciLevel, PassiveCursorToolId } from "./drawingTypes.js";
 import type { SelectedDrawingMeta } from "./drawingSelectionController.js";
 import { DEFAULT_DRAWING_RENDER_COLOR } from "./rendering/drawingRenderDefaults.js";
@@ -108,6 +110,9 @@ export function useDrawingToolState(
   const drawingToolSelection = sharedSelection ?? localSelection;
   const [penColor, setPenColor] = useState(DEFAULT_DRAWING_RENDER_COLOR);
   const [penSize, setPenSize] = useState(2);
+  const [markerColor, setMarkerColor] = useState(DEFAULT_HIGHLIGHTER_COLOR);
+  const [markerSize, setMarkerSize] = useState(DEFAULT_HIGHLIGHTER_WIDTH);
+  const highlighting = drawingToolSelection.drawingTool === "highlighter";
   const [textFontSize, setTextFontSize] = useState(14);
   const [textBold, setTextBold] = useState(false);
   const [textItalic, setTextItalic] = useState(false);
@@ -162,8 +167,8 @@ export function useDrawingToolState(
   return {
     view: {
       drawingTool: drawingToolSelection.drawingTool,
-      penColor,
-      penSize,
+      penColor: highlighting ? markerColor : penColor,
+      penSize: highlighting ? markerSize : penSize,
       textFontSize,
       textBold,
       textItalic,
@@ -178,8 +183,8 @@ export function useDrawingToolState(
     },
     actions: {
       setDrawingTool: drawingToolSelection.setDrawingTool,
-      setPenColor,
-      setPenSize,
+      setPenColor: highlighting ? setMarkerColor : setPenColor,
+      setPenSize: highlighting ? setMarkerSize : setPenSize,
       setTextFontSize,
       setTextBold,
       setTextItalic,

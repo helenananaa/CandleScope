@@ -10,7 +10,7 @@
  *   - Multi-line text (\n separated) with optional word-wrap when widthPx is set
  *   - Color / fontSize / bold / italic / underline / horizontal alignment
  *   - Optional rounded background fill + border
- *   - Selection bounding box with 8 resize handles (4 corners + 4 sides)
+ *   - 8 resize handles on selection (4 corners + 4 sides)
  *   - Hit-testing returns whether body, corner handle, or side handle was hit
  *   - Hover highlight for eraser tool
  */
@@ -242,14 +242,9 @@ class TextRenderer implements PrimitivePaneRenderer {
         ctx.stroke();
       }
 
-      // ── Selection bounding box + 8 handles ──
+      // ── Selection handles ──
       if (selected) {
         ctx.globalAlpha = 1;
-        // Dashed bbox
-        ctx.strokeStyle = "#3b82f6";
-        ctx.lineWidth = 1;
-        ctx.setLineDash([4, 3]);
-        ctx.strokeRect(boxX - 0.5, boxY - 0.5, boxW + 1, boxH + 1);
         ctx.setLineDash([]);
 
         // Handles (4 corners as squares + 4 side midpoints as squares)

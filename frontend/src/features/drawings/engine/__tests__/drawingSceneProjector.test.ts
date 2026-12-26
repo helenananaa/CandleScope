@@ -3160,7 +3160,7 @@ test("source range measurement keeps its values across projection scales and exp
   const spec = first.entities[0]?.renderSpec;
   const zoomSpec = zoomed.entities[0]?.renderSpec;
   assert.ok(spec?.op === "range-measure" && zoomSpec?.op === "range-measure");
-  assert.equal(spec.labelText, "Δ +50 (+100%) · Δt +1m");
+  assert.equal(spec.labelText, "价差 +50   ·   涨跌幅 +100%\n时长 1分钟");
   assert.equal(zoomSpec.labelText, spec.labelText);
   assert.notDeepEqual(entityPoints(first, "ruler"), entityPoints(zoomed, "ruler"));
   assert.equal(hitTestDrawingScreenDisplayList(first, 40, 50)?.pointIndex, 0);
@@ -3185,7 +3185,7 @@ test("ruler labels stay inside the visible pane after an interval change without
   assert.ok(points[5]! >= 4 && points[7]! <= 196, "the label stays below the pane top");
   const spec = display.entities[0]?.renderSpec;
   assert.ok(spec?.op === "range-measure");
-  assert.equal(spec.labelText, "Δ +13 (+650%) · Δt +15s");
+  assert.equal(spec.labelText, "价差 +13   ·   涨跌幅 +650%\n时长 15秒");
   const outside = project(document, createFrame({ width: 320 }), createAdapter({ projectX: time => time + 400 }));
   assert.equal(outside?.entities.length, 0, "off-screen rulers do not produce floating edge labels");
 });

@@ -393,35 +393,17 @@ interface DynamicOverlayOwnershipSessionState {
   canRenderDynamicDraft: boolean;
 }
 
-/** Build passive hover/eraser feedback without repainting selected entities as boxes. */
-export function dynamicPassiveFeedbackDecorations({
-  getScreenBox,
-  hover,
-  selectedId,
-}: Readonly<{
-  getScreenBox: (id: string | null) => ScreenBox | null;
-  hover: DynamicHoverDecoration | null;
-  selectedId: string | null;
-}>): readonly DynamicOverlayDecoration[] {
-  if (!hover) return Object.freeze([]);
-  const decorations: DynamicOverlayDecoration[] = [];
-  const hoverBox = getScreenBox(hover.id);
-  if (hoverBox && hover.id !== selectedId) {
-    decorations.push(Object.freeze({
-      type: "box" as const,
-      box: hoverBox,
-      color: "#ff6b6b",
-    }));
-  }
-  if (hover.eraser) {
-    decorations.push(Object.freeze({
-      type: "cursor-ring" as const,
-      center: hover.point,
-      color: hover.id ? "#ff6b6b" : "rgba(148,163,184,0.8)",
-      radius: 8,
-    }));
-  }
-  return Object.freeze(decorations);
+/** Hover changes the cursor. Only the eraser needs a painted indicator. */
+export function dynamicPassiveFeedbackDecorations(
+  hover: DynamicHoverDecoration | null,
+): readonly DynamicOverlayDecoration[] {
+  if (!hover?.eraser) return [];
+  return [{
+    type: "cursor-ring",
+    center: hover.point,
+    color: hover.id ? "#ff6b6b" : "rgba(148,163,184,0.8)",
+    radius: 8,
+  }];
 }
 
 /** Preserve selected drag affordances without drawing a bounding rectangle. */
@@ -1243,6 +1225,7 @@ export function useDrawing({
   const onToolChangeRef = useRef(onToolChange);
   const getChartAdapter = useCallback(() => chartAdapter || null, [chartAdapter]);
   const getDynamicFramePresentation = useCallback((): Readonly<{
+    coordinateIndex: import("../../chart-adapter/drawingCoordinateIndex.js").DrawingCoordinateIndex | null;
     barSpacing: number | null;
     currentPrice: number | null;
     /** The chart's bars, for previews of calculated drawings. */
@@ -1252,6 +1235,7 @@ export function useDrawing({
     try {
       const frame = getChartAdapter()?.captureDrawingFrame?.() ?? null;
       return Object.freeze({
+        coordinateIndex: frame?.coordinateIndex ?? null,
         barSpacing: frame?.barSpacing ?? null,
         currentPrice: frame ? drawingPositionCurrentPrice(frame) : null,
         seriesData: frame?.seriesData ?? null,
@@ -1259,6 +1243,7 @@ export function useDrawing({
       });
     } catch {
       return Object.freeze({
+        coordinateIndex: null,
         barSpacing: null,
         currentPrice: null,
         seriesData: null,
@@ -1266,10 +1251,6 @@ export function useDrawing({
       });
     }
   }, [getChartAdapter]);
-  const getDynamicThemePalette = useCallback(
-    (): DrawingFrameThemePalette => getDynamicFramePresentation().themePalette,
-    [getDynamicFramePresentation],
-  );
   const notifyDrawingSceneInvalidation = useCallback(() => {
     getChartAdapter()?.notifyDrawingFrameInvalidation?.();
   }, [getChartAdapter]);
@@ -2170,6 +2151,7 @@ export function useDrawing({
             presentation.themePalette,
             presentation.currentPrice,
             projectStroke,
+            presentation.coordinateIndex,
           )
         : dynamicDecorationsForDrawingDraft(
             transient as DrawingPrimitive,
@@ -2220,11 +2202,7 @@ export function useDrawing({
       const handleDecoration = dynamicSelectedHandleDecoration(handles);
       if (handleDecoration) decorations.push(handleDecoration);
     }
-    decorations.push(...dynamicPassiveFeedbackDecorations({
-      getScreenBox: getDynamicScreenBox,
-      hover,
-      selectedId,
-    }));
+    decorations.push(...dynamicPassiveFeedbackDecorations(hover));
     decorations.push(...multiSelection.decorations());
     if (decorations.length === 0) dynamicOverlayControllerRef.current?.clear();
     else dynamicOverlayControllerRef.current?.render({ decorations });
@@ -2564,6 +2542,7 @@ export function useDrawing({
           presentation.themePalette,
           presentation.currentPrice,
           projectStroke,
+          presentation.coordinateIndex,
         ),
       });
       return;
@@ -3191,6 +3170,7 @@ export function useDrawing({
     previewEntityRef.current = finalDrawing;
     let receipt: ReturnType<typeof persistSceneCommands>;
     try {
+      const presentation = getDynamicFramePresentation();
       receipt = commitSavedDrawingAfterDynamicFrame(
         finalDrawing,
         dataToScreen,
@@ -3201,7 +3181,9 @@ export function useDrawing({
           dynamicHandoffLockRef.current = true;
         },
         () => persistSceneCommands(commands),
-        getDynamicThemePalette(),
+        presentation.themePalette,
+        presentation.currentPrice,
+        presentation.coordinateIndex,
       );
     } catch (error) {
       dynamicHandoffLockRef.current = false;
@@ -3221,7 +3203,7 @@ export function useDrawing({
     selectPrimitive(finalDrawing.id);
     retainDynamicOverlayUntilPaint(receipt.ticket ?? null);
     exitDrawingToolAfterCreation(tool);
-  }, [dataToScreen, exitDrawingToolAfterCreation, getDynamicThemePalette, persistSceneCommands,
+  }, [dataToScreen, exitDrawingToolAfterCreation, getDynamicFramePresentation, persistSceneCommands,
     renderDynamicFeedback, retainDynamicOverlayUntilPaint, selectPrimitive]);
 
   const finishPath = useCallback(() => {
@@ -3492,6 +3474,15 @@ export function useDrawing({
             return;
           }
           beginDrawingInteractionLifecycleFreehandGesture();
+          // preventDefault keeps focus on the toolbar after the flyout closes.
+          // Hand it to the chart that accepted the stroke so Ctrl+Z reaches its history.
+          const container = chartContainerRef.current;
+          const focused = container?.ownerDocument.activeElement;
+          if (focused instanceof HTMLElement && focused.closest(".drawing-toolbar")) {
+            const cell = container?.closest<HTMLElement>("[data-chart-cell-id][tabindex]");
+            if (cell) cell.focus({ preventScroll: true });
+            else focused.blur();
+          }
           lastFreehandScreenPointRef.current = { x: pos.x, y: pos.y };
           clearHoverFeedback();
           return;
@@ -4640,7 +4631,7 @@ export function useDrawing({
     handleMouseUp();
   }, [handleMouseUp, interactionSurfaceMode, multiSelection]);
 
-  // ── RIGHT-CLICK: cancel pending two-point placement ──
+  // Finish a path at its last fixed vertex. Other pending placements cancel.
 
   const handleContextMenu = useCallback(
     (e: MouseEvent) => {
@@ -4648,7 +4639,8 @@ export function useDrawing({
       if ((isTwoPointCreationTool(tool) || isAxisLineToolId(tool)) && anchorDataRef.current) {
         e.preventDefault();
         e.stopPropagation();
-        removePreview();
+        if (previewEntityRef.current?.type === "path" && pathPointsRef.current.length >= 2) finishPath();
+        else removePreview();
         return;
       }
       if (readOnly || interactionSurfaceMode !== "overlay" || !prepareUserMutationScope()) return;
@@ -4691,7 +4683,7 @@ export function useDrawing({
         },
       });
     },
-    [readOnly, interactionSurfaceMode, removePreview, closePathMenu, prepareUserMutationScope, prepareTerminalTextMutation,
+    [readOnly, interactionSurfaceMode, finishPath, removePreview, closePathMenu, prepareUserMutationScope, prepareTerminalTextMutation,
       getChartPos, isInsideDrawingPanePlot, hitTestInteractive, getObjectDocument, dataToScreen, screenToDrawingData,
       persistSceneCommands, selectPrimitive],
   );
@@ -4866,22 +4858,23 @@ export function useDrawing({
     }
   }, [chartContainerRef, activeTool, interactionSurfaceMode, isLineTool, isFibTool, isShapeTool, isPenTool, isHighlighterTool, isEraserTool, isTextTool, isPositionTool, removePreview, deselectAll, cancelTextEditing, selectedIdRef, clearHoverFeedback, cancelActiveDrawingMove, cancelActiveFreehandStroke, getSavedDrawing, releaseOverlayDrag]);
 
-  // On a touch screen a two-point drawing can also be dragged out: a press that places the first
-  // anchor and moves past TOUCH_DRAG_CREATE_SLOP ends the drawing where the finger lifts, as a
-  // second tap there would. A tap, a second tap still works; a mouse keeps click, move, click.
-  const touchAnchorGestureRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  // Rulers support press-drag-release as well as two clicks. Other tools
+  // retain their existing touch-drag and mouse-click gestures.
+  const anchorGestureRef = useRef<{ pointerId: number; x: number; y: number; slop: number } | null>(null);
   const handleDrawingPointerDown = useCallback((e: DrawingDomPointerEvent) => {
     const hadAnchor = anchorDataRef.current !== null;
     handleMouseDown(e);
-    touchAnchorGestureRef.current = isTouchPointerEvent(e) && !hadAnchor && anchorDataRef.current !== null
-      ? { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
+    const touch = isTouchPointerEvent(e);
+    anchorGestureRef.current = "pointerId" in e && !hadAnchor && anchorDataRef.current !== null
+      && (touch || previewEntityRef.current?.type === "range-measure")
+      ? { pointerId: e.pointerId, x: e.clientX, y: e.clientY, slop: touch ? TOUCH_DRAG_CREATE_SLOP : 4 }
       : null;
   }, [handleMouseDown]);
   const handleDrawingPointerUp = useCallback((e: DrawingDomPointerEvent) => {
-    const gesture = touchAnchorGestureRef.current;
-    touchAnchorGestureRef.current = null;
-    if (gesture && isTouchPointerEvent(e) && e.pointerId === gesture.pointerId && anchorDataRef.current !== null
-      && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > TOUCH_DRAG_CREATE_SLOP) {
+    const gesture = anchorGestureRef.current;
+    anchorGestureRef.current = null;
+    if (gesture && "pointerId" in e && e.pointerId === gesture.pointerId && anchorDataRef.current !== null
+      && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > gesture.slop) {
       handleMouseDown(e);
     }
     handleMouseUp();
