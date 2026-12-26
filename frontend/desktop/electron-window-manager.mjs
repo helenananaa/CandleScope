@@ -19,13 +19,26 @@ export class ElectronWindowManager {
     this.reconcileQueue = Promise.resolve();
     // Native fill shown before the page paints and while resizing; follows the app theme.
     this.backgroundColor = options.backgroundColor ?? "#0d0e10";
+    this.overlay = (options.platform ?? process.platform) === "win32"
+      ? { height: 48, color: "#141518", symbolColor: "#e9eaec" }
+      : null;
   }
 
-  setAppearance(sender, background) {
+  windowChrome() {
+    // Keep native caption buttons, the system menu and Alt menu accelerators.
+    return this.overlay ? {
+      titleBarStyle: "hidden", titleBarOverlay: { ...this.overlay }, autoHideMenuBar: true,
+    } : {};
+  }
+
+  setAppearance(sender, { background, titleBar }) {
     this.backgroundColor = background;
+    if (this.overlay && titleBar) this.overlay = { ...this.overlay, ...titleBar };
     const id = this.windowIdForContents(sender);
     const window = id ? this.windows.get(id) ?? this.appWindows.get(id) : null;
-    if (window && !window.isDestroyed()) window.setBackgroundColor(background);
+    if (!window || window.isDestroyed()) return;
+    window.setBackgroundColor(background);
+    if (this.overlay && titleBar) window.setTitleBarOverlay(this.overlay);
   }
 
   diagnostics() {
@@ -97,6 +110,7 @@ export class ElectronWindowManager {
     target.searchParams.set("windowId", id);
     const window = new this.options.BrowserWindow({
       width: 1280, height: 850, show: false, title: "CandleScope", backgroundColor: this.backgroundColor,
+      ...this.windowChrome(),
       icon: this.options.windowIcon,
       webPreferences: { preload: this.options.preloadPath, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
         additionalArguments: [`--candlescope-backend-port=${this.options.backendPort}`, `--candlescope-window-id=${id}`, ...(this.options.controlEnabled ? ["--candlescope-control-enabled", ...(this.options.controlScopes ? [`--candlescope-control-scopes=${this.options.controlScopes.join(",")}`] : [])] : [])] },
@@ -169,6 +183,7 @@ export class ElectronWindowManager {
     const restored = restoreWindowPlacement(saved, displays, primary.id);
     const window = new this.options.BrowserWindow({
       ...restored.boundsDip,
+      ...this.windowChrome(),
       minWidth: 640,
       minHeight: 480,
       show: false,

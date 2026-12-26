@@ -10,3 +10,14 @@ test("appearance payloads accept only a #rrggbb background", () => {
     assert.throws(() => validateAppearancePayload(bad), /#rrggbb/);
   }
 });
+
+test("title bar colors are validated and renderer-supplied geometry is ignored", () => {
+  const background = "#ffffff";
+  const titleBar = { color: "#F7F7F8", symbolColor: "#17181B", height: 999 };
+  assert.deepEqual(validateAppearancePayload({ background, titleBar }), {
+    background, titleBar: { color: "#f7f7f8", symbolColor: "#17181b" },
+  });
+  for (const invalid of [null, {}, { ...titleBar, color: "red" }, { ...titleBar, symbolColor: "#aaa" }]) {
+    assert.throws(() => validateAppearancePayload({ background, titleBar: invalid }), /#rrggbb/);
+  }
+});

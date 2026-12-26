@@ -88,10 +88,11 @@ function topology(revision, ids) {
   };
 }
 
-function createManager(store, multiWindowEnabled = true) {
+function createManager(store, multiWindowEnabled = true, platform = process.platform) {
   FakeWindow.created = [];
   return new ElectronWindowManager({
     BrowserWindow: FakeWindow,
+    platform,
     screen: {
       getAllDisplays: () => [display],
       getPrimaryDisplay: () => display,
@@ -258,10 +259,46 @@ test("app appearance recolors the sending window and windows opened afterwards",
   assert.equal(main.options.backgroundColor, "#0d0e10");
   const applied = [];
   main.setBackgroundColor = (color) => applied.push(color);
-  manager.setAppearance(main.webContents, "#ffffff");
+  manager.setAppearance(main.webContents, { background: "#ffffff" });
   assert.deepEqual(applied, ["#ffffff"]);
   await manager.openAppPage("http://127.0.0.1:15287/replay.html");
   assert.equal([...manager.appWindows.values()][0].options.backgroundColor, "#ffffff");
-  manager.setAppearance({ unknown: true }, "#0d0e10");
+  manager.setAppearance({ unknown: true }, { background: "#0d0e10" });
   assert.deepEqual(applied, ["#ffffff"], "unknown senders change only the default for new windows");
+});
+
+test("Windows overlays native controls on every page and follows each window's theme", async () => {
+  const state = topology(1, ["main-window", "window-2"]);
+  const manager = createManager(new MemoryStore(state), true, "win32");
+  await manager.restoreCached(state);
+  const main = manager.windows.get("main-window");
+  const dark = { height: 48, color: "#141518", symbolColor: "#e9eaec" };
+  for (const window of manager.windows.values()) {
+    assert.equal(window.options.titleBarStyle, "hidden");
+    assert.equal(window.options.autoHideMenuBar, true);
+    assert.deepEqual(window.options.titleBarOverlay, dark);
+  }
+  const light = { color: "#f7f7f8", symbolColor: "#17181b" };
+  const applied = [];
+  main.setBackgroundColor = () => {};
+  main.setTitleBarOverlay = (overlay) => applied.push(overlay);
+  manager.setAppearance(main.webContents, { background: "#ffffff", titleBar: light });
+  assert.deepEqual(applied, [{ height: 48, ...light }]);
+  const { windowId } = await manager.openAppPage("http://127.0.0.1:15287/strategy.html");
+  const child = manager.appWindows.get(windowId);
+  assert.equal(child.options.titleBarStyle, "hidden");
+  assert.deepEqual(child.options.titleBarOverlay, { height: 48, ...light });
+  assert.equal(child.options.autoHideMenuBar, true);
+});
+
+test("other platforms retain native title bars", async () => {
+  const state = topology(1, ["main-window"]);
+  for (const platform of ["darwin", "linux"]) {
+    const manager = createManager(new MemoryStore(state), true, platform);
+    await manager.restoreCached(state);
+    const { options } = manager.windows.get("main-window");
+    assert.equal(options.titleBarStyle, undefined);
+    assert.equal(options.titleBarOverlay, undefined);
+    assert.equal(options.autoHideMenuBar, undefined);
+  }
 });

@@ -69,6 +69,7 @@ export default function AppHeader({
       id="top-bar"
       data-runtime-source={source}
       data-market-shell-owner="top-bar"
+      data-titlebar={typeof window !== "undefined" && window.candlescopeDesktop?.integratedTitleBar ? "windows" : undefined}
     >
       <div className="logo">
         <div className="logo-icon">
@@ -129,7 +130,8 @@ function useHeaderCompaction(headerRef: RefObject<HTMLElement | null>, mainRef: 
     const fit = () => {
       frame = 0;
       level = chooseHeaderCompaction(apply, {
-        mainOverflows: () => mainNeeds(main) > main.clientWidth + 1,
+        mainOverflows: () => mainNeeds(main) > main.clientWidth + 1
+          || (header.hasAttribute("data-titlebar") && main.scrollWidth > main.clientWidth + 1),
         actionsFit,
       }, fromScratch ? 0 : level);
       fromScratch = false;

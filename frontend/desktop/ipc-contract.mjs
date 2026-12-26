@@ -42,13 +42,20 @@ export const DESKTOP_IPC = Object.freeze({
   appearance: "candlescope:desktop:appearance",
 });
 
-/** The renderer reports its app background so native window fills match the theme. */
-export function validateAppearancePayload(value) {
-  const background = value && typeof value === "object" ? value.background : null;
-  if (typeof background !== "string" || !/^#[0-9a-f]{6}$/i.test(background)) {
-    throw new TypeError("Desktop appearance background must be a #rrggbb color");
+function appearanceColor(value) {
+  if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) {
+    throw new TypeError("Desktop appearance requires a #rrggbb color");
   }
-  return { background: background.toLowerCase() };
+  return value.toLowerCase();
+}
+
+export function validateAppearancePayload(value) {
+  const background = appearanceColor(value?.background);
+  if (value.titleBar === undefined) return { background };
+  return { background, titleBar: {
+    color: appearanceColor(value.titleBar?.color),
+    symbolColor: appearanceColor(value.titleBar?.symbolColor),
+  } };
 }
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;

@@ -110,5 +110,6 @@ contextBridge.exposeInMainWorld("candlescopeDesktop", Object.freeze({
   readSeriesSnapshot: (key) => ipcRenderer.sendSync(channels.seriesSnapshotRead, key),
   publishSeriesSnapshot: (payload) => ipcRenderer.send(channels.seriesSnapshotPublish, payload),
   getSeriesSnapshotDiagnostics: () => ipcRenderer.invoke(channels.seriesSnapshotDiagnostics),
+  integratedTitleBar: process.platform === "win32",
   setAppearance: (appearance) => ipcRenderer.send(channels.appearance, appearance),
 }));
