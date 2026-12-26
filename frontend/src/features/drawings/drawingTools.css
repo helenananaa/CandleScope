@@ -18,6 +18,11 @@
      context below the global indicator/alert backdrops (140+). */
   z-index: calc(var(--z-rail) + 10);
 }
+/* The flyout cannot escape the toolbar's stacking context. Raise that
+   context above the grid splitters only while a menu is visible. */
+.drawing-toolbar:has(.tool-flyout) {
+  z-index: calc(var(--z-rail) + 30);
+}
 .drawing-toolbar-loading {
   opacity: 0.65;
 }

@@ -1,3 +1,4 @@
+import { SettingsCaption } from "../features/settings/SettingsCaption.js";
 import { useRef } from "react";
 import { IconButton } from "../components/ui/Button.js";
 import { OverlayLayer } from "../components/ui/Overlays.js";
@@ -25,6 +26,7 @@ export default function PageSettingsDialog({
 
   return (
     <OverlayLayer kind="modal" onClose={onClose} initialFocusRef={panelRef}>
+    <SettingsCaption />
     <div className="st-overlay" onClick={onClose}>
       <div
         ref={panelRef}

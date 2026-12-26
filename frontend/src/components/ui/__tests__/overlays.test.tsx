@@ -34,6 +34,25 @@ test("modals sit above drawers and popovers above both, whatever the open order"
   assert.equal(stack.top()?.id, "menu");
 });
 
+test("a modal drawer blocks the background and only nested layers consume Escape", () => {
+  const stack = createOverlayStack();
+  const closed: string[] = [];
+  stack.open(entry("left", "drawer", { side: "left" }, closed));
+  stack.open(entry("chart", "drawer", { side: "right", modalDrawer: true, closeOnEscape: false }, closed));
+  assert.equal(stack.hasModal(), true);
+  assert.equal(stack.inert("left"), true);
+  assert.equal(stack.inert("chart"), false);
+  stack.open(entry("confirm", "modal", {}, closed));
+  assert.equal(stack.inert("chart"), true);
+  assert.equal(stack.escape(), true);
+  stack.close("confirm");
+  assert.equal(stack.escape(), false);
+  assert.deepEqual(closed, ["confirm"]);
+  stack.close("chart");
+  assert.equal(stack.hasModal(), false);
+  assert.equal(stack.inert("left"), false);
+});
+
 test("a later modal stacks above an earlier one", () => {
   const stack = createOverlayStack();
   stack.open(entry("settings", "modal"));

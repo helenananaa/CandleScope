@@ -287,6 +287,17 @@ function loadSettings(): ChartSettings {
   }
 }
 
+let settingsSurfaces = 0;
+
+/** Keep the native caption in sync even if Settings changes the theme. */
+export function coverDesktopCaption() {
+  if (typeof window === "undefined" || !window.candlescopeDesktop?.integratedTitleBar) return;
+  if (++settingsSurfaces === 1) reportDesktopAppearance(document.documentElement);
+  return () => {
+    if (--settingsSurfaces === 0) reportDesktopAppearance(document.documentElement);
+  };
+}
+
 /** Lets the desktop shell fill new and resizing windows with the app background instead of dark. */
 function reportDesktopAppearance(root: HTMLElement): void {
   const bridge = typeof window === "undefined" ? undefined : window.candlescopeDesktop;
@@ -299,7 +310,7 @@ function reportDesktopAppearance(root: HTMLElement): void {
   const color = token("--surface-1");
   const symbolColor = token("--text-primary");
   bridge.setAppearance(bridge.integratedTitleBar && hex.test(color) && hex.test(symbolColor)
-    ? { background, titleBar: { color, symbolColor } }
+    ? { background, titleBar: { color, symbolColor, ...(settingsSurfaces > 0 ? { blurred: true } : {}) } }
     : { background });
 }
 
