@@ -16,6 +16,45 @@
   z-index: var(--z-topbar);
 }
 
+/* Electron supplies the actual usable width in CSS pixels, including after
+   a DPI or zoom change. The fallback protects the first paint on Windows. */
+.app-header[data-titlebar="windows"] {
+  --caption-width: max(0px, 100vw - env(titlebar-area-width, calc(100vw - 144px)));
+  min-height: env(titlebar-area-height, 48px);
+  padding-right: calc(var(--caption-width) + 12px);
+  app-region: drag;
+}
+
+.app-header[data-titlebar] :is(.workspace-navigation, .app-header-main, .app-header-end > :not(.app-header-actions),
+  .app-header-actions > *, a, button, input, select, textarea, summary, [role="button"], [contenteditable]) {
+  app-region: no-drag;
+}
+
+.app-header[data-titlebar] .logo {
+  flex: 0 0 auto;
+  min-width: 40px;
+}
+
+.app-header[data-titlebar] .workspace-navigation [aria-current="page"] {
+  position: relative;
+  background: transparent;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.app-header[data-titlebar] .workspace-navigation [aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 9px -7px;
+  height: 2px;
+  background: var(--accent-blue);
+}
+
+/* Leave pointer events to the backdrop while a modal is open. */
+body:has([aria-modal="true"], dialog[open]) .app-header[data-titlebar] {
+  app-region: no-drag;
+}
+
 /* Regions shared by every page (AppHeader): the context and its tools keep their width; the
    end region takes what is left, and its actions give way first, into the 更多 menu. */
 .app-header-main {
@@ -229,4 +268,34 @@
   .app-header-actions {
     flex: 0 1 auto;
   }
+}
+
+/* At laptop split-screen widths put the tools below navigation so that
+   the symbol, interval picker and window buttons all remain operable. */
+@media (max-width: 860px) {
+  .app-header[data-titlebar="windows"] {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 0 8px 4px;
+    gap: 0 6px;
+  }
+  .app-header[data-titlebar] > * { order: 5; }
+  .app-header[data-titlebar] > .logo { order: 0; min-height: env(titlebar-area-height, 48px); }
+  .app-header[data-titlebar] .logo-text { display: none; }
+  .app-header[data-titlebar] .workspace-navigation {
+    order: 1;
+    flex: 0 1 auto;
+    margin-right: auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .app-header[data-titlebar] .workspace-navigation [aria-current="page"]::after { bottom: 0; }
+  .app-header[data-titlebar] .app-header-end { display: contents; }
+  .app-header[data-titlebar] .settings-btn { order: 2; }
+  .app-header[data-titlebar]::before { content: ""; order: 3; flex: 0 0 var(--caption-width); }
+  .app-header[data-titlebar]::after { content: ""; order: 4; flex-basis: 100%; }
+  .app-header[data-titlebar] .app-header-main { flex: 1 1 0; padding-left: 0; border-left: 0; }
+  .app-header[data-titlebar] .app-header-end > :not(.settings-btn) { order: 6; }
+  .app-header[data-titlebar] .app-header-actions { flex: 0 1 auto; }
 }

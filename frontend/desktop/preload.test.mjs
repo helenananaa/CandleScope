@@ -4,10 +4,10 @@ import vm from "node:vm";
 import test from "node:test";
 
 const source = await readFile(new URL("./preload.cjs", import.meta.url), "utf8");
-function load(argv, endpoint, extraIpc = {}) {
+function load(argv, endpoint, extraIpc = {}, platform = process.platform) {
   let bridge;
   vm.runInNewContext(source, {
-    process: { argv, env: { CANDLESCOPE_DESKTOP_BACKEND_PORT: "18080" } },
+    process: { argv, platform, env: { CANDLESCOPE_DESKTOP_BACKEND_PORT: "18080" } },
     require: () => ({ contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value; } }, ipcRenderer: { sendSync(channel) {
       assert.equal(channel, "candlescope:desktop:backend-endpoint");
       return endpoint;
@@ -54,6 +54,11 @@ test("workspace link registration uses its own native channel without a layout s
 test("Pine transport is delivered from the host endpoint for each window", () => {
   assert.equal(load([], { port: 29123, pineChartTransport: "snapshot" }).pineChartTransport, "snapshot");
   assert.equal(load([], { port: 29124, pineChartTransport: "calculation" }).pineChartTransport, "calculation");
+});
+test("only Windows renderers reserve space for overlay controls", () => {
+  for (const platform of ["win32", "darwin", "linux"]) {
+    assert.equal(load([], { port: 29125 }, {}, platform).integratedTitleBar, platform === "win32");
+  }
 });
 test("app appearance is reported on its own channel", () => {
   const sent = [];

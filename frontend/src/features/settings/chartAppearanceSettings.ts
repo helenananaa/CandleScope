@@ -291,8 +291,16 @@ function loadSettings(): ChartSettings {
 function reportDesktopAppearance(root: HTMLElement): void {
   const bridge = typeof window === "undefined" ? undefined : window.candlescopeDesktop;
   if (!bridge?.setAppearance) return;
-  const background = getComputedStyle(root).getPropertyValue("--surface-0").trim().toLowerCase();
-  if (/^#[0-9a-f]{6}$/.test(background)) bridge.setAppearance({ background });
+  const styles = getComputedStyle(root);
+  const token = (name: string) => styles.getPropertyValue(name).trim().toLowerCase();
+  const hex = /^#[0-9a-f]{6}$/;
+  const background = token("--surface-0");
+  if (!hex.test(background)) return;
+  const color = token("--surface-1");
+  const symbolColor = token("--text-primary");
+  bridge.setAppearance(bridge.integratedTitleBar && hex.test(color) && hex.test(symbolColor)
+    ? { background, titleBar: { color, symbolColor } }
+    : { background });
 }
 
 export function readPersistedLocale(): LocaleId {

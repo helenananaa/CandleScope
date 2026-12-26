@@ -267,7 +267,7 @@ async function boot() {
   });
 
   trustedIpc.on(DESKTOP_IPC.appearance, (event, payload) => {
-    manager.setAppearance(event.sender, validateAppearancePayload(payload).background);
+    manager.setAppearance(event.sender, validateAppearancePayload(payload));
   });
 
   trustedIpc.on(DESKTOP_IPC.backendEndpoint, (event) => {
