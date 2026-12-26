@@ -7,7 +7,7 @@ import type { ChartDisplayScheduler } from "../features/market-data/chartDisplay
 import { drawingDocumentSessionRegistry } from "../features/drawings/core/drawingDocumentStore.js";
 import { describeError } from "../i18n/serverErrors.js";
 import PanePriceScaleMenu from "./PanePriceScaleMenu.js";
-import { Button } from "./ui/index.js";
+import { AxisPriceTag, type AxisQuote } from "./AxisPriceTag.js";
 import { ChartLoadingStatus } from "./ChartLoadingStatus.js";
 import { PineScenePrimitive } from "../chart-adapter/pineScenePrimitive.js";
 import { usePanePriceScaleMenu } from "./usePanePriceScaleMenu.js";
@@ -325,6 +325,7 @@ export interface SingleChartPanesProps {
   canLoadMoreRight?: boolean;
   canRestoreLatestWindow?: boolean;
   rightWindowTruncated?: boolean;
+  axisQuote?: AxisQuote | null;
   datasetKey: string;
   upColor: string;
   downColor: string;
@@ -878,6 +879,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   canLoadMoreRight,
   canRestoreLatestWindow = true,
   rightWindowTruncated,
+  axisQuote = null,
   datasetKey,
   upColor: savedUpColor,
   downColor: savedDownColor,
@@ -3248,7 +3250,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     // wrapper. Check ownership before interpreting coordinates over the axis.
     const isControlGesture = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null;
-      return !!target?.closest(".pane-control-bar") || isDrawingEditorPointerBoundary(wrapper, target);
+      return !!target?.closest(".pane-control-bar, .chart-axis-price") || isDrawingEditorPointerBoundary(wrapper, target);
     };
     const isTimeAxisPoint = (clientX: number, clientY: number) => {
       const chart = chartRef.current;
@@ -3596,19 +3598,23 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     return () => cancelAnimationFrame(frameId);
   }, [chartAdapter, customBg, dataMeta?.optimistic, dataMeta?.targetSeriesKey, extensionTheme, interval, locale, notifyDrawingFrameInvalidation, theme, inheritApplicationTheme, tickMarkFormatter, tickMarkMaxCharacterLength, timeFormatter, timezone]);
 
-  // When the loaded window stops short of the newest bars, its last bar is not the
-  // current price, so the axis price tag and price line would show a stale value.
-  const latestBarLoaded = !(rightWindowTruncated ?? Boolean(seriesStore?.rightTruncated));
+  const latestWindowMissing = rightWindowTruncated ?? Boolean(seriesStore?.rightTruncated);
+  const showReturnToLatest = scrolledAwayFromLatest
+    || (latestWindowMissing && Boolean(onRestoreLatestWindow || onNeedMoreRight));
+  // The built-in axis tag follows the last visible bar. A live quote or a
+  // return action owns both the tag and its line, including after a series swap.
+  const customPriceTag = axisQuote !== null || showReturnToLatest;
+  const nativePriceVisible = !latestWindowMissing && !customPriceTag;
   useEffect(() => {
     const activeType = mainSeriesTypeRef.current || resolvedChartType;
     mainSeriesRef.current?.applyOptions({
       ...buildMainSeriesStyleOptions(activeType, { upColor, downColor }),
       crosshairMarkerVisible: showCrosshairDetails && !drawingEngineToolActive,
-      lastValueVisible: latestBarLoaded,
-      priceLineVisible: latestBarLoaded,
+      lastValueVisible: nativePriceVisible,
+      priceLineVisible: nativePriceVisible,
     });
     notifyDrawingFrameInvalidation();
-  }, [downColor, drawingEngineToolActive, latestBarLoaded, notifyDrawingFrameInvalidation, resolvedChartType, seriesReady, showCrosshairDetails, upColor]);
+  }, [downColor, drawingEngineToolActive, drawingSeriesGeneration, nativePriceVisible, notifyDrawingFrameInvalidation, resolvedChartType, seriesReady, showCrosshairDetails, upColor]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -5779,9 +5785,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     jumpToLatest,
   ]);
 
-  const latestWindowMissing = rightWindowTruncated ?? Boolean(seriesStore?.rightTruncated);
-  const showReturnToLatest = scrolledAwayFromLatest
-    || (latestWindowMissing && Boolean(onRestoreLatestWindow || onNeedMoreRight));
   const returnToLatestDisabled = latestWindowRestorePending
     || (latestWindowMissing && (!(onRestoreLatestWindow || onNeedMoreRight) || !canRestoreLatestWindow));
 
@@ -5814,23 +5817,21 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         style={{ cursor: cursorStyleForDrawingTool(effectiveDrawingTool) }}
       />
 
-      {showReturnToLatest && (
-        <Button
-          variant="primary"
-          size="sm"
-          className="chart-return-to-realtime"
+      {customPriceTag && !suspended && (
+        <AxisPriceTag
+          adapter={chartAdapter}
+          seriesRef={mainSeriesRef}
+          generation={drawingSeriesGeneration}
+          quote={axisQuote}
+          latestLoaded={!latestWindowMissing}
+          upColor={upColor}
+          downColor={downColor}
+          locale={locale}
+          onReturn={showReturnToLatest ? returnToLatest : null}
           disabled={returnToLatestDisabled}
-          data-pending={latestWindowRestorePending ? "true" : "false"}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            returnToLatest();
-          }}
-        >
-          {t(latestWindowRestorePending
-            ? "status.returningRealtime"
-            : "status.returnToRealtime", {}, locale)}
-        </Button>
+          pending={latestWindowRestorePending}
+          onContextMenu={priceScaleMenu.handleContextMenu}
+        />
       )}
 
       <MainChartLegend

@@ -25,7 +25,7 @@ export function usePanePriceScaleMenu({
 }: PanePriceScaleMenuOptions) {
   const [contextMenu, setContextMenu] = useState<PriceScaleContextMenuState | null>(null);
   const close = useCallback(() => setContextMenu(null), []);
-  const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
+  const handleContextMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>, tagPrice?: number | null) => {
     // A drawing in progress uses right-click to cancel itself and marks the event handled.
     if (event.defaultPrevented) return;
     const rect = containerRef.current?.getBoundingClientRect();
@@ -37,7 +37,8 @@ export function usePanePriceScaleMenu({
       rect,
       clientX: event.clientX,
       clientY: event.clientY,
-      priceAtPaneY,
+      // A docked tag represents an off-screen quote, not the edge tick.
+      priceAtPaneY: tagPrice === undefined ? priceAtPaneY : () => tagPrice,
       // A long press in the pane belongs to the crosshair, so on a touch screen the menu opens from
       // the price axis only (app/touchLongPress.ts turns long presses into this event).
       anywhere: !isTouchContextMenu(event.nativeEvent),

@@ -482,7 +482,8 @@ export function useChartInitialLoad({
         });
       }
       const cachedLatest = displayedRows.at(-1);
-      if (cachedLatest) updateLastPrice(cachedLatest, intv);
+      // A cached history viewport can end days before the live market.
+      if (cachedLatest && !warmActivation?.rightTruncated) updateLastPrice(cachedLatest, intv);
       setConnectionStatus(initialRows.needsRepair ? "loading" : "connected");
       setDataSource(initialRows.source || "memory-cache-hit");
       setLoading(false);

@@ -110,6 +110,11 @@ export function buildChartWorkspaceViewModel({
       advancedMarketData: advancedMarketView,
       chartProps: {
         seriesStore: marketView.seriesStore,
+        axisQuote: {
+          close: marketView.meta?.optimistic ? undefined : marketView.lastPrice?.close,
+          open: marketView.lastPrice?.open,
+          status: marketView.wsStatus,
+        },
         sessionBased: hasScheduledMarketClosures(sessionView),
         contractVolume: sessionView.volumeSemantics === "contract_count",
         symbol,

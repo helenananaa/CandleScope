@@ -24,6 +24,7 @@ interface ContextOverrides {
   indicatorActions?: object;
   marketActions?: object;
   marketStatus?: object;
+  marketView?: object;
   settingsActions?: object;
   tradeFlowActions?: object;
   watchlistView?: object;
@@ -37,6 +38,7 @@ function buildContext({
   indicatorActions = {},
   marketActions = {},
   marketStatus = {},
+  marketView = {},
   settingsActions = {},
   tradeFlowActions = {},
   watchlistView = {},
@@ -60,7 +62,7 @@ function buildContext({
     indicatorView: {},
     marketActions,
     marketStatus,
-    marketView: {},
+    marketView,
     priceScaleActions: {},
     priceScaleView: {},
     resolvedTheme: "dark",
@@ -329,4 +331,19 @@ test("add alert captures the clicked chart before the drawer loads", (t) => {
     priceAdjustment: "raw", sessionVariant: "continuous",
   } });
   assert.equal(takePendingAlertDraft(), null);
+});
+
+test("axis quote follows the live feed independently of history and crosshair", () => {
+  const marketView = {
+    lastPrice: { open: 75, close: 76.25 },
+    seriesStore: { rightTruncated: true, last: () => ({ close: 56 }) },
+    crosshairData: { close: 55 },
+    wsStatus: "disconnected",
+  };
+  const quote = buildChartWorkspaceViewModel(buildContext({ marketView })).chart.chartProps.axisQuote;
+  assert.deepEqual(quote, { open: 75, close: 76.25, status: "disconnected" });
+  const switching = buildChartWorkspaceViewModel(buildContext({
+    marketView: { ...marketView, meta: { optimistic: true } },
+  }));
+  assert.equal(switching.chart.chartProps.axisQuote?.close, undefined);
 });
