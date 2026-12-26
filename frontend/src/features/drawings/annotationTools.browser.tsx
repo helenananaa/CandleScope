@@ -21,6 +21,7 @@ export async function checkAnnotationTools() {
   let root = createRoot(host);
   const chart = createRef<ChartSurfaceHandle>();
   let tool: DrawingToolId | null = "line-arrow";
+  let chartType: "candlestick" | "hollow-candlestick" | "renko" = "candlestick";
   let interval: "1m" | "5m" = "1m";
   const key = `qa-annotations-${crypto.randomUUID()}`;
   const store = new SeriesWindowStore({ seriesKey: key, intervalSeconds: 60 });
@@ -43,7 +44,7 @@ export async function checkAnnotationTools() {
   const saved = (): SavedDrawing[] => exportDrawingDocument(api()!.objects!.getObjectDocument()) ?? [];
   const byType = <T extends SavedDrawing["type"]>(type: T) => saved().find((item) => item.type === type) as Extract<SavedDrawing, { type: T }> | undefined;
   const render = () => root.render(<div data-qa="chart" style={{ width: 1000, height: 420, position: "relative", display: "flex" }}>
-    <SingleChartPanes ref={chart}
+    <SingleChartPanes ref={chart} chartType={chartType} renkoBoxSizeMode="traditional" renkoBoxSize={1}
       seriesStore={interval === "1m" ? store : coarse} symbol="FIXTURE" drawingKeyBase={key} interval={interval} datasetKey={`${key}:${interval}`}
       theme="dark" customBg="" upColor="#26a69a" downColor="#ef5350" subPanes={[]}
       drawingTool={tool} onDrawingToolChange={(value) => { tool = value; render(); }} drawingSnapEnabled={false} />
@@ -336,6 +337,22 @@ export async function checkAnnotationTools() {
     assert(chart.current!.getVisibleRange()?.barSpacing === zoom, "Double-clicking a color reset the time axis");
     await act(async () => { chartPane.dispatchEvent(axisClick()); });
     await until(() => chart.current!.getVisibleRange()?.barSpacing !== zoom, "The actual time axis no longer resets");
-    return { status: "PASS", saved: before, scope: "Real Chromium pointer creation (arrow, three-click channel, rectangle, plain/arrow paths, callout, price label), vertex edits, channel width drag, callout target drag, price label drag, zone options, text editor zoom, history, interval switch, IndexedDB remount and export" };
+    await selectTool("cursor-default");
+    for (const next of ["hollow-candlestick", "renko", "candlestick"] as const) {
+      chartType = next;
+      await act(async () => render());
+      await settle();
+      await until(() => !!api()?.control?.isReady(), `Drawing did not recover on ${next}`);
+    }
+    assert(JSON.stringify(saved()) === JSON.stringify(before), "Chart type switch changed existing drawings");
+    await selectTool("pen");
+    await pointer("pointerdown", 320, 170, 1);
+    await pointer("pointermove", 430, 220, 1);
+    const ink = host.querySelector<HTMLCanvasElement>('[data-drawing-overlay="live-ink"]');
+    assert(ink?.getContext("2d")?.getImageData(0, 0, ink.width, ink.height).data.some(Boolean),
+      "No live pen stroke after switching chart types");
+    await pointer("pointerup", 430, 220);
+    assert(byType("freehand") && saved().length === before.length + 1, "Pen did not commit exactly once");
+    return { status: "PASS", saved: before, scope: "Real Chromium pointer creation (arrow, three-click channel, rectangle, plain/arrow paths, callout, price label), vertex edits, channel width drag, callout target drag, price label drag, zone options, text editor zoom, history, interval switch, IndexedDB remount, export and pen after chart type changes" };
   } finally { await act(async () => root.unmount()); host.remove(); }
 }
