@@ -254,12 +254,18 @@ export async function checkAnnotationTools() {
     await settle();
     const note = overlay.querySelector("textarea")!;
     const initialWidth = note.offsetWidth;
+    const initialHeight = note.offsetHeight;
+    const lineHeight = Number.parseFloat(getComputedStyle(note).lineHeight);
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "回踩前高，观察下一根 K 线。".repeat(4));
       note.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    assert(note.offsetWidth > initialWidth && note.offsetHeight > 48 && note.scrollWidth <= note.clientWidth,
-      "A long Chinese note failed to grow and wrap");
+    // Different CJK fallback fonts fit different numbers of characters per line.
+    // Two lines at 14px and 1.3 line height can round to exactly 48px with padding.
+    assert(note.offsetWidth > initialWidth && note.offsetHeight >= initialHeight + Math.floor(lineHeight)
+      && note.scrollWidth <= note.clientWidth && note.scrollHeight <= note.clientHeight,
+      `Note failed to grow and wrap: ${initialWidth}x${initialHeight} -> ${note.clientWidth}x${note.clientHeight}, `
+      + `content ${note.scrollWidth}x${note.scrollHeight}, line height ${lineHeight}`);
     note.setSelectionRange(2, 4);
     await act(async () => {
       note.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
