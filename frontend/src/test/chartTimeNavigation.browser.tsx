@@ -1,3 +1,4 @@
+import "../index.css";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -143,6 +144,10 @@ async function checkFarJumpFromLiveWindow() {
     },
   }) });
   const restoreLatestWindow = async () => { store.replace(liveRows(), { source: "right-window-restore" }); return true; };
+  let alertPrice: number | null = null;
+  let price = 101.25;
+  let status = "live";
+  let inverted = false;
   function FarCell() {
     const chart = useChartSurfaceRuntime();
     const version = useSyncExternalStore((listener) => store.subscribe(() => listener()), () => store.version);
@@ -151,6 +156,8 @@ async function checkFarJumpFromLiveWindow() {
       sessionKey: "far-cell", surface: chart.actions, links: null, marketData });
     useLayoutEffect(() => { submit = navigation.submit; });
     return <section><SingleChartPanes ref={chart.ref} seriesStore={store} datasetKey="far-cell"
+      axisQuote={{ close: price, open: 100, status }} invertScale={inverted}
+      onAddAlertAtPrice={value => { alertPrice = value; }}
       dataMeta={{ seriesKey: store.seriesKey, version, status: "ready", source: "date-seek", committedAt: null }}
       symbol="BTCUSDT" interval="1m" chartType="candlestick" theme="dark" customBg=""
       upColor="#00aa00" downColor="#aa0000" drawingReadOnly onRestoreLatestWindow={restoreLatestWindow}
@@ -177,6 +184,9 @@ async function checkFarJumpFromLiveWindow() {
     for (let i = 0; i < 4; i++) await settle();
     const liveView = surface!.getVisibleRange();
     assert(liveView?.logical && liveView.barSpacing && liveView.time && liveView.time.to >= live, `live view ${JSON.stringify(liveView)}`);
+    const tag = () => host.querySelector<HTMLElement>(".chart-axis-price")!;
+    const quotePrice = () => Number(tag().querySelector(".chart-axis-price-value")?.textContent);
+    assert(quotePrice() === price && !tag().querySelector("svg"), "Live label must show only the latest price");
     const firstTarget = (live - 96 * 86_400) * 1_000;
     const first = await submit!(firstTarget); await settle();
     assert(first[0]?.result.status === "located", JSON.stringify(first));
@@ -193,16 +203,58 @@ async function checkFarJumpFromLiveWindow() {
     const second = await submit!(secondTarget); await settle();
     assert(second[0]?.result.status === "located", JSON.stringify(second));
     const followUp = surface!.getVisibleRange();
+    assert(followUp, "Missing historical viewport after follow-up jump");
     sameZoom(followUp, liveView, "follow-up jump");
     showsWindowAround(followUp, secondTarget / 1_000, "follow-up jump");
     const back = host.querySelector<HTMLButtonElement>(".chart-return-to-realtime");
     assert(back && !back.disabled, "back-to-live is not offered after a far jump");
+    assert(back.closest(".chart-axis-price") && back.querySelector("svg") && quotePrice() === price,
+      "The return control must share the independent live price tag");
+    const redraw = async () => { flushSync(() => root.render(<FarCell />)); await settle(); };
+    const width = tag().getBoundingClientRect().width;
+    const plot = host.querySelector(".chart-pane")!.getBoundingClientRect();
+    assert(width >= 60 && tag().dataset.edge === "inside", "Live label not aligned with price axis");
+    price = 500;
+    await redraw();
+    assert(tag().dataset.edge === "above" && quotePrice() === 500 && tag().getBoundingClientRect().top === plot.top,
+      "Above-range quote did not dock at the pane top");
+    assert(getComputedStyle(tag(), "::before").content === "none", "Pinned quote drew a false price line");
+    const bounds = back.getBoundingClientRect();
+    back.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, button: 2, clientX: bounds.left + 5, clientY: bounds.top + 8,
+    }));
+    await settle();
+    const alert = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.includes("500"));
+    assert(alert, "Pinned price menu did not offer an alert at the displayed quote");
+    alert.click();
+    await settle();
+    assert(alertPrice === 500, "Pinned price menu used the historical axis edge");
+    price = 30;
+    status = "disconnected";
+    await redraw();
+    assert(tag().dataset.edge === "below" && tag().dataset.stale === "true" && quotePrice() === 30,
+      "Stale quote lost its price or offline marker");
+    assert(tag().getBoundingClientRect().bottom <= plot.bottom && tag().getBoundingClientRect().bottom > plot.bottom - 60,
+      "Below-range label left the main pane");
+    inverted = true;
+    status = "live";
+    await redraw();
+    assert(tag().dataset.edge === "above" && !tag().dataset.stale, "Inverted scale or feed recovery lost");
+    inverted = false;
+    price = 101.75;
+    await redraw();
+    assert(quotePrice() === price && tag().dataset.edge === "inside" && tag().getBoundingClientRect().width === width,
+      "Quote updates changed axis width or kept the previous edge");
+    sameZoom(surface!.getVisibleRange(), followUp, "quote updates in history");
     back.click();
     for (let i = 0; i < 10 && store.rightTruncated; i++) await settle();
     await settle(); await settle();
     const restored = surface!.getVisibleRange();
     assert(!store.rightTruncated && restored?.time && restored.time.to >= live && restored.time.from < live,
       `back to live did not reach the live tail ${JSON.stringify(restored)}`);
+    assert(!host.querySelector(".chart-return-to-realtime") && quotePrice() === price,
+      "Restoring latest must remove the arrow and preserve the price");
     return { liveView, jumped, paged, followUp, restored };
   } finally { flushSync(() => root.unmount()); host.remove(); style.remove(); }
 }

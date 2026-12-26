@@ -175,6 +175,7 @@ test("surface binding takes session, series, status, and paging only from source
   const bound = bindMarketChartSurfaceProps({
     source,
     chartProps: {
+      axisQuote: { close: 999, open: 990, status: "live" },
       symbol: "WRONG",
       interval: "5m",
       datasetKey: "wrong",
@@ -198,6 +199,7 @@ test("surface binding takes session, series, status, and paging only from source
     paused: true,
   });
 
+  assert.equal(bound.axisQuote, null, "Frozen charts must never inherit a live price");
   assert.equal(bound.symbol, "BTCUSDT");
   assert.equal(bound.interval, "1h");
   assert.equal(bound.datasetKey, "dataset-1:epoch-1");

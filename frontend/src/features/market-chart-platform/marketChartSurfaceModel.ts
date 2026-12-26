@@ -30,6 +30,7 @@ export function bindMarketChartSurfaceProps(input: {
   const restoreLatestWindow = source.marketData.actions.restoreLatestWindow;
   return {
     ...chartProps,
+    ...(source.mode !== "LIVE_REFERENCE" || source.syntheticOrigin ? { axisQuote: null } : {}),
     symbol: source.session.symbol,
     interval: source.session.interval,
     datasetKey: source.datasetKey,

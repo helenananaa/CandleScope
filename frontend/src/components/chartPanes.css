@@ -124,16 +124,77 @@
   position: relative;
   overflow: hidden;
 }
-/* A kit primary button floating over the chart when the latest bar is out of view. */
-.chart-return-to-realtime {
+/* The tag occupies the price axis without participating in chart sizing. */
+.chart-axis-price {
   position: absolute;
-  right: 72px;
-  bottom: 30px;
-  z-index: 14;
-  box-shadow: var(--shadow-md);
+  right: 0;
+  height: 20px;
+  z-index: 5;
+  pointer-events: none;
+  container-type: inline-size;
 }
-.chart-return-to-realtime:disabled {
+.chart-axis-price[data-edge="inside"]::before {
+  content: "";
+  position: absolute;
+  right: 100%;
+  width: var(--axis-plot-width);
+  top: var(--axis-line-offset);
+  border-top: 1px dotted var(--axis-price-color);
+}
+.chart-axis-price > button {
+  position: absolute;
+  right: 0;
+  width: max-content;
+  min-width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+  gap: 1px;
+  border: 0;
+  border-radius: 3px 0 0 3px;
+  background: var(--axis-price-color);
+  color: inherit;
+  font: 600 12px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 1;
+  pointer-events: none;
+}
+/* Fit the digits between the direction and action without resizing the plot. */
+.chart-axis-price .chart-return-to-realtime .chart-axis-price-value {
+  font-size: clamp(10px, calc((100cqw - 20px) / (var(--axis-price-chars) * 0.6)), 12px);
+}
+.chart-axis-price:is([data-edge="above"], [data-edge="below"]) .chart-return-to-realtime .chart-axis-price-value {
+  font-size: clamp(10px, calc((100cqw - 28px) / (var(--axis-price-chars) * 0.6)), 12px);
+}
+.chart-axis-price .chart-return-to-realtime {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.chart-axis-price .chart-return-to-realtime:disabled {
   cursor: wait;
+}
+.chart-axis-price .chart-return-to-realtime:enabled:hover {
+  filter: brightness(1.12);
+}
+.chart-axis-price .chart-return-to-realtime:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: -2px;
+}
+.chart-axis-price .chart-return-to-realtime svg {
+  stroke-width: 2.5;
+  margin-right: -3px;
+}
+.chart-axis-price[data-edge="above"] .chart-axis-price-value::before { content: "↑"; margin-right: 2px; }
+.chart-axis-price[data-edge="below"] .chart-axis-price-value::before { content: "↓"; margin-right: 2px; }
+.chart-axis-price[data-stale] > button::before {
+  content: "";
+  width: 2px;
+  height: 8px;
+  border-inline: 2px solid currentColor;
+  margin-right: 2px;
 }
 .synthetic-chart-notice {
   position: relative;
