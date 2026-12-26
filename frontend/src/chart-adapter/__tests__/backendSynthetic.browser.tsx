@@ -48,7 +48,13 @@ export async function checkBackendSynthetic() {
   const NativeSocket = window.WebSocket;
   const messages: Array<Record<string, unknown>> = [];
   const sockets: WebSocket[] = [];
+  let holdHistory = false;
+  const delayed: Array<() => void> = [];
   window.WebSocket = class extends NativeSocket {
+    override send(data: Parameters<WebSocket["send"]>[0]) {
+      if (holdHistory) delayed.push(() => super.send(data));
+      else super.send(data);
+    }
     constructor(url: string | URL, protocols?: string | string[]) {
       super(url, protocols);
       sockets.push(this);
@@ -118,13 +124,46 @@ export async function checkBackendSynthetic() {
     const extra: unknown[] = [];
     for (const transform of ["point-and-figure", "kagi", "line-break"] as const) {
       await tick(114);
+      // Start P&F one bar short. Hold the wider request long enough for an
+      // empty projection to reach the canvas if the old columns get dropped.
+      if (transform === "point-and-figure") store.replace(data.rows.slice(1));
       const start = messages.length;
       chartType = transform; render();
       const matching = () => messages.slice(start).filter(message =>
         (message["definition"] as { config?: { transform?: string } } | undefined)?.config?.transform === transform);
       await until(() => matching().some(message => isSnapshot(message) && message["status"] === "ready"),
         `${transform} default backend snapshot missing`);
-      const first = matching().find(isSnapshot)!;
+      if (transform === "point-and-figure") {
+        // Only inspect the main plot. A price line alone occupies at most
+        // a few rows of pixels, while X/O glyphs span several price levels.
+        const hasColumns = () => [...host.querySelectorAll<HTMLCanvasElement>(".chart-pane canvas")].some(canvas => {
+          if (canvas.clientWidth < 300 || canvas.clientHeight < 150) return false;
+          const rgba = canvas.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+          if (!rgba) return false;
+          let markedRows = 0;
+          for (let y = 0; y < canvas.height; y++) {
+            for (let x = 0; x < canvas.width; x++) {
+              const i = (y * canvas.width + x) * 4;
+              const r = rgba[i]!, g = rgba[i + 1]!, b = rgba[i + 2]!;
+              if (rgba[i + 3]! > 100 && Math.max(r, g, b) - Math.min(r, g, b) > 80) {
+                if (++markedRows >= 8) return true;
+                break;
+              }
+            }
+          }
+          return false;
+        });
+        await until(hasColumns, "Initial P&F columns did not paint");
+        holdHistory = true;
+        store.applyRange([data.rows[0]!]);
+        await until(() => delayed.length > 0, "P&F history extension did not request a wider window");
+        await delay(200);
+        assert(hasColumns(), "P&F columns disappeared while history was loading");
+        holdHistory = false;
+        delayed.splice(0).forEach(send => send());
+        await until(() => matching().filter(isSnapshot).length >= 2, "P&F history did not settle");
+      }
+      const first = matching().filter(isSnapshot).at(-1)!;
       assert(first["total"] === 3, `${transform} independent initial reference differed`);
       await tick(118);
       await until(() => matching().some(message => message["type"] === "patch"

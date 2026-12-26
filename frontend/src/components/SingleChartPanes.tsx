@@ -4441,7 +4441,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         hasRestoredRangeRef.current = true;
         lastViewportRestoreSourceRef.current = "follow-latest";
       }
-      if (projectionRendered) {
+      if (projectionRendered && !backendBindingRef.current?.retainingHistory) {
         paintedSourceRef.current = { store, version: store.version, datasetKey: datasetKeyRef.current };
         schedulePaintedSessionViewportRestore();
         latestWindowScrollGateRef.current.didCommit(store, store.version);
@@ -4457,7 +4457,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     const unsubscribe = (displaySubscription ?? store).subscribe((delta, currentStore) => {
       if (projectionGenerationRef.current !== generation
         || seriesStoreRef.current !== currentStore
-        || delta?.type === "noop") return;
+        || delta?.type === "noop" || backendBindingRef.current?.retainingHistory) return;
       const currentSeries = mainSeriesRef.current;
       if (!currentSeries) return;
       try {
@@ -5969,7 +5969,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       )}
       {backendSynthetic.binding && backendSynthetic.status !== "ready" && !loading && (
         <div className="chart-indicator-status" role="status">
-          {t(backendSynthetic.status === "preparing" ? "chart.syntheticPreparing" : "chart.syntheticUnavailable", {}, locale)}
+          {t(backendSynthetic.status === "loading-older" ? "status.loadingOlder"
+            : backendSynthetic.status === "preparing" ? "chart.syntheticPreparing" : "chart.syntheticUnavailable", {}, locale)}
         </div>
       )}
       {backendSynthetic.binding && backendSynthetic.status === "ready" && backendSynthetic.pageLimit && !loading && (
