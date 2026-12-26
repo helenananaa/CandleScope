@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { positionInfoPanelOffset } from "../positionInfoPanelLayout.js";
 
 import {
   createDrawingFrameSnapshotFactory,
@@ -595,7 +596,7 @@ function dragDescriptor(
           id: drawing.id,
           type: "position-panel",
           startMouse,
-          origInfoPanelOffset: { ...(drawing.infoPanelOffset ?? { x: 10, y: 10 }) },
+          origInfoPanelOffset: positionInfoPanelOffset(drawing.infoPanelOffset),
         };
       }
       if (hit.zone === "left" || hit.zone === "right") {

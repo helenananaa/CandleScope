@@ -1,4 +1,5 @@
 import type { DrawingEntity } from "../core/drawingDocument.js";
+import { positionInfoPanelOffset } from "../positionInfoPanelLayout.js";
 import {
   normalizeFreehandStroke,
   normalizeLegacyFreehandDataPoints,
@@ -25,6 +26,7 @@ import type {
   ShapeLineStyle,
   ShapeType,
   TextAlign,
+  SavedTextDrawing,
 } from "../drawingTypes.js";
 
 export const DEFAULT_DRAWING_RENDER_COLOR = "#3b82f6";
@@ -247,6 +249,26 @@ function renderColor(value: string | undefined, fallback = DEFAULT_DRAWING_RENDE
   return value || fallback;
 }
 
+export function textRenderStyle(style: Pick<SavedTextDrawing, Exclude<keyof TextDrawingRenderEntity["style"], "kind">>): TextDrawingRenderEntity["style"] {
+  return Object.freeze({
+    kind: "text" as const,
+    text: style.text ?? "Text",
+    priceLabel: style.priceLabel === true,
+    color: renderColor(style.color, DEFAULT_TEXT_RENDER_COLOR),
+    fontSize: style.fontSize || DEFAULT_TEXT_RENDER_FONT_SIZE,
+    fontFamily: style.fontFamily || DEFAULT_TEXT_RENDER_FONT_FAMILY,
+    bold: !!style.bold,
+    italic: !!style.italic,
+    underline: !!style.underline,
+    align: style.align || "left",
+    bgColor: style.bgColor === undefined ? null : style.bgColor,
+    borderColor: style.borderColor === undefined ? null : style.borderColor,
+    borderWidth: style.borderWidth ?? 1,
+    widthPx: style.widthPx != null && Number.isFinite(style.widthPx) ? style.widthPx : null,
+    padding: style.padding ?? 6,
+  });
+}
+
 function renderLineWidth(value: number | undefined): number {
   return value || DEFAULT_DRAWING_RENDER_LINE_WIDTH;
 }
@@ -273,18 +295,6 @@ function normalizePositionTimeRangeForRender(
   return start && end
     ? Object.freeze({ start, end })
     : Object.freeze({ start: null, end: null });
-}
-
-function normalizePositionOffsetForRender(
-  offset: PositionInfoPanelOffset | null | undefined,
-): Readonly<PositionInfoPanelOffset> {
-  const x = Number(offset?.x);
-  const y = Number(offset?.y);
-  return Object.freeze({
-    ...(offset?.anchor === "left" ? { anchor: "left" as const } : {}),
-    x: Number.isFinite(x) ? x : 0,
-    y: Number.isFinite(y) ? y : 0,
-  });
 }
 
 function normalizeFreehandForRender(entity: DrawingEntity): FreehandDrawingRenderEntity | null {
@@ -442,23 +452,7 @@ export function normalizeDrawingEntityForRender(
             : Object.freeze({ logical: 0, price: 0 }),
           target: geometry.target ? cloneFrozen(geometry.target) : null,
         }),
-        style: Object.freeze({
-          kind: "text" as const,
-          text: style.text ?? "Text",
-          priceLabel: style.priceLabel === true,
-          color: renderColor(style.color, DEFAULT_TEXT_RENDER_COLOR),
-          fontSize: style.fontSize || DEFAULT_TEXT_RENDER_FONT_SIZE,
-          fontFamily: style.fontFamily || DEFAULT_TEXT_RENDER_FONT_FAMILY,
-          bold: !!style.bold,
-          italic: !!style.italic,
-          underline: !!style.underline,
-          align: style.align || "left",
-          bgColor: style.bgColor === undefined ? null : style.bgColor,
-          borderColor: style.borderColor === undefined ? null : style.borderColor,
-          borderWidth: style.borderWidth ?? 1,
-          widthPx: style.widthPx != null && Number.isFinite(style.widthPx) ? style.widthPx : null,
-          padding: style.padding ?? 6,
-        }),
+        style: textRenderStyle(style),
       });
     case "fibonacci":
       if (entity.kind !== "fibonacci" || style.kind !== "fibonacci") return null;
@@ -494,7 +488,7 @@ export function normalizeDrawingEntityForRender(
         style: Object.freeze({
           kind: "position" as const,
           positionSize: style.positionSize ?? DEFAULT_POSITION_RENDER_SIZE,
-          infoPanelOffset: normalizePositionOffsetForRender(style.infoPanelOffset),
+          infoPanelOffset: positionInfoPanelOffset(style.infoPanelOffset),
         }),
       });
     case "shape": {

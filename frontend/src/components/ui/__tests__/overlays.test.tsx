@@ -121,6 +121,16 @@ test("popovers open below, flip above when short of room, and stay inside the vi
   assert.equal(end.left, 500);
 });
 
+test("side popovers stay beside the toolbar and fit near the bottom or right edge", () => {
+  const anchor = { top: 570, left: 4, width: 32, height: 40 };
+  const size = { width: 254, height: 246 };
+  const viewport = { width: 900, height: 640 };
+  assert.deepEqual(placePopover(anchor, size, viewport, "right-start"),
+    { left: 42, top: 386, maxHeight: 624, placement: "right-start" });
+  assert.deepEqual(placePopover({ ...anchor, left: 820, top: 80 }, size, viewport, "right-start"),
+    { left: 560, top: 80, maxHeight: 624, placement: "left-start" });
+});
+
 test("Tab wraps inside a focus trap", () => {
   const items = ["a", "b", "c"].map((id) => ({ id }) as unknown as HTMLElement);
   const [a, b, c] = items;

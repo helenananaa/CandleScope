@@ -8,8 +8,13 @@ export function drawPathSceneEntity(ctx: CanvasRenderingContext2D, entity: Drawi
   const point = (i: number) => ({ x: list.points[2 * i]!, y: list.points[2 * i + 1]! });
   const start = entity.pointOffset, last = start + entity.pointCount - 1, tip = point(last);
   let head = null;
+  let shaftLast = last;
   if (spec.arrowEnd) {
-    for (let i = last - 1; i >= start && !head; i--) head = arrowHeadScreenGeometry(point(i), tip, spec.lineWidthCssPx);
+    // Skip coincident terminal vertices so the stroke cannot double back to the tip.
+    while (shaftLast > start && !head) {
+      shaftLast--;
+      head = arrowHeadScreenGeometry(point(shaftLast), tip, spec.lineWidthCssPx);
+    }
   }
   ctx.save();
   ctx.scale(ratioX, ratioY);
@@ -19,10 +24,11 @@ export function drawPathSceneEntity(ctx: CanvasRenderingContext2D, entity: Drawi
   ctx.lineWidth = spec.lineWidthCssPx;
   ctx.beginPath();
   ctx.moveTo(point(start).x, point(start).y);
-  for (let i = start + 1; i <= last; i++) {
+  for (let i = start + 1; i <= shaftLast; i++) {
     const p = point(i);
     ctx.lineTo(p.x, p.y);
   }
+  if (head) ctx.lineTo(head.shaftEnd.x, head.shaftEnd.y);
   ctx.stroke();
   if (head) {
     ctx.fillStyle = spec.strokeColor;

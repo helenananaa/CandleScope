@@ -441,9 +441,6 @@ export function useDrawingToolbarController({
     fibBtnRef,
     flyoutOpen,
     freehandBtnRef,
-    freehandOptionLabel: currentFreehand
-      ? drawingVariantLabel(currentFreehand)
-      : t("drawing.variant.pen"),
     handleChartTypeClick,
     handleCursorClick,
     handleCursorContextMenu,

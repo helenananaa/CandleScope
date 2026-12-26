@@ -191,6 +191,7 @@ import type {
   PositionToolId,
   PersistableDrawingPrimitive,
   SavedDrawing,
+  SavedTextDrawing,
   TextDrawingPatch,
 } from "./drawingTypes.js";
 import {
@@ -268,6 +269,7 @@ import {
   DEFAULT_DRAWING_POSITION_THEME_PALETTE,
 } from "./drawingPositionColors.js";
 import { drawingPositionCurrentPrice } from "./drawingPositionPresentation.js";
+import { positionInfoPanelOffset } from "./positionInfoPanelLayout.js";
 
 function drawingPerfNow(): number {
   return typeof performance !== "undefined" && typeof performance.now === "function"
@@ -763,9 +765,18 @@ export function hitTestSelectedOverlayDrawingHandle({
     getSceneScreenHandles(selectedId),
     saved.type === "position" ? getPositionBarSpacing?.() ?? null : null,
   );
-  const matched = handles.find((handle) => (
-    Math.hypot(handle.point.x - x, handle.point.y - y) <= handle.radius
-  ));
+  // Short notes have overlapping side and corner hit areas. Pick the nearest
+  // text grip while preserving the established hit priority for other tools.
+  let matched: (typeof handles)[number] | undefined;
+  let nearest = Infinity;
+  for (const handle of handles) {
+    const distance = Math.hypot(handle.point.x - x, handle.point.y - y);
+    if (distance <= handle.radius && distance < nearest) {
+      matched = handle;
+      if (saved.type !== "text") break;
+      nearest = distance;
+    }
+  }
   if (!matched) return null;
   return Object.freeze({
     id: selectedId,
@@ -1065,6 +1076,13 @@ export interface DrawingInteractionRuntime extends DrawingObjectApi {
   editingTextId: string | null;
   editingTextValue: string;
   editingTextPos: ScreenPoint | null;
+  inlineText: {
+    draft: SavedTextDrawing;
+    caretPoint: ScreenPoint | null;
+    plot: ScreenBox | null;
+    patch(style: TextDrawingPatch): void;
+    move(point: ScreenPoint): void;
+  } | null;
   setEditingTextValue: Dispatch<SetStateAction<string>>;
   commitTextEditing(options?: TextEditingOptions): boolean;
   cancelTextEditing(options?: TextEditingOptions): boolean;
@@ -3227,10 +3245,20 @@ export function useDrawing({
       if (!pos) return;
       if (!isInsideDrawingPanePlot(pos)) return;
       multiSelection.markActive();
+      let directTextHit: DrawingInteractionHit | null = null;
       if (isPassiveCursorTool(tool) && !drawingAutoSelectEnabledRef.current && !editingTextIdRef.current) {
-        if (selectedIdRef.current) deselectAll();
-        clearHoverFeedback();
-        return; // Preserve native chart pan/zoom and never capture disabled selection.
+        // Typed notes support direct selection without enabling automatic tool
+        // switching for lines, price labels or the rest of the drawing layer.
+        const hit = interactionSurfaceMode === "overlay"
+          ? hitTestSelectedOverlayHandle(pos.x, pos.y) || hitTestInteractive(pos.x, pos.y)
+          : null;
+        if (hit && isDrawingEntityHit(hit) && hit.saved.type === "text" && !hit.saved.priceLabel) {
+          directTextHit = hit;
+        } else {
+          if (selectedIdRef.current) deselectAll();
+          clearHoverFeedback();
+          return;
+        }
       }
       if (interactionSurfaceMode === "overlay") cancelDynamicPaintHandoff(true);
       if (liveInkControllerRef.current?.snapshot().retainingFinalFrame) {
@@ -3336,6 +3364,15 @@ export function useDrawing({
           clearHoverFeedback();
           return;
         }
+      }
+
+      if (directTextHit && isDrawingEntityHit(directTextHit)) {
+        selectPrimitive(drawingInteractionHitId(directTextHit));
+        clearHoverFeedback();
+        beginSavedTextDrag(directTextHit.saved, directTextHit, pos);
+        e.preventDefault();
+        e.stopPropagation();
+        return;
       }
 
       // Passive cursor mode: PPT-style click-away deselect for text boxes,
@@ -3644,7 +3681,7 @@ export function useDrawing({
               id,
               type: "position-panel",
               startMouse: pos,
-              origInfoPanelOffset: { ...(saved.infoPanelOffset ?? { x: 10, y: 10 }) },
+              origInfoPanelOffset: positionInfoPanelOffset(saved.infoPanelOffset),
             };
           } else if (hit.zone === "left") {
             draggingRef.current = {
@@ -4110,19 +4147,23 @@ export function useDrawing({
         finishPath();
         return;
       }
-      if (isPassiveCursorTool(activeToolRef.current) && !drawingAutoSelectEnabledRef.current) return;
       const pos = getChartPos(e);
       if (!pos) return;
 
       const hit = hitTestInteractive(pos.x, pos.y);
+      if (isPassiveCursorTool(activeToolRef.current) && !drawingAutoSelectEnabledRef.current
+        && !(hit && isDrawingEntityHit(hit) && hit.saved.type === "text" && !hit.saved.priceLabel)) return;
       if (hit && hit.type === "text") {
+        if (isDrawingEntityHit(hit) && hit.saved.locked) return;
         if (!prepareTerminalTextMutation()) {
           e.preventDefault();
           e.stopPropagation();
           return;
         }
         if (isDrawingEntityHit(hit)) {
-          if (hit.saved.type === "text") startEntityTextEditing(hit.saved);
+          if (hit.saved.type === "text") startEntityTextEditing(hit.saved, {
+            caretPoint: { x: e.clientX, y: e.clientY },
+          });
         } else {
           startTextEditing(hit.prim);
         }
@@ -5551,6 +5592,8 @@ export function useDrawing({
   }, [interactionSurfaceMode, prepareTerminalTextMutation, persistDrawings, saveDrawingProperties, selectedIdRef, setSelectedDrawingMeta]);
 
   const selectedTextSnapshot = selectedTextUi.snapshot;
+  const draftText = editingTextId && interactionSurfaceMode === "overlay" ? getEditingTextDrawing() : null;
+  const textAdapter = draftText ? getChartAdapter() : null;
   const selectedTextBox = selectedTextUi.box;
   const multiSelectionActions = useMemo<DrawingMultiSelectionActions>(() => ({
     count: multiSelectionView.count,
@@ -5581,6 +5624,16 @@ export function useDrawing({
     pathMenu, closePathMenu,
     selectedDrawingSettingsRequest,
     // Text editing state (for rendering the inline editor in the component)
+    inlineText: draftText ? {
+      draft: draftText,
+      caretPoint: entityTextEdit.caretPoint ?? null,
+      plot: textAdapter?.getDrawingPanePlotRect?.() ?? textAdapter?.getMainPanePlotRect?.() ?? null,
+      patch: entityTextEdit.patchDraft,
+      move: ({ x, y }) => {
+        const dataPoint = screenToDrawingData(x, y, { snap: false });
+        if (dataPoint) entityTextEdit.patchDraft({ dataPoint });
+      },
+    } : null,
     editingTextId,
     editingTextValue,
     editingTextPos,

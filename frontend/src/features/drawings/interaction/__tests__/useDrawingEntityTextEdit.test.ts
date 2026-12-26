@@ -151,6 +151,37 @@ test("existing SavedTextDrawing starts at data coordinates and commits through u
   unsubscribe();
 });
 
+test("editing text, formatting and moving a callout is a single cancellable transaction", () => {
+  const { harness, options } = createHarness();
+  const controller = createDrawingEntityTextEditController(options);
+  const target = { time: 23, price: 9 };
+  harness.saved = savedText({ target });
+  const point = { time: 90, price: 70 };
+  const caretPoint = { x: 300, y: 110 };
+  for (const cancel of [true, false]) {
+    assert.ok(controller.startTextEditing(harness.saved, { caretPoint }));
+    assert.deepEqual(controller.getEditingDrawing(), harness.saved);
+    controller.setEditingTextValue("回踩前高");
+    controller.patchDraft({ fontSize: 19, bold: true, widthPx: 120 });
+    controller.patchDraft({ dataPoint: point });
+    assert.deepEqual(controller.getSnapshot().editingTextPos, { x: 91, y: 72 });
+    assert.deepEqual(controller.getSnapshot().caretPoint, caretPoint);
+    assert.equal(controller.getEditingDrawing()?.bold, true);
+    assert.equal(harness.persisted.length, 0);
+    if (cancel) assert.ok(controller.cancelTextEditing());
+    else assert.ok(controller.commitTextEditing());
+  }
+  assert.equal(harness.persisted.length, 1);
+  const [move, style] = harness.persisted[0]!;
+  assert.ok(move?.type === "move" && move.geometry.kind === "text");
+  assert.deepEqual(move.geometry.dataPoint, point);
+  assert.deepEqual(move.geometry.target, target);
+  assert.ok(style?.type === "update-style");
+  assert.equal(style.patch.text, "回踩前高");
+  assert.equal(style.patch.fontSize, 19);
+  assert.equal(style.patch.widthPx, 120);
+});
+
 test("continuous drawing keeps the text tool active after committing a new annotation", () => {
   const { harness, options } = createHarness({
     isContinuousDrawingEnabled: () => true,

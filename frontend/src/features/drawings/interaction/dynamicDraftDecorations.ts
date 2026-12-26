@@ -77,7 +77,8 @@ export function dynamicDecorationsForSavedDrawingDraft(
       const tip = projected[projected.length - 1]!;
       let headSegment = projected.length - 2;
       while (headSegment >= 0 && projected[headSegment]!.x === tip.x && projected[headSegment]!.y === tip.y) headSegment--;
-      return projected.slice(1).map((to, i) => ({ type: "line" as const, from: projected[i]!, to, color, lineWidth,
+      const end = saved.arrowEnd && headSegment >= 0 ? headSegment + 2 : projected.length;
+      return projected.slice(1, end).map((to, i) => ({ type: "line" as const, from: projected[i]!, to, color, lineWidth,
         arrowEnd: saved.arrowEnd === true && i === headSegment, handles: i === 0 ? projected : [] }));
     }
     if (saved.type === "channel") {
@@ -189,24 +190,7 @@ export function dynamicDecorationsForSavedDrawingDraft(
       handles: Object.freeze([point]),
     })] : [];
   }
-  if (saved.type === "text" && (saved.target || saved.priceLabel)) {
-    return textAnnotationDraftDecorations(saved, dataToScreen, color);
-  }
-  if (saved.type === "text" && saved.dataPoint) {
-    const point = dataToScreen(saved.dataPoint);
-    if (!point) return [];
-    return [Object.freeze({
-      type: "box",
-      box: Object.freeze({
-        x: point.x,
-        y: point.y - (saved.fontSize ?? 14),
-        width: saved.widthPx ?? 96,
-        height: (saved.fontSize ?? 14) + (saved.padding ?? 6) * 2,
-      }),
-      color,
-      dashed: false,
-    })];
-  }
+  if (saved.type === "text") return textAnnotationDraftDecorations(saved, dataToScreen);
   if (saved.type === "position" && saved.timeRange) {
     const decoration = buildDynamicPositionOverlayDecoration(
       saved,

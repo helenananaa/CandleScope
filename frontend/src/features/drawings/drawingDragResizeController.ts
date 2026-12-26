@@ -18,6 +18,7 @@ import type { SavedStroke } from "./interaction/freehandDrag.js";
  * Snap math and coordinate conversion are unchanged — they live in the helpers
  * passed in by the host.
  */
+import { scaledTextSize } from "./geometry/textBoxResize.js";
 import { setCursor, resizedShapeBoxFromHandle } from "./drawingModel.js";
 import { TextDrawingPrimitive } from "./primitives/TextDrawingPrimitive.js";
 import { PositionDrawingPrimitive } from "./primitives/PositionDrawingPrimitive.js";
@@ -329,12 +330,11 @@ export function applyTextAndPositionDrag({
 }: TextAndPositionDragOptions): boolean {
   // ── TEXT TOOL: 8-handle resize drag (corners = scale, sides = wrap width) ──
   if (dragging && dragging.type === "text-handle") {
-    const { id, handle, startMouse, origBox, origFontSize, origWidthPx, origDataPoint } = dragging;
+    const { id, handle, startMouse, origBox, origDataPoint } = dragging;
     const prim = primitivesRef.current.find((p) => p.id === id);
     if (!prim || !(prim instanceof TextDrawingPrimitive)) return true;
 
     const dx = pos.x - startMouse.x;
-    const dy = pos.y - startMouse.y;
 
     // Side handles ( l / r ): change widthPx, anchor the opposite vertical edge.
     if (handle === "l" || handle === "r") {
@@ -358,59 +358,18 @@ export function applyTextAndPositionDrag({
       return true;
     }
 
-    // Top / bottom handles ( t / b ): adjust font height proportionally.
-    if (handle === "t" || handle === "b") {
-      let scale;
-      if (handle === "b") scale = (origBox.height + dy) / origBox.height;
-      else scale = (origBox.height - dy) / origBox.height;
-      if (!isFinite(scale)) return true;
-      scale = Math.max(0.2, Math.min(8, scale));
-      const newSize = Math.max(8, Math.min(200, Math.round(origFontSize * scale)));
-      prim.setFontSize(newSize);
-      if (origWidthPx) prim.setWidthPx(Math.max(20, origWidthPx * scale));
-      if (handle === "t") {
-        // Top edge moves with cursor; bottom stays.
-        const newBoxH = origBox.height * scale;
-        const newAnchorY = origBox.y + origBox.height - newBoxH;
-        const newDp = screenToData(origBox.x, newAnchorY);
-        if (newDp) prim.setDataPoint(preserveHorizontalAnchor(newDp, origDataPoint));
-      }
-      refreshSelectedTextUi(id);
-      e.preventDefault();
-      e.stopPropagation();
-      return true;
-    }
-
-    // Corner handles: equi-scale font + width using the larger of the two
-    // axis ratios so the box visually follows the mouse on the chosen corner.
-    // The opposite corner stays anchored.
-    let signX = 0, signY = 0;
-    if (handle === "tl") { signX = -1; signY = -1; }
-    if (handle === "tr") { signX =  1; signY = -1; }
-    if (handle === "bl") { signX = -1; signY =  1; }
-    if (handle === "br") { signX =  1; signY =  1; }
-    const scaleX = (origBox.width + signX * dx) / origBox.width;
-    const scaleY = (origBox.height + signY * dy) / origBox.height;
-    let scale = Math.max(scaleX, scaleY);
-    if (!isFinite(scale)) return true;
-    scale = Math.max(0.2, Math.min(8, scale));
-
-    const newSize = Math.max(8, Math.min(200, Math.round(origFontSize * scale)));
-    prim.setFontSize(newSize);
-    if (origWidthPx) prim.setWidthPx(Math.max(20, origWidthPx * scale));
-
-    // Recompute new box top-left so the opposite corner stays put.
-    const newW = origBox.width * scale;
-    const newH = origBox.height * scale;
-    let newAnchorX = origBox.x;
-    let newAnchorY = origBox.y;
-    if (handle === "tl") { newAnchorX = origBox.x + origBox.width - newW; newAnchorY = origBox.y + origBox.height - newH; }
-    if (handle === "tr") { newAnchorY = origBox.y + origBox.height - newH; }
-    if (handle === "bl") { newAnchorX = origBox.x + origBox.width - newW; }
-    // 'br' keeps anchor unchanged
-    if (newAnchorX !== origBox.x || newAnchorY !== origBox.y) {
-      const newDp = screenToData(newAnchorX, newAnchorY);
-      if (newDp) prim.setDataPoint(newDp);
+    const size = scaledTextSize(dragging, pos, prim.padding);
+    if (!Number.isFinite(size.fontSize)) return true;
+    prim.setFontSize(size.fontSize);
+    if (size.widthPx !== null) prim.setWidthPx(size.widthPx);
+    const resized = prim.getBoundingBoxScreen();
+    const movesLeft = handle === "tl" || handle === "bl";
+    const movesTop = handle === "tl" || handle === "tr" || handle === "t";
+    if (resized && (movesLeft || movesTop)) {
+      const x = movesLeft ? origBox.x + origBox.width - resized.width : origBox.x;
+      const y = movesTop ? origBox.y + origBox.height - resized.height : origBox.y;
+      const point = screenToData(x, y);
+      if (point) prim.setDataPoint(movesLeft ? point : preserveHorizontalAnchor(point, origDataPoint));
     }
     refreshSelectedTextUi(id);
     e.preventDefault();

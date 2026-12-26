@@ -494,6 +494,17 @@ test("whole-stroke preview uses pane-local coordinates and preserves highlighter
   controller.dispose();
 });
 
+test("an arrow preview keeps the handles but does not stroke a repeated tip after the head", () => {
+  const drafts = dynamicDecorationsForSavedDrawingDraft({
+    id: "arrow", type: "path", arrowEnd: true, lineWidth: 10,
+    dataPoints: [{ time: 10, price: 20 }, { time: 80, price: 50 }, { time: 80, price: 50 }],
+  }, point => ({ x: Number(point.time), y: point.price }));
+  assert.equal(drafts.length, 1);
+  const [draft] = drafts;
+  assert.ok(draft?.type === "line" && draft.arrowEnd);
+  assert.equal(draft.handles?.length, 3);
+});
+
 test("Fibonacci draft uses the price scale for levels and skips unprojectable prices", () => {
   const [draft] = dynamicDecorationsForSavedDrawingDraft({
     id: "log-fib", type: "fibonacci", dataPoints: [{ time: 20, price: 10 }, { time: 180, price: 100 }],
@@ -541,4 +552,25 @@ test("the drag preview clips distant rays and infinite lines in pane-local coord
   frames.shift()?.();
   assert.deepEqual(moves, [[0, 300], [600, 600]]);
   assert.deepEqual(lines, [[1000, 300], [500, 0]]);
+});
+
+test("moving and resizing notes paint actual wrapped text at pane-relative coordinates before release", () => {
+  const { canvas, boxes, texts, arcs } = fixture();
+  const controller = createDynamicOverlayController({
+    canvas, getPlotRect: () => ({ x: 20, y: 10, width: 400, height: 200, dpr: 1.5 }),
+    requestFrame(callback) { return callback; }, cancelFrame() {},
+  });
+  for (const fontSize of [14, 28]) {
+    const decorations = dynamicDecorationsForSavedDrawingDraft({
+      type: "text", dataPoint: { time: 100, price: 6 }, text: "回踩前高", fontSize, padding: 6,
+      widthPx: 12 + 2 * fontSize, bold: true, underline: true,
+    }, () => ({ x: 80 + fontSize, y: 30 }));
+    controller.render({ decorations });
+    controller.flush();
+    assert.deepEqual(texts.at(-2), ["回踩", 66 + fontSize, 26]);
+    assert.deepEqual(texts.at(-1), ["前高", 66 + fontSize, 26 + 1.3 * fontSize]);
+  }
+  assert.equal(boxes.length, 0);
+  assert.equal(arcs.length, 16);
+  controller.dispose();
 });

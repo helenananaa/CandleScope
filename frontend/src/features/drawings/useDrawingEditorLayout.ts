@@ -89,6 +89,7 @@ export function useDrawingToolbarPosition() {
 /** Native top-layer surfaces escape chart clipping but stay anchored to their trigger. */
 export function useDrawingSurfacePlacement(
   surface: RefObject<HTMLElement | null>, anchor: RefObject<HTMLElement | null>, open: boolean,
+  avoid?: RefObject<HTMLElement | null>,
 ) {
   const [position, setPosition] = useState<EditorPoint | null>(null);
   useLayoutEffect(() => {
@@ -96,13 +97,15 @@ export function useDrawingSurfacePlacement(
     if (!open || !element || !trigger) return;
     if (element instanceof HTMLDialogElement && !element.open) element.showModal();
     const place = () => {
-      const next = placeEditorPopover(trigger.getBoundingClientRect(), element.getBoundingClientRect(), { width: document.documentElement.clientWidth, height: window.innerHeight });
+      const next = placeEditorPopover(trigger.getBoundingClientRect(), element.getBoundingClientRect(),
+        { width: document.documentElement.clientWidth, height: window.innerHeight }, avoid?.current?.getBoundingClientRect());
       setPosition((previous) => previous?.x === next.x && previous?.y === next.y ? previous : next);
     };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(element);
     observer.observe(trigger);
+    if (avoid?.current) observer.observe(avoid.current);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -110,6 +113,6 @@ export function useDrawingSurfacePlacement(
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, surface, anchor]);
+  }, [open, surface, anchor, avoid]);
   return position ? { left: position.x, top: position.y } : undefined;
 }

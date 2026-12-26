@@ -1,3 +1,6 @@
+import { measureDrawingText } from "../../../chart-adapter/drawingTextMeasure.js";
+import { textRenderStyle } from "../rendering/drawingRenderDefaults.js";
+import { fallbackTextWidth, layoutDrawingText } from "../rendering/drawingTextLayout.js";
 import { parseDrawingDataPoint } from "../drawingContracts.js";
 import type {
   AnnotationToolId,
@@ -157,41 +160,22 @@ export function createPriceLabelSavedDrawing(
   });
 }
 
-/** Rough box for drag previews; the static scene measures the real text. */
-function previewBox(point: ScreenPoint, saved: SavedTextDrawing): Readonly<{ x: number; y: number; width: number; height: number }> {
-  const fontSize = saved.fontSize ?? 14;
-  const padding = saved.padding ?? 6;
-  const height = fontSize * 1.3 + padding * 2;
-  const width = saved.widthPx ?? (saved.priceLabel ? 64 : 96);
-  return saved.priceLabel
-    ? { x: point.x + 10, y: point.y - 12 - height, width, height }
-    : { x: point.x, y: point.y - fontSize, width, height };
+/** Use the same text measurement as the chart's retained display list. */
+export function measureTextDraft(saved: SavedTextDrawing, anchor: ScreenPoint, target: ScreenPoint | null) {
+  const style = textRenderStyle(saved);
+  return layoutDrawingText(style, saved.dataPoint?.price ?? 0, anchor, target, text =>
+    measureDrawingText({ text, fontSize: style.fontSize, fontFamily: style.fontFamily,
+      bold: style.bold, italic: style.italic })?.width ?? fallbackTextWidth(text, style.fontSize));
 }
 
-/** Dynamic-canvas preview of a text annotation during creation or a drag. */
 export function textAnnotationDraftDecorations(
   saved: SavedTextDrawing,
   dataToScreen: DrawingDataToScreen,
-  color: string,
 ): readonly DynamicOverlayDecoration[] {
-  if (!saved.dataPoint) return [];
-  const point = dataToScreen(saved.dataPoint);
-  if (!point) return [];
-  const box = Object.freeze(previewBox(point, saved));
-  const decorations: DynamicOverlayDecoration[] = [Object.freeze({ type: "box", box, color, dashed: false })];
-  const pointer = saved.priceLabel ? point : saved.target ? dataToScreen(saved.target) : null;
-  if (pointer) {
-    const from = Object.freeze({
-      x: Math.min(Math.max(pointer.x, box.x), box.x + box.width),
-      y: Math.min(Math.max(pointer.y, box.y), box.y + box.height),
-    });
-    if (from.x === pointer.x && from.y === pointer.y) return Object.freeze(decorations);
-    decorations.push(Object.freeze({
-      type: "line", from, to: Object.freeze({ ...pointer }), color, lineWidth: 1,
-      handles: Object.freeze([Object.freeze({ ...pointer })]),
-    }));
-  }
-  return Object.freeze(decorations);
+  const anchor = saved.dataPoint && dataToScreen(saved.dataPoint);
+  const target = saved.target ? dataToScreen(saved.target) : null;
+  if (!anchor || (saved.target && !target)) return [];
+  return [Object.freeze({ type: "text", layout: measureTextDraft(saved, anchor, target) })];
 }
 
 /** Creation preview between the callout's first click (target) and the box click. */

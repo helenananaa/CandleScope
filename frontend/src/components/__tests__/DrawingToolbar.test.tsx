@@ -75,6 +75,29 @@ test("engine wait disables drawing tools without hiding chart, cursor, or export
   assert.doesNotMatch(html, /title="Line color"/);
 });
 
+test("stroke tools show a single color and width trigger instead of an always-visible picker and slider", () => {
+  for (const tool of ["pen", "highlighter", "line-arrow", "path-line", "shape-rectangle", "fibonacci", "measure-price-time"] as const) {
+    const size = tool === "highlighter" ? 20 : 3;
+    const html = renderInEnglish(<DrawingToolbar activeTool={tool} penColor="#f59e0b" penSize={size}
+      onClearAll={() => {}} onToggleDrawingsHidden={() => {}} onPositionSizeChange={() => {}} />);
+    const trigger = buttonTag(html, 'data-drawing-action="stroke-style"');
+    assert.match(trigger, /aria-haspopup="dialog"/, tool);
+    assert.match(trigger, /aria-expanded="false"/, tool);
+    assert.ok(trigger.includes("#f59e0b") && trigger.includes(`${size}px`), tool);
+    assert.equal(html.match(/data-drawing-action="stroke-style"/g)?.length, 1);
+    assert.doesNotMatch(html, /drawing-size-slider|drawing-color-picker/);
+  }
+});
+
+test("cursor and inline text leave style controls out of the sidebar", () => {
+  for (const tool of ["cursor-default", "text"] as const) {
+    const html = renderInEnglish(<DrawingToolbar activeTool={tool} penColor="#3b82f6" penSize={2}
+      onClearAll={() => {}} onToggleDrawingsHidden={() => {}} onPositionSizeChange={() => {}} />);
+    assert.doesNotMatch(html, /data-drawing-action="stroke-style"/);
+    assert.doesNotMatch(html, /drawing-font-size-select|drawing-color-picker/);
+  }
+});
+
 test("continuous drawing toggle exposes its selected state beside the snap toggle", () => {
   const html = renderInEnglish(
     <DrawingToolbar

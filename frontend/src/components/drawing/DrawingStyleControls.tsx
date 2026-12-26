@@ -2,14 +2,22 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { flushSync } from "react-dom";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
-import { Button, IconButton } from "../ui/index.js";
-import { MAX_HIGHLIGHTER_WIDTH } from "../../features/drawings/drawingModel.js";
+import { Button, IconButton, Popover } from "../ui/index.js";
+import { Icon } from "../icons/Icon.js";
+import { DEFAULT_HIGHLIGHTER_COLOR, MAX_HIGHLIGHTER_WIDTH } from "../../features/drawings/drawingModel.js";
+import { DEFAULT_DRAWING_RENDER_COLOR } from "../../features/drawings/rendering/drawingRenderDefaults.js";
 
 const FONT_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32];
 const COLOR_INPUT_FALLBACK_COMMIT_MS = 400;
+const STROKE_COLORS = [
+  DEFAULT_DRAWING_RENDER_COLOR, "#10b893", "#ed555f", "#f5af32", "#ab79ed", "#24b9db",
+  "#ec78ac", "#fa824b", DEFAULT_HIGHLIGHTER_COLOR, "#99a1ae", "#242832",
+];
+const STROKE_WIDTHS = [1, 2, 3, 5, 8];
+const HIGHLIGHTER_WIDTHS = [6, 12, 20, 32, MAX_HIGHLIGHTER_WIDTH];
 
 export interface DrawingStyleControlsProps {
-  freehandOptionLabel: string;
+  strokeLabel: string;
   highlighter?: boolean;
   onOpenPositionSettings(): void;
   onPenColorChange(color: string): void;
@@ -44,9 +52,11 @@ function formatPositionSize(positionSize: number): string | number {
  */
 function DrawingColorPicker({
   color,
+  label,
   onColorCommit,
 }: Readonly<{
   color: string;
+  label: string;
   onColorCommit(color: string): void;
 }>) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -146,6 +156,7 @@ function DrawingColorPicker({
       ref={inputRef}
       type="color"
       className="drawing-color-picker"
+      aria-label={label}
       value={previewColor}
       onFocus={() => { editingRef.current = true; }}
       onInput={handleInput}
@@ -154,8 +165,76 @@ function DrawingColorPicker({
   );
 }
 
+function StrokeStyleButton({
+  strokeLabel, highlighter, showPenOptions, penColor, penSize, onPenColorChange, onPenSizeChange,
+}: Pick<DrawingStyleControlsProps, "strokeLabel" | "highlighter" | "showPenOptions" | "penColor" | "penSize"
+  | "onPenColorChange" | "onPenSizeChange">) {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const maximum = highlighter ? MAX_HIGHLIGHTER_WIDTH : 10;
+  const widths = highlighter ? HIGHLIGHTER_WIDTHS : STROKE_WIDTHS;
+  const colorLabel = showPenOptions ? t("drawing.settings.freehandColor", { tool: strokeLabel }) : t("drawing.settings.lineColor");
+  const widthLabel = t("drawing.settings.lineWidth", { size: penSize });
+  const title = `${strokeLabel} · ${t("drawing.editor.style")}`;
+  const custom = !STROKE_COLORS.includes(penColor.toLowerCase());
+  return (
+    <>
+      <IconButton ref={anchor} className="drawing-stroke-trigger" data-drawing-action="stroke-style"
+        label={`${title} · ${penColor} · ${widthLabel}`} aria-haspopup="dialog" aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+        icon={<span className="drawing-stroke-summary">
+          <span style={{ backgroundColor: penColor, height: Math.min(10, penSize) }} />
+          {penSize} px
+        </span>} />
+      <Popover open={open} anchorRef={anchor} placement="right-start" label={title} onClose={close}
+        className="drawing-stroke-popover export-exclude">
+        <div className="drawing-stroke-header">
+          <strong title={strokeLabel}>{strokeLabel}</strong>
+          <svg width="88" height="32" viewBox="0 0 88 32" aria-hidden="true">
+            <path d={showPenOptions && !highlighter ? "M6 20 C30 -4 54 36 82 11" : "M13 18 L75 14"}
+              fill="none" stroke={penColor} strokeWidth={Math.min(penSize, 22)}
+              strokeLinecap={highlighter ? "square" : "round"} opacity={highlighter ? 0.5 : 1} />
+          </svg>
+          <IconButton size="sm" label={t("common.close")} icon={<Icon name="close" size={15} />} onClick={close} />
+        </div>
+        <div className="drawing-stroke-colors" role="group" aria-label={colorLabel}>
+          {STROKE_COLORS.map(color => (
+            <IconButton key={color} className="drawing-stroke-color" label={`${colorLabel} ${color}`}
+              pressed={penColor.toLowerCase() === color} data-stroke-color={color}
+              onClick={() => onPenColorChange(color)}
+              icon={<span className="drawing-stroke-chip" style={{ backgroundColor: color }}>
+                {penColor.toLowerCase() === color && <Icon name="check" size={14} />}
+              </span>} />
+          ))}
+          <label className="drawing-stroke-custom" title={`${t("local.custom")} · ${penColor}`}>
+            <span className="drawing-stroke-chip" style={custom ? { background: penColor } : undefined}>
+              <Icon name="plus" size={15} />
+            </span>
+            <DrawingColorPicker color={penColor} label={`${t("local.custom")} · ${colorLabel}`} onColorCommit={onPenColorChange} />
+          </label>
+        </div>
+        <div className="drawing-stroke-width" role="group" aria-label={widthLabel}>
+          <span>{widthLabel}</span>
+          <div className="drawing-stroke-presets">
+            {widths.map(size => (
+              <IconButton key={size} label={`${size} px`} pressed={penSize === size}
+                data-stroke-width={size} onClick={() => onPenSizeChange(size)}
+                icon={<span style={{ height: highlighter ? Math.round(size / 3) : size }} />} />
+            ))}
+          </div>
+          <input type="range" className="drawing-size-slider" min="1" max={maximum}
+            value={penSize} aria-label={widthLabel} aria-valuetext={`${penSize} px`}
+            style={{ backgroundSize: `${(penSize - 1) * 100 / (maximum - 1)}% 4px, 100% 4px` }}
+            onChange={event => onPenSizeChange(event.currentTarget.valueAsNumber)} />
+        </div>
+      </Popover>
+    </>
+  );
+}
+
 export default function DrawingStyleControls({
-  freehandOptionLabel,
+  strokeLabel,
   highlighter = false,
   onOpenPositionSettings,
   onPenColorChange,
@@ -179,46 +258,15 @@ export default function DrawingStyleControls({
   useLocale();
   return (
     <>
-      {showPenOptions && (
-        <>
-          <div className="drawing-tool-option" title={t("drawing.settings.freehandColor", { tool: freehandOptionLabel })}>
-            <DrawingColorPicker color={penColor} onColorCommit={onPenColorChange} />
-          </div>
-          <div className="drawing-tool-option" title={t("drawing.settings.freehandSize", { tool: freehandOptionLabel, size: penSize })}>
-            <input
-              type="range"
-              className="drawing-size-slider"
-              min="1"
-              max={highlighter ? MAX_HIGHLIGHTER_WIDTH : 10}
-              value={penSize}
-              onChange={(event) => onPenSizeChange(Number(event.target.value))}
-            />
-          </div>
-        </>
-      )}
-
-      {(showLineOptions || showShapeOptions || showFibonacciOptions) && (
-        <>
-          <div className="drawing-tool-option" title={t("drawing.settings.lineColor")}>
-            <DrawingColorPicker color={penColor} onColorCommit={onPenColorChange} />
-          </div>
-          <div className="drawing-tool-option" title={t("drawing.settings.lineWidth", { size: penSize })}>
-            <input
-              type="range"
-              className="drawing-size-slider"
-              min="1"
-              max="10"
-              value={penSize}
-              onChange={(event) => onPenSizeChange(Number(event.target.value))}
-            />
-          </div>
-        </>
+      {(showPenOptions || showLineOptions || showShapeOptions || showFibonacciOptions) && (
+        <StrokeStyleButton strokeLabel={strokeLabel} highlighter={highlighter} showPenOptions={showPenOptions}
+          penColor={penColor} penSize={penSize} onPenColorChange={onPenColorChange} onPenSizeChange={onPenSizeChange} />
       )}
 
       {showTextOptions && (
         <>
           <div className="drawing-tool-option" title={t("drawing.settings.textColor")}>
-            <DrawingColorPicker color={penColor} onColorCommit={onPenColorChange} />
+            <DrawingColorPicker color={penColor} label={t("drawing.settings.textColor")} onColorCommit={onPenColorChange} />
           </div>
           <div className="drawing-tool-option" title={t("drawing.settings.fontSize")}>
             <select

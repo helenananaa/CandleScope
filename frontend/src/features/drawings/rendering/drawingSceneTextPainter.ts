@@ -115,7 +115,7 @@ function fontString(spec: TextSceneRenderSpec): string {
     + `${spec.fontSizeCssPx}px ${spec.fontFamily}`;
 }
 
-function handlePositions(
+export function textHandlePositions(
   x: number,
   y: number,
   width: number,
@@ -156,10 +156,6 @@ export function drawTextSceneEntity(
   const boxHeight = bottomRight.y - topLeft.y;
   if (!finiteNonNegative(boxWidth) || !finiteNonNegative(boxHeight)) return;
 
-  const boxX = topLeft.x;
-  const boxY = topLeft.y;
-  const innerWidth = Math.max(0, boxWidth - spec.paddingCssPx * 2);
-
   const leaderFrom = spec.leaderPointOffset === undefined
     ? null
     : cssPoint(entity, list, spec.leaderPointOffset);
@@ -169,6 +165,26 @@ export function drawTextSceneEntity(
 
   context.save();
   context.scale(horizontalPixelRatio, verticalPixelRatio);
+  paintTextBox(context, spec, topLeft, boxWidth, boxHeight, leaderFrom, leaderTo,
+    entity.handleCount > TEXT_HANDLE_KEYS.length);
+  context.restore();
+}
+
+/** Both canvases supply CSS coordinates and own their transform and save/restore. */
+export function paintTextBox(
+  context: CanvasRenderingContext2D,
+  spec: TextSceneRenderSpec,
+  topLeft: CssPoint,
+  boxWidth: number,
+  boxHeight: number,
+  leaderFrom: CssPoint | null,
+  leaderTo: CssPoint | null,
+  hasTargetHandle = false,
+): void {
+  const boxX = topLeft.x;
+  const boxY = topLeft.y;
+  const innerWidth = Math.max(0, boxWidth - spec.paddingCssPx * 2);
+
   // The leader goes under the box so an opaque background hides its start.
   if (leaderFrom && leaderTo) drawTextLeader(context, spec, leaderFrom, leaderTo);
   context.font = fontString(spec);
@@ -215,7 +231,7 @@ export function drawTextSceneEntity(
     context.globalAlpha = 1;
     context.setLineDash([]);
 
-    const handles = handlePositions(boxX, boxY, boxWidth, boxHeight);
+    const handles = textHandlePositions(boxX, boxY, boxWidth, boxHeight);
     const handleSize = 7;
     context.fillStyle = "#ffffff";
     context.strokeStyle = spec.selectionColor;
@@ -233,13 +249,11 @@ export function drawTextSceneEntity(
       context.stroke();
     }
     // A callout's target is the one handle that is not on the box.
-    if (leaderTo && spec.leaderColor !== undefined && entity.handleCount > TEXT_HANDLE_KEYS.length) {
+    if (leaderTo && spec.leaderColor !== undefined && hasTargetHandle) {
       context.beginPath();
       context.arc(leaderTo.x, leaderTo.y, 4.5, 0, Math.PI * 2);
       context.fill();
       context.stroke();
     }
   }
-
-  context.restore();
 }

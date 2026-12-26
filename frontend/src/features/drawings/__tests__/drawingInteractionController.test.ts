@@ -484,6 +484,18 @@ test("selected freehand and highlighter handle probes skip scene geometry reads"
   }
 });
 
+test("small text selects the closest grip where corner and wrapping hit areas overlap", () => {
+  const at = (y: number) => hitTestSelectedOverlayDrawingHandle({
+    selectedId: "text", x: 100, y,
+    getSavedDrawing: () => ({ type: "text", id: "text", text: "test", fontSize: 8 }),
+    dataToScreen: () => null,
+    getSceneScreenBox: () => ({ x: 0, y: 0, width: 100, height: 22 }),
+    getSceneScreenHandles: () => null,
+  });
+  assert.equal(at(8)?.handle, "r");
+  assert.equal(at(19)?.handle, "br");
+});
+
 test("selected overlay handle probes preserve ordinary endpoint hit semantics", () => {
   const selectedId = "selected-line";
   const saved: SavedDrawing = {

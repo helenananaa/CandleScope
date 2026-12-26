@@ -15,7 +15,7 @@ import type {
   ScreenBox,
   ScreenPoint,
 } from "../drawingTypes.js";
-import { positionInfoPanelLeft } from "../positionInfoPanelLayout.js";
+import { positionInfoPanelLeft, positionInfoPanelOffset } from "../positionInfoPanelLayout.js";
 import type { DrawingOverlayPlotRect } from "./overlayCanvasSurface.js";
 
 export interface DynamicPositionLevelOverlay {
@@ -126,17 +126,6 @@ export function buildDynamicPositionOverlayDecoration(
       }),
     });
   };
-  const infoPanelOffset = Object.freeze({
-    ...(saved.infoPanelOffset?.anchor === "left" ? { anchor: "left" as const } : {}),
-    x: typeof saved.infoPanelOffset?.x === "number"
-      && Number.isFinite(saved.infoPanelOffset.x)
-      ? saved.infoPanelOffset.x
-      : 0,
-    y: typeof saved.infoPanelOffset?.y === "number"
-      && Number.isFinite(saved.infoPanelOffset.y)
-      ? saved.infoPanelOffset.y
-      : 0,
-  });
 
   return Object.freeze({
     type: "position" as const,
@@ -148,7 +137,7 @@ export function buildDynamicPositionOverlayDecoration(
       freezePoint({ x: left, y: entryY }),
       freezePoint({ x: right, y: entryY }),
     ] as const),
-    infoPanelOffset,
+    infoPanelOffset: positionInfoPanelOffset(saved.infoPanelOffset),
     lineWidth: 2.5,
     panelLines: drawingPositionPanelLines({
       currentPrice,

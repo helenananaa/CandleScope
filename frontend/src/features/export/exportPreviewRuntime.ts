@@ -3,7 +3,9 @@ import { t } from "../../i18n/index.js";
 import {
   buildExportPresentationKey,
   DEFAULT_EXPORT_OPTIONS,
+  pagePreviewFrame,
   renderExportImage,
+  type PagePreviewFrame,
 } from "./exportService";
 import type { MutableRefObject } from "react";
 import type { ChartSurfaceActions } from "../../chart-adapter/useChartSurfaceRuntime.js";
@@ -118,13 +120,14 @@ export function useExportPreviewRuntime({
   drawingsHidden = false,
   prepareDrawingExport,
   drawingExportInstrumentation,
-  debounceMs = 450,
+  debounceMs = options.scope === "page" ? 120 : 450,
 }: UseExportPreviewRuntimeOptions): ExportPreviewRuntime {
   const [preview, setPreview] = useState<ExportPreviewState>(EMPTY_PREVIEW);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const urlRef = useRef<string | null>(null);
+  const pageFrameRef = useRef<PagePreviewFrame | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runningRef = useRef(false);
   const pendingRef = useRef(false);
@@ -156,6 +159,7 @@ export function useExportPreviewRuntime({
 
   const clearPreview = useCallback(() => {
     clearTimer();
+    pageFrameRef.current = null;
     runAbortControllerRef.current?.abort();
     runAbortControllerRef.current = null;
     pendingRef.current = false;
@@ -173,6 +177,7 @@ export function useExportPreviewRuntime({
     return () => {
       mountedRef.current = false;
       clearTimer();
+      pageFrameRef.current = null;
       runAbortControllerRef.current?.abort();
       runAbortControllerRef.current = null;
       pendingRef.current = false;
@@ -214,10 +219,8 @@ export function useExportPreviewRuntime({
       ...(latestOptionsRef.current || {}),
       pageElement: pageExportRef.current,
     };
-    const requestKey = buildExportPresentationKey(
-      exportOptions,
-      latestDrawingsHiddenRef.current,
-    );
+    const hidden = latestDrawingsHiddenRef.current;
+    const requestKey = buildExportPresentationKey(exportOptions, hidden);
     let drawingLease: ExportDrawingLease | null = null;
     let drawingTarget: DrawingExportTarget | null = null;
     let exportLifecycleTransaction: ReturnType<
@@ -263,9 +266,13 @@ export function useExportPreviewRuntime({
         }
       }
 
+      runAbortController.signal.throwIfAborted();
       const snapshot = chartSurfaceActions.getExportSnapshot();
+      const pageFrame = pagePreviewFrame(pageFrameRef.current, exportOptions, hidden, drawingTarget, snapshot);
+      pageFrameRef.current = pageFrame;
       const result = await withTimeout<ExportImageResult>(
         renderExportImage(snapshot, exportOptions, {
+          pageFrame,
           afterCapture: async () => {
             const captureLease = drawingLease;
             if (!captureLease) return;
@@ -289,7 +296,10 @@ export function useExportPreviewRuntime({
       drawingExportInstrumentation?.recordImageEncoded(exportLifecycleTransaction, result);
       const isLatest = requestKey === latestOptionsKeyRef.current;
 
-      if (mountedRef.current && openRef.current && isLatest) {
+      if (mountedRef.current && openRef.current && isLatest && !runAbortController.signal.aborted) {
+        // A burst can return to the format already being encoded.
+        clearTimer();
+        pendingRef.current = false;
         const nextUrl = URL.createObjectURL(result.blob);
         const oldUrl = urlRef.current;
         urlRef.current = nextUrl;
@@ -313,7 +323,10 @@ export function useExportPreviewRuntime({
       return null;
     } catch (err: unknown) {
       const isLatest = requestKey === latestOptionsKeyRef.current;
-      if (mountedRef.current && openRef.current && isLatest) {
+      if (runAbortControllerRef.current === runAbortController) {
+        pageFrameRef.current = null;
+      }
+      if (mountedRef.current && openRef.current && isLatest && runAbortControllerRef.current === runAbortController) {
         setError(errorMessage(err, t("export.previewFailedRetry")));
       }
       return null;
@@ -333,19 +346,20 @@ export function useExportPreviewRuntime({
       if (runAbortControllerRef.current === runAbortController) {
         runAbortControllerRef.current = null;
       }
-      const shouldRunAgain = openRef.current && mountedRef.current && (
-        pendingRef.current || requestKey !== latestOptionsKeyRef.current
-      );
-
-      if (shouldRunAgain) {
-        pendingRef.current = false;
-        window.setTimeout(() => { void runGenerationRef.current?.(); }, 0);
-      } else if (mountedRef.current && openRef.current) {
-        setLoading(false);
+      // A pending debounce owns the next run. Only replay a request whose
+      // timer already fired while the previous capture was still in flight.
+      if (mountedRef.current && openRef.current && timerRef.current === null) {
+        if (pendingRef.current) {
+          pendingRef.current = false;
+          void runGenerationRef.current?.();
+        } else {
+          setLoading(false);
+        }
       }
     }
   }, [
     chartSurfaceActions,
+    clearTimer,
     drawingExportInstrumentation,
     pageExportRef,
     prepareDrawingExport,
@@ -358,6 +372,7 @@ export function useExportPreviewRuntime({
   useEffect(() => {
     if (!isOpen) return undefined;
     clearTimer();
+    pendingRef.current = false;
     setLoading(true);
     setError(null);
     timerRef.current = setTimeout(() => {
@@ -371,6 +386,7 @@ export function useExportPreviewRuntime({
   const refreshPreview = useCallback(() => {
     if (!openRef.current) return null;
     clearTimer();
+    pageFrameRef.current = null;
     setLoading(true);
     setError(null);
     return runGenerationRef.current?.() || null;

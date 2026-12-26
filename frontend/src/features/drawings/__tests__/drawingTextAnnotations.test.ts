@@ -153,18 +153,19 @@ test("callout edits share document history: move the target, undo, redo", () => 
     geometry: { kind: "text", dataPoint: BOX, target: TARGET } }).ok, false);
 });
 
-test("drag previews draw the box and a leader to the target", () => {
-  const decorations = textAnnotationDraftDecorations(callout(), toScreen, "#f00");
-  assert.equal(decorations.length, 2);
-  const leader = decorations[1];
-  assert.ok(leader && leader.type === "line");
-  assert.deepEqual(leader.to, { x: 40, y: 140 });
+test("drag previews lay out real callout content and price labels with their leaders", () => {
+  const [draft] = textAnnotationDraftDecorations(callout(), toScreen);
+  assert.ok(draft?.type === "text");
+  assert.equal(draft.layout.renderSpec.lines[0]?.text, "Breakout");
+  assert.deepEqual(draft.layout.pointer, { x: 40, y: 140 });
+  assert.equal(draft.layout.leader?.x, 100);
+  assert.equal(draft.layout.box.y, 60);
   const label = createPriceLabelSavedDrawing(TARGET, STYLE);
   assert.ok(label);
-  const tag = textAnnotationDraftDecorations(label, toScreen, "#f00");
-  const box = tag[0];
-  assert.ok(box && box.type === "box");
-  assert.ok(box.box.x > 40 && box.box.y + box.box.height < 140, "the tag sits up and right of its anchor");
+  const [tag] = textAnnotationDraftDecorations(label, toScreen);
+  assert.ok(tag?.type === "text");
+  assert.equal(tag.layout.renderSpec.lines[0]?.text, formatDrawingPositionPrice(TARGET.price));
+  assert.ok(tag.layout.box.x > 40 && tag.layout.bottom < 140, "the tag sits up and right of its anchor");
 });
 
 test("while its text is typed, a callout keeps a leader from the editor box to the target", () => {
@@ -289,8 +290,8 @@ test("zooming a callout target into its box keeps the scene pickable and restore
   assert.equal(box.hitZones.some(zone => zone.name === "target"), false);
   assert.deepEqual(pickZone(zoomedOut, 55, 25), { body: true });
   const scaledToScreen = (point: DrawingDataPoint) => ({ x: (point.time ?? 0) / 4, y: point.price / 4 });
-  const draft = textAnnotationDraftDecorations(drawing, scaledToScreen, STYLE.color);
-  assert.deepEqual(draft.map(decoration => decoration.type), ["box"]);
+  const draft = textAnnotationDraftDecorations(drawing, scaledToScreen);
+  assert.ok(draft[0]?.type === "text" && draft[0].layout.leader === null);
   assert.equal(dynamicSelectionHandlesForSavedDrawing(
     drawing, scaledToScreen, { x: 25, y: 15, width: 60, height: 28 },
   ).length, 8);

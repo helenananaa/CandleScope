@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useDrawing } from "./drawingInteractionController.js";
 import { Menu } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
+import InlineTextEditor from "../../components/InlineTextEditor.js";
 import TextEditOverlay from "../../components/TextEditOverlay";
 import TextFormatBar from "../../components/TextFormatBar";
 import SelectedDrawingStyleBar from "./SelectedDrawingStyleBar.js";
@@ -270,7 +271,11 @@ function DrawingEngineHost({
                         disabled: drawing.pathMenu.disabled, onSelect: drawing.pathMenu.apply }]} />
             </>}
             {!readOnly && drawing.editingTextId && drawing.editingTextPos && (
-                <TextEditOverlay
+                drawing.inlineText ? <InlineTextEditor key={drawing.editingTextId}
+                    editor={drawing.inlineText} box={drawing.editingTextPos} inputRef={drawing.editInputRef}
+                    value={drawing.editingTextValue} onChange={drawing.setEditingTextValue}
+                    onCommit={drawing.commitTextEditing} onCancel={drawing.cancelTextEditing}
+                /> : <TextEditOverlay
                     box={drawing.editingTextPos}
                     value={drawing.editingTextValue}
                     onChange={drawing.setEditingTextValue}

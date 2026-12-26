@@ -11,12 +11,13 @@ export function clampEditorPosition(point: EditorPoint, size: EditorSize, bounds
   };
 }
 
-/** Prefer below the anchor, flip above when possible, otherwise fit the viewport. */
-export function placeEditorPopover(anchor: EditorRect, size: EditorSize, viewport: EditorSize): EditorPoint {
-  const below = anchor.top + anchor.height + 8;
-  const above = anchor.top - size.height - 8;
+/** A text palette should open away from the edited lines whenever space allows. */
+export function placeEditorPopover(anchor: EditorRect, size: EditorSize, viewport: EditorSize, avoid?: EditorRect): EditorPoint {
+  const below = Math.max(anchor.top + anchor.height, avoid ? avoid.top + avoid.height : 0) + 8;
+  const above = Math.min(anchor.top, avoid?.top ?? anchor.top) - size.height - 8;
+  const preferAbove = avoid && anchor.top < avoid.top && above >= 8;
   return clampEditorPosition({
     x: anchor.left + anchor.width - size.width,
-    y: below + size.height <= viewport.height - 8 ? below : above >= 8 ? above : below,
+    y: preferAbove || (below + size.height > viewport.height - 8 && above >= 8) ? above : below,
   }, size, viewport);
 }

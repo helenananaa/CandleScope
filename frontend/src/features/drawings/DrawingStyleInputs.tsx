@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import { useDrawingSurfacePlacement } from "./useDrawingEditorLayout.js";
 import { t } from "../../i18n/index.js";
-import { Button, SegmentedControl } from "../../components/ui/index.js";
+import { Button, MenuItemButton, Popover, SegmentedControl, moveMenuFocus } from "../../components/ui/index.js";
+import { Icon } from "../../components/icons/Icon.js";
 
 const colors = ["#e2e8f0", "#64748b", "#ef4444", "#f97316", "#f59e0b", "#eab308", "#22c55e", "#14b8a6", "#06b6d4", "#3b82f6", "#8b5cf6", "#ec4899"];
 // Session-only convenience; the drawing document remains the style authority.
@@ -21,13 +22,13 @@ export function StyleIcon({ name }: { name: "settings" | "delete" | "close" | "d
 }
 
 /** Native top-layer popover avoids clipping inside charts and scrolling property panels. */
-export function ColorControl({ color, label, onCommit }: { color: string; label: string; onCommit(value: string): void }) {
+export function ColorControl({ color, label, onCommit, textInputRef }: { color: string; label: string; onCommit(value: string): void; textInputRef?: RefObject<HTMLTextAreaElement | null> }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const id = useId();
   const [open, setOpen] = useState(false);
   const cancelled = useRef(false);
-  const popupStyle = useDrawingSurfacePlacement(popup, trigger, open);
+  const popupStyle = useDrawingSurfacePlacement(popup, trigger, open, textInputRef);
   const [hex, setHex] = useState(color);
   const [recent, setRecent] = useState(recentColors);
   useEffect(() => setHex(color), [color]);
@@ -39,11 +40,14 @@ export function ColorControl({ color, label, onCommit }: { color: string; label:
     }
     else setHex(color);
   };
-  const dismiss = () => { popup.current?.hidePopover(); trigger.current?.focus(); };
+  const dismiss = () => { popup.current?.hidePopover(); (textInputRef?.current ?? trigger.current)?.focus({ preventScroll: true }); };
   const commitHex = () => { if (!cancelled.current) choose(hex); cancelled.current = false; };
   return <div className="drawing-color-control">
-    <Button ref={trigger} variant="ghost" popoverTarget={id} aria-expanded={open} aria-label={label} title={label}><span className="drawing-color-swatch" style={{ backgroundColor: color }} /><span className="drawing-chevron" aria-hidden="true">⌄</span></Button>
-    <div id={id} ref={popup} popover="auto" style={popupStyle} className="drawing-color-popover" role="group" aria-label={label}
+    <Button ref={trigger} variant="ghost" popoverTarget={id} aria-expanded={open} aria-label={label} title={label}>{textInputRef ? <span aria-hidden="true" className="inline-text-color" style={{ borderColor: color }}>A</span> : <span className="drawing-color-swatch" style={{ backgroundColor: color }} />}<span className="drawing-chevron" aria-hidden="true">⌄</span></Button>
+    {/* The native popover can paint before its asynchronous toggle event. Keep
+        it measurable but invisible until this opening has an anchor position. */}
+    <div id={id} ref={popup} popover="auto" style={open && popupStyle ? popupStyle : { visibility: "hidden" }}
+      className="drawing-color-popover" role="group" aria-label={label}
       onToggle={(event) => { const visible = event.newState === "open"; setOpen(visible); if (visible) setRecent(recentColors); }}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -68,12 +72,62 @@ export function ColorControl({ color, label, onCommit }: { color: string; label:
 }
 
 export function WidthControl({ value, max = 10, onCommit }: { value: number; max?: number; onCommit(value: number): void }) {
-  return <label className="drawing-width-control" title={t("drawing.settings.lineWidth", { size: value })}>
-    <span className="drawing-line-sample" style={{ borderTopWidth: Math.min(value, 10) }} aria-hidden="true" />
-    <select aria-label={t("drawing.settings.lineWidth", { size: value })} value={value} onChange={(event) => onCommit(Number(event.target.value))}>
-      {Array.from({ length: max }, (_, index) => index + 1).map((width) => <option key={width} value={width}>{width} px</option>)}
-    </select>
-  </label>;
+  const trigger = useRef<HTMLButtonElement>(null);
+  const selected = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const label = t("drawing.settings.lineWidth", { size: value });
+  // Keep highlighter samples proportional while leaving room for the row label.
+  const sample = (width: number) => <span aria-hidden="true" className="drawing-width-sample"
+    style={{ height: Math.max(1, width * Math.min(1, 14 / max)) }} />;
+
+  useEffect(() => {
+    if (!open) return;
+    // The overlay focuses without scrolling. Bring the current width into view
+    // after placement, even when the selected highlighter is near the end.
+    const frame = requestAnimationFrame(() => selected.current?.scrollIntoView({ block: "center" }));
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
+
+  return <>
+    <Button ref={trigger} variant="ghost" className="drawing-width-control" title={label}
+      aria-label={label} aria-haspopup="menu" aria-expanded={open}
+      onClick={() => setOpen(current => !current)}
+      onKeyDown={event => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          setOpen(true);
+        }
+      }}>
+      {sample(value)}
+      <span>{value} px</span>
+      <Icon name={open ? "chevron-up" : "chevron-down"} size={14} />
+    </Button>
+    <Popover open={open} anchorRef={trigger} initialFocusRef={selected} onClose={close}
+      label={label} role="menu" className="drawing-width-menu export-exclude">
+      <div className="ui-menu-list" onKeyDown={event => {
+        if (event.key === "Escape" || event.key === "Tab") {
+          event.preventDefault();
+          close();
+        } else {
+          moveMenuFocus(event, event.currentTarget);
+        }
+      }}>
+        {Array.from({ length: max }, (_, index) => index + 1).map(width => (
+          <MenuItemButton key={width} role="menuitemradio" tabIndex={-1} aria-checked={width === value}
+            ref={width === value ? selected : undefined}
+            onClick={() => {
+              close();
+              if (width !== value) onCommit(width);
+            }}>
+            {sample(width)}
+            <span>{width} px</span>
+            {width === value && <Icon name="check" size={15} />}
+          </MenuItemButton>
+        ))}
+      </div>
+    </Popover>
+  </>;
 }
 
 export function LineStyleControl({ value, onCommit }: { value: "solid" | "dashed" | "dotted"; onCommit(value: "solid" | "dashed" | "dotted"): void }) {

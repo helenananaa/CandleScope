@@ -64,8 +64,7 @@ test("an arrow stops its shaft short of the tip and fills a head there", () => {
   const tipMove = calls.findIndex((call) => call.name === "moveTo" && call.args[0] === 110 && call.args[1] === 50);
   assert.ok(tipMove >= 0, "head path starts at the tip");
   assert.ok(calls.slice(tipMove).some((call) => call.name === "fill"), "head is filled");
-  const endDots = calls.filter((call) => call.name === "arc" && call.args[0] === 110);
-  assert.equal(endDots.length, 0, "the tip does not also get an endpoint dot");
+  assert.equal(calls.some(call => call.name === "arc"), false, "neither end of an arrow gets a dot");
 });
 
 test("a channel fills its band, strokes both rails and dashes the midline", () => {
