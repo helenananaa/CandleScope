@@ -548,18 +548,13 @@ html[lang="ru"] .st-theme-label {
 
 .st-about-logo {
   margin-bottom: 12px;
-  filter: drop-shadow(0 4px 12px color-mix(in srgb, var(--accent-blue) 30%, transparent));
 }
 
 .st-about-name {
   font-size: 22px;
   font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: 0.01em;
-}
-
-.st-about-name-accent {
-  color: #12bfae;
+  color: var(--brand-wordmark);
+  letter-spacing: -0.025em;
 }
 
 .st-about-version {

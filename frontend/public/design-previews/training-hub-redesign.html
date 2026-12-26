@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="../brand/favicon.svg" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>训练存档大厅 · 设计预览</title>
   <style>
@@ -125,16 +126,8 @@
     .brand-mark {
       width: 42px;
       height: 42px;
-      border-radius: 12px;
-      display: grid;
-      place-items: center;
-      background:
-        linear-gradient(145deg, rgba(124, 108, 255, 0.35), rgba(34, 211, 238, 0.18));
-      border: 1px solid rgba(167, 139, 250, 0.35);
-      box-shadow: 0 10px 30px rgba(124, 108, 255, 0.2);
       flex-shrink: 0;
     }
-    .brand-mark svg { width: 22px; height: 22px; }
     .brand-copy { min-width: 0; }
     .brand-kicker {
       display: block;
@@ -1137,16 +1130,7 @@
 
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none">
-            <path d="M5 16V8M9 18V6M13 14V10M17 19V5M21 15V9" stroke="url(#g)" stroke-width="2" stroke-linecap="round"/>
-            <defs>
-              <linearGradient id="g" x1="5" y1="5" x2="21" y2="19">
-                <stop stop-color="#c4b5fd"/><stop offset="1" stop-color="#67e8f9"/>
-              </linearGradient>
-            </defs>
-          </svg>
-        </div>
+        <img class="brand-mark" src="../brand/candlescope-mark.svg" alt="" />
         <div class="brand-copy">
           <span class="brand-kicker">Archive Workbench · replay.v2</span>
           <h1>训练存档大厅</h1>

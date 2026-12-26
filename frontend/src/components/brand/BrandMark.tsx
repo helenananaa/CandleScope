@@ -14,7 +14,7 @@ export default function BrandMark({
 }: BrandMarkProps) {
   const source = variant === "compact"
     ? "/brand/candlescope-mark-compact.svg"
-    : "/brand/candlescope-mark-on-dark.svg";
+    : "/brand/candlescope-mark.svg";
 
   return (
     <img
@@ -30,10 +30,5 @@ export default function BrandMark({
 }
 
 export function BrandWordmark() {
-  return (
-    <span className="logo-text brand-wordmark" aria-label="CandleScope">
-      <span aria-hidden="true">Candle</span>
-      <span className="brand-wordmark-scope" aria-hidden="true">Scope</span>
-    </span>
-  );
+  return <span className="logo-text brand-wordmark" dir="ltr">CandleScope</span>;
 }

@@ -101,6 +101,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "brand:generate": "electron scripts/generate-brand.mjs",
     "build": "vite build",
     "capacity:multi-chart": "node scripts/multi-chart-capacity.mjs",
     "check:architecture": "node scripts/check-architecture.mjs",
