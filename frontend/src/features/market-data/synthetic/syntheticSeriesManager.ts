@@ -253,6 +253,13 @@ export class SyntheticSeriesManager {
         if (first && type !== "snapshot") throw new Error("Synthetic snapshot required");
         first = false;
         entry.attempts = 0;
+        if (type === "snapshot" && state.status !== "ready" && entry.state.rows.length
+          && entry.request.config.transform === "point-and-figure" && !entry.request.origin) {
+          // An in-flight backfill may invalidate a reconnect's first read.
+          // Keep the last columns marked stale until a qualified snapshot wins.
+          this.recover(entry, state.reason ?? "Synthetic series unavailable");
+          return;
+        }
         if (type === "snapshot") {
           // A snapshot (first, resync or reconnect) restarts at the newest
           // page. Keep the range consumers already loaded: page back to it

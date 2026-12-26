@@ -11,18 +11,22 @@ const drawerFiles = [
   "features/chart-workspace/WorkspacePanel.tsx",
 ];
 
-test("right drawers share resize handles and do not close from backdrop clicks", () => {
+test("the three chart drawers share a single explicit-close surface", () => {
   for (const relativePath of drawerFiles) {
     const source = fs.readFileSync(path.join(srcRoot, relativePath), "utf8");
-    assert.match(source, /className="right-drawer-resize-handle"/);
-    assert.doesNotMatch(source, /panel-overlay[^>]*onClick=\{onClose\}/);
+    assert.match(source, /<RightDrawer panel=/);
   }
+  const drawer = fs.readFileSync(path.join(srcRoot, "components/RightDrawer.tsx"), "utf8");
+  assert.match(drawer, /className="right-drawer-resize-handle"/);
+  assert.match(drawer, /modalDrawer closeOnEscape=\{false\}/);
+  assert.doesNotMatch(drawer, /right-drawer-overlay[^>]*on(?:Click|MouseDown|PointerDown)/);
+  assert.match(drawer, /data-overlay-close="" onClick=\{onClose\}/);
 });
 
-test("the open script editor is not closed by Escape or a backdrop click", () => {
+test("the script editor keeps its own back action instead of a drawer close button", () => {
   const source = fs.readFileSync(path.join(srcRoot, "features/indicators/IndicatorPanel.tsx"), "utf8");
-  assert.match(source, /closeOnEscape=\{!editing\}/);
-  assert.match(source, /event\.target === event\.currentTarget && !isResizing && !editing\) onClose\(\)/);
+  assert.match(source, /customHeader=\{editing\}/);
+  assert.match(source, /onBack=\{handleEditorBack\}/);
 });
 
 test("workspace Escape handling only cancels an active rename", () => {

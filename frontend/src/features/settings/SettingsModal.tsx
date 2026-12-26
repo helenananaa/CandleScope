@@ -1,3 +1,4 @@
+import { SettingsCaption } from "./SettingsCaption.js";
 import { IconButton, OptionButton } from "../../components/ui/Button.js";
 import { OverlayLayer } from "../../components/ui/Overlays.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
@@ -104,6 +105,7 @@ export default function SettingsModal({
     return (
         <>
             <OverlayLayer kind="modal" onClose={requestClose} closeOnEscape={!pluginBusy} initialFocusRef={panelRef}>
+                <SettingsCaption />
                 <div className="st-overlay" onClick={requestClose}>
                     <div
                         ref={panelRef}

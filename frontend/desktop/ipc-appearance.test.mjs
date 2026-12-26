@@ -21,3 +21,11 @@ test("title bar colors are validated and renderer-supplied geometry is ignored",
     assert.throws(() => validateAppearancePayload({ background, titleBar: invalid }), /#rrggbb/);
   }
 });
+
+test("only an explicit boolean requests the Settings caption treatment", () => {
+  const titleBar = { color: "#f7f7f8", symbolColor: "#17181b" };
+  for (const blurred of [true, false, 1, "true"]) {
+    const result = validateAppearancePayload({ background: "#ffffff", titleBar: { ...titleBar, blurred } });
+    assert.deepEqual(result.titleBar, blurred === true ? { ...titleBar, blurred: true } : titleBar);
+  }
+});

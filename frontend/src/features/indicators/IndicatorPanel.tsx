@@ -6,7 +6,7 @@
  * - View & manage active indicators (toggle visibility, remove, edit params)
  * - Open code editor for custom indicators
  */
-import { OverlayLayer } from "../../components/ui/Overlays.js";
+import { RightDrawer } from "../../components/RightDrawer.js";
 import { Button, IconButton } from "../../components/ui/Button.js";
 import { TabPanel, Tabs } from "../../components/ui/Choice.js";
 import { Badge, InlineAlert } from "../../components/ui/Display.js";
@@ -21,7 +21,6 @@ import { command } from "../app-control/commandRegistry.js";
 import { array, bool, choice, empty, json, number, object, optional, record, schema, text } from "../app-control/commandSchema.js";
 import { t, type MessageKey } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
-import { useRightDrawerResize } from "../../shared/useRightDrawerResize.js";
 import {
   shouldShowIndicatorCatalogLoading,
   useIndicatorCatalogRuntime,
@@ -301,15 +300,6 @@ export default function IndicatorPanel({
   const activeMarketStudies = marketStudies.filter((study) => study.added);
   const activeItemCount = activeIndicators.length + activeMarketStudies.length;
 
-  const {
-    width: panelWidth,
-    isResizing,
-    resizeHandleProps,
-  } = useRightDrawerResize({
-    initialWidth: 400,
-    minWidth: 350,
-    storageKey: "candlescope-indicator-drawer-width",
-  });
 
   const getSchemaForIndicator = useCallback((indicator: IndicatorDefinition): UiParamSchema[] => {
     const liveSchema = normalizeParamSchema(paramSchemas[indicator.id]);
@@ -690,21 +680,19 @@ export default function IndicatorPanel({
   const editing = tab === "editor" && editingIndicator !== null;
 
   return (
-    <OverlayLayer kind="drawer" side="right" onClose={onClose} closeOnEscape={!editing}>
-    <div className={`indicator-panel-overlay right-drawer-overlay ${isResizing ? "is-resizing" : ""}`}
-      onClick={(event) => { if (event.target === event.currentTarget && !isResizing && !editing) onClose(); }}
-    >
-      <div
-        className="indicator-panel"
-        aria-label={t("indicator.title")}
-        style={{ width: `${panelWidth}px` }}
-      >
-        <div
-          {...resizeHandleProps}
-          className="right-drawer-resize-handle"
-          aria-label={t("rail.resizeWidth")}
-        />
-
+    <RightDrawer panel="indicator" title={t("indicator.title")} closeLabel={t("indicator.closePanel")}
+      onClose={onClose} customHeader={editing} status={
+        <div className="indicator-panel-heading">
+          {computing && <Badge tone="accent">{t("indicator.computing")}</Badge>}
+          {realtimeMode === "historical-only" && (
+            <Badge tone="warning" title={t("indicator.historicalOnlyTitle")}>{t("indicator.historicalOnly")}</Badge>
+          )}
+          {realtimeMode === "degraded" && (
+            <Badge tone="warning" title={t("indicator.degradedTitle")}>{t("indicator.degraded")}</Badge>
+          )}
+          {modeNotice && <Badge title={modeNotice.description}>{modeNotice.label}</Badge>}
+        </div>
+      }>
         {tab === "editor" && editingIndicator ? (
           <IndicatorEditor
             {...(allowedScriptLanguages === undefined
@@ -723,27 +711,6 @@ export default function IndicatorPanel({
           />
         ) : (
           <>
-            <div className="indicator-panel-header">
-              <div className="indicator-panel-heading">
-                <h3 className="indicator-panel-title">{t("indicator.title")}</h3>
-                {computing && <Badge tone="accent">{t("indicator.computing")}</Badge>}
-                {realtimeMode === "historical-only" && (
-                  <Badge tone="warning" title={t("indicator.historicalOnlyTitle")}>{t("indicator.historicalOnly")}</Badge>
-                )}
-                {realtimeMode === "degraded" && (
-                  <Badge tone="warning" title={t("indicator.degradedTitle")}>{t("indicator.degraded")}</Badge>
-                )}
-                {modeNotice && <Badge title={modeNotice.description}>{modeNotice.label}</Badge>}
-              </div>
-              <IconButton
-                className="indicator-panel-close"
-                label={t("indicator.closePanel")}
-                icon={<Icon name="close" size={16} />}
-                onClick={onClose}
-                data-overlay-close=""
-              />
-            </div>
-
             <div className="indicator-toolbar">
               <Tabs<"presets" | "active">
                 id={tabsId}
@@ -767,7 +734,7 @@ export default function IndicatorPanel({
               )}
             </div>
 
-            <TabPanel tabsId={tabsId} value={libraryTab} className="indicator-panel-content">
+            <TabPanel tabsId={tabsId} value={libraryTab}>
               {libraryTab === "presets" && (
                 <div className="indicator-library">
                   <Input
@@ -1058,8 +1025,6 @@ export default function IndicatorPanel({
             </TabPanel>
           </>
         )}
-      </div>
-    </div>
-    </OverlayLayer>
+    </RightDrawer>
   );
 }

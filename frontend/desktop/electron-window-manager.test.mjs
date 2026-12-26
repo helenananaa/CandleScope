@@ -284,11 +284,15 @@ test("Windows overlays native controls on every page and follows each window's t
   main.setTitleBarOverlay = (overlay) => applied.push(overlay);
   manager.setAppearance(main.webContents, { background: "#ffffff", titleBar: light });
   assert.deepEqual(applied, [{ height: 48, ...light }]);
+  manager.setAppearance(main.webContents, { background: "#ffffff", titleBar: { ...light, blurred: true } });
+  assert.deepEqual(applied.at(-1), { height: 48, color: "#00000000", symbolColor: "#00000000" });
   const { windowId } = await manager.openAppPage("http://127.0.0.1:15287/strategy.html");
   const child = manager.appWindows.get(windowId);
   assert.equal(child.options.titleBarStyle, "hidden");
   assert.deepEqual(child.options.titleBarOverlay, { height: 48, ...light });
   assert.equal(child.options.autoHideMenuBar, true);
+  manager.setAppearance(main.webContents, { background: "#0d0e10", titleBar: dark });
+  assert.deepEqual(applied.at(-1), dark);
 });
 
 test("other platforms retain native title bars", async () => {

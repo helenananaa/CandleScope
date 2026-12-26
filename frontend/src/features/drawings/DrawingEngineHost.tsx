@@ -189,7 +189,16 @@ function DrawingEngineHost({
         onSelectedDrawingChange?.(null);
     }, [onSelectedDrawingChange]);
 
+    const registeredApiOwner = useRef<DrawingEngineHostProps["onApiChange"]>(null);
     useEffect(() => {
+        // An axis change replaces the pane's interaction key and its callback.
+        // Keep the outgoing API registered through the parent chart's passive
+        // teardown so it can detach primitives and release surface credentials.
+        // Transfer ownership only when the replacement is ready to publish.
+        if (registeredApiOwner.current !== onApiChange) {
+            registeredApiOwner.current?.(null);
+            registeredApiOwner.current = onApiChange;
+        }
         // useDrawing's pointer-subscription effect is registered earlier in
         // this component and therefore runs before this API publication. Only
         // expose "ready" after that listener boundary has been crossed.
@@ -232,9 +241,10 @@ function DrawingEngineHost({
             if (interactionMarker) {
                 interactionMarker.dataset.drawingEngine = "mounted";
             }
-            onApiChange?.(null);
+            registeredApiOwner.current?.(null);
+            registeredApiOwner.current = null;
         };
-    }, [onApiChange]);
+    }, []);
 
     return (
         <>

@@ -6,6 +6,23 @@
    Inspired by VS Code / Discord settings
    ═══════════════════════════════════════════════════════════ */
 
+/* Match the native caption bounds across display scaling and maximization. */
+.ui-layer > .st-caption {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: max(0px, 100vw - env(titlebar-area-width, calc(100vw - 144px)));
+  height: env(titlebar-area-height, 48px);
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text-primary);
+  background: var(--surface-1);
+  fill: none;
+  stroke: currentColor;
+}
 .st-overlay {
   position: fixed;
   inset: 0;

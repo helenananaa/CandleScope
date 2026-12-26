@@ -55,6 +55,7 @@ export function validateAppearancePayload(value) {
   return { background, titleBar: {
     color: appearanceColor(value.titleBar?.color),
     symbolColor: appearanceColor(value.titleBar?.symbolColor),
+    ...(value.titleBar.blurred === true ? { blurred: true } : {}),
   } };
 }
 

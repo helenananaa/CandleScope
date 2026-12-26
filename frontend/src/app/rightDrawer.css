@@ -1,3 +1,65 @@
+/* Cover the header triggers as well as the chart. The drawer itself stays
+   aligned with the chart area below the header. */
+.right-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--surface-0) 48%, transparent);
+  animation: fade-in 0.15s ease-out;
+}
+/* Persistent notices must leave the drawer's only close control reachable. */
+.ui-overlay-root:has(.right-drawer-overlay) .ui-toast-region {
+  inset: auto auto 40px var(--space-4);
+}
+.right-drawer {
+  position: absolute;
+  inset: 48px 0 24px auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100vw;
+  overflow: hidden;
+  border-left: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-drawer);
+  container-type: inline-size;
+  animation: slide-in-right 0.2s ease-out;
+}
+.right-drawer-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 6px;
+}
+.right-drawer-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.right-drawer-heading h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+}
+.right-drawer > .ui-tabs {
+  flex-shrink: 0;
+  padding: 0 16px;
+}
+.right-drawer > [role="tabpanel"] {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+}
+.right-drawer > [role="tabpanel"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 /* Right drawer resize handle. */
 
 .right-drawer-resize-handle {
@@ -33,9 +95,4 @@
 .right-drawer-overlay.is-resizing {
   cursor: col-resize;
   user-select: none;
-}
-/* Drawers open below the top bar, so its toggle buttons stay clickable
- * (element-qualified to win over each drawer's own inset: 0) */
-div.right-drawer-overlay {
-  top: 48px;
 }

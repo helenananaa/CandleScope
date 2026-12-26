@@ -97,6 +97,7 @@ export interface OverlayLayerOptions {
   open: boolean;
   kind: OverlayKind;
   side?: DrawerSide;
+  modalDrawer?: boolean;
   onClose: () => void;
   closeOnEscape?: boolean;
   /** The layer's root element; it receives the z-index and inert state. */
@@ -110,7 +111,7 @@ export interface OverlayLayerOptions {
 }
 
 /** Registers a layer while open and returns its z-index. The layer element must unmount when it closes. */
-export function useOverlayLayer({ open, kind, side, onClose, closeOnEscape = true, layerRef, initialFocusRef, trapRef, returnFocusRef }: OverlayLayerOptions): number | undefined {
+export function useOverlayLayer({ open, kind, side, modalDrawer = false, onClose, closeOnEscape = true, layerRef, initialFocusRef, trapRef, returnFocusRef }: OverlayLayerOptions): number | undefined {
   const id = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -134,7 +135,7 @@ export function useOverlayLayer({ open, kind, side, onClose, closeOnEscape = tru
       returnTargetRef.current = returnFocusRef?.current ?? previous;
     }
     const returnTarget = returnTargetRef.current;
-    const replaced = overlayStack.open({ id, kind, ...(side ? { side } : {}), closeOnEscape: () => closeOnEscapeRef.current, requestClose: () => onCloseRef.current() });
+    const replaced = overlayStack.open({ id, kind, modalDrawer, ...(side ? { side } : {}), closeOnEscape: () => closeOnEscapeRef.current, requestClose: () => onCloseRef.current() });
     for (const entry of replaced) entry.requestClose();
     const element = layerRef.current;
     if (element) layerElements.set(id, element);
@@ -156,7 +157,7 @@ export function useOverlayLayer({ open, kind, side, onClose, closeOnEscape = tru
         target.focus({ preventScroll: true });
       });
     };
-  }, [open, id, kind, side, layerRef, returnFocusRef]);
+  }, [open, id, kind, side, modalDrawer, layerRef, returnFocusRef]);
 
   useEffect(() => {
     if (!open) return;

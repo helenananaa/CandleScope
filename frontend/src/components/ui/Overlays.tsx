@@ -172,6 +172,8 @@ function DrawerSurface({ ref, titleId, zIndex, onClose, title, side = "right", c
 }
 
 export interface OverlayLayerProps {
+  /** A drawer that keeps focus inside and blocks background actions. */
+  modalDrawer?: boolean;
   kind: OverlayKind;
   /** Drawers only. */
   side?: DrawerSide;
@@ -198,12 +200,12 @@ export function OverlayLayer(props: OverlayLayerProps) {
   return createPortal(<ManagedLayer {...props} />, overlayHost());
 }
 
-function ManagedLayer({ kind, side, onClose, closeOnEscape = true, initialFocusRef, returnFocusRef, children }: OverlayLayerProps) {
+function ManagedLayer({ kind, side, modalDrawer = false, onClose, closeOnEscape = true, initialFocusRef, returnFocusRef, children }: OverlayLayerProps) {
   const layerRef = useRef<HTMLDivElement>(null);
   const zIndex = useOverlayLayer({
-    open: true, kind, onClose, closeOnEscape, layerRef,
+    open: true, kind, modalDrawer, onClose, closeOnEscape, layerRef,
     ...(side ? { side } : {}),
-    ...(kind === "modal" ? { trapRef: layerRef } : {}),
+    ...(kind === "modal" || (kind === "drawer" && modalDrawer) ? { trapRef: layerRef } : {}),
     ...(initialFocusRef ? { initialFocusRef } : {}),
     ...(returnFocusRef ? { returnFocusRef } : {}),
   });

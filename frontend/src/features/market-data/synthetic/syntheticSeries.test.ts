@@ -184,6 +184,130 @@ test("a refused page stops paging with its reason instead of retrying", async ()
   view.release(); manager.closeAll();
 });
 
+function pfSnapshot(anchor: number, through: number, generation: string, close = 112) {
+  const definition = syntheticRequest(source, "point-and-figure", { boxSize: 2 }, anchor, through);
+  const column = row(0, generation, close);
+  return { ...snapshot(1, generation), total: 1,
+    definition: { ...snapshot().definition, config: { ...definition.config, algorithm: "close-source/2" }, anchor, through },
+    rows: [{ ...column, time: { ...column.time, sourceTime: through }, customValues: {
+      chartProjection: { ...column.customValues.chartProjection, sourceFromTime: anchor, sourceToTime: through,
+        projectorId: "point-and-figure" },
+      pointAndFigure: { direction: "x", source: "close", boxSize: 2, reversalAmount: 3 },
+    } }],
+  };
+}
+
+const bar = (time: number) => ({ time, open: 110, high: 112, low: 110, close: 112 });
+
+test("P&F holds the last painted generation across overlapping prepends and discards late responses", () => {
+  const sockets: Socket[] = [];
+  const manager = new SyntheticSeriesManager(() => { const socket = new Socket(); sockets.push(socket); return socket; });
+  const reader = new SeriesWindowStore({ seriesKey: buildSeriesWindowKey(source) });
+  reader.replace([bar(180), bar(240)]);
+  const binding = new SyntheticChartBinding(manager, source, reader, "point-and-figure", { boxSize: 2 });
+  binding.start();
+  const projection = new BackendProjectionStore(binding);
+  sockets[0]!.receive(pfSnapshot(180, 240, "old"));
+  projection.reset(reader.snapshot());
+  const oldKey = projection.configurationKey;
+  const display = () => {
+    projection.applySourceDelta({ type: "replace" }, reader.snapshot());
+    return projection.displaySnapshot().map(r => r.close);
+  };
+  assert.deepEqual(display(), [112]);
+  reader.applyRange([bar(120)]);
+  assert.equal(sockets[0]!.closed, true);
+  assert.deepEqual(display(), [112]);
+  assert.equal(projection.configurationKey, oldKey);
+  assert.equal(binding.request()?.anchor, 120);
+  assert.equal(binding.snapshot().rows.length, 0, "the new backend request owns no old outputs");
+  assert.equal(binding.status(), "loading-older");
+  reader.applyRange([bar(60)]);
+  sockets[1]!.receive(pfSnapshot(120, 240, "obsolete", 114));
+  assert.deepEqual(display(), [112]);
+  assert.equal(manager.diagnostics().sharedSeries, 1);
+  sockets[2]!.receive(pfSnapshot(60, 240, "new", 116));
+  assert.deepEqual(display(), [116]);
+  assert.notEqual(projection.configurationKey, oldKey);
+  assert.equal(binding.status(), "ready");
+  reader.applyRange([bar(0)]);
+  assert.deepEqual(display(), [116]);
+  sockets[3]!.receive({ ...pfSnapshot(0, 240, "empty"), rows: [], total: 0 });
+  assert.deepEqual(display(), [], "a ready empty result replaces the prior columns");
+  binding.close();
+  assert.equal(manager.diagnostics().sharedSeries, 0);
+});
+
+test("P&F history survives right trimming and transient resync without hiding a broken connection", async () => {
+  const sockets: Socket[] = [];
+  const manager = new SyntheticSeriesManager(() => { const socket = new Socket(); sockets.push(socket); return socket; });
+  const reader = new SeriesWindowStore({ seriesKey: buildSeriesWindowKey(source), maxBars: 3 });
+  reader.replace([bar(120), bar(180), bar(240)]);
+  const binding = new SyntheticChartBinding(manager, source, reader, "point-and-figure", { boxSize: 2 });
+  binding.start();
+  try {
+    sockets[0]!.receive(pfSnapshot(120, 240, "old"));
+    reader.applyRange([bar(60)]);
+    assert.ok(reader.rightTruncated);
+    sockets[1]!.receive({ ...pfSnapshot(60, 180, "retry"), status: "stale",
+      reason: "source snapshot changed", rows: [], total: 0 });
+    assert.equal(binding.status(), "loading-older");
+    assert.equal(binding.snapshot().status, "stale");
+    assert.equal(binding.rows().length, 1);
+    await new Promise(resolve => setTimeout(resolve, 550));
+    sockets[2]!.close();
+    assert.equal(binding.status(), "stale");
+    assert.equal(binding.rows().length, 1);
+    reader.clear();
+    assert.deepEqual(binding.rows(), []);
+    assert.equal(binding.status(), "preparing");
+  } finally { binding.close(); manager.closeAll(); }
+});
+
+test("a shared ready tail cannot replace a P&F viewport still waiting for its older page", async () => {
+  const sockets: Socket[] = [];
+  const full = pfSnapshot(60, 240, "full", 118);
+  const head = full.rows[0]!;
+  const older = { ...head, time: { ...head.time, sourceTime: 120 } };
+  const tail = { ...head, ordinal: 1, id: "series:full:1", time: { ...head.time, order: 1 } };
+  const { fetcher } = pager(() => ({ ...full, total: 2, rows: [older] }));
+  const manager = new SyntheticSeriesManager(() => { const socket = new Socket(); sockets.push(socket); return socket; }, fetcher);
+  const other = manager.acquire(syntheticRequest(source, "point-and-figure", { boxSize: 2 }, 60, 240));
+  sockets[0]!.receive({ ...full, total: 2, from_index: 1, rows: [tail] });
+  const reader = new SeriesWindowStore({ seriesKey: buildSeriesWindowKey(source) });
+  reader.replace([bar(180), bar(240)]);
+  const binding = new SyntheticChartBinding(manager, source, reader, "point-and-figure", { boxSize: 2 });
+  binding.start();
+  try {
+    sockets[1]!.receive(pfSnapshot(180, 240, "old"));
+    binding.noteVisibleSourceTime(180);
+    reader.applyRange([bar(60), bar(120)]);
+    assert.equal(binding.snapshot(), other.getSnapshot());
+    assert.equal(binding.status(), "loading-older");
+    assert.deepEqual(binding.rows().map(r => r.close), [112]);
+    await settle();
+    assert.equal(binding.status(), "ready");
+    assert.deepEqual(binding.rows().map(r => r.close), [118, 118]);
+    assert.equal(sockets.length, 2);
+  } finally { binding.close(); other.release(); manager.closeAll(); }
+});
+
+test("a stale live P&F resync cannot erase previously admitted columns", () => {
+  const socket = new Socket();
+  const manager = new SyntheticSeriesManager(() => socket);
+  const view = manager.acquire(syntheticRequest(source, "point-and-figure", { boxSize: 2 }, 60, 240));
+  try {
+    socket.receive(pfSnapshot(60, 240, "painted"));
+    socket.receive({ ...pfSnapshot(60, 240, "incomplete"), revision: 2, status: "stale",
+      rows: [], total: 0, reason: "source history incomplete" });
+    assert.equal(view.getSnapshot().status, "stale");
+    assert.equal(view.getSnapshot().generation, "painted");
+    assert.equal(view.getSnapshot().reason, "source history incomplete");
+    assert.equal(view.getSnapshot().rows.length, 1);
+    assert.equal(socket.closed, true);
+  } finally { view.release(); manager.closeAll(); }
+});
+
 test("backend renderer adapter consumes supplied prices without a local transform", () => {
   const sockets: Socket[] = [];
   const manager = new SyntheticSeriesManager(() => { const socket = new Socket(); sockets.push(socket); return socket; });

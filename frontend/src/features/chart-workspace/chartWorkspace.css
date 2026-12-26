@@ -584,57 +584,6 @@
   margin-top: var(--space-2);
 }
 /* ── 图表工作区侧栏 ──────────────────────────────────────── */
-.workspace-panel-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: calc(var(--z-panel) - 6);
-  background: color-mix(in srgb, var(--surface-0) 48%, transparent);
-  backdrop-filter: blur(2px);
-  animation: fade-in 0.15s ease-out;
-}
-.workspace-panel {
-  position: fixed;
-  z-index: calc(var(--z-panel) + 4);
-  top: 48px;
-  right: 0;
-  bottom: 24px;
-  display: flex;
-  width: 430px;
-  max-width: 100vw;
-  flex-direction: column;
-  overflow: hidden;
-  border-left: 1px solid color-mix(in srgb, var(--text-secondary) 18%, transparent);
-  color: var(--text-primary);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--surface-0) 98%, transparent), color-mix(in srgb, var(--surface-0) 98%, transparent)),
-    var(--surface-1);
-  box-shadow: -18px 0 42px rgba(0, 0, 0, 0.38);
-  animation: slide-in-right 0.2s ease-out;
-}
-[data-theme="light"] .workspace-panel {
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--surface-1) 98%, transparent), color-mix(in srgb, var(--surface-2) 98%, transparent)),
-    var(--surface-1);
-  box-shadow: -18px 0 42px rgba(15, 23, 42, 0.16);
-}
-.workspace-panel-header {
-  display: flex;
-  min-height: 78px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 12px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--text-secondary) 16%, transparent);
-  background: color-mix(in srgb, var(--surface-0) 16%, transparent);
-}
-[data-theme="light"] .workspace-panel-header {
-  background: color-mix(in srgb, var(--surface-0) 56%, transparent);
-}
-.workspace-panel-header h2 {
-  margin: 2px 0 3px;
-  font-size: var(--font-size-base);
-  line-height: 1.25;
-}
-.workspace-panel-header p,
 .workspace-panel-section-heading p,
 .workspace-panel-persistence,
 .workspace-panel-guidance,
@@ -644,30 +593,23 @@
   font-size: var(--font-size-xs);
   line-height: 1.45;
 }
-.workspace-panel-kicker {
-  color: var(--text-info);
-  font: 700 var(--font-size-xs)/1.2 var(--font-mono);
-  letter-spacing: 0.12em;
-}
-.workspace-panel-header-actions {
+.workspace-panel-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 12px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+}
+.workspace-panel-summary > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workspace-panel-save-state {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 7px;
-  border: 1px solid color-mix(in srgb, var(--text-secondary) 14%, transparent);
-  border-radius: var(--radius-full);
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--surface-0) 24%, transparent);
-  font-size: var(--font-size-xs);
-  white-space: nowrap;
-}
-[data-theme="light"] .workspace-panel-save-state {
-  background: color-mix(in srgb, var(--surface-0) 72%, transparent);
 }
 .workspace-panel-save-state > span {
   width: 6px;
@@ -692,38 +634,23 @@
 .workspace-panel-save-state[data-save-state="error"] > span {
   background: var(--candle-down);
 }
-/* Kit tabs under the header. */
-.workspace-panel-tabs {
-  margin: 10px 12px 0;
-}
-.workspace-panel-content {
-  min-height: 0;
-  flex: 1;
-  padding: 12px;
-  overflow-y: auto;
-}
 .workspace-panel-section-stack {
   display: grid;
-  gap: 10px;
+  gap: 20px;
 }
-.workspace-panel-section,
+.workspace-panel-section {
+  min-width: 0;
+}
+.workspace-panel-section + .workspace-panel-section {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 16px;
+}
 .workspace-panel-context-card,
 .workspace-panel-empty-state,
 .workspace-panel-link-status {
-  border: 1px solid color-mix(in srgb, var(--text-secondary) 16%, transparent);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface-0) 36%, transparent);
-}
-[data-theme="light"] :is(
-  .workspace-panel-section,
-  .workspace-panel-context-card,
-  .workspace-panel-empty-state,
-  .workspace-panel-link-status
-) {
-  background: color-mix(in srgb, var(--surface-0) 74%, transparent);
-}
-.workspace-panel-section {
-  padding: 12px;
+  background: var(--surface-1);
 }
 .workspace-panel-section-heading {
   display: flex;
@@ -754,10 +681,7 @@
   overflow-y: auto;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--surface-0) 26%, transparent);
-}
-[data-theme="light"] .workspace-panel-workspace-list {
-  background: color-mix(in srgb, var(--surface-2) 74%, transparent);
+  background: var(--surface-1);
 }
 /* Kit row options: a check (or the group's mark), then name over detail. */
 .workspace-panel-workspace-list > .ui-option {
@@ -944,13 +868,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 11px 12px;
-  border-color: color-mix(in srgb, var(--chart-link-group-color, var(--accent-blue)) 32%, var(--border-subtle));
-  background: linear-gradient(135deg, color-mix(in srgb, var(--chart-link-group-color, var(--accent-blue)) 12%, transparent), transparent),
-    color-mix(in srgb, var(--surface-0) 36%, transparent);
-}
-[data-theme="light"] .workspace-panel-context-card {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--chart-link-group-color, var(--accent-blue)) 10%, transparent), transparent),
-    color-mix(in srgb, var(--surface-0) 74%, transparent);
+  border-inline-start: 3px solid var(--chart-link-group-color, var(--border-subtle));
 }
 .workspace-panel-context-card[data-link-group="A"] { --chart-link-group-color: var(--accent-blue); }
 .workspace-panel-context-card[data-link-group="B"] { --chart-link-group-color: var(--color-warning); }
@@ -973,6 +891,9 @@
   color: var(--chart-link-group-color, var(--text-muted));
   background: color-mix(in srgb, var(--chart-link-group-color, var(--text-muted)) 12%, transparent);
   font-weight: 700;
+}
+.workspace-panel-window-actions + .workspace-panel-field {
+  margin-top: 12px;
 }
 .workspace-panel-field {
   display: grid;
@@ -1084,15 +1005,6 @@
 .workspace-panel-link-status.warning {
   color: var(--text-warning);
 }
-@media (max-width: 760px) {
-  .workspace-panel {
-    top: 44px;
-    bottom: 0;
-    width: min(430px, 100vw);
-    max-width: 100vw;
-  }
-}
-
 /* Chart-local membership shortcut and grouped bulk editor. The select is as wide as the group's
    name (English, German and Russian names are long), up to a third of the chart's header; a
    longer name is cut there and shown in full on hover. */

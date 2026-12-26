@@ -6,7 +6,7 @@ import { Checkbox, Field, Input, Select, Textarea } from "../ui/Field.js";
 import { DateTimeInput } from "../ui/Inputs.js";
 import { fromDateTimeInputValue, toDateTimeInputValue } from "../ui/helpers.js";
 import { confirmAction } from "../ui/overlay/overlayApi.js";
-import { OverlayLayer } from "../ui/Overlays.js";
+import { RightDrawer } from "../RightDrawer.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useControlCommands } from "../../features/app-control/useControlCommands.js";
 import { command } from "../../features/app-control/commandRegistry.js";
@@ -15,7 +15,6 @@ import { alertDraftPatchSchema } from "../../features/app-control/alertCommandSc
 import { getLocale, t, translateMarketType } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { watchlistDisplayName } from "../../features/watchlist/watchlistDisplayName.js";
-import { useRightDrawerResize } from "../../shared/useRightDrawerResize.js";
 import {
   createAlertRule,
   deleteAlertRule,
@@ -889,15 +888,6 @@ export default function AlertsPanel({
   const locale = useLocale();
   const [tab, setTab] = useState<AlertTab>("add");
   const tabsId = useId();
-  const {
-    width: panelWidth,
-    isResizing,
-    resizeHandleProps,
-  } = useRightDrawerResize({
-    initialWidth: 520,
-    minWidth: 430,
-    storageKey: "candlescope-alert-drawer-width",
-  });
   const [selectedProductKey, setSelectedProductKey] = useState("");
   const [selectedInterval, setSelectedInterval] = useState("");
   const [rules, setRules] = useState<AlertRule[]>([]);
@@ -1401,34 +1391,14 @@ export default function AlertsPanel({
     : "";
 
   return (
-    <OverlayLayer kind="drawer" side="right" onClose={onClose}>
-    <div className={`alert-panel-overlay right-drawer-overlay ${isResizing ? "is-resizing" : ""}`}
-      onClick={(event) => { if (event.target === event.currentTarget && !isResizing) onClose(); }}
-    >
-      <aside
-        className="alert-panel"
-        aria-label={t("alert.center")}
-        style={{ width: `${panelWidth}px` }}
-      >
-        <div
-          {...resizeHandleProps}
-          className="right-drawer-resize-handle"
-          aria-label={t("rail.resizeWidth")}
-        />
-
-        <div className="alert-panel-header">
-          <div className="alert-panel-heading">
-            <h3 className="alert-panel-title">{t("alert.center")}</h3>
-            <span className={`alert-runtime-status status-${systemStatus?.runtime.status || "unknown"}`} title={deliveryStatusLabel}>
-              {runtimeStatusLabel}
-            </span>
-          </div>
-          <IconButton label={t("alert.closePanel")} icon={<Icon name="close" size={16} />} onClick={onClose} data-overlay-close="" />
-        </div>
-
+    <RightDrawer panel="alert" title={t("alert.center")} closeLabel={t("alert.closePanel")} onClose={onClose}
+      status={
+        <span className={`alert-runtime-status status-${systemStatus?.runtime.status || "unknown"}`} title={deliveryStatusLabel}>
+          {runtimeStatusLabel}
+        </span>
+      }>
         <Tabs<AlertTab>
           id={tabsId}
-          className="alert-tabs"
           label={t("alert.center")}
           value={tab}
           onChange={setTab}
@@ -1450,7 +1420,7 @@ export default function AlertsPanel({
           </InlineAlert>
         )}
 
-        <TabPanel tabsId={tabsId} value={tab} className="alert-panel-content">
+        <TabPanel tabsId={tabsId} value={tab}>
           {tab === "add" && (
             <div className="alert-form">
               <Step n={1} title={t("alert.stepSymbol")}>
@@ -1648,8 +1618,6 @@ export default function AlertsPanel({
             </Button>
           </div>
         )}
-      </aside>
-    </div>
-    </OverlayLayer>
+    </RightDrawer>
   );
 }

@@ -93,7 +93,7 @@ interface NativeDesktopBridge extends Partial<AiControlBridge>, BackendStatusBri
   publishSeriesSnapshot(payload: { key: string; rows: readonly KlineBar[] }): void;
   getSeriesSnapshotDiagnostics(): Promise<unknown>;
   readonly integratedTitleBar?: boolean;
-  setAppearance?(appearance: { background: string; titleBar?: { color: string; symbolColor: string } }): void;
+  setAppearance?(appearance: { background: string; titleBar?: { color: string; symbolColor: string; blurred?: boolean } }): void;
 }
 
 declare global {

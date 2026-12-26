@@ -11,6 +11,7 @@ export interface OverlayEntry {
   kind: OverlayKind;
   /** Drawers only. */
   side?: DrawerSide;
+  modalDrawer?: boolean;
   /** Called when the stack closes this layer (Escape, or replaced by another drawer). */
   requestClose: () => void;
   /** False for layers that must stay until the user decides (a running task). Default true.
@@ -48,6 +49,8 @@ export function createOverlayStack(): OverlayStack {
     .sort((a, b) => BAND[a.entry.kind] - BAND[b.entry.kind] || a.index - b.index)
     .map(({ entry }) => entry);
 
+  const blocksBackground = (entry: OverlayEntry) => entry.kind === "modal"
+    || (entry.kind === "drawer" && entry.modalDrawer === true);
   return {
     open(entry) {
       entries = entries.filter((e) => e.id !== entry.id);
@@ -91,10 +94,10 @@ export function createOverlayStack(): OverlayStack {
       const list = ordered();
       const index = list.findIndex((e) => e.id === id);
       if (index < 0) return false;
-      return list.slice(index + 1).some((e) => e.kind === "modal");
+      return list.slice(index + 1).some(blocksBackground);
     },
     hasModal() {
-      return entries.some((e) => e.kind === "modal");
+      return entries.some(blocksBackground);
     },
     subscribe(listener) {
       listeners.add(listener);

@@ -1,6 +1,5 @@
-import { OverlayLayer } from "../../components/ui/Overlays.js";
-import { Button, IconButton, OptionButton, SegmentedControl, Tabs } from "../../components/ui/index.js";
-import { tabId, tabPanelId } from "../../components/ui/helpers.js";
+import { RightDrawer } from "../../components/RightDrawer.js";
+import { Button, OptionButton, SegmentedControl, TabPanel, Tabs } from "../../components/ui/index.js";
 import { shortcutModifier } from "../../shared/shortcutModifier.js";
 import { Icon } from "../../components/icons/Icon.js";
 import {
@@ -13,7 +12,6 @@ import {
 } from "react";
 import { t, type MessageKey } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
-import { useRightDrawerResize } from "../../shared/useRightDrawerResize.js";
 import type { ChartLinkViewportIssue } from "./chartLinkCoordinator.js";
 import {
   summarizeChartDrawingLink,
@@ -241,15 +239,6 @@ export default function WorkspacePanel({
   const [selectedGroupId, setSelectedGroupId] = useState<ChartLinkGroupId | null>(
     runtime.view.activeCell.linkGroupId,
   );
-  const {
-    width: panelWidth,
-    isResizing,
-    resizeHandleProps,
-  } = useRightDrawerResize({
-    initialWidth: 430,
-    minWidth: 360,
-    storageKey: "candlescope-workspace-drawer-width",
-  });
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -325,52 +314,26 @@ export default function WorkspacePanel({
   };
 
   return (
-    <OverlayLayer kind="drawer" side="right" onClose={onClose}>
-    <div className={`workspace-panel-overlay right-drawer-overlay ${isResizing ? "is-resizing" : ""}`}
-      onClick={(event) => { if (event.target === event.currentTarget && !isResizing) onClose(); }}
-    >
-      <aside
-        className="workspace-panel"
-        onKeyDown={handleHistoryKeyDown}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("workspace.manage")}
-        style={{ width: `${panelWidth}px` }}
-      >
-        <div
-          {...resizeHandleProps}
-          className="right-drawer-resize-handle"
-          aria-label={t("rail.resizeWidth")}
-        />
-        <header className="workspace-panel-header">
-          <div>
-            <div className="workspace-panel-kicker">{t("workspace.kicker")}</div>
-            <h2>{t("workspace.title")}</h2>
-            <p>{t("workspace.chartCount", { name: view.activeWorkspaceName, count: view.layoutCellIds.length })}</p>
-          </div>
-          <div className="workspace-panel-header-actions">
-            <span
-              className="workspace-panel-save-state"
-              data-save-state={status.saveState}
-              title={status.error ?? stateLabel}
-            >
-              <span aria-hidden="true" />
-              {stateLabel}
-            </span>
-            <IconButton variant="secondary" label={t("workspace.close")} icon={<Icon name="close" size={14} />} data-overlay-close="" onClick={onClose} />
-          </div>
-        </header>
-
+    <RightDrawer panel="workspace" title={t("workspace.title")} label={t("workspace.manage")}
+      closeLabel={t("workspace.close")} onClose={onClose} onKeyDown={handleHistoryKeyDown}
+      status={
+        <div className="workspace-panel-summary">
+          <span>{t("workspace.chartCount", { name: view.activeWorkspaceName, count: view.layoutCellIds.length })}</span>
+          <span className="workspace-panel-save-state" data-save-state={status.saveState} title={status.error ?? stateLabel}>
+            <span aria-hidden="true" />
+            {stateLabel}
+          </span>
+        </div>
+      }>
         <Tabs
           id={tabsId}
-          className="workspace-panel-tabs"
           label={t("workspace.tabs")}
           value={tab}
           onChange={setTab}
           tabs={TABS.map((item) => ({ value: item.id, label: t(item.labelKey) }))}
         />
 
-        <div className="workspace-panel-content" role="tabpanel" id={tabPanelId(tabsId, tab)} aria-labelledby={tabId(tabsId, tab)}>
+        <TabPanel tabsId={tabsId} value={tab}>
           {tab === "workspaces" && (
             <div className="workspace-panel-section-stack" data-workspace-panel-tab="workspaces">
               <section className="workspace-panel-section">
@@ -829,9 +792,7 @@ export default function WorkspacePanel({
               )}
             </div>
           )}
-        </div>
-      </aside>
-    </div>
-    </OverlayLayer>
+        </TabPanel>
+    </RightDrawer>
   );
 }

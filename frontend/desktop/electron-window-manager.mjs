@@ -33,12 +33,21 @@ export class ElectronWindowManager {
 
   setAppearance(sender, { background, titleBar }) {
     this.backgroundColor = background;
-    if (this.overlay && titleBar) this.overlay = { ...this.overlay, ...titleBar };
+    if (this.overlay && titleBar) {
+      this.overlay = { ...this.overlay, color: titleBar.color, symbolColor: titleBar.symbolColor };
+    }
     const id = this.windowIdForContents(sender);
     const window = id ? this.windows.get(id) ?? this.appWindows.get(id) : null;
     if (!window || window.isDestroyed()) return;
     window.setBackgroundColor(background);
-    if (this.overlay && titleBar) window.setTitleBarOverlay(this.overlay);
+    if (this.overlay && titleBar) {
+      // Windows paints these above WebContents. While Settings is open the
+      // renderer paints their visual under the blur. Native hit testing stays.
+      // Never inherit that temporary transparency in a new window.
+      window.setTitleBarOverlay(titleBar.blurred
+        ? { ...this.overlay, color: "#00000000", symbolColor: "#00000000" }
+        : this.overlay);
+    }
   }
 
   diagnostics() {
