@@ -96,18 +96,16 @@ function drawLine(
     context.fill();
   }
 
-  if (spec.drawEndpointDots && !spec.selected) {
+  if (spec.drawEndpointDots && !spec.arrowEnd && !spec.selected) {
     const dotRadius = Math.max(scaledWidth, 3 * minimumRatio);
     context.fillStyle = spec.strokeColor;
     context.globalAlpha = 0.5;
     context.beginPath();
     context.arc(ax, ay, dotRadius, 0, Math.PI * 2);
     context.fill();
-    if (!arrowHead) {
-      context.beginPath();
-      context.arc(bx, by, dotRadius, 0, Math.PI * 2);
-      context.fill();
-    }
+    context.beginPath();
+    context.arc(bx, by, dotRadius, 0, Math.PI * 2);
+    context.fill();
     context.globalAlpha = 1;
   }
 

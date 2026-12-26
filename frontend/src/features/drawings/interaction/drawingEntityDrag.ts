@@ -1,5 +1,6 @@
 import { translateStroke, type CaptureStroke } from "./freehandDrag.js";
-import { applyTextAnnotationDrag } from "./drawingTextAnnotations.js";
+import { scaledTextSize } from "../geometry/textBoxResize.js";
+import { applyTextAnnotationDrag, measureTextDraft } from "./drawingTextAnnotations.js";
 import {
   parseDrawingAnchor,
   parseDrawingDataPoint,
@@ -200,7 +201,6 @@ function applyTextHandleDrag(
       && (!finiteNumber(descriptor.origWidthPx) || descriptor.origWidthPx <= 0))) return null;
 
   const dx = pos.x - descriptor.startMouse.x;
-  const dy = pos.y - descriptor.startMouse.y;
   const handle = descriptor.handle;
 
   if (handle === "l" || handle === "r") {
@@ -216,43 +216,25 @@ function applyTextHandleDrag(
     return dataPoint ? frozenUpdate(drawing, { dataPoint, widthPx }) : null;
   }
 
-  let scale: number;
-  if (handle === "t" || handle === "b") {
-    scale = handle === "b"
-      ? (box.height + dy) / box.height
-      : (box.height - dy) / box.height;
-  } else {
-    const signX = handle === "tl" || handle === "bl" ? -1 : 1;
-    const signY = handle === "tl" || handle === "tr" ? -1 : 1;
-    const scaleX = (box.width + signX * dx) / box.width;
-    const scaleY = (box.height + signY * dy) / box.height;
-    scale = Math.max(scaleX, scaleY);
+  const size = scaledTextSize(descriptor, pos, drawing.padding ?? 6);
+  if (!finiteNumber(size.fontSize)) return null;
+  const patch = size.widthPx === null ? { fontSize: size.fontSize } : size;
+  if (size.fontSize === descriptor.origFontSize) {
+    return frozenUpdate(drawing, { dataPoint: originalPoint, ...patch });
   }
-  if (!finiteNumber(scale)) return null;
-  scale = Math.max(0.2, Math.min(8, scale));
-
-  const fontSize = Math.max(8, Math.min(200, Math.round(descriptor.origFontSize * scale)));
-  const widthPatch = descriptor.origWidthPx === null
-    ? {}
-    : { widthPx: Math.max(20, descriptor.origWidthPx * scale) };
   if (drawing.priceLabel || handle === "b" || handle === "br") {
-    return frozenUpdate(drawing, { fontSize, ...widthPatch });
+    return frozenUpdate(drawing, patch);
   }
-
-  const newWidth = box.width * scale;
-  const newHeight = box.height * scale;
-  const movesLeft = handle === "l" || handle === "tl" || handle === "bl";
-  const movesTop = handle === "t" || handle === "tl" || handle === "tr";
-  const anchorX = movesLeft ? box.x + box.width - newWidth : box.x;
-  const anchorY = movesTop ? box.y + box.height - newHeight : box.y;
+  // Text metrics, line breaks and fixed padding can all differ from a scaled
+  // rectangle. Anchor the opposite corner using the actual next layout.
+  const resized = measureTextDraft({ ...drawing, ...patch }, box, null).box;
+  const movesLeft = handle === "tl" || handle === "bl";
+  const anchorX = movesLeft ? box.x + box.width - resized.width : box.x;
+  const anchorY = handle === "bl" ? box.y : box.y + box.height - resized.height;
   const converted = immutableDataPoint(screenToData(anchorX, anchorY));
   if (!converted) return null;
-  const dataPoint = handle === "t"
-    ? preserveHorizontalAnchor(converted, originalPoint)
-    : converted;
-  return dataPoint
-    ? frozenUpdate(drawing, { dataPoint, fontSize, ...widthPatch })
-    : null;
+  const dataPoint = movesLeft ? converted : preserveHorizontalAnchor(converted, originalPoint);
+  return dataPoint ? frozenUpdate(drawing, { dataPoint, ...patch }) : null;
 }
 
 function applyTextDrag(options: DrawingEntityDragOptions): SavedDrawing | null {

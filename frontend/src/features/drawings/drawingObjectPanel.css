@@ -69,5 +69,5 @@
   .drawing-toolbar-divider {
     margin: 1px 0;
   }
-  .drawing-toolbar .drawing-size-slider { height: 56px; }
+  .drawing-toolbar .drawing-stroke-trigger { height: 32px; }
 }

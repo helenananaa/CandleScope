@@ -3244,6 +3244,12 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       gesture.startClientY = 0;
       gesture.touchIdentifier = null;
     };
+    // Top-layer drawing editors still dispatch native events through this
+    // wrapper. Check ownership before interpreting coordinates over the axis.
+    const isControlGesture = (event: Event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      return !!target?.closest(".pane-control-bar") || isDrawingEditorPointerBoundary(wrapper, target);
+    };
     const isTimeAxisPoint = (clientX: number, clientY: number) => {
       const chart = chartRef.current;
       const rect = containerRef.current?.getBoundingClientRect();
@@ -3258,11 +3264,13 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       markViewportRangeInteracted();
       viewportControllerRef.current?.resetToDefault();
     };
-    const resetTimeAxis = (event: MouseEvent) => resetTimeAxisAt(event.clientX, event.clientY);
+    const resetTimeAxis = (event: MouseEvent) => {
+      if (!isControlGesture(event)) resetTimeAxisAt(event.clientX, event.clientY);
+    };
     let lastTimeAxisTap: { x: number; y: number; time: number } | null = null;
     const resetTimeAxisTap = (event: TouchEvent) => {
       const touch = event.changedTouches[0];
-      if (!touch || event.touches.length || !isTimeAxisPoint(touch.clientX, touch.clientY)) {
+      if (isControlGesture(event) || !touch || event.touches.length || !isTimeAxisPoint(touch.clientX, touch.clientY)) {
         lastTimeAxisTap = null;
         return;
       }
@@ -3302,11 +3310,11 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       isChartPointerActiveRef.current = true;
     };
     const markMousePointerActive = (event: MouseEvent) => {
-      if (event.target instanceof Element && event.target.closest(".pane-control-bar")) return;
+      if (isControlGesture(event)) return;
       beginPointerGesture("mouse", event.clientX, event.clientY, null, event.button === 0);
     };
     const markTouchPointerActive = (event: TouchEvent) => {
-      if (event.target instanceof Element && event.target.closest(".pane-control-bar")) return;
+      if (isControlGesture(event)) return;
       const touch = event.touches.length === 1 ? event.touches[0] : null;
       beginPointerGesture(
         "touch",
@@ -3386,7 +3394,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       if (futureTimeAxisCoveragePendingRef.current) scheduleFutureTimeAxisCoverage();
     };
     const handleWheel = (event: WheelEvent) => {
-      if (event.target instanceof Element && event.target.closest(".pane-control-bar")) return;
+      if (isControlGesture(event)) return;
       if (event.deltaX !== 0 || event.deltaY !== 0) {
         viewportLinkWheelGestureActiveRef.current = true;
         if (viewportLinkWheelGestureTimerRef.current != null) {

@@ -126,7 +126,10 @@ export function arrowHeadScreenGeometry(
   const ux = dx / length;
   const uy = dy / length;
   // Never let the head swallow more than the whole shaft.
-  const headLength = Math.min(arrowHeadLengthCssPx(lineWidthCssPx), length);
+  const fullLength = arrowHeadLengthCssPx(lineWidthCssPx);
+  const headLength = Math.min(fullLength, length);
+  // A short final segment shrinks the triangle, but the round cap keeps its radius.
+  const shaftInset = Math.min(length, Math.max(headLength * 0.6, fullLength * 0.3));
   const halfWidth = headLength * 0.5;
   const baseX = to.x - ux * headLength;
   const baseY = to.y - uy * headLength;
@@ -134,7 +137,7 @@ export function arrowHeadScreenGeometry(
     tip: Object.freeze({ x: to.x, y: to.y }),
     left: Object.freeze({ x: baseX - uy * halfWidth, y: baseY + ux * halfWidth }),
     right: Object.freeze({ x: baseX + uy * halfWidth, y: baseY - ux * halfWidth }),
-    shaftEnd: Object.freeze({ x: to.x - ux * headLength * 0.6, y: to.y - uy * headLength * 0.6 }),
+    shaftEnd: Object.freeze({ x: to.x - ux * shaftInset, y: to.y - uy * shaftInset }),
   });
 }
 

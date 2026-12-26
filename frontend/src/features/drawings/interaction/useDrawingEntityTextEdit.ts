@@ -19,6 +19,7 @@ import type {
   SavedDrawing,
   SavedTextDrawing,
   ScreenPoint,
+  TextDrawingPatch,
 } from "../drawingTypes.js";
 
 export interface DrawingEntityTextEditingOptions {
@@ -27,6 +28,7 @@ export interface DrawingEntityTextEditingOptions {
 }
 
 export interface StartDrawingEntityTextEditOptions {
+  readonly caretPoint?: ScreenPoint;
   /** A new draft has an id and geometry, but is not in the document yet. */
   readonly isNew?: boolean;
   /** Exact pointer-space placement for a new draft before its first scene projection. */
@@ -34,6 +36,7 @@ export interface StartDrawingEntityTextEditOptions {
 }
 
 export interface DrawingEntityTextEditSnapshot {
+  readonly caretPoint?: ScreenPoint;
   readonly editingTextId: string | null;
   readonly editingTextPos: ScreenPoint | null;
   readonly editingTextValue: string;
@@ -78,6 +81,10 @@ export interface DrawingEntityTextEditControllerOptions {
   readonly setActiveSceneEntityId: (id: string | null) => void;
 }
 
+type TextEditPatch = Pick<TextDrawingPatch, "color" | "fontSize" | "bold" | "italic" | "underline" | "bgColor" | "widthPx"> & {
+  dataPoint?: DrawingDataPoint;
+};
+
 export interface DrawingEntityTextEditController {
   readonly editingTextIdRef: MutableRefObject<string | null>;
   cancelTextEditing(options?: DrawingEntityTextEditingOptions): boolean;
@@ -85,6 +92,7 @@ export interface DrawingEntityTextEditController {
   completeSurfaceDispose(): void;
   /** The text drawing the textarea is editing, including a new, uncommitted one. */
   getEditingDrawing(): SavedTextDrawing | null;
+  patchDraft(patch: TextEditPatch): void;
   getSnapshot(): DrawingEntityTextEditSnapshot;
   setEditingTextPos(value: ScreenPoint | null): void;
   setEditingTextValue(value: string): void;
@@ -97,6 +105,7 @@ export interface DrawingEntityTextEditController {
 }
 
 export interface DrawingEntityTextEditRuntime extends DrawingEntityTextEditSnapshot {
+  patchDraft: DrawingEntityTextEditController["patchDraft"];
   readonly editingTextIdRef: MutableRefObject<string | null>;
   readonly editInputRef: MutableRefObject<HTMLTextAreaElement | null>;
   readonly setEditingTextPos: Dispatch<SetStateAction<ScreenPoint | null>>;
@@ -121,6 +130,7 @@ const EMPTY_SNAPSHOT: DrawingEntityTextEditSnapshot = Object.freeze({
 const EMPTY_COMMANDS: readonly DrawingCommand[] = Object.freeze([]);
 
 interface ActiveTextEdit {
+  readonly patch: TextEditPatch;
   readonly drawing: SavedTextDrawing & {
     readonly dataPoint: DrawingDataPoint;
     readonly id: string;
@@ -168,6 +178,7 @@ export function drawingCommandsForEntityTextEdit(
   drawing: SavedTextDrawing,
   value: string,
   isNew: boolean,
+  moved = false,
 ): readonly DrawingCommand[] | null {
   if (!editableTextDrawing(drawing)) return null;
   const text = trailingTrim(value);
@@ -179,7 +190,7 @@ export function drawingCommandsForEntityTextEdit(
   try {
     return drawingCommandsForSavedDrawing(
       { ...drawing, text },
-      { type: isNew ? "create" : "update-style" },
+      isNew ? { type: "create" } : moved ? { type: "update", geometryCommand: "move" } : { type: "update-style" },
     );
   } catch {
     return null;
@@ -272,7 +283,9 @@ export function createDrawingEntityTextEditController(
     }
 
     const text = trailingTrim(snapshot.editingTextValue);
-    const commands = drawingCommandsForEntityTextEdit(source, text, edit.isNew);
+    const commands = drawingCommandsForEntityTextEdit(
+      { ...source, ...edit.patch }, text, edit.isNew, !!edit.patch.dataPoint,
+    );
     if (!commands) return false;
 
     let receipt: DrawingEntityTextCommitReceipt | null = null;
@@ -382,9 +395,10 @@ export function createDrawingEntityTextEditController(
       readonly dataPoint: DrawingDataPoint;
       readonly id: string;
     };
-    activeEdit = Object.freeze({ drawing: retainedDrawing, isNew });
+    activeEdit = Object.freeze({ drawing: retainedDrawing, isNew, patch: {} });
     editingTextIdRef.current = drawing.id;
     publish({
+      ...(startOptions.caretPoint ? { caretPoint: startOptions.caretPoint } : {}),
       editingTextId: drawing.id,
       editingTextPos: isFiniteScreenPoint(projected)
         ? { x: projected.x, y: projected.y }
@@ -402,6 +416,17 @@ export function createDrawingEntityTextEditController(
     commitTextEditing,
     completeSurfaceDispose,
     getEditingDrawing: () => activeEdit?.drawing ?? null,
+    patchDraft(patch: TextEditPatch) {
+      if (!activeEdit || commitPending) return;
+      const point = patch.dataPoint ? options.dataToScreen(patch.dataPoint) : snapshot.editingTextPos;
+      if (patch.dataPoint && !isFiniteScreenPoint(point)) return;
+      activeEdit = {
+        ...activeEdit,
+        drawing: Object.freeze({ ...activeEdit.drawing, ...patch }),
+        patch: { ...activeEdit.patch, ...patch },
+      };
+      publish({ ...snapshot, editingTextPos: point });
+    },
     getSnapshot: () => snapshot,
     setEditingTextPos(value: ScreenPoint | null): void {
       if (!activeEdit) return;
@@ -437,20 +462,6 @@ export function useDrawingEntityTextEdit(
     controller.getSnapshot,
   );
 
-  const startTextEditing = useCallback((
-    drawing: SavedTextDrawing,
-    startOptions?: StartDrawingEntityTextEditOptions,
-  ): boolean => {
-    const started = controller.startTextEditing(drawing, startOptions);
-    if (started) {
-      setTimeout(() => {
-        editInputRef.current?.focus();
-        editInputRef.current?.select();
-      }, 30);
-    }
-    return started;
-  }, [controller]);
-
   const setEditingTextValue = useCallback<Dispatch<SetStateAction<string>>>((next) => {
     const previous = controller.getSnapshot().editingTextValue;
     controller.setEditingTextValue(typeof next === "function" ? next(previous) : next);
@@ -467,7 +478,8 @@ export function useDrawingEntityTextEdit(
     editInputRef,
     setEditingTextPos,
     setEditingTextValue,
-    startTextEditing,
+    startTextEditing: controller.startTextEditing,
+    patchDraft: controller.patchDraft,
     cancelTextEditing: controller.cancelTextEditing,
     commitTextEditing: controller.commitTextEditing,
     completeSurfaceDispose: controller.completeSurfaceDispose,

@@ -1,3 +1,5 @@
+import { fallbackTextWidth, layoutDrawingText } from "../rendering/drawingTextLayout.js";
+export { PRICE_LABEL_OFFSET_CSS_PX } from "../rendering/drawingTextLayout.js";
 import { measureDrawingRange, rangeBarCount, rangeLabelBounds, rangeMeasurementLabel } from "../rangeMeasurement.js";
 import type { DrawingFrameSnapshot } from "../../../chart-adapter/drawingFrameSnapshot.js";
 import type {
@@ -1137,9 +1139,7 @@ function measuredTextWidth(
   } catch {
     // Deterministic fallback keeps shadow projection available without canvas.
   }
-  return [...request.text].reduce((width, character) => (
-    width + (character.charCodeAt(0) > 0xff ? request.fontSize : request.fontSize * 0.62)
-  ), 0);
+  return fallbackTextWidth(request.text, request.fontSize);
 }
 
 function projectRangeMeasure(
@@ -1552,42 +1552,6 @@ function projectShape(
   });
 }
 
-function wrapTextLine(
-  line: string,
-  maxWidth: number | null,
-  measure: (text: string) => number,
-): string[] {
-  if (!line) return [""];
-  if (maxWidth === null || maxWidth <= 0 || measure(line) <= maxWidth) return [line];
-  const output: string[] = [];
-  let buffer = "";
-  for (const token of line.split(/(\s+)/)) {
-    const candidate = buffer + token;
-    if (measure(candidate) <= maxWidth) {
-      buffer = candidate;
-      continue;
-    }
-    if (buffer) output.push(buffer.trimEnd());
-    buffer = "";
-    if (measure(token) <= maxWidth) {
-      buffer = token;
-      continue;
-    }
-    let chunk = "";
-    for (const character of token) {
-      if (!chunk || measure(chunk + character) <= maxWidth) {
-        chunk += character;
-      } else {
-        output.push(chunk);
-        chunk = character;
-      }
-    }
-    buffer = chunk;
-  }
-  if (buffer) output.push(buffer.trimEnd());
-  return output.length > 0 ? output : [""];
-}
-
 function projectText(
   entity: TextDrawingRenderEntity,
   frame: DrawingFrameSnapshot,
@@ -1614,35 +1578,9 @@ function projectText(
     italic: entity.style.italic,
   };
   const measure = (text: string) => measuredTextWidth(adapter, { text, ...requestBase });
-  const padding = entity.style.padding;
-  const innerWidthCap = entity.style.widthPx
-    ? Math.max(0, entity.style.widthPx - 2 * padding)
-    : null;
-  // A price label reads its anchor's source price, never a stored string.
-  const content = priceLabel
-    ? formatDrawingPositionPrice(entity.geometry.dataPoint.price)
-    : entity.style.text;
-  const lines = content.split("\n").flatMap(
-    (line) => wrapTextLine(line, innerWidthCap, measure),
+  const { box, right, bottom, pointer, leader, renderSpec } = layoutDrawingText(
+    entity.style, entity.geometry.dataPoint.price, anchor, targetPoint, measure, selected,
   );
-  if (lines.length === 0) lines.push("");
-  const measuredLines = lines.map((text) => Object.freeze({
-    text,
-    widthCssPx: measure(text),
-  }));
-  const measuredWidth = measuredLines.reduce(
-    (width, line) => Math.max(width, line.widthCssPx),
-    0,
-  );
-  const innerWidth = innerWidthCap ?? measuredWidth;
-  const lineHeight = entity.style.fontSize * 1.3;
-  const width = innerWidth + padding * 2;
-  const height = measuredLines.length * lineHeight + padding * 2;
-  const box = priceLabelBox(anchor, width, height, priceLabel);
-  const right = box.x + width;
-  const bottom = box.y + height;
-  const pointer = priceLabel ? anchor : targetPoint;
-  const leader = pointer ? textLeaderStart(pointer, box.x, box.y, right, bottom) : null;
   const values = [box.x, box.y, right, bottom];
   if (pointer && leader) values.push(leader.x, leader.y, pointer.x, pointer.y);
   const handles = boxHandles(box.x, box.y, right, bottom);
@@ -1676,31 +1614,7 @@ function projectText(
       ? [Math.min(box.x, pointer.x), Math.min(box.y, pointer.y),
         Math.max(right, pointer.x), Math.max(bottom, pointer.y)]
       : [box.x, box.y, right, bottom]),
-    renderSpec: Object.freeze({
-      op: "text" as const,
-      strokeColor: entity.style.color,
-      lineWidthCssPx: Math.max(1, entity.style.borderWidth),
-      selected,
-      boxPointOffset: 0,
-      lines: Object.freeze(measuredLines),
-      textColor: entity.style.color,
-      fontSizeCssPx: entity.style.fontSize,
-      fontFamily: entity.style.fontFamily,
-      bold: entity.style.bold,
-      italic: entity.style.italic,
-      underline: entity.style.underline,
-      align: entity.style.align,
-      backgroundColor: entity.style.bgColor,
-      borderColor: entity.style.borderColor,
-      borderWidthCssPx: entity.style.borderWidth,
-      paddingCssPx: padding,
-      lineHeightCssPx: lineHeight,
-      selectionColor: "#3b82f6",
-      ...(pointer && leader ? {
-        leaderPointOffset: 2,
-        leaderColor: entity.style.borderColor ?? entity.style.bgColor ?? entity.style.color,
-      } : {}),
-    }),
+    renderSpec,
     handles: withTarget
       ? new Float64Array([...handles, pointer.x, pointer.y])
       : handles,
@@ -1711,34 +1625,6 @@ function projectText(
       : boxHandleResults),
     hitZones: Object.freeze(hitZones),
   });
-}
-
-/** Screen gap between a price label's anchor and its box. */
-export const PRICE_LABEL_OFFSET_CSS_PX = Object.freeze({ x: 10, y: 12 });
-
-/** A price label sits up and to the right of its anchor; other text boxes start at it. */
-function priceLabelBox(
-  anchor: ScreenPoint,
-  width: number,
-  height: number,
-  priceLabel: boolean,
-): ScreenPoint {
-  return priceLabel
-    ? { x: anchor.x + PRICE_LABEL_OFFSET_CSS_PX.x, y: anchor.y - PRICE_LABEL_OFFSET_CSS_PX.y - height }
-    : anchor;
-}
-
-/** The leader leaves the box at its nearest border point; a target inside the box has none. */
-function textLeaderStart(
-  pointer: ScreenPoint,
-  left: number,
-  top: number,
-  right: number,
-  bottom: number,
-): ScreenPoint | null {
-  const x = Math.min(Math.max(pointer.x, left), right);
-  const y = Math.min(Math.max(pointer.y, top), bottom);
-  return x === pointer.x && y === pointer.y ? null : { x, y };
 }
 
 function horizontalAnchorDataPoint(

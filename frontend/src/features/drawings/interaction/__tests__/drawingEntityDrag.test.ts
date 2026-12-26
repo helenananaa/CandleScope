@@ -7,6 +7,7 @@ import {
   type DrawingEntityDragOptions,
 } from "../drawingEntityDrag.js";
 import type { DrawingDragDescriptor } from "../../drawingDragResizeController.js";
+import { positionInfoPanelLeft, positionInfoPanelOffset } from "../../positionInfoPanelLayout.js";
 import type {
   DrawingCoordinateOptions,
   DrawingDataPoint,
@@ -160,7 +161,7 @@ test("text drag supports all eight handles and preserves fixed derived anchors",
     if (handle === "l" || handle === "r") assert.equal(next.fontSize, 20, handle);
     else assert.ok(typeof next.fontSize === "number" && next.fontSize >= 8, handle);
 
-    if (handle === "t") {
+    if (handle === "t" || handle === "tr") {
       assert.deepEqual(next.dataPoint, {
         time: 100,
         sourceOrdinal: 2,
@@ -169,7 +170,7 @@ test("text drag supports all eight handles and preserves fixed derived anchors",
         price: next.dataPoint?.price,
       }, handle);
     }
-    if (handle === "l" || handle === "tl" || handle === "tr" || handle === "bl") {
+    if (handle === "l" || handle === "tl" || handle === "bl") {
       assert.notEqual(next.dataPoint?.time, originalPoint.time, handle);
     }
     if (handle === "r" || handle === "b" || handle === "br") {
@@ -236,6 +237,41 @@ test("position TP, SL, and panel drags stay immutable and retain command semanti
   ]);
   assert.deepEqual(original, before);
   assert.equal(Object.isFrozen(panel.infoPanelOffset), true);
+});
+
+test("the first panel drag preserves pointer displacement and anchors a partial overlap to the nearer edge", () => {
+  const initial = positionInfoPanelOffset(undefined);
+  assert.deepEqual(initial, { x: 0, y: 0 });
+  // The entry line spans 100..200 and the default panel ends at 192.
+  for (const [dx, anchor] of [[-97, "left"], [-47, "left"], [-42, "right"], [-37, "right"]] as const) {
+    const panel = drawingOfType(apply({
+      id: "position", type: "position-panel", startMouse: { x: 140, y: 80 },
+      origInfoPanelOffset: initial,
+    }, positionDrawing(), { pos: { x: 140 + dx, y: 87 } }), "position");
+    const offset = panel.infoPanelOffset;
+    assert.ok(offset);
+    assert.equal(offset.anchor ?? "right", anchor);
+    assert.equal(offset.y, 7);
+    const before = positionInfoPanelLeft(100, 200, 176, offset);
+    assert.equal(before + 176, 192 + dx);
+    const zoomed = positionInfoPanelLeft(50, 250, 176, offset);
+    assert.equal(zoomed - before, anchor === "left" ? -50 : 50);
+  }
+});
+
+test("dragging a left-anchored panel back across the midpoint keeps it under the pointer", () => {
+  const original = { anchor: "left", x: 13, y: 7 } as const;
+  for (const [dx, expected] of [[45, "left"], [46, "right"]] as const) {
+    const panel = drawingOfType(apply({
+      id: "position", type: "position-panel", startMouse: { x: 0, y: 0 },
+      origInfoPanelOffset: original,
+    }, positionDrawing(), { pos: { x: dx, y: -3 } }), "position");
+    const offset = panel.infoPanelOffset;
+    assert.ok(offset);
+    assert.equal(offset.anchor ?? "right", expected);
+    assert.equal(offset.y, 4);
+    assert.equal(positionInfoPanelLeft(100, 200, 176, offset) + 176, 105 + dx);
+  }
 });
 
 test("position panel drag switches to a stable left-edge anchor without a jump", () => {
@@ -629,17 +665,37 @@ test("conversion failures, converter throws, unsupported kinds, and id mismatch 
 test("resizing a price label never converts its offset box corner to a new price anchor", () => {
   const anchor = derivedPoint(100, 2, 50);
   const label: SavedTextDrawing = {
-    id: "price", type: "text", priceLabel: true, dataPoint: anchor, fontSize: 20, widthPx: 90,
+    id: "price", type: "text", priceLabel: true, dataPoint: anchor, fontSize: 20, padding: 4, widthPx: 90,
   };
   for (const handle of ["l", "r", "tl", "tr", "bl", "br", "t", "b"] as const) {
     const next = textDrawing(apply({
       id: "price", type: "text-handle", handle,
-      origBox: { x: 110, y: 18, width: 90, height: 20 },
+      origBox: { x: 110, y: 4, width: 90, height: 34 },
       startMouse: { x: 0, y: 0 }, origFontSize: 20, origWidthPx: 90, origDataPoint: anchor,
-    }, label, { pos: { x: 15, y: 5 } }));
+    }, label, { pos: { x: 15, y: 6.5 } }));
     assert.deepEqual(next.dataPoint, anchor, handle);
     if (handle === "l") assert.equal(next.widthPx, 75);
     if (handle === "r") assert.equal(next.widthPx, 105);
     if (handle === "t") assert.equal(next.fontSize, 15);
   }
+});
+
+test("corner drags project along long text, allow one-axis shrinking, and keep the opposite corner fixed", () => {
+  const dataPoint = { time: 100, price: 80 };
+  const drawing: SavedTextDrawing = {
+    id: "long", type: "text", dataPoint, fontSize: 20, text: "缩放", widthPx: 212,
+  };
+  const drag = (handle: string, x: number, y: number) => textDrawing(apply({
+    type: "text-handle", id: "long", handle, startMouse: { x: 0, y: 0 },
+    origBox: { x: 100, y: 80, width: 212, height: 38 },
+    origFontSize: 20, origWidthPx: 212, origDataPoint: dataPoint,
+  }, drawing, { pos: { x, y }, screenToData: (time, price) => ({ time, price }) }));
+  assert.equal(drag("br", 0, 8).fontSize, 20);
+  assert.equal(drag("br", -100, 0).fontSize, 10);
+  const larger = drag("tl", -100, -13);
+  assert.equal(larger.fontSize, 30);
+  assert.equal(larger.widthPx, 312);
+  assert.deepEqual(larger.dataPoint, { time: 0, price: 67 });
+  assert.equal(drag("r", -100, 25).fontSize, 20);
+  assert.equal(drag("b", 50, 13).fontSize, 30);
 });

@@ -1,5 +1,6 @@
 import { toCanvas } from "html-to-image";
 import { freezePageCapture } from "./freezePageCapture.js";
+import { freezePageSvg, rasterizePageSvg } from "./pageSnapshot.js";
 import { buildExportContextLines, wrapExportContext } from "./exportContext.js";
 import { t } from "../../i18n/index.js";
 import {
@@ -36,6 +37,14 @@ export const DEFAULT_EXPORT_OPTIONS: ExportOptions = {
 export interface ExportCaptureLifecycle {
   /** Runs after source pixels are fixed, before offscreen crop/encoding work. */
   readonly afterCapture?: () => void | Promise<void>;
+  /** Owned by a single open preview. Direct exports always capture fresh pixels. */
+  readonly pageFrame?: PagePreviewFrame | null;
+}
+
+export interface PagePreviewFrame {
+  readonly element: HTMLElement;
+  readonly key: string;
+  canvas?: HTMLCanvasElement;
 }
 
 const EXCLUDED_SELECTORS = [
@@ -347,6 +356,14 @@ async function captureElementToCanvas(
     }
   }
 
+  if (options.scope === "page") {
+    const svg = freezePageSvg(targetElement, shouldIncludeNode, Math.ceil(rect.width), Math.ceil(rect.height), scale);
+    if (svg) {
+      await lifecycle.afterCapture?.();
+      return rasterizePageSvg(svg, scale, backgroundColor);
+    }
+  }
+
   // Fix DOM, computed styles and canvas pixels before releasing the drawing
   // lease. Async DOM rasterization must never read from the live scene.
   const captureTarget = options.scope === "page"
@@ -511,6 +528,25 @@ export function buildExportPresentationKey(
   return `${buildExportOptionsKey(options)}|drawings:${effectiveDrawingsHidden ? "hidden" : "visible"}`;
 }
 
+/** Keep one lossless page frame across encoding changes, including during the first capture. */
+export function pagePreviewFrame(
+  previous: PagePreviewFrame | null,
+  options: ExportOptions,
+  drawingsHidden: boolean,
+  drawingTarget: { scopeKey: string; documentRevision: number; pageTargetsKey?: string } | null,
+  snapshot: ExportSnapshot | null | undefined,
+): PagePreviewFrame | null {
+  const element = options.pageElement;
+  if (options.scope !== "page" || !element) return null;
+  const { width, height } = element.getBoundingClientRect();
+  const background = resolveBackgroundColor(element, options.backgroundColor, options.format);
+  const key = JSON.stringify([
+    buildExportPresentationKey({ ...options, format: "png", quality: 1 }, drawingsHidden),
+    background, width, height, window.devicePixelRatio, snapshot?.sourceWindow?.seriesKey, drawingTarget,
+  ]);
+  return previous?.element === element && previous.key === key ? previous : { element, key };
+}
+
 export async function renderExportImage(
   snapshot: ExportSnapshot | null | undefined,
   rawOptions: unknown = {},
@@ -522,12 +558,21 @@ export async function renderExportImage(
     throw new Error(t("export.chartNotReady"));
   }
 
-  const capturedCanvas = await captureElementToCanvas(targetElement, options, lifecycle);
-  if (options.scope !== "page") await lifecycle.afterCapture?.();
-  const scopedCanvas = options.scope === "main-pane"
-    ? cropCapturedCanvas(capturedCanvas, snapshot?.mainPane?.captureRect, targetElement)
-    : capturedCanvas;
-  const finalCanvas = finalizeCanvas(scopedCanvas, options, targetElement);
+  const frame = options.scope === "page" && lifecycle.pageFrame?.element === targetElement
+    ? lifecycle.pageFrame : null;
+  let finalCanvas = frame?.canvas;
+  if (finalCanvas) {
+    // Revalidate and release the current drawing lease even when pixels are already fixed.
+    await lifecycle.afterCapture?.();
+  } else {
+    const capturedCanvas = await captureElementToCanvas(targetElement, options, lifecycle);
+    if (options.scope !== "page") await lifecycle.afterCapture?.();
+    const scopedCanvas = options.scope === "main-pane"
+      ? cropCapturedCanvas(capturedCanvas, snapshot?.mainPane?.captureRect, targetElement)
+      : capturedCanvas;
+    finalCanvas = finalizeCanvas(scopedCanvas, options, targetElement);
+    if (frame) frame.canvas = finalCanvas;
+  }
   const blob = await canvasToBlob(finalCanvas, options.format, options.quality);
   const metadata = options.metadata;
   const filename = options.filename || buildExportFilename({

@@ -31,7 +31,9 @@ test("selected drawing bar shows the selected object's own style and controls", 
     />);
     assert.match(html, /data-selected-drawing-id="shape-one"/);
     assert.match(html, /value="#123456"/);
-    assert.match(html, /value="4"/);
+    assert.match(html, /class="[^"]*drawing-width-control"[^>]*aria-label="线宽：4px"[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"/);
+    assert.match(html, /class="drawing-width-sample" style="height:4px"/);
+    assert.doesNotMatch(html, /<select/);
     assert.match(html, /更多画图设置/);
     assert.match(html, /aria-expanded="false"/);
     assert.doesNotMatch(html, /value="#abcdef"/);

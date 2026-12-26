@@ -13,3 +13,12 @@ test("popovers flip above bottom-edge triggers and fit narrow viewports", () => 
   const point = placeEditorPopover({ left: 0, top: 20, width: 32, height: 32 }, { width: 304, height: 464 }, { width: 320, height: 480 });
   assert.deepEqual(point, { x: 8, y: 8 });
 });
+
+test("inline color palettes leave room for the edited lines above or below", () => {
+  const anchor = { left: 300, top: 250, width: 32, height: 32 };
+  const size = { width: 236, height: 180 };
+  const viewport = { width: 800, height: 600 };
+  const text = { left: 300, top: 300, width: 240, height: 50 };
+  assert.equal(placeEditorPopover(anchor, size, viewport, text).y, 62);
+  assert.equal(placeEditorPopover({ ...anchor, top: 140 }, size, viewport, text).y, 358);
+});

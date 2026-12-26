@@ -4,8 +4,17 @@ import { freezePageCapture } from "../freezePageCapture.js";
 
 class ElementStub {
   childNodes: ElementStub[] = [];
+  get children() { return this.childNodes; }
+  scrollTop = 0;
+  scrollLeft = 0;
+  attributes = new Map<string, string>();
+  setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+  toggleAttribute(name: string, on: boolean) {
+    if (on) this.attributes.set(name, "");
+    else this.attributes.delete(name);
+  }
   styles = new Map<string, string>();
-  style = { setProperty: (key: string, value: string) => this.styles.set(key, value) };
+  style = { translate: "", setProperty: (key: string, value: string) => this.styles.set(key, value) };
   textContent = "";
   cloneNode() { return new ElementStub(); }
   appendChild(child: ElementStub) { this.childNodes.push(child); }
@@ -24,17 +33,25 @@ class InputStub extends ElementStub {
 }
 class OtherFormStub extends ElementStub {}
 
-test("page snapshot retains pixels, form state and styles when the live page updates", async () => {
+for (const mode of ["inline", "stylesheet"] as const) {
+  test(`page snapshot retains the captured frame and form state with ${mode} styles`, () => checkSnapshot(mode));
+}
+
+async function checkSnapshot(mode: "inline" | "stylesheet") {
   const globals = {
     Element: ElementStub,
+    HTMLElement: ElementStub,
     HTMLCanvasElement: CanvasStub,
     HTMLInputElement: InputStub,
     HTMLTextAreaElement: OtherFormStub,
     HTMLSelectElement: OtherFormStub,
     window: {
-      getComputedStyle: (node: ElementStub) => Object.assign([...node.styles.keys()], {
-        getPropertyValue: (key: string) => node.styles.get(key) ?? "",
-      }),
+      getComputedStyle: (node: ElementStub) => {
+        assert.equal(mode, "inline", "stylesheet capture must not expand individual styles");
+        return Object.assign([...node.styles.keys()], {
+          getPropertyValue: (key: string) => node.styles.get(key) ?? "",
+        });
+      },
     },
   };
   const descriptors = new Map(Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -48,7 +65,9 @@ test("page snapshot retains pixels, form state and styles when the live page upd
     canvas.styles.set("width", "20px");
     const excluded = new CanvasStub();
     page.childNodes = [canvas, input, excluded];
-    const frozen = freezePageCapture(page as unknown as HTMLElement, (node) => node !== (excluded as unknown as HTMLElement)) as unknown as ElementStub;
+    page.scrollTop = 220;
+    const frozen = freezePageCapture(page as unknown as HTMLElement,
+      (node) => node !== (excluded as unknown as HTMLElement), mode) as unknown as ElementStub;
     await Promise.resolve(); // Simulate the asynchronous DOM/image encoding boundary.
     canvas.pixels = "live frame after capture";
     canvas.styles.set("width", "100px");
@@ -57,7 +76,13 @@ test("page snapshot retains pixels, form state and styles when the live page upd
     page.childNodes = [];
     assert.equal(frozen.childNodes.length, 2);
     assert.equal((frozen.childNodes[0] as CanvasStub).pixels, "frame-before-capture");
-    assert.equal(frozen.childNodes[0]?.styles.get("width"), "20px");
+    if (mode === "stylesheet") {
+      assert.equal(frozen.childNodes[0]?.style.translate, "0px -220px");
+      assert.equal(frozen.childNodes[1]?.attributes.get("value"), "snapshot value");
+      assert.ok(frozen.childNodes[1]?.attributes.has("checked"));
+    } else {
+      assert.equal(frozen.childNodes[0]?.styles.get("width"), "20px");
+    }
     assert.equal((frozen.childNodes[1] as InputStub).value, "snapshot value");
     assert.equal((frozen.childNodes[1] as InputStub).checked, true);
   } finally {
@@ -66,4 +91,4 @@ test("page snapshot retains pixels, form state and styles when the live page upd
       else Reflect.deleteProperty(globalThis, key);
     }
   }
-});
+}

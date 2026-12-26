@@ -6,7 +6,62 @@ import {
   buildExportOptionsKey,
   canvasToBlob,
   normalizeExportOptions,
+  pagePreviewFrame,
+  renderExportImage,
 } from "../exportService.js";
+
+test("page preview re-encodes the fixed canvas only while the drawing and capture settings match", async () => {
+  class Page {
+    width = 800;
+    getBoundingClientRect() { return { width: this.width, height: 500 }; }
+  }
+  const globals = { HTMLElement: Page, window: { devicePixelRatio: 1 } };
+  const descriptors = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  try {
+    for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+    const page = new Page();
+    const options = normalizeExportOptions({ scope: "page", backgroundColor: "#ffffff", pageElement: page });
+    const target = { scopeKey: "BTC", documentRevision: 1, pageTargetsKey: "cells-1" };
+    const frame = pagePreviewFrame(null, options, false, target, null);
+    assert.ok(frame);
+    const events: string[] = [];
+    frame.canvas = {
+      width: 1600, height: 1000,
+      toBlob(callback: BlobCallback, type: string, quality: number) {
+        events.push(type, String(quality));
+        callback(new Blob(["pixels"], { type }));
+      },
+    } as HTMLCanvasElement;
+    const webp = normalizeExportOptions({ ...options, format: "webp", quality: 0.73 });
+    const reused = pagePreviewFrame(frame, webp, false, { ...target }, null);
+    assert.equal(reused, frame);
+    const result = await renderExportImage(null, webp, {
+      pageFrame: reused, afterCapture: () => { events.push("validate"); },
+    });
+    assert.deepEqual(events, ["validate", "image/webp", "0.73"]);
+    assert.match(result.filename, /\.webp$/);
+    assert.equal(result.optionsKey, buildExportOptionsKey(webp));
+    await assert.rejects(renderExportImage(null, webp, {
+      pageFrame: reused, afterCapture: () => { throw new Error("stale drawing"); },
+    }), /stale drawing/);
+    assert.equal(events.length, 3);
+    for (const changed of [{ documentRevision: 2 }, { scopeKey: "ETH" }, { pageTargetsKey: "cells-2" }]) {
+      assert.notEqual(pagePreviewFrame(frame, options, false, { ...target, ...changed }, null), frame);
+    }
+    for (const change of [{ scale: 3 }, { watermarkEnabled: true }, { backgroundColor: "transparent" }, { hideDrawings: true }]) {
+      assert.notEqual(pagePreviewFrame(frame, { ...options, ...change }, false, target, null), frame);
+    }
+    assert.notEqual(pagePreviewFrame(frame, options, true, target, null), frame);
+    assert.equal(pagePreviewFrame(frame, { ...options, scope: "chart" }, false, target, null), null);
+    page.width++;
+    assert.notEqual(pagePreviewFrame(frame, options, false, target, null), frame);
+  } finally {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
 
 test("main pane crop plan converts CSS pixels into captured canvas pixels", () => {
   assert.deepEqual(buildCanvasCropPlan({

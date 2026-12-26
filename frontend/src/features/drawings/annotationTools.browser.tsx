@@ -252,6 +252,22 @@ export async function checkAnnotationTools() {
     const overlay = host.querySelector<HTMLElement>(".text-edit-overlay");
     assert(overlay, "Missing uncommitted note");
     await settle();
+    const note = overlay.querySelector("textarea")!;
+    const initialWidth = note.offsetWidth;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "回踩前高，观察下一根 K 线。".repeat(4));
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert(note.offsetWidth > initialWidth && note.offsetHeight > 48 && note.scrollWidth <= note.clientWidth,
+      "A long Chinese note failed to grow and wrap");
+    note.setSelectionRange(2, 4);
+    await act(async () => {
+      note.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
+      note.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true }));
+    });
+    assert(note.isConnected && note.style.fontWeight === "bold" && note.selectionStart === 2 && note.selectionEnd === 4,
+      "Formatting or IME confirmation dismissed the note or reset its selection");
+    assert(JSON.stringify(saved()) === JSON.stringify(before), "A draft leaked into the document");
     const left = overlay.getBoundingClientRect().left;
     const spacing = chart.current!.getVisibleRange()?.barSpacing;
     const pane = host.querySelector<HTMLElement>(".chart-pane")!;
@@ -277,6 +293,43 @@ export async function checkAnnotationTools() {
     const exported = await chart.current!.prepareExport();
     assert(exported, "Drawing export could not synchronize the new tools");
     await exported.restore();
+
+    // A native popover opens before React receives toggle. Its unplaced frame
+    // must never cover the app logo, even on the first click for a new color.
+    await act(async () => { assert(api()?.objects?.selectObject(rectangle.id!), "Could not select zone"); });
+    await settle();
+    const color = host.querySelector<HTMLButtonElement>(".selected-drawing-style-bar-main .drawing-color-control > button");
+    const palette = color?.parentElement?.querySelector<HTMLElement>(".drawing-color-popover");
+    assert(color && palette, "Missing drawing palette");
+    await act(async () => {
+      color.click();
+      const box = palette.getBoundingClientRect();
+      assert(getComputedStyle(palette).visibility === "hidden" || (box.left > 0 && box.top > 0),
+        "Unplaced palette flashed at the viewport origin");
+    });
+    await until(() => palette.matches(":popover-open") && getComputedStyle(palette).visibility === "visible"
+      && palette.getBoundingClientRect().left > 0, "Palette never appeared beside the control");
+    await act(async () => palette.hidePopover());
+    await settle();
+
+    // The floating editor can overlap the axis. A native dblclick reaches the
+    // chart wrapper before React stops it at the toolbar.
+    const chartPane = host.querySelector<HTMLElement>(".chart-pane")!;
+    const bounds = chartPane.getBoundingClientRect();
+    const axisClick = () => new MouseEvent("dblclick", {
+      bubbles: true, cancelable: true, clientX: bounds.left + 400, clientY: bounds.bottom - 9,
+    });
+    await act(async () => {
+      chart.current!.setLinkedVisibleTimeRange({ from: rows[200]!.time, to: rows[350]!.time });
+    });
+    await settle();
+    const zoom = chart.current!.getVisibleRange()?.barSpacing;
+    assert(zoom, "Missing zoom before editing");
+    await act(async () => { color.dispatchEvent(axisClick()); });
+    await settle();
+    assert(chart.current!.getVisibleRange()?.barSpacing === zoom, "Double-clicking a color reset the time axis");
+    await act(async () => { chartPane.dispatchEvent(axisClick()); });
+    await until(() => chart.current!.getVisibleRange()?.barSpacing !== zoom, "The actual time axis no longer resets");
     return { status: "PASS", saved: before, scope: "Real Chromium pointer creation (arrow, three-click channel, rectangle, plain/arrow paths, callout, price label), vertex edits, channel width drag, callout target drag, price label drag, zone options, text editor zoom, history, interval switch, IndexedDB remount and export" };
   } finally { await act(async () => root.unmount()); host.remove(); }
 }

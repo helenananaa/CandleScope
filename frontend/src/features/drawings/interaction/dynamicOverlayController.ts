@@ -1,3 +1,5 @@
+import type { layoutDrawingText } from "../rendering/drawingTextLayout.js";
+import { paintTextBox, textHandlePositions } from "../rendering/drawingSceneTextPainter.js";
 import { arrowHeadScreenGeometry, clipParametricLine } from "../geometry/drawingToolGeometry.js";
 import { rangeLabelBounds } from "../rangeMeasurement.js";
 import { paintRange, type RangePaint } from "../rendering/drawingSceneRangePainter.js";
@@ -54,6 +56,7 @@ export type DynamicFibonacciOverlayDecoration = Readonly<{
 }>;
 
 export type DynamicOverlayDecoration =
+  | Readonly<{ type: "text"; layout: ReturnType<typeof layoutDrawingText> }>
   | Readonly<{ type: "range-measure"; from: ScreenPoint; to: ScreenPoint; paint: RangePaint }>
   | Readonly<{
       type: "freehand";
@@ -610,6 +613,19 @@ export function createDynamicOverlayController({
         }
         context.stroke();
         context.restore();
+      } else if (item.type === "text") {
+        const { box, renderSpec, leader, pointer } = item.layout;
+        const local = (point: ScreenPoint) => ({ x: point.x - layout.rect.x, y: point.y - layout.rect.y });
+        context.save();
+        paintTextBox(context, renderSpec, local(box), box.width, box.height,
+          leader && local(leader), pointer && local(pointer));
+        context.restore();
+        for (const point of Object.values(textHandlePositions(box.x, box.y, box.width, box.height))) {
+          drawHandle(context, point, layout.rect, renderSpec.selectionColor);
+        }
+        if (leader && pointer && item.layout.hasTargetHandle) {
+          drawHandle(context, pointer, layout.rect, renderSpec.selectionColor);
+        }
       } else if (item.type === "box") {
         const { box } = item;
         if (![box.x, box.y, box.width, box.height].every(Number.isFinite)) continue;

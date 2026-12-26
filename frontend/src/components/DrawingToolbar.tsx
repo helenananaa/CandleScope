@@ -8,7 +8,7 @@
  * All drawing is native (Plugin API), no pixel overlays.
  */
 import { memo, useCallback, useEffect, useMemo } from "react";
-import type { MouseEvent } from "react";
+import type { CSSProperties, MouseEvent } from "react";
 import {
   CHART_DRAWING_ANCHOR_MODES,
   getChartTypeDescriptor,
@@ -212,7 +212,6 @@ const DrawingToolbar = memo(function DrawingToolbar({
     fibBtnRef,
     flyoutOpen,
     freehandBtnRef,
-    freehandOptionLabel,
     handleChartTypeClick,
     handleCursorClick,
     handleCursorContextMenu,
@@ -391,6 +390,7 @@ const DrawingToolbar = memo(function DrawingToolbar({
   return (
     <div
       className="drawing-toolbar"
+      style={{ "--drawing-ink": penColor } as CSSProperties}
       data-drawing-toolbar-state={drawingInteractionReady ? "ready" : "waiting-for-engine"}
       aria-busy={!drawingInteractionReady}
     >
@@ -664,7 +664,10 @@ const DrawingToolbar = memo(function DrawingToolbar({
       <div className="drawing-toolbar-divider" />
 
       {!drawingCapabilitiesDisabled && <DrawingStyleControls
-        freehandOptionLabel={freehandOptionLabel}
+        key={effectiveActiveTool}
+        strokeLabel={showPenOptions ? currentFreehandLabel : showShapeOptions ? currentShapeLabel
+          : measuring ? t("drawing.variant.measure-price-time")
+          : showFibonacciOptions ? t("drawing.settings.fibonacciLevels") : currentLineLabel}
         highlighter={effectiveActiveTool === "highlighter"}
         onOpenPositionSettings={handleTogglePositionSettings}
         onPenColorChange={handleStrokeColorChange}
@@ -680,7 +683,7 @@ const DrawingToolbar = memo(function DrawingToolbar({
         showPenOptions={showPenOptions}
         showPositionOptions={showPositionOptions}
         showShapeOptions={showShapeOptions}
-        showTextOptions={showTextOptions}
+        showTextOptions={showTextOptions && resolveDrawingHostInteractionSurfaceMode() !== "overlay"}
         textBold={textBold}
         textFontSize={textFontSize}
         textItalic={textItalic}
