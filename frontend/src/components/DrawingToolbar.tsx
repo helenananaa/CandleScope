@@ -391,6 +391,7 @@ const DrawingToolbar = memo(function DrawingToolbar({
     <div
       className="drawing-toolbar"
       style={{ "--drawing-ink": penColor } as CSSProperties}
+      data-drawing-flyout={flyoutOpen ?? undefined}
       data-drawing-toolbar-state={drawingInteractionReady ? "ready" : "waiting-for-engine"}
       aria-busy={!drawingInteractionReady}
     >

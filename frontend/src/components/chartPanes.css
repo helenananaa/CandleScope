@@ -133,9 +133,14 @@
   pointer-events: none;
   container-type: inline-size;
 }
+/* Keep the status tooltip reachable even without a return action. */
+.chart-axis-price[data-stale] {
+  pointer-events: auto;
+}
 .chart-axis-price[data-edge="inside"]::before {
   content: "";
   position: absolute;
+  pointer-events: none;
   right: 100%;
   width: var(--axis-plot-width);
   top: var(--axis-line-offset);
@@ -189,13 +194,6 @@
 }
 .chart-axis-price[data-edge="above"] .chart-axis-price-value::before { content: "↑"; margin-right: 2px; }
 .chart-axis-price[data-edge="below"] .chart-axis-price-value::before { content: "↓"; margin-right: 2px; }
-.chart-axis-price[data-stale] > button::before {
-  content: "";
-  width: 2px;
-  height: 8px;
-  border-inline: 2px solid currentColor;
-  margin-right: 2px;
-}
 .synthetic-chart-notice {
   position: relative;
   flex: 0 0 auto;

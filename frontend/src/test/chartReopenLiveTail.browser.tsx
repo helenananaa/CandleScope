@@ -71,6 +71,33 @@ export async function checkChartReopenLiveTail() {
       `right-edge space changed ${JSON.stringify({ stored, filled })}`);
     assert(!backToLiveShown(), "回到实时 is offered although the newest bar is on screen");
 
+    // A split can end just short of an even pixel. A synchronous chart resize
+    // followed by autoSize must not briefly move every candle by two pixels.
+    host.querySelector("section")!.style.width = "609.984375px";
+    await settle();
+    const linked = { from: now - 39.75 * 60, to: now + 19.25 * 60 };
+    assert(surface!.setLinkedVisibleTimeRange(linked), "fractional linked view failed");
+    await settle();
+    const before = range("linked before refresh");
+    const canvas = host.querySelector<HTMLCanvasElement>(".chart-pane canvas")!;
+    const widths = new Set([canvas.width]);
+    // A final-frame assertion alone misses the transient intermediate paint.
+    const observer = new MutationObserver(() => widths.add(canvas.width));
+    observer.observe(canvas, { attributes: true, attributeFilter: ["width"] });
+    try {
+      store.applyTick({ ...store.last()!, close: 101.25 });
+      await settle();
+      store.replace(windowEnding(now, 500), { source: "ws-recovery" });
+      await settle();
+    } finally {
+      observer.disconnect();
+    }
+    const after = range("linked after refresh");
+    assert(widths.size === 1, `Linked chart canvas jittered: ${[...widths]}`);
+    assert(Math.abs(after.logical.from - before.logical.from) < 1e-5
+      && Math.abs(after.logical.to - before.logical.to) < 1e-5,
+      `Linked view moved on refresh: ${JSON.stringify({ before, after })}`);
+
     // A view in history keeps its range when bars arrive on the right.
     assert(surface!.setLinkedVisibleTimeRange({ from: now - 400 * 60, to: now - 200 * 60 }), "history view failed");
     for (let i = 0; i < 2; i++) await settle();

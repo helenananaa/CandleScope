@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   ensurePane,
   materializePaneLayout,
+  measurePaneContainer,
   readPaneHeights,
   removePaneSeries,
   setPaneHeights,
@@ -108,6 +109,15 @@ test("readPaneHeights rejects an incomplete vector instead of shifting pane inde
   });
 
   assert.deepEqual(readPaneHeights(chart), []);
+});
+
+test("pane sizes follow fractional split dimensions without adopting visual transforms", () => {
+  const host = (width: number, height: number) => structuralMock<HTMLElement>({
+    clientWidth: 610, clientHeight: 400,
+    getBoundingClientRect: () => ({ width, height }),
+  });
+  assert.deepEqual(measurePaneContainer(host(609.984375, 399.75)), { width: 609, height: 399 });
+  assert.deepEqual(measurePaneContainer(host(305, 200)), { width: 610, height: 400 });
 });
 
 test("materializePaneLayout temporarily disables autoSize for one forced resize", () => {

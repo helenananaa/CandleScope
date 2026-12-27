@@ -7,6 +7,7 @@ import type {
   TickMarkType,
 } from "lightweight-charts";
 import type { ChartTime } from "./chartAdapterTypes.js";
+import { measurePaneContainer } from "./paneManager.js";
 import { CHART_CROSSHAIR_COLORS, CHART_FONT_FAMILY, CHART_THEME_COLORS, chartSchemeForBackground } from "./chartPalette.js";
 import { getDateTimeLocale } from "../i18n/index.js";
 import { getExtensionState } from "../features/extensions/state.js";
@@ -263,8 +264,7 @@ export function buildChartPaneOptions({
   });
 
   return {
-    width: container.clientWidth,
-    height: container.clientHeight,
+    ...measurePaneContainer(container),
     autoSize: true,
     layout: {
       background: { color: bgColor },

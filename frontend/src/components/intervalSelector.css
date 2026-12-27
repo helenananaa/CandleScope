@@ -77,10 +77,6 @@
   margin-left: 2px;
   padding: 0 var(--space-2);
 }
-.interval-chip-wrap.pin-only:hover .interval-chip,
-.interval-chip-wrap.pin-only:focus-within .interval-chip {
-  padding-right: 26px;
-}
 /* Box, color and type come from .ui-control */
 .interval-more-btn {
   flex-shrink: 0;
@@ -214,24 +210,36 @@
   color: var(--text-warning);
   line-height: 1;
 }
+/* Reserve the action slots before hover. Changing a chip's width at the
+   wrap boundary can move it out from under a stationary pointer. */
+.interval-chip-wrap.manage .interval-chip {
+  padding-inline: 7px 44px;
+}
+.interval-chip-wrap.pin-only .interval-chip {
+  padding-inline-end: 24px;
+}
+/* Keep the centre of even a short custom label clear of both controls. */
+.interval-chip-wrap.manage:not(.pin-only) .interval-chip {
+  min-width: 88px;
+}
 .interval-chip-actions {
-  display: none;
+  display: inline-flex;
   position: absolute;
   top: 2px;
-  right: 2px;
+  inset-inline-end: 3px;
   bottom: 2px;
   align-items: center;
   gap: 1px;
-  padding-left: 10px;
-  background: linear-gradient(90deg, transparent, var(--surface-hover) 28%);
 }
-.interval-chip-wrap.manage:hover .interval-chip,
-.interval-chip-wrap.manage:focus-within .interval-chip {
-  padding-right: 44px;
+.interval-chip-action[aria-pressed="true"] {
+  background: transparent;
+  color: var(--text-warning);
 }
-.interval-chip-wrap.manage:hover .interval-chip-actions,
-.interval-chip-wrap.manage:focus-within .interval-chip-actions {
-  display: inline-flex;
+@media (hover: hover) and (min-width: 481px) {
+  .interval-chip-wrap:not(:hover, :focus-within) .interval-chip-action:not([aria-pressed="true"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 /* Kit icon buttons, small enough to sit inside a chip. */
 .interval-chip-action {
@@ -315,14 +323,6 @@
 
   .interval-group-label {
     padding-top: 0;
-  }
-
-  .interval-chip-wrap.manage .interval-chip-actions {
-    display: inline-flex;
-  }
-
-  .interval-chip-wrap.manage .interval-chip {
-    padding-right: 44px;
   }
 
   .interval-split {

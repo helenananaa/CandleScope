@@ -235,6 +235,8 @@ async function checkFarJumpFromLiveWindow() {
     await redraw();
     assert(tag().dataset.edge === "below" && tag().dataset.stale === "true" && quotePrice() === 30,
       "Stale quote lost its price or offline marker");
+    assert(tag().title && getComputedStyle(back, "::before").content === "none" && back.querySelector("svg"),
+      "Offline history label must retain the tooltip and return arrow without a pause icon");
     assert(tag().getBoundingClientRect().bottom <= plot.bottom && tag().getBoundingClientRect().bottom > plot.bottom - 60,
       "Below-range label left the main pane");
     inverted = true;
@@ -255,6 +257,14 @@ async function checkFarJumpFromLiveWindow() {
       `back to live did not reach the live tail ${JSON.stringify(restored)}`);
     assert(!host.querySelector(".chart-return-to-realtime") && quotePrice() === price,
       "Restoring latest must remove the arrow and preserve the price");
+    status = "disconnected";
+    await redraw();
+    const offline = tag();
+    assert(offline.title && getComputedStyle(offline).pointerEvents === "auto"
+      && getComputedStyle(offline, "::before").pointerEvents === "none"
+      && getComputedStyle(offline.querySelector("button")!, "::before").content === "none"
+      && offline.style.getPropertyValue("--axis-price-color") === "var(--text-secondary)" && quotePrice() === price,
+      "Offline label must keep its gray price and hover hint without blocking the plot");
     return { liveView, jumped, paged, followUp, restored };
   } finally { flushSync(() => root.unmount()); host.remove(); style.remove(); }
 }

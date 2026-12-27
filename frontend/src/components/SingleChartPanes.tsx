@@ -2813,9 +2813,18 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       synthetic.cover(range.from);
       return false;
     }
-    const logicalRange = surfaceAxisModeRef.current === "derived-ordinal"
-      ? createViewportTimeScale(displayRowsRef.current, intervalRef.current, futureTimeAxisDataRef.current)?.logicalRange(range)
-      : mapSourceTimeRangeToDisplayLogicalRange(displayRowsRef.current, range, futureTimeAxisDataRef.current);
+    const rows = displayRowsRef.current;
+    const carriers = futureTimeAxisDataRef.current;
+    // Keep the existing overlap while older history is still being fetched.
+    // Once covered, keep partial bars on the first linked paint just as the
+    // subsequent live-data restore does.
+    const timeAxis = surfaceAxisModeRef.current !== "derived-ordinal";
+    const overlap = timeAxis ? mapSourceTimeRangeToDisplayLogicalRange(rows, range, carriers) : null;
+    if (timeAxis && !overlap) return false;
+    const first = rows[0]?.time;
+    const logicalRange = timeAxis && typeof first === "number" && range.from < first
+      ? overlap
+      : createViewportTimeScale(rows, intervalRef.current, carriers)?.logicalRange(range) ?? overlap;
     if (!logicalRange) return false;
     const previousSyncing = isSyncingRef.current;
     isSyncingRef.current = true;
