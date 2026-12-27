@@ -1,9 +1,4 @@
 /* Watchlist sidebar and context menu. */
-/* Shared order book and trade text. Watchlist quotes have their own inks on the pane. */
-[data-theme='light'] .right-market-rail {
-  --wl-up-text: color-mix(in srgb, var(--wl-up-color) 55%, var(--text-primary));
-  --wl-down-text: color-mix(in srgb, var(--wl-down-color) 55%, var(--text-primary));
-}
 
 .watchlist-pane {
   --wl-pct-width: 64px;
@@ -230,7 +225,7 @@
 }
 
 .wl-tier-dot.wl-tier-full {
-  background: var(--candle-up);
+  background: var(--color-success);
   opacity: 1;
   box-shadow: 0 0 4px color-mix(in srgb, var(--color-success) 40%, transparent);
 }
@@ -239,7 +234,7 @@
   opacity: 1;
 }
 .wl-tier-dot.wl-tier-offline {
-  background: var(--candle-down);
+  background: var(--color-danger);
   opacity: 1;
 }
 

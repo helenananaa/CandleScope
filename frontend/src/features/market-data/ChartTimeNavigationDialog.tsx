@@ -1,15 +1,17 @@
 import { Button } from "../../components/ui/Button.js";
 import { SegmentedControl } from "../../components/ui/Choice.js";
 import { ChartCalendarContext } from "./chartCalendar.js";
-import { useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { DesktopModalCaption } from "../settings/DesktopModalCaption.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { formatUtcDateTimeInput } from "../../utils/utcDateTimeInput.js";
-import { formatZonedDateTimeInput, localTimeZone, parseZonedDateTimeInput } from "../../utils/zonedDateTimeInput.js";
+import { formatZonedDateTimeInput, parseZonedDateTimeInput } from "../../utils/zonedDateTimeInput.js";
+import { compactZoneOffset, displayTimeZoneLabel } from "../settings/displayTimeZones.js";
 import {
   chartTimeLabel,
   chartTimeZone,
-  readChartTimeZoneMode,
+  initialChartClock,
   writeChartTimeZoneMode,
   type ChartTimeZoneMode,
 } from "./chartTimeZoneMode.js";
@@ -26,9 +28,11 @@ function wallInput(timeMs: number, zone: string): { value: string; instant: numb
   return { value: formatZonedDateTimeInput(timeMs, zone), instant: Math.floor(timeMs / 1000) * 1000 };
 }
 
-export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, initialTimeMs, hint, shortcuts = null, hideDates = false }: {
+export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, initialTimeMs, displayTimezone, hint, shortcuts = null, hideDates = false }: {
   cellId: string; onClose(): void;
   initialTimeMs?: number; hint?: string;
+  /** With a chart clock, a UTC switch is temporary for this opening only. */
+  displayTimezone?: string;
   /** Relative jumps and Latest / First loaded bar / Last viewed (PL-8), where the chart offers them. */
   shortcuts?: ChartTimeShortcuts | null;
   /**
@@ -43,24 +47,31 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const sequence = useRef(0);
-  const localZone = useMemo(localTimeZone, []);
-  const [mode, setMode] = useState<ChartTimeZoneMode>(readChartTimeZoneMode);
+  const [clock] = useState(() => initialChartClock(displayTimezone));
+  const { localZone } = clock;
+  const [mode, setMode] = useState<ChartTimeZoneMode>(clock.mode);
   const zone = chartTimeZone(mode, localZone);
   const [input, setInput] = useState(() => wallInput(initialTimeMs === undefined ? Date.now() : calendar.toCalendar(initialTimeMs), zone));
   const { value, instant } = input;
+  const parsed = useMemo(() => parseZonedDateTimeInput(value, zone, instant), [value, zone, instant]);
+  const localLabel = clock.named ? displayTimeZoneLabel(localZone)
+    : clock.remember ? t("chartTime.zoneLocal", { zone: localZone }) : displayTimeZoneLabel("Local");
+  // The UTC offset belongs to the entered date, which may have a different DST offset than today.
+  const inputZone = clock.remember ? localZone : parsed ? compactZoneOffset(parsed.timeMs, zone) : localLabel;
   // Switching zones keeps the same instant and rewrites the wall time.
   const changeMode = (next: ChartTimeZoneMode) => {
+    if (next === mode) return;
     const nextZone = chartTimeZone(next, localZone);
-    const current = parseZonedDateTimeInput(value, zone, instant);
-    if (current) setInput(wallInput(current.timeMs, nextZone));
+    if (parsed) setInput(wallInput(parsed.timeMs, nextZone));
     setMode(next);
-    writeChartTimeZoneMode(next);
+    setMessage("");
+    if (clock.remember) writeChartTimeZoneMode(next);
   };
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   // The opener, captured once: StrictMode runs the effect again after focus moved into the dialog.
   const opener = useRef<Element | null | undefined>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (opener.current === undefined) opener.current = document.activeElement;
     const previous = opener.current;
     const element = dialog.current;
@@ -80,7 +91,6 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (hideDates) return;
-    const parsed = parseZonedDateTimeInput(value, zone, instant);
     if (parsed === null || parsed.timeMs > Date.now()) { setMessage(t(mode === "local" ? "chartTime.invalidZoned" : "chartTime.invalid")); return; }
     const timeMs = parsed.timeMs;
     // Daylight saving: say which instant a skipped or repeated wall time became.
@@ -105,7 +115,9 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
         : mode === "local"
           ? t(own.exact ? "chartTime.locatedZoned" : "chartTime.nearestZoned", { time: chartTimeLabel(calendar.toCalendar(own.actualTimeMs), zone) })
           : t(own.exact ? "chartTime.located" : "chartTime.nearest", { time: formatUtcDateTimeInput(calendar.toCalendar(own.actualTimeMs)).replace("T", " ") })
-        : t(status === "empty" ? "chartTime.empty" : status === "invalid" ? "chartTime.invalid" : "chartTime.unavailable");
+        : t(status === "empty" ? "chartTime.empty" : status === "invalid"
+          ? mode === "local" ? "chartTime.invalidZoned" : "chartTime.invalid"
+          : "chartTime.unavailable");
       if (outcomes.some((item) => item.cellId !== cellId && item.result.status !== "located")) text += ` ${t("chartTime.linkFailed")}`;
       setMessage(prefix + text);
       // A shortcut fills the field with where it went, so it can be adjusted from there.
@@ -123,12 +135,18 @@ export default function ChartTimeNavigationDialog({ cellId, onClose, onSubmit, i
     setMessage(t(edge !== null ? "chartTime.latestDone" : "chartTime.unavailable"));
   }
   return <dialog ref={dialog} className="chart-time-dialog" aria-labelledby={`${id}-title`} onCancel={onClose}>
+    <DesktopModalCaption nativeDialog />
     <form onSubmit={(event) => { void submit(event); }}>
       <h2 id={`${id}-title`}>{t(hideDates ? "chartTime.hiddenTitle" : "chartTime.title")}</h2>
       {!hideDates && <>
         <SegmentedControl label={t("chartTime.zone")} value={mode} onChange={changeMode} size="sm" fullWidth
-          options={[{ value: "utc", label: t("chartTime.zoneUtc") }, { value: "local", label: t("chartTime.zoneLocal", { zone: localZone }) }]} />
-        <label htmlFor={`${id}-input`}>{mode === "local" ? t("chartTime.inputZoned", { zone: localZone }) : t("chartTime.input")}</label>
+          options={[
+            { value: "utc", label: t("chartTime.zoneUtc"), disabled: busy },
+            { value: "local", label: localLabel, disabled: busy },
+          ]} />
+        <label htmlFor={`${id}-input`} title={clock.named ? zone : undefined}>
+          {mode === "local" ? t("chartTime.inputZoned", { zone: inputZone }) : t("chartTime.input")}
+        </label>
         <input id={`${id}-input`} type="datetime-local" step="1" required value={value}
           onChange={(event) => setInput({ value: event.target.value, instant: null })} autoFocus />
       </>}

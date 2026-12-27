@@ -3,10 +3,43 @@ import test from "node:test";
 
 import { detectSystemLocale, systemLanguages } from "../../../i18n/index.js";
 import {
+  coverDesktopCaption,
   normalizeSettings,
   parseStoredSettings,
   settingsFromStorageChange,
 } from "../chartAppearanceSettings.js";
+
+test("overlapping modals restore the current Windows caption only when the last one closes", () => {
+  const reports: unknown[] = [];
+  const bridge = { integratedTitleBar: false, setAppearance: (value: unknown) => reports.push(value) };
+  const colors: Record<string, string> = {
+    "--surface-0": "#ffffff", "--surface-1": "#f7f7f8", "--text-primary": "#17181b",
+  };
+  const globals = {
+    window: { candlescopeDesktop: bridge }, document: { documentElement: {} },
+    getComputedStyle: () => ({ getPropertyValue: (key: string) => colors[key] }),
+  };
+  const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  try {
+    Object.assign(globalThis, globals);
+    assert.equal(coverDesktopCaption(), undefined);
+    bridge.integratedTitleBar = true;
+    const date = coverDesktopCaption();
+    const settings = coverDesktopCaption();
+    date?.();
+    assert.deepEqual(reports, [{ background: "#ffffff", titleBar: { color: "#f7f7f8", symbolColor: "#17181b", blurred: true } }]);
+    colors["--surface-1"] = "#141518";
+    colors["--text-primary"] = "#e9eaec";
+    settings?.();
+    assert.equal(reports.length, 2);
+    assert.deepEqual(reports[1], { background: "#ffffff", titleBar: { color: "#141518", symbolColor: "#e9eaec" } });
+  } finally {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
 
 test("settings normalization backfills cache budget defaults for old saved settings", () => {
   const settings = normalizeSettings({

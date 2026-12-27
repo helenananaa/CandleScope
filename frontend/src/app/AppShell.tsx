@@ -101,7 +101,8 @@ function AppShell({
           <PluginPlatformSurfaces runtime={plugins} />
         </>
       )}
-      statusBar={<StatusBar status={model.statusBar} />}
+      statusBar={<StatusBar status={model.statusBar} timezone={settings.view.settings.timezone}
+        onTimezoneChange={timezone => settings.actions.update(previous => ({ ...previous, timezone }))} />}
     />
   );
 }

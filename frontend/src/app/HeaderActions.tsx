@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { ControlButton, IconButton, Menu } from "../components/ui/index.js";
-import { Icon } from "../components/icons/Icon.js";
+import { Icon, type IconName } from "../components/icons/Icon.js";
 import { t } from "../i18n/index.js";
 import { fitHeaderActions } from "./headerActionsModel.js";
 
@@ -8,6 +8,8 @@ import { fitHeaderActions } from "./headerActionsModel.js";
 export interface HeaderAction {
   id: string;
   label: string;
+  /** Compact toolbar button. The overflow menu always shows the label. */
+  icon?: IconName;
   /** Not called for a link (href). */
   onSelect(): void;
   /** Open state of the panel or popover this action toggles. */
@@ -35,7 +37,7 @@ export default function HeaderActions({ actions }: { actions: readonly HeaderAct
   const buttons = useRef(new Map<string, HTMLElement>());
   const [visible, setVisible] = useState(actions.length);
   const [menuOpen, setMenuOpen] = useState(false);
-  const layoutKey = actions.map((action) => `${action.id}\u0000${action.label}`).join("\u0001");
+  const layoutKey = actions.map((action) => `${action.id}\u0000${action.icon ?? action.label}`).join("\u0001");
   const measure = useCallback(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -70,22 +72,21 @@ export default function HeaderActions({ actions }: { actions: readonly HeaderAct
           ...Object.fromEntries(Object.entries(action.data ?? {}).map(([name, value]) => [`data-${name}`, value])),
         };
         const register = (element: HTMLElement | null) => { if (element) buttons.current.set(action.id, element); else buttons.current.delete(action.id); };
-        return action.href
-          ? <a key={action.id} ref={register} className="ui-control" {...shared} href={action.href} target="_blank" rel="noopener noreferrer">{action.label}</a>
-          : (
-            <ControlButton
-              key={action.id}
-              ref={register}
-              {...shared}
-              aria-expanded={action.expanded}
-              aria-haspopup={action.hasPopup}
-              aria-controls={action.controls}
-              disabled={action.disabled}
-              onClick={action.onSelect}
-            >
-              {action.label}
-            </ControlButton>
-          );
+        if (action.href) {
+          return <a key={action.id} ref={register} className="ui-control" {...shared} href={action.href} target="_blank" rel="noopener noreferrer">{action.label}</a>;
+        }
+        const button = {
+          ...shared,
+          ref: register,
+          "aria-expanded": action.expanded,
+          "aria-haspopup": action.hasPopup,
+          "aria-controls": action.controls,
+          disabled: action.disabled,
+          onClick: action.onSelect,
+        };
+        return action.icon
+          ? <IconButton key={action.id} {...button} label={action.label} title={action.title ?? action.label} icon={<Icon name={action.icon} />} />
+          : <ControlButton key={action.id} {...button}>{action.label}</ControlButton>;
       })}
       <IconButton
         ref={moreRef}

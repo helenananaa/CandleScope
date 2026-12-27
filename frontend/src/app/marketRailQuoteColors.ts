@@ -1,5 +1,5 @@
-import { DEFAULT_MARKET_COLORS, LIGHT_DEFAULT_MARKET_COLORS } from "../../chart-adapter/chartPalette.js";
-import { legibleOn } from "../../chart-adapter/legibleColor.js";
+import { DEFAULT_MARKET_COLORS, LIGHT_DEFAULT_MARKET_COLORS } from "../chart-adapter/chartPalette.js";
+import { legibleOn } from "../chart-adapter/legibleColor.js";
 
 function quoteInk(color: string) {
   const hex = color.trim().toLowerCase();
@@ -12,14 +12,14 @@ function quoteInk(color: string) {
   };
 
   // Preserve custom hues. The hover row has the least contrast in either
-  // theme; the extra margin accounts for the 9% tint under the percentage.
+  // theme; reserve extra contrast over badges and 11% depth bars.
   const ink = (ratio: number) =>
     `light-dark(${legibleOn(color, "#e6e7ea", ratio)}, ${legibleOn(color, "#272930", ratio)})`;
   const text = ink(4.55);
   return { text, hover: text, onTint: ink(5.6) };
 }
 
-export function watchlistQuoteColors(
+export function marketRailQuoteColors(
   upColor: string = DEFAULT_MARKET_COLORS.up,
   downColor: string = DEFAULT_MARKET_COLORS.down,
 ) {

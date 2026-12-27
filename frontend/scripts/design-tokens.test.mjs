@@ -59,7 +59,7 @@ test("every text token reaches WCAG AA on every surface in both themes", () => {
   assert.ok(contrast("#ffffff", dark["--accent-solid"]) >= 4.5, "--text-on-accent must be legible on --accent-solid");
 });
 
-test("watchlist quotes remain readable over normal, selected and hovered rows including their tint", () => {
+test("market quotes remain readable over normal, selected and hovered rows, badges and depth bars", () => {
   const css = readFileSync(TOKENS, "utf8");
   const dark = blockDeclarations(css, ":root");
   const light = { ...dark, ...blockDeclarations(css, "[data-theme='light']") };
@@ -72,6 +72,13 @@ test("watchlist quotes remain readable over normal, selected and hovered rows in
     const selected = mix(colors["--accent-blue"], base, 0.06);
     for (const hue of ["green", "red"]) {
       const key = `--quote-${hue}`;
+      const depthColor = theme === "light"
+        ? (hue === "green" ? "#16a34a" : "#dc2626")
+        : colors[hue === "green" ? "--candle-up" : "--candle-down"];
+      const onDepth = colors[key + "-on-tint"];
+      const hoverInk = mix(onDepth, colors["--text-primary"], 0.96);
+      assert.ok(contrast(onDepth, mix(depthColor, base, 0.11)) >= 4.5, `${theme} ${hue} depth`);
+      assert.ok(contrast(hoverInk, mix(depthColor, colors["--surface-hover"], 0.11)) >= 4.5, `${theme} ${hue} hovered depth`);
       for (const background of [base, selected, colors["--surface-hover"]]) {
         const ink = background === colors["--surface-hover"] ? colors[key + "-hover"] ?? colors[key] : colors[key];
         const tint = mix(ink, background, 0.09);

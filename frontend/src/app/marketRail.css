@@ -17,8 +17,6 @@
   position: relative;
   --wl-up-color: var(--candle-up);
   --wl-down-color: var(--candle-down);
-  --wl-up-text: var(--wl-up-color);
-  --wl-down-text: var(--wl-down-color);
 }
 .right-market-rail.resizing {
   transition: none;

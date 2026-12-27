@@ -105,6 +105,19 @@ test("live and replay top/status adapters share exact source-neutral DOM owners"
   }
 });
 
+test("the rail publishes the selected quote colors even with the watchlist closed", () => {
+  const html = renderToStaticMarkup(
+    <MarketRightRailFrame source="live" views={sampleViews} openViewIds={["order-book"]}
+      upColor="#dc2626" downColor="#16a34a"
+      onToggleView={() => undefined} renderView={id => <span>{id}</span>}
+      layout={{ width: 320, onWidthChange: () => undefined }} />,
+  );
+  assert.match(html, /--wl-up-ink:var\(--quote-red\)/);
+  assert.match(html, /--wl-down-on-tint:var\(--quote-green-on-tint\)/);
+  assert.match(html, /--wl-up-color:#dc2626/);
+  assert.match(html, /--wl-down-color:#16a34a/);
+});
+
 test("live and replay use the same free multi-open scroll accordion", () => {
   for (const source of ["live", "replay"] as const) {
     const html = renderToStaticMarkup(
