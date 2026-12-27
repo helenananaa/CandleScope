@@ -26,6 +26,9 @@ import {
   indicatorOutputReducer,
 } from "./indicatorOutputReducer.js";
 import { buildIndicatorPaneData } from "./indicatorPaneProjection.js";
+import { useIndicatorAppearance } from "./useIndicatorAppearance.js";
+import { studySpec } from "./studyCatalog.js";
+import { useChartStudies } from "./useChartStudies.js";
 import type { IndicatorRuntime } from "./indicatorRuntimeContract.js";
 import type {
   IndicatorDefinition,
@@ -90,6 +93,7 @@ function normalizedScriptLanguage(indicator: IndicatorDefinition): string {
 export function providedBarsIndicatorSupport(
   indicator: IndicatorDefinition,
 ): ProvidedBarsIndicatorSupport {
+  if (studySpec(indicator)) return { supported: true, reason: null };
   const local = {
     ...stripIndicatorRuntimeFields(indicator),
     executionTarget: "local" as const,
@@ -124,6 +128,7 @@ export function providedBarsIndicatorSupport(
 export function prepareProvidedBarsIndicator(
   indicator: IndicatorDefinition,
 ): IndicatorDefinition | null {
+  if (studySpec(indicator)) return stripIndicatorRuntimeFields(indicator);
   const support = providedBarsIndicatorSupport(indicator);
   if (!support.supported) return null;
   const stripped = stripIndicatorRuntimeFields(indicator);
@@ -192,6 +197,8 @@ function useProvidedBarsIndicatorCore({
   }, []);
   const {
     activeIndicators,
+    definitions,
+    replaceIndicators,
     setActiveIndicators,
     addIndicator,
     removeIndicator: removeActiveIndicator,
@@ -313,8 +320,11 @@ function useProvidedBarsIndicatorCore({
     ),
     [clamped.activeIndicators, clamped.outputState],
   );
+  const { displayIndicators, colorPreview, previewIndicatorColor } = useIndicatorAppearance(
+    clamped.activeIndicators, candleUpColor, candleDownColor,
+  );
   const paneData = useMemo(() => buildIndicatorPaneData(
-    clamped.activeIndicators,
+    displayIndicators,
     {
       markers: visibleOutputState.markers,
       fills: visibleOutputState.fills,
@@ -322,9 +332,10 @@ function useProvidedBarsIndicatorCore({
       bgcolors: visibleOutputState.bgcolors,
       drawings: visibleOutputState.drawings,
     },
-  ), [clamped.activeIndicators, visibleOutputState]);
+  ), [displayIndicators, visibleOutputState]);
   const view = useMemo(() => ({
-    activeIndicators: clamped.activeIndicators,
+    activeIndicators: displayIndicators,
+    colorPreview,
     mainOverlayLines: paneData.mainOverlayLines,
     subPanes: paneData.subPanes,
     markers: visibleOutputState.markers,
@@ -336,14 +347,17 @@ function useProvidedBarsIndicatorCore({
     signals: visibleOutputState.signals,
     paramSchemas: visibleOutputState.paramSchemas,
   }), [
-    clamped,
+    colorPreview,
+    displayIndicators,
     paneData,
     visibleOutputState,
   ]);
   const actions = useMemo(() => ({
     addIndicator,
+    replaceIndicators,
     computeAll,
     ensureVisibleIndicatorRange,
+    previewIndicatorColor,
     recompute,
     removeIndicator,
     requestIndicatorRange: EMPTY_RANGE_REQUEST,
@@ -352,8 +366,10 @@ function useProvidedBarsIndicatorCore({
     updateIndicatorScript,
   }), [
     addIndicator,
+    replaceIndicators,
     computeAll,
     ensureVisibleIndicatorRange,
+    previewIndicatorColor,
     recompute,
     removeIndicator,
     toggleVisibility,
@@ -361,11 +377,16 @@ function useProvidedBarsIndicatorCore({
     updateIndicatorScript,
   ]);
 
+  const extended = useChartStudies(view, definitions, {
+    bars, scope:sourceScopeKey, interval, exchange, marketType, symbol, provided:true, visibleThroughSeconds,
+    revision: sourceOrdinal, chartDerived,
+  });
   return {
-    view,
+    view: extended.view,
     actions,
     status: {
-      computing,
+      computing: computing || extended.computing,
+      showComputing: computing || extended.showComputing,
       realtimeMode: "historical-only",
       realtimeSupported: false,
     },

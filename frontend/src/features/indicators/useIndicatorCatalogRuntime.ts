@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocale } from "../../i18n/useLocale.js";
+import { studyPresets, studySpec } from "./studyCatalog.js";
 import {
   deleteCustomIndicator as deleteCustomIndicatorRequest,
   fetchCustomIndicators,
@@ -248,6 +250,7 @@ export function useIndicatorCatalogRuntime({
   }, [isOpen, staticCatalog]);
 
   const resolvePresetForChart = useCallback(async (preset: CatalogIndicator) => {
+    if(studySpec(preset))return {...preset,params:{...preset.params},visible:true};
     if (staticCatalog) {
       return await staticCatalog.resolvePresetForChart(preset);
     }
@@ -306,13 +309,17 @@ export function useIndicatorCatalogRuntime({
   // a close/reopen frame that briefly shows a spinner for catalog data already
   // in memory, while local state remains the source during the first request.
   const cached = staticCatalog ? null : indicatorCatalogStore.getSnapshot();
-  const resolvedPresets = staticCatalog ? [...staticCatalog.presets] : cached?.presets || presets;
+  const resolvedPresets = staticCatalog?.presets ?? cached?.presets ?? presets;
   const resolvedCustomIndicators = staticCatalog ? [] : cached?.customIndicators || customIndicators;
+  const locale=useLocale();
+  const expanded=useMemo(()=>[...resolvedPresets,...studyPresets(locale.startsWith("zh")).filter(
+    study=>!resolvedPresets.some(record=>record.engineName===study.engineName)
+  )],[resolvedPresets,locale]);
 
   return {
     customIndicators: resolvedCustomIndicators,
     deleteCustomIndicator,
-    presets: resolvedPresets,
+    presets: expanded,
     presetsLoading: staticCatalog || cached ? false : presetsLoading,
     removeCustomIndicator,
     resolvePresetForChart,

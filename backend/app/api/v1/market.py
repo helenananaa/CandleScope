@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import math
 import time
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
@@ -11,6 +15,7 @@ from app.data_engine.interval_policy import parse_interval_spec
 
 
 router = APIRouter(prefix="/market", tags=["market"])
+logger = logging.getLogger(__name__)
 
 _DEFAULT_CHANNELS = (
     MarketChannel.MARK_PRICE,
@@ -19,6 +24,67 @@ _DEFAULT_CHANNELS = (
     MarketChannel.OPEN_INTEREST,
     MarketChannel.BASIS,
 )
+
+
+@router.get("/long-short-ratio")
+async def account_ratio(
+    request: Request,
+    symbol: str = Query(..., pattern=r"^[A-Z0-9_]{2,32}$"),
+    period: Literal["5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"] = "1h",
+    exchange: Literal["binance"] = "binance",
+    market_type: Literal["futures"] = "futures",
+    end_ms: int | None = Query(None, gt=0),
+    limit: int = Query(500, ge=1, le=500),
+) -> dict:
+    """USD-M account ratios, using exchange-reported observation timestamps."""
+    from app.core.config import BINANCE_FUTURES_BASE_URL, REQUEST_TIMEOUT, get_effective_proxy
+    from app.exchanges.catalog_http import fetch_catalog_json
+    from app.exchanges.public_admission import PublicDemand, TrafficClass, public_demand
+    from app.exchanges.rate_limits import RateLimitDeferred
+
+    _data_manager(request)
+    end = min(end_ms or int(time.time() * 1000), int(time.time() * 1000))
+    try:
+        deadline = time.monotonic() + min(2, REQUEST_TIMEOUT)
+        demand = PublicDemand(traffic_class=TrafficClass.INTERACTIVE, purpose="account_ratio_history")
+        # Catalog transport releases its permit before deferring. Wait off
+        # the exchange queue only for brief local concurrency contention.
+        with public_demand(demand):
+            for attempt in range(4):
+                try:
+                    rows = await fetch_catalog_json(
+                        exchange=exchange, market_type=market_type,
+                        base_urls=[BINANCE_FUTURES_BASE_URL],
+                        path="/futures/data/globalLongShortAccountRatio",
+                        params={"symbol": symbol, "period": period, "limit": limit, "endTime": end},
+                        timeout_seconds=REQUEST_TIMEOUT, proxy=get_effective_proxy(),
+                    )
+                    break
+                except RateLimitDeferred as exc:
+                    delay = exc.retry_after_seconds
+                    if attempt == 3 or exc.status_code in {418, 429} or time.monotonic() + delay > deadline:
+                        raise
+                    await asyncio.sleep(delay)
+        if not isinstance(rows, list):
+            raise ValueError("Unexpected account ratio response")
+        samples = {}
+        for row in rows:
+            timestamp = int(row["timestamp"])
+            ratio = float(row["longShortRatio"])
+            if row["symbol"] != symbol or not math.isfinite(ratio) or ratio < 0 or timestamp <= 0:
+                raise ValueError("Invalid account ratio sample")
+            if timestamp <= end:
+                samples[timestamp] = ratio
+        return {"data": [{"time": t, "value": samples[t]} for t in sorted(samples)]}
+    except RateLimitDeferred as exc:
+        raise HTTPException(
+            status_code=429,
+            detail="Account ratio is temporarily rate limited",
+            headers={"Retry-After": str(math.ceil(exc.retry_after_seconds))},
+        ) from exc
+    except Exception as exc:
+        logger.warning("Account ratio unavailable (%s, HTTP %s)", type(exc).__name__, getattr(exc, "status_code", None))
+        raise _upstream_http_error("Account ratio", exc) from exc
 
 
 @router.get("/snapshot")

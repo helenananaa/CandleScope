@@ -6,7 +6,7 @@ export function buildStatusBarViewModel({
   marketStatus,
   marketView,
   sessionStatus,
-  indicatorComputing,
+  indicatorComputing, indicatorShowComputing,
 }: AppShellViewModelContext): StatusBarModel {
   const {
     wsStatusLabel,
@@ -27,7 +27,7 @@ export function buildStatusBarViewModel({
     hasMoreLeft: marketStatus.hasMoreLeft,
     historyPreparing: marketStatus.historyPreparing === true,
     ...(marketStatus.historyGap ? { historyGap: marketStatus.historyGap } : {}),
-    indicatorComputing,
+    indicatorComputing: indicatorShowComputing ?? indicatorComputing,
     exchangeCatalogStatus: sessionStatus.exchangeCatalogStatus,
     exchangeLimitations: sessionStatus.exchangeLimitations,
   };

@@ -23,7 +23,7 @@ export function indicatorWarmPlanKey(plan: IndicatorWarmPlan): string {
     && resolveLocalIndicatorExecution(indicator).kind !== "invalid").slice(0, 8).map(indicator => ({
       id: indicator.id, name: indicator.name, engineName: indicator.engineName, kind: indicator.kind,
       is_builtin: indicator.is_builtin, script: indicator.script, language: indicator.language,
-      executionTarget: indicator.executionTarget, securityMode: indicator.securityMode, params: indicator.params,
+      executionTarget: indicator.executionTarget, securityMode: indicator.securityMode, params: buildIndicatorComputeParams(indicator),
     })) });
 }
 

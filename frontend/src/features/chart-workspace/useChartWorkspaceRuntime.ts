@@ -81,6 +81,7 @@ import {
 import {
   applyChartLinkGroupPolicyUpdate,
   applyLinkedIndicatorUpdate,
+  applyMarketStudyEdit,
   applyLinkedSessionUpdate,
   applyLinkedChartSettingsUpdate,
   applyLinkedDrawingVisibility,
@@ -190,6 +191,7 @@ export interface ChartWorkspaceRuntime {
     updateCellAccountOverlay(cellId: ChartCellId, settings: ChartAccountOverlaySettings): void;
     updateCellPriceScale(cellId: ChartCellId, priceScale: ChartCellPriceScale): void;
     updateCellIndicators(cellId: ChartCellId, indicators: IndicatorDefinition[]): void;
+    updateCellMarketStudies(cellId: ChartCellId, edit: import("../indicators/marketStudySettings.js").MarketStudyEdit): void;
     updateCellStrategyTesterMode(cellId: ChartCellId, mode: "NATIVE" | "CANDLESCOPE"): void;
     updateCellNativeStrategies(cellId: ChartCellId, strategies: NativeStrategyCollection): void;
     updateCellStrategyAttachment(
@@ -979,6 +981,10 @@ export function useChartWorkspaceRuntime(
     });
   }, [updateActiveDocument]);
 
+  const updateCellMarketStudies = useCallback((cellId: ChartCellId, edit: import("../indicators/marketStudySettings.js").MarketStudyEdit) => {
+    updateActiveDocument(current => applyMarketStudyEdit(current, cellId, edit));
+  }, [updateActiveDocument]);
+
   const updateCellIndicators = useCallback((
     cellId: ChartCellId,
     indicators: IndicatorDefinition[],
@@ -1204,6 +1210,7 @@ export function useChartWorkspaceRuntime(
       updateCellAccountOverlay,
       updateCellPriceScale,
       updateCellIndicators,
+      updateCellMarketStudies,
       updateCellStrategyAttachment,
       removeCellRetiredStrategyAttachment,
       updateCellNativeStrategies,

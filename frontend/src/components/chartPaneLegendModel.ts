@@ -106,7 +106,7 @@ export function resolveChartPaneLegendValues(
 ): ChartPaneLegendValue[] {
   return (lines || []).map((line, index) => {
     const point = crosshairTime === null
-      ? latestFinitePoint(line.data)
+      ? line.latestValueMissing ? null : latestFinitePoint(line.data)
       : exactFinitePoint(line.data, line.inputAxis === "display-ordinal"
         ? (typeof crosshairTime === "object" ? crosshairTime.order + 1 : Number.NaN)
         : sourceTimeFromChartTime(crosshairTime) ?? Number.NaN);
@@ -114,7 +114,7 @@ export function resolveChartPaneLegendValues(
       ? partialSeedRangeAt(line.partialSeed, sourceTimeFromChartTime(crosshairTime ?? point.time))
       : null;
     return {
-      color: point?.color || line.color || null,
+      color: point?.color && point.color!=="transparent" ? point.color : line.color || null,
       id: legendLineId(line, index),
       indicatorId: legendIndicatorId(line),
       label: legendLineLabel(line, index),

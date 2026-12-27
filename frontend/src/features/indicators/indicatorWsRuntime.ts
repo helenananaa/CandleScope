@@ -61,7 +61,7 @@ export function buildIndicatorWsSignature(
         stringSignature(indicator.script || ""),
         indicator.language || "",
         indicator.securityMode || "",
-        JSON.stringify(indicator.params || {}),
+        JSON.stringify(buildIndicatorComputeParams(indicator)),
       ].join(":"),
     )
     .join("|");
@@ -247,6 +247,11 @@ function parseIndicatorWsRecord(value: unknown): IndicatorWsMessage {
     record.clientId,
     `${path}.clientId`,
   );
+  // Unsubscribe ACKs share the socket sequence with value frames. Dropping
+  // one as an unknown payload makes a normal edit look like lost data.
+  if (type === "indicator.unsubscribed") {
+    return { type, clientId, ...(seq !== undefined ? { seq } : {}) };
+  }
   if (
     type === "indicator.snapshot" ||
     type === "indicator.patch" ||
@@ -491,6 +496,7 @@ export function dispatchIndicatorWsMessage(
   switch (message.type) {
     case "heartbeat":
     case "connected":
+    case "indicator.unsubscribed":
       return false;
     case "indicator.snapshot":
       handlers.onSnapshot?.(message.clientId, message);

@@ -47,6 +47,8 @@ test("copy split duplicates cell configuration into the first unused stable cell
   const document = createDefaultChartWorkspace();
   cellOf(document, "cell-1").linkGroupId = DEFAULT_CHART_LINK_GROUP_ID;
   cellOf(document, "cell-1").indicators = [{ id: "copy-me", params: { length: 21 } }];
+  cellOf(document, "cell-1").marketStudies = [{ id: "market:funding-rate", visible: false }];
+  cellOf(document, "cell-1").indicatorPaneLayout = { order: ["main", "advanced-funding"], heights: [480, 120] };
   cellOf(document, "cell-1").strategyAttachment = {
     schemaVersion: 1,
     strategyDraftId: "draft-12345678",
@@ -69,6 +71,10 @@ test("copy split duplicates cell configuration into the first unused stable cell
   assert.deepEqual(cellOf(result.document, "cell-2").session, cellOf(document, "cell-1").session);
   assert.deepEqual(cellOf(result.document, "cell-2").indicators, cellOf(document, "cell-1").indicators);
   assert.notEqual(cellOf(result.document, "cell-2").indicators, cellOf(document, "cell-1").indicators);
+  for (const key of ["marketStudies", "indicatorPaneLayout"] as const) {
+    assert.deepEqual(cellOf(result.document, "cell-2")[key], cellOf(document, "cell-1")[key]);
+    assert.notEqual(cellOf(result.document, "cell-2")[key], cellOf(document, "cell-1")[key]);
+  }
   assert.deepEqual(
     cellOf(result.document, "cell-2").strategyAttachment,
     cellOf(document, "cell-1").strategyAttachment,
@@ -84,6 +90,8 @@ test("blank split keeps market context while clearing links, indicators, and pri
   cellOf(document, "cell-1").linkGroupId = DEFAULT_CHART_LINK_GROUP_ID;
   cellOf(document, "cell-1").priceScale = { invertScale: true, priceScaleMode: 2 };
   cellOf(document, "cell-1").indicators = [{ id: "do-not-copy" }];
+  cellOf(document, "cell-2").marketStudies = [{ id: "trade-flow:cvd", visible: true }];
+  cellOf(document, "cell-2").indicatorPaneLayout = { order: ["trade-flow-cvd", "main"], heights: [100, 440] };
   cellOf(document, "cell-1").strategyAttachment = {
     schemaVersion: 1,
     strategyDraftId: "draft-12345678",
@@ -103,6 +111,8 @@ test("blank split keeps market context while clearing links, indicators, and pri
   assert.deepEqual(blank.session, cellOf(document, "cell-1").session);
   assert.equal(blank.linkGroupId, null);
   assert.deepEqual(blank.indicators, []);
+  assert.deepEqual(blank.marketStudies, []);
+  assert.equal(blank.indicatorPaneLayout, undefined);
   assert.deepEqual(blank.priceScale, { invertScale: false, priceScaleMode: 0 });
   assert.equal(blank.strategyAttachment, null);
   assert.notEqual(blank.drawingLayerSet, cellOf(document, "cell-1").drawingLayerSet);

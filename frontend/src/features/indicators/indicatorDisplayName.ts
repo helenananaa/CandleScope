@@ -1,4 +1,5 @@
-import { t, type MessageKey } from "../../i18n/index.js";
+import { t, getLocale, type MessageKey } from "../../i18n/index.js";
+import { studySpec } from "./studyCatalog.js";
 import type { IndicatorDefinition } from "./indicatorTypes.js";
 
 const NAMES: Record<string, MessageKey> = {
@@ -14,6 +15,8 @@ const DESCRIPTIONS: Record<string, MessageKey> = {
 
 export function indicatorDisplayName(indicator: Pick<IndicatorDefinition, "id" | "name" | "engineName">): string {
   const engine = indicator.engineName?.toUpperCase() || "";
+  const study=studySpec(indicator);
+  if(study)return getLocale().startsWith("zh")?study.zh+" ("+study.code.replaceAll("_"," ")+")":study.en;
   return Object.hasOwn(NAMES, engine) ? t(NAMES[engine]!) : indicator.name || indicator.id;
 }
 

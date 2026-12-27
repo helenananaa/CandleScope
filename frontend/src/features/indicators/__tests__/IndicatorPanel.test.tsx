@@ -27,6 +27,26 @@ function panel() {
     onUpdateParams={() => undefined} onUpdateScript={() => undefined} computing={false} />);
 }
 
+test("unavailable market data can be added, and a dormant selection can also be removed",()=>{
+  for(const added of [false,true]){
+    const html=renderToStaticMarkup(<IndicatorPanel isOpen onClose={()=>undefined}
+      staticCatalog={{presets,resolvePresetForChart:item=>item as IndicatorPreset}}
+      activeIndicators={[]} onAddIndicator={()=>undefined} onRemoveIndicator={()=>undefined}
+      onToggleVisibility={()=>undefined} onUpdateParams={()=>undefined} onUpdateScript={()=>undefined}
+      marketStudies={[{id:"market:funding-rate", name:"资金费率",supported:false,unsupportedReason:"仅合约市场支持",added,visible:added}]}
+      onAddMarketStudy={()=>undefined} onRemoveMarketStudy={()=>undefined}
+      studyDormancy={{OI_DELTA:"仅合约市场支持"}} computing={false} />);
+    for(const id of ['data-market-study-id="market:funding-rate"','data-indicator-id="study-oi_delta"']){
+      const row=html.split(id)[1]!.split("</li>")[0]!;
+      assert.match(row,/休眠/);
+      assert.match(row,/仅合约市场支持/);
+      const button=row.match(/<button[^>]*indicator-add-btn[^>]*>/)?.[0];
+      assert.ok(button);
+      assert.doesNotMatch(button,/disabled/);
+    }
+  }
+});
+
 test("the indicator drawer has kit tabs, a kit create button and the shared resize handle", () => {
   const html = panel();
   assert.equal((html.match(/role="tab"/g) ?? []).length, 2);
@@ -36,13 +56,17 @@ test("the indicator drawer has kit tabs, a kit create button and the shared resi
   assert.equal(html.match(/style="[^"]*"/g)?.join(" "), 'style="width:400px"', "only the drawer width is inline");
 });
 
-test("a library row is the name, one line of description and pane, and one add toggle", () => {
+test("a library row allows favoriting and adding more instances of a builtin", () => {
   const html = panel();
   assert.match(html, /<span class="indicator-row-desc">Simple Moving Average · 主图<\/span>/);
   assert.match(html, /<span class="indicator-row-desc">Relative Strength Index · 副图<\/span>/);
   assert.doesNotMatch(html, /内置|indicator-badge-/, "no 内置 or pane pills");
-  assert.match(html, /data-indicator-id="ma"[^]*?aria-pressed="true"[^>]*aria-label="从图表移除"|data-indicator-id="ma"[^]*?aria-label="从图表移除"[^>]*aria-pressed="true"/);
-  assert.match(html, /data-indicator-id="rsi"[^]*?aria-pressed="false"[^>]*aria-label="添加到图表"|data-indicator-id="rsi"[^]*?aria-label="添加到图表"[^>]*aria-pressed="false"/);
+  const row = (id: string) => html.split('data-indicator-id="' + id + '"')[1]!.split("</li>")[0]!;
+  assert.match(row("ma"), /data-active="true".*?×1.*?aria-label="再添加一个"/s);
+  assert.match(row("ma"), /indicator-favorite.*?aria-label="收藏".*?aria-pressed="false"/s);
+  assert.doesNotMatch(row("ma"), /从图表移除/);
+  assert.match(row("rsi"), /aria-label="添加到图表"/);
+  assert.match(row("study-kdj"), /随机指标 \(KDJ\)/);
 });
 
 function editor(readOnly: boolean) {

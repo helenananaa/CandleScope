@@ -13,6 +13,9 @@ import { SharedIndicatorStreamCoordinator } from "../../features/indicators/shar
 import type { IndicatorStreamSocket } from "../../features/indicators/indicatorStreamConnection.js";
 import type { IndicatorSubscribeMessage } from "../../features/indicators/indicatorTypes.js";
 import { useIndicatorRuntime } from "../../features/indicators/useIndicatorRuntime.js";
+import { useProvidedBarsIndicatorRuntime } from "../../features/indicators/useProvidedBarsIndicatorRuntime.js";
+import { studyPresets } from "../../features/indicators/studyCatalog.js";
+import { IndicatorColorInput } from "../../features/indicators/IndicatorColorInput.js";
 import { createActiveIndicatorPersistence } from "../../features/indicators/activeIndicatorStore.js";
 import { computeFrontendScript } from "../../features/indicators/frontendScriptRuntime.js";
 import { routeIndicatorComputeBatch } from "../../features/indicators/frontendScriptBatch.js";
@@ -70,7 +73,7 @@ export async function checkIndicatorDataFlow() {
       "bar.created", wire(symbol), Number(rows.at(-1)!.time) * 1000);
     assert(market.cache.planHistory(identity(symbol), 500).action === "reuse", "fixture health missing");
   }
-  let browserExecutions = 0, hostedExecutions = 0, missingRangeExecutions = 0;
+  let browserExecutions = 0, hostedExecutions = 0, missingRangeExecutions = 0, colorCommits = 0;
   let backendAvailable = false, backendFailures = 0;
   let cancelNextBrowser = false;
   const sockets: ControlledSocket[] = [];
@@ -177,7 +180,16 @@ export async function checkIndicatorDataFlow() {
     useLayoutEffect(() => { latest.set(host.id, runtime); });
     useEffect(() => { host.candle.setData(rows.map(row => ({ time: Number(row.time) as UTCTimestamp, open: row.open!, high: row.high!, low: row.low!, close: row.close! }))); }, [host, rows]);
     useEffect(() => { host.line.setData((runtime.view.activeIndicators[0]?.lines?.[0]?.data || []).map(point => ({ time: Number(point.time) as UTCTimestamp, value: Number(point.value) }))); }, [host, runtime.view.activeIndicators]);
-    return <output>{runtime.view.activeIndicators[0]?.lines?.[0]?.data.at(-1)?.value}</output>;
+    const editable = runtime.view.activeIndicators.find(item => item.id === "shared-left");
+    return <>
+      <output>{runtime.view.activeIndicators[0]?.lines?.[0]?.data.at(-1)?.value}</output>
+      {editable && <IndicatorColorInput indicator={editable} paramKey="color" value={String(editable.params?.color ?? "#777777")}
+        onPreview={runtime.actions.previewIndicatorColor}
+        onCommit={(item, key, color) => {
+          colorCommits++;
+          runtime.actions.updateIndicatorParams(item.id, { ...item.params, [key]: color });
+        }} />}
+    </>;
   }
   const render = (symbol = "BTCUSDT", revision = 1, rightRevision = 1) => flushSync(() => root.render(<MarketDataWorkspaceContext.Provider value={resources}>
     <Cell index={0} symbol={symbol} revision={revision} /><Cell index={1} symbol="BTCUSDT" revision={rightRevision} />
@@ -265,6 +277,65 @@ export async function checkIndicatorDataFlow() {
       "late join discarded the first chart's historical output");
     assert(JSON.stringify(hosts[1]!.chart.timeScale().getVisibleRange()) === viewport, "late join moved the independent viewport");
     checks.push("two real hosted React runtimes share one wire; late join receives a fresh ACK and preserves prior history/viewport");
+    const beforeStyle = { requests: hostedExecutions, subscriptions: socket.subscribeCount };
+    const input = rootHost.querySelector<HTMLInputElement>('input[type="color"]')!;
+    const samples: string[] = [];
+    const releasePreview = latest.get("left")!.view.colorPreview!.subscribe((edit, restore) => {
+      if (!restore) samples.push(edit.color);
+    });
+    input.focus();
+    const writeColor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    for (let i = 0; i < 40; i++) {
+      writeColor.call(input, "#" + (0xaa0000 + i).toString(16));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    await new Promise(requestAnimationFrame);
+    assert(samples.length === 1 && samples[0] === "#aa0027" && !colorCommits, "color drag did not coalesce into a local preview");
+    input.blur();
+    await until(() => hosted("left")?.lines?.[0]?.color === "#aa0027", "last color did not reach the rendered line");
+    await delay(380);
+    releasePreview();
+    assert(Number(colorCommits) === 1 && hosted("right")?.lines?.[0]?.color !== "#aa0027", "appearance escaped into a shared cache");
+    assert(socket.subscribeCount === beforeStyle.subscriptions && hostedExecutions === beforeStyle.requests,
+      "appearance-only edit restarted a subscription or fetched history");
+    checks.push("40 color samples produce one frame preview and one edit without touching the shared calculation");
+    const kdj = studyPresets(true).find(study => study.engineName === "KDJ")!;
+    const donchian = studyPresets(true).find(study => study.engineName === "DONCHIAN")!;
+    flushSync(() => latest.get("left")!.actions.addIndicator(donchian));
+    assert(latest.get("left")!.status.computing && latest.get("left")!.status.showComputing === false,
+      "a fast first publication flashed the computing badge");
+    const channel = () => latest.get("left")!.view.activeIndicators.find(item => item.id === donchian.id);
+    await until(() => !!channel()?.lines?.[0]?.data.length, "first Donchian result was not published");
+    flushSync(() => latest.get("left")!.actions.updateIndicatorParams(donchian.id, { ...donchian.params, period: 15 }));
+    assert(latest.get("left")!.status.computing && latest.get("left")!.status.showComputing === false,
+      "recalculating the channel with existing results showed foreground progress");
+    await until(() => !latest.get("left")!.status.computing, "channel did not finish recalculating");
+    flushSync(() => latest.get("left")!.actions.removeIndicator(donchian.id));
+    checks.push("Donchian updates track readiness without foreground progress");
+    const instances = () => latest.get("left")!.view.activeIndicators.filter(item => item.engineName === "KDJ");
+    flushSync(() => {
+      latest.get("left")!.actions.addIndicator(kdj);
+      latest.get("left")!.actions.addIndicator(kdj);
+    });
+    const studyCount = windows[0]!.get("BTCUSDT")!.snapshot().length;
+    assert(studyCount >= 500, "missing chart study input history");
+    await until(() => instances().length === 2 && instances().every(item => item.lines?.[0]?.data.length === studyCount-8),
+      "KDJ instances did not publish the complete worker result").catch(error=>{
+        throw new Error(String(error)+JSON.stringify([studyCount,instances().map(item=>[item.id,item.lines?.[0]?.data.length,item.error])]));
+      });
+    const [fast, slow] = instances();
+    assert(fast!.id !== slow!.id && latest.get("left")!.view.subPanes.filter(p => p.id.includes("study-kdj")).length === 2,
+      "duplicates shared a pane or ID");
+    flushSync(() => latest.get("left")!.actions.updateIndicatorParams(slow!.id, {...slow!.params,period:18,plotColor0:"#aabbcc"}));
+    await until(() => instances()[1]?.lines?.[0]?.data.length === studyCount-17, "editing a duplicate did not change its warm-up");
+    assert(instances()[0]?.lines?.[0]?.data.length === studyCount-8 && instances()[1]?.lines?.[0]?.color === "#aabbcc",
+      "per-instance period or color was lost");
+    flushSync(() => latest.get("left")!.actions.removeIndicator(fast!.id));
+    assert(instances().length === 1 && instances()[0]?.id === slow!.id, "removing one study removed its sibling");
+    flushSync(() => latest.get("left")!.actions.removeIndicator(slow!.id));
+    assert(socket.subscribeCount === beforeStyle.subscriptions && hostedExecutions === beforeStyle.requests,
+      "chart studies were submitted to hosted computation");
+    checks.push("native worker duplicates have independent panes, settings and removals without hosted requests");
     const privateDefinition = () => latest.get("right")?.view.activeIndicators.find(item => item.id === "private-cache");
     flushSync(() => latest.get("right")!.actions.addIndicator({ id: "private-cache", name: "Private projection",
       language: "python", script: "private projection fixture", executionTarget: "hosted", params: { period: 20 }, visible: true }));
@@ -398,6 +469,30 @@ export async function checkIndicatorDataFlow() {
     assert(!sockets.some(item => [...item.subscriptions.values()].some(message => message.symbol === "GAPPEDUSDT")),
       "unresolved backend range opened a live indicator subscription");
     checks.push("an actual backend missing-range response still defers the hosted stream after sparse input admission");
+    const replayRoot = createRoot(document.createElement("div"));
+    function ReplayCell({ count }: { count: number }) {
+      const runtime = useProvidedBarsIndicatorRuntime({
+        ...identity("BTCUSDT"), bars: corpus.get("BTCUSDT")!, datasetKey:"local-replay",
+        sourceScopeKey:"local-replay", sourceOrdinal:count, visibleThroughSeconds:start+(count-1)*60, seriesReady:1,
+      });
+      useLayoutEffect(() => { latest.set("replay",runtime); });
+      return null;
+    }
+    try {
+      const reveal = (count:number) => flushSync(() => replayRoot.render(<ReplayCell count={count}/>));
+      const replayData=()=>latest.get("replay")!.view.subPanes[0]?.lines[0]?.data??[];
+      reveal(180);
+      flushSync(()=>latest.get("replay")!.actions.addIndicator(kdj));
+      await until(()=>replayData().length===172,"replay worker did not honor the first reveal boundary");
+      reveal(400);
+      assert(latest.get("replay")!.status.computing && latest.get("replay")!.status.showComputing === false,
+        "a replay update surfaced background worker progress");
+      reveal(25);
+      assert(replayData().every(point=>point.time<=start+24*60),"a backward seek exposed the old worker result");
+      await until(()=>replayData().length===17,"late worker results overwrote a replay seek");
+      assert(replayData().at(-1)?.time===start+24*60,"replay worker used unrevealed bars");
+      checks.push("native study replay stays within the revealed prefix on both forward and backward seeks");
+    } finally {flushSync(()=>replayRoot.unmount());}
     return { checks, browserExecutions, hostedExecutions, diagnostics: dataFlow.diagnostics(), streams: streams.diagnostics() };
   } finally {
     controller.releaseAll(); flushSync(() => root.unmount()); rootHost.remove();

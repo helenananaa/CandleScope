@@ -7,6 +7,8 @@ import {
   reconcilePersistedIndicatorDefinitions,
 } from "../activeIndicatorStore.js";
 import { mergeIndicatorLines } from "../indicatorPayloadRuntime.js";
+import { hydrateIndicatorDefinitionsFromCache, pendingDisplayLines } from "../indicatorHydrationRuntime.js";
+import { buildIndicatorPaneData } from "../indicatorPaneProjection.js";
 import { buildIndicatorComputeJobKey, createIndicatorComputeJobCoordinator } from "../indicatorComputeJobRuntime.js";
 
 test("a changed program cannot retain removed plots when its first range patch arrives", () => {
@@ -50,6 +52,41 @@ test("an external durable edit replaces stale live indicator definitions", () =>
   const reconciled = reconcilePersistedIndicatorDefinitions(current, persisted);
   assert.deepEqual(reconciled, persisted);
   assert.notEqual(reconciled, persisted);
+});
+
+test("linked RSI parameters keep both pane identities and never feed old points into new history", () => {
+  const line = { pane: "separate", outputName: "rsi", data: [{ time: 10, value: 50 }] };
+  const rsi = { id: "rsi", engineName: "RSI", params: { period: 14 }, lines: [line] };
+  const macd = { id: "macd", engineName: "MACD", lines: [{ ...line, outputName: "hist" }] };
+  let requested = 0;
+  const edited = reconcilePersistedIndicatorDefinitions([rsi, macd], [
+    { id: rsi.id, engineName: rsi.engineName, params: { period: 16 } },
+    { id: macd.id, engineName: macd.engineName },
+  ], undefined, () => { requested++; });
+  assert.equal(requested, 1);
+  assert.equal(edited[1], macd);
+  const hydrated = hydrateIndicatorDefinitionsFromCache(edited, [], { changedIds: new Set(["rsi"]) });
+  assert.equal(hydrated[1], macd);
+  assert.deepEqual(hydrated[0]!.lines![0]!.data, []);
+  assert.deepEqual(buildIndicatorPaneData(hydrated).subPanes.map(pane => pane.id), ["separate-rsi", "separate-macd"]);
+
+  const empty = hydrated[0]!.lines!;
+  const pending = { empty, previous: rsi.lines };
+  assert.equal(pendingDisplayLines(hydrated[0]!, pending), rsi.lines);
+  assert.equal(pendingDisplayLines({ ...hydrated[0]!, error: "unavailable" }, pending), empty);
+  assert.deepEqual(pendingDisplayLines({ ...hydrated[0]!, lines: [] }, pending), []);
+  const fresh = mergeIndicatorLines(empty, [{ ...line, data: [{ time: 20, value: 51 }] }]);
+  assert.deepEqual(pendingDisplayLines({ ...hydrated[0]!, lines: fresh }, pending)![0]!.data, [{ time: 20, value: 51 }]);
+});
+
+test("an appearance-only linked edit keeps cell-local data without forcing a computation", () => {
+  const rsi = { id: "rsi", engineName: "RSI", params: { period: 14, color: "#112233" },
+    lines: [{ pane: "separate", data: [{ time: 20, value: 40 }] }] };
+  const [next] = reconcilePersistedIndicatorDefinitions([rsi], [
+    { id: "rsi", engineName: "RSI", params: { period: 14, color: "#ff4400" } },
+  ], undefined, () => assert.fail("style invalidated computation"));
+  assert.equal(next!.lines, rsi.lines);
+  assert.equal(next!.params!.color, "#ff4400");
 });
 
 test("controlled runtime line updates stay live without becoming workspace edits", () => {

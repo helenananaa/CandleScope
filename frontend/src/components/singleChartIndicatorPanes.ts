@@ -5,6 +5,10 @@ import {
   buildAllowedTimeKeys,
 } from "../chart-adapter/chartSeriesData.js";
 import type { IndicatorSubPane } from "../features/indicators/indicatorPaneProjection.js";
+import type { IndicatorColorPreview } from "../features/indicators/indicatorAppearance.js";
+import type {
+  IndicatorLine as ChartLine, IndicatorSeriesHandle, NormalizedIndicatorSeriesEntry,
+} from "../chart-adapter/chartAdapterTypes.js";
 import type {
   IndicatorBgColor, IndicatorFill, IndicatorHLine, IndicatorLine, IndicatorMarker,
 } from "../features/indicators/indicatorTypes.js";
@@ -20,6 +24,48 @@ export interface PaneDescriptor {
   fills: IndicatorFill[];
   hlines: IndicatorHLine[];
   bgcolors: ReturnType<typeof alignIndicatorBgcolorsToTimes>;
+}
+
+/** Preview against the last committed series, without changing the chart's
+ * reconciliation ledger, shared time scale, or any other indicator. */
+export function previewIndicatorSeriesColor(
+  entries: readonly {
+    series: Pick<IndicatorSeriesHandle, "applyOptions" | "setData">;
+    lineConfig: ChartLine;
+    data: NormalizedIndicatorSeriesEntry[];
+  }[],
+  { id, key, color }: IndicatorColorPreview,
+  restore: boolean,
+) {
+  for (const { lineConfig: line, data, series } of entries) {
+    if (line.indicatorId !== id) continue;
+    if(line.type==="histogram"&&line.outputName==="Funding %"&&key.startsWith("plotColor")){
+      series.setData(restore ? data : data.map(point=>{
+        if(point.value===undefined||(point.value<0)!==(key==="plotColor1"))return point;
+        return {...point,color};
+      }));
+      continue;
+    }
+    if(key.startsWith("plotColor") && key!==line.localId)continue;
+    if (line.type === "histogram") {
+      if(key.startsWith("plotColor")){
+        series.applyOptions({color:restore?line.color??"#497df4":color});
+        continue;
+      }
+      const up = key === "hist_up_color" || key === "up_color";
+      const volume = line.pane === "volume";
+      series.setData(restore ? data : data.map(point => {
+        if (point.value === undefined) return point;
+        const positive = volume ? point.color === line.color : point.value >= 0;
+        return up === positive ? { ...point, color } : point;
+      }));
+    } else {
+      const output = (line.outputName || line.localId || line.id || "").toLowerCase();
+      if (key === "color" || key === "color_" + output || key===line.localId) {
+        series.applyOptions({ color: restore ? line.color || "#f59e0b" : color });
+      }
+    }
+  }
 }
 
 function paneKeyForItem(item: { pane?: string; indicatorId?: string } | null | undefined): string {

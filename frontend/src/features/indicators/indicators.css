@@ -1,5 +1,34 @@
 /* Indicator panel and editor. */
 
+.indicator-library-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--surface-0);
+}
+.indicator-library-nav .ui-btn {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+}
+.indicator-library-nav .ui-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent-blue) 13%, transparent);
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+.indicator-templates { display: grid; gap: 12px; }
+.indicator-templates strong { overflow-wrap: anywhere; }
+.indicator-library-query, .indicator-templates form {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.indicator-library-query select { max-width: 116px; }
+.indicator-favorite[aria-pressed="true"] svg { fill: currentColor; color: var(--accent-blue); }
+
 .indicator-badge {
   position: absolute;
   top: -2px;
@@ -75,6 +104,11 @@
 }
 
 /* ── Indicator drawer ───────────────────────────────────── */
+.indicator-panel .right-drawer-heading {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+}
 .indicator-panel-heading:empty { display: none; }
 .indicator-panel-heading {
   display: flex;

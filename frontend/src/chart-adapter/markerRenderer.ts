@@ -114,7 +114,6 @@ export function renderMarkers({
     });
   }
   if (!targetSeries) return;
-  const series = targetSeries;
 
   if (
     markerStateRef.current.target === targetSeries
@@ -123,37 +122,35 @@ export function renderMarkers({
     return;
   }
 
-  function getPlugin(): ISeriesMarkersPluginApi<ChartTime> {
-    const currentTarget = markerTargetRef.current;
-    if (currentTarget?.series === series) {
-      return currentTarget.plugin;
+  // Lightweight Charts reads series.data() on every marker paint, even for
+  // an empty marker set. Do not attach that renderer to an ordinary pane.
+  const allMarkers = flattenIndicatorMarkers(indicatorMarkers ?? []);
+  if (!allMarkers.length) {
+    if (markerTargetRef.current) {
+      try { markerTargetRef.current.plugin.detach(); } catch (err) { onError?.(err); }
+      markerTargetRef.current = null;
     }
-    const plugin = createSeriesMarkers(series, []);
-    markerTargetRef.current = { series, plugin };
-    return plugin;
-  }
-
-  if (!indicatorMarkers || indicatorMarkers.length === 0) {
     const markerState = markerStateRef.current;
     if (markerState.target !== targetSeries || markerState.state !== "empty") {
-      try { getPlugin().setMarkers([]); } catch { /* */ }
-      markerStateRef.current = { target: targetSeries, state: "empty", source: indicatorMarkers };
       recordPerfEvent("chart.markerSeries.clear", {
         paneId,
         reason: "empty",
       });
     }
+    markerStateRef.current = { target: targetSeries, state: "empty", source: indicatorMarkers };
     return;
   }
 
-  const allMarkers = flattenIndicatorMarkers(indicatorMarkers);
-
   try {
-    getPlugin().setMarkers(allMarkers);
+    if (!markerTargetRef.current) {
+      markerTargetRef.current = { series: targetSeries, plugin: createSeriesMarkers(targetSeries, allMarkers) };
+    } else {
+      markerTargetRef.current.plugin.setMarkers(allMarkers);
+    }
     markerStateRef.current = { target: targetSeries, state: "markers", source: indicatorMarkers };
     recordPerfEvent("chart.markerSeries.setMarkers", {
       paneId,
-      groups: indicatorMarkers.length,
+      groups: indicatorMarkers?.length ?? 0,
       markers: allMarkers.length,
     });
   } catch (err) {

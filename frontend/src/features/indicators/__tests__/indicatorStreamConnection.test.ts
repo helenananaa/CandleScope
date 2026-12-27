@@ -450,6 +450,32 @@ test("unexpected closes reconnect with bounded backoff and restore the desired s
   controller.close();
 });
 
+test("a sequenced unsubscribe ACK during an edit does not resubscribe unrelated indicators", () => {
+  const socket = new FakeSocket();
+  const timers = createTimers();
+  const received: string[] = [];
+  const controller = new IndicatorStreamConnection({
+    url: "ws://example/indicators", subscriptionAckTimeoutMs: 0,
+    socketFactory: () => socket, onMessage: message => received.push(message.type),
+    onParseError: error => assert.fail(error.message),
+    setTimer: timers.setTimer, clearTimer: timers.clearTimer,
+  });
+  const old = subscription("rsi:14");
+  old.clientId = old.message.clientId = "old-rsi";
+  controller.setSubscriptions([subscription(), old]);
+  controller.start();
+  socket.open();
+  socket.message({ type: "indicator.subscribed", clientId: "vol", seq: 1 });
+  socket.message({ type: "indicator.subscribed", clientId: "old-rsi", seq: 2 });
+  controller.setSubscriptions([subscription()]);
+  socket.message({ type: "indicator.unsubscribed", clientId: "old-rsi", seq: 3 });
+  socket.message({ type: "indicator.preview", clientId: "vol", values: { volume: 12 }, barTime: 1700000000, seq: 4 });
+  assert.deepEqual(received, ["indicator.subscribed", "indicator.subscribed", "indicator.preview"]);
+  assert.equal(timers.timers.length, 0);
+  assert.equal(socket.sent.length, 3);
+  controller.close();
+});
+
 test("a sequence gap forces an idempotent hosted resubscribe", () => {
   const sockets: FakeSocket[] = [];
   const timers = createTimers();

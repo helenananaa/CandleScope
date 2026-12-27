@@ -7,6 +7,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { chartIndicatorSelection } from "../indicators/chartIndicatorInput.js";
+import {
+  isMarketStudyId,
+  selectedPreference,
+  type MarketStudyControl,
+} from "../indicators/marketStudySettings.js";
 import { replaySyntheticSource } from "./replaySyntheticSource.js";
 import type { ChartSettings } from "../settings/chartAppearanceSettings.js";
 import { useReplayCanonicalIndicatorCompute } from "./useReplayCanonicalIndicatorCompute.js";
@@ -31,7 +36,6 @@ import {
   KLINE_ORDER_FLOW_INDICATOR_DEFINITIONS,
 } from "../indicators/klineOrderFlowStudy.js";
 import type {
-  KlineOrderFlowIndicatorId,
   KlineOrderFlowIndicatorKey,
 } from "../indicators/klineOrderFlowStudy.js";
 import type {
@@ -124,6 +128,7 @@ interface ReplayOrderFlowPreferences {
 }
 
 export interface ReplaySharedIndicatorRuntime {
+  readonly marketControl?: MarketStudyControl | undefined;
   readonly view: IndicatorRuntime["view"];
   readonly actions: IndicatorRuntime["actions"];
   readonly status: IndicatorRuntime["status"] & {
@@ -334,6 +339,7 @@ export function useReplayIndicatorSample(runtime: ReplayRuntime, viewer: ReplayV
   // Capture input rows with this exact displayed observation. A delayed
   // calculation must never read a newer mutable window using an older cursor.
   const currentIndicatorBars = useMemo(() => {
+    void sourceScopeKey;
     void seriesRevision;
     void sourceSequence;
     return selectRevealedIndicatorBars(excludeIncompleteReplayHistory(seriesStore.snapshot(), cursorMs), cursorMs);
@@ -445,6 +451,7 @@ export function useReplaySharedIndicatorRuntime(
   runScope: string,
   cellPersistence?: ActiveIndicatorPersistence,
   appearance: Partial<ChartSettings> = {},
+  marketControl?: MarketStudyControl,
 ): ReplaySharedIndicatorRuntime {
   const locale = useLocale();
   const seriesStore = viewer.seriesStore;
@@ -544,13 +551,17 @@ export function useReplaySharedIndicatorRuntime(
       : Math.floor(indicatorCursorMs / 1_000),
   });
 
-  const [orderFlowPreferences, setOrderFlowPreferences] =
+  const [localPreferences, setOrderFlowPreferences] =
     useState<ReplayOrderFlowPreferences>(
       () => loadReplayOrderFlowPreferences(resolvedRunScope),
     );
   useEffect(() => {
-    saveReplayOrderFlowPreferences(resolvedRunScope, orderFlowPreferences);
-  }, [orderFlowPreferences, resolvedRunScope]);
+    if (!marketControl) saveReplayOrderFlowPreferences(resolvedRunScope, localPreferences);
+  }, [localPreferences, resolvedRunScope, marketControl]);
+  const orderFlowPreferences = useMemo(() => marketControl ? {
+    cvd: selectedPreference(marketControl.items, "trade-flow:cvd"),
+    delta: selectedPreference(marketControl.items, "trade-flow:delta"),
+  } : localPreferences, [marketControl, localPreferences]);
   const orderFlowProjection = useMemo(
     () => {
       void sourceScopeKey;
@@ -558,8 +569,11 @@ export function useReplaySharedIndicatorRuntime(
     },
     [sourceScopeKey],
   );
-  const orderFlowEnabled = orderFlowPreferences.cvd.added
-    || orderFlowPreferences.delta.added;
+  const orderFlowBarCount = indicatorBars.filter(hasOrderFlow).length;
+  const orderFlowSupported = orderFlowBarCount > 0;
+  const orderFlowEnabled = orderFlowSupported && KLINE_ORDER_FLOW_INDICATOR_DEFINITIONS.some(
+    ({ key }) => orderFlowPreferences[key].added && orderFlowPreferences[key].visible,
+  );
   const projectedOrderFlowPanes = useMemo(() => orderFlowProjection.project({
     bars: indicatorBars,
     enabled: orderFlowEnabled,
@@ -586,39 +600,33 @@ export function useReplaySharedIndicatorRuntime(
         && orderFlowPreferences.delta.visible)
     ))
   ), [orderFlowPreferences, projectedOrderFlowPanes]);
-  const orderFlowBarCount = indicatorBars.filter(hasOrderFlow).length;
-  const orderFlowSupported = orderFlowBarCount > 0;
-
-  const updateOrderFlow = useCallback((
-    studyId: string,
-    update: (
-      current: ReplayOrderFlowPreferences[KlineOrderFlowIndicatorKey],
-    ) => ReplayOrderFlowPreferences[KlineOrderFlowIndicatorKey],
-  ) => {
-    const key = orderFlowKey(studyId);
-    if (key === null) return;
-    setOrderFlowPreferences((current) => ({
-      ...current,
-      [key]: update(current[key]),
-    }));
-  }, []);
-  const marketStudyActions = useMemo(() => ({
-    add: (studyId: string) => updateOrderFlow(studyId, (current) => ({
-      ...current,
-      added: true,
-      visible: true,
-    })),
-    remove: (studyId: string) => updateOrderFlow(studyId, (current) => ({
-      ...current,
-      added: false,
-    })),
-    toggleVisibility: (studyId: string) => updateOrderFlow(
-      studyId,
-      (current) => ({ ...current, visible: !current.visible }),
-    ),
-  }), [updateOrderFlow]);
-  const marketStudies = useMemo<IndicatorPanelMarketStudy[]>(() => (
-    KLINE_ORDER_FLOW_INDICATOR_DEFINITIONS.map((definition) => {
+  const marketStudyActions = useMemo(() => {
+    const edit = (id: string, kind: "add" | "remove" | "toggle") => {
+      if (!isMarketStudyId(id)) return;
+      if (marketControl) {
+        marketControl.edit({ kind, id });
+        return;
+      }
+      const key = orderFlowKey(id);
+      if (key === null) return;
+      setOrderFlowPreferences((current) => {
+        const previous = current[key];
+        const next = kind === "add"
+          ? { added: true, visible: true }
+          : kind === "remove"
+            ? { ...previous, added: false }
+            : { ...previous, visible: !previous.visible };
+        return { ...current, [key]: next };
+      });
+    };
+    return {
+      add: (id: string) => edit(id, "add"),
+      remove: (id: string) => edit(id, "remove"),
+      toggleVisibility: (id: string) => edit(id, "toggle"),
+    };
+  }, [marketControl]);
+  const marketStudies = useMemo<IndicatorPanelMarketStudy[]>(() => {
+    const studies = KLINE_ORDER_FLOW_INDICATOR_DEFINITIONS.map((definition): IndicatorPanelMarketStudy => {
       const preference = orderFlowPreferences[definition.key];
       return {
         ...definition,
@@ -635,46 +643,68 @@ export function useReplaySharedIndicatorRuntime(
           : preference.added && preference.visible
             ? "ready"
             : preference.added
-              ? "dormant"
+              ? "hidden"
               : "idle",
         statusText: orderFlowSupported
           ? t("replay.rt.sharedFlow", {}, locale)
           : null,
         error: null,
       };
-    })
-  ), [locale, orderFlowPreferences, orderFlowSupported]);
+    });
+    if (marketControl) {
+      // A shared template may contain contract studies. Preserve the selections
+      // here without importing live providers into the replay runtime.
+      for (const [id, name, description] of [
+        ["market:funding-rate", "study.funding", "study.fundingDesc"],
+        ["market:open-interest", "study.oi", "study.oiDesc"],
+        ["market:liquidations", "study.liq", "study.liqDesc"],
+      ] as const) {
+        studies.push({
+          id,
+          name: t(name, {}, locale),
+          description: t(description, {}, locale),
+          category: "contract-data",
+          ...selectedPreference(marketControl.items, id),
+          supported: false,
+          status: "dormant",
+          unsupportedReason: locale.startsWith("zh")
+            ? "回放没有绑定该合约历史"
+            : "No derivative history in this replay",
+        });
+      }
+    }
+    return studies;
+  }, [locale, orderFlowPreferences, orderFlowSupported, marketControl]);
   const presentation = useMemo(() => {
     void locale;
-    return replayIndicatorPresentation(providedBars.view, canonical.preparation, providedBars.status.computing);
-  }, [providedBars.view, providedBars.status.computing, canonical.preparation, locale]);
+    return replayIndicatorPresentation(providedBars.view, canonical.preparation, providedBars.status.showComputing ?? providedBars.status.computing);
+  }, [providedBars.view, providedBars.status.showComputing, providedBars.status.computing, canonical.preparation, locale]);
   const view = useMemo(() => ({
     ...presentation.view,
     subPanes: [...presentation.view.subPanes, ...visibleOrderFlowPanes],
   }), [presentation.view, visibleOrderFlowPanes]);
-  const addedOrderFlowCount = Number(orderFlowPreferences.cvd.added)
-    + Number(orderFlowPreferences.delta.added);
-  const visibleOrderFlowCount = Number(
-    orderFlowPreferences.cvd.added && orderFlowPreferences.cvd.visible,
-  ) + Number(
-    orderFlowPreferences.delta.added && orderFlowPreferences.delta.visible,
-  );
+  const addedMarketCount = marketStudies.filter((study) => study.added).length;
+  const visibleMarketCount = marketStudies.filter(
+    (study) => study.added && study.visible && study.supported,
+  ).length;
 
   return {
     view,
+    marketControl,
     actions: providedBars.actions,
     status: {
       ...providedBars.status,
       computing: providedBars.status.computing || canonical.preparation.active > 0,
+      showComputing: (providedBars.status.showComputing ?? providedBars.status.computing) || canonical.preparation.active > 0,
       preparationText: presentation.statusText,
       mode: "provided_bars_replay_safe",
       sourceBarCount: indicatorBars.length,
       latestSourceTimeMs: last === undefined ? null : Number(last.time) * 1_000,
       activeIndicatorCount:
-        providedBars.view.activeIndicators.length + addedOrderFlowCount,
+        providedBars.view.activeIndicators.length + addedMarketCount,
       visibleIndicatorCount: providedBars.view.activeIndicators.filter(
-        (indicator) => indicator.visible !== false,
-      ).length + visibleOrderFlowCount,
+        (indicator) => indicator.visible !== false && !indicator.dormantReason,
+      ).length + visibleMarketCount,
       orderFlowBarCount,
       disabledCapabilities: DISABLED_CAPABILITIES,
     },

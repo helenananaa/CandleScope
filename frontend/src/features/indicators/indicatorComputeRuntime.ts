@@ -1,11 +1,13 @@
 import {
   formatIndicatorError,
+  getBuiltinIndicatorName,
   isProvisionalChartData,
   normalizeIndicatorPayload,
   normalizeParsedIndicatorPayload,
   normalizeParamSchema,
   stringSignature,
 } from "./indicatorPayloadRuntime.js";
+import { indicatorCalculationParams } from "./indicatorAppearance.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
 import type {
   IndicatorDefinition,
@@ -37,7 +39,7 @@ export function buildCandleColorKey(candleUpColor?: string, candleDownColor?: st
 export function buildIndicatorMutationSignature(indicators: IndicatorDefinition[] = []): string {
   return indicators
     .map((indicator) => (
-      `${indicator.id}:${indicator.language || ""}:${stringSignature(indicator.script || "")}:${JSON.stringify(indicator.params || {})}`
+      `${indicator.id}:${indicator.language || ""}:${stringSignature(indicator.script || "")}:${JSON.stringify(indicatorCalculationParams(indicator))}`
     ))
     .join("|");
 }
@@ -131,9 +133,9 @@ export function buildIndicatorComputeParams(
   indicator: IndicatorDefinition,
   { candleUpColor, candleDownColor }: IndicatorComputeColors = {},
 ) {
-  const params = indicator.params || {};
+  const params = indicatorCalculationParams(indicator);
   if (
-    (indicator.id !== "vol" && indicator.engineName !== "VOL")
+    getBuiltinIndicatorName(indicator).toUpperCase() !== "VOL"
     || (!candleUpColor && !candleDownColor)
   ) {
     return params;

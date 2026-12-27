@@ -3,6 +3,8 @@ import type { Dispatch, SetStateAction } from "react";
 import { fetchPreset } from "../../services/indicatorApi.js";
 import type { IndicatorDefinition, IndicatorParams } from "./indicatorTypes.js";
 import { isRetiredScriptIndicator, upgradePersistedIndicator } from "./retiredScriptIndicator.js";
+import { indicatorCalculationParams } from "./indicatorAppearance.js";
+import { studySpec } from "./studyCatalog.js";
 
 const ACTIVE_INDICATORS_KEY = "candlescope-active-indicators";
 const VOL_INIT_KEY = "candlescope-vol-initialized";
@@ -88,6 +90,7 @@ export function stripIndicatorRuntimeFields(indicator: IndicatorDefinition): Ind
   const rest = { ...indicator };
   delete rest.lines;
   delete rest.error;
+  delete rest.dormantReason;
   delete rest.partialSeed;
   return rest;
 }
@@ -96,12 +99,19 @@ function persistedIndicatorSignature(indicators: readonly IndicatorDefinition[])
   return JSON.stringify(indicators.map(stripIndicatorRuntimeFields));
 }
 
-/**
- * Reconcile a durable owner (workspace v7, local storage, etc.) with the live
- * indicator store. Runtime-only fields are retained when the durable
- * definitions are semantically unchanged; a genuine external edit replaces
- * the live definitions so restored and peer-window state cannot drift.
- */
+function sameCalculationParams(left: IndicatorDefinition, right: IndicatorDefinition): boolean {
+  return JSON.stringify(indicatorCalculationParams(left)) === JSON.stringify(indicatorCalculationParams(right));
+}
+
+function withoutParams(indicator: IndicatorDefinition) {
+  const definition = stripIndicatorRuntimeFields(indicator);
+  delete definition.params;
+  return definition;
+}
+
+/** Workspace snapshots omit runtime outputs. Reconcile each definition
+ * independently so a linked edit cannot remove unrelated charts' series.
+ * Program, binding and other ownership changes still invalidate the result. */
 export function reconcilePersistedIndicatorDefinitions(
   current: IndicatorDefinition[],
   persisted: readonly IndicatorDefinition[],
@@ -115,10 +125,25 @@ export function reconcilePersistedIndicatorDefinitions(
     return normalized === null ? [] : [normalized];
   });
   if (persistedIndicatorSignature(current) === persistedIndicatorSignature(prepared)) return current;
-  // External presentation metadata can change without changing the compute
-  // key. Replacing its result still invalidates that key's acknowledgement.
-  onRequireCompute?.();
-  return prepared;
+  const byId = new Map(current.map(item => [item.id, item]));
+  let requireCompute = false;
+  const next = prepared.map(item => {
+    const previous = byId.get(item.id);
+    if (!previous || JSON.stringify(withoutParams(previous)) !== JSON.stringify(withoutParams(item))) {
+      if(!studySpec(item))requireCompute = true;
+      return item;
+    }
+    if (JSON.stringify(previous.params) === JSON.stringify(item.params)) return previous;
+    if (!studySpec(item)&&!sameCalculationParams(previous, item)) requireCompute = true;
+    // Match a direct edit. Cache hydration will separate the previous series
+    // from the new calculation before displaying a result for this parameter.
+    const updated = { ...previous };
+    if (item.params === undefined) delete updated.params;
+    else updated.params = item.params;
+    return updated;
+  });
+  if (requireCompute) onRequireCompute?.();
+  return next;
 }
 
 export interface ActiveIndicatorUpdate {
@@ -186,6 +211,8 @@ export function applyIndicatorScriptUpdate(
 }
 
 export interface ActiveIndicatorStore {
+  definitions: IndicatorDefinition[];
+  replaceIndicators(indicators: IndicatorDefinition[]): void;
   activeIndicators: IndicatorDefinition[];
   setActiveIndicators: Dispatch<SetStateAction<IndicatorDefinition[]>>;
   addIndicator(indicator: IndicatorDefinition): void;
@@ -231,7 +258,9 @@ export function useActiveIndicatorStore({
         })
       : []
   ), [controlled, normalizeIndicator, persistence]);
-  const activeIndicators = ownedIndicators;
+  // Chart studies have a separate worker. Never submit them to the script
+  // transports, including on replay or when restoring a linked workspace.
+  const activeIndicators = useMemo(() => calculationDefinitions(ownedIndicators), [ownedIndicators]);
   const setActiveIndicators = useCallback<Dispatch<SetStateAction<IndicatorDefinition[]>>>(
     (action) => {
       const update = applyActiveIndicatorUpdate(ownedIndicatorsRef.current, action);
@@ -268,7 +297,7 @@ export function useActiveIndicatorStore({
     if (volInitRef.current) return;
     volInitRef.current = true;
 
-    if (activeIndicators.some((indicator) => indicator.id === "vol")) return;
+    if (ownedIndicators.some((indicator) => indicator.id === "vol")) return;
 
     fetchPreset("vol")
       .then((full) => {
@@ -300,21 +329,31 @@ export function useActiveIndicatorStore({
       })
       .catch((err) => console.warn("Failed to auto-add vol indicator:", err));
   }, [
-    activeIndicators,
+    ownedIndicators,
     autoAddVolume,
     onRequireCompute,
     prepareIndicator,
     setActiveIndicators,
   ]);
 
+  const replaceIndicators = useCallback((definitions: IndicatorDefinition[]) => {
+    const prepared = definitions.map(prepareIndicator);
+    if (prepared.some(item => item === null)) return;
+    setActiveIndicators(previous => reconcilePersistedIndicatorDefinitions(
+      previous, prepared as IndicatorDefinition[], undefined, onRequireCompute,
+    ));
+  }, [prepareIndicator, setActiveIndicators, onRequireCompute]);
+
   const addIndicator = useCallback((indicator: IndicatorDefinition) => {
     const prepared = prepareIndicator(indicator);
     if (prepared === null) return;
     setActiveIndicators((prev) => {
-      if (prev.some((item) => item.id === prepared.id)) return prev;
-      return [...prev, { ...prepared, visible: true, lines: [] }];
+      const duplicate = prev.some(item => item.id === prepared.id);
+      if (duplicate && !prepared.engineName) return prev;
+      const id = duplicate ? prepared.id + "-" + crypto.randomUUID() : prepared.id;
+      return [...prev, { ...prepared, id, ...(duplicate ? {bindingId:"indicator:"+id} : {}), visible: true, lines: [] }];
     });
-    onRequireCompute?.();
+    if(!studySpec(prepared))onRequireCompute?.();
   }, [onRequireCompute, prepareIndicator, setActiveIndicators]);
 
   const removeIndicator = useCallback((indicatorId: string) => {
@@ -332,14 +371,11 @@ export function useActiveIndicatorStore({
   }, [setActiveIndicators]);
 
   const updateIndicatorParams = useCallback((indicatorId: string, newParams: IndicatorParams) => {
-    setActiveIndicators((prev) =>
-      prev.map((indicator) =>
-        indicator.id === indicatorId
-          ? { ...indicator, params: newParams }
-          : indicator
-      )
-    );
-    onRequireCompute?.();
+    const previous = ownedIndicatorsRef.current.find(item => item.id === indicatorId);
+    if (!previous || JSON.stringify(previous.params) === JSON.stringify(newParams)) return;
+    const updated = { ...previous, params: newParams };
+    if (!studySpec(previous) && !sameCalculationParams(previous, updated)) onRequireCompute?.();
+    setActiveIndicators(prev => prev.map(item => item === previous ? updated : item));
   }, [onRequireCompute, setActiveIndicators]);
 
   const updateIndicatorScript = useCallback((
@@ -362,13 +398,29 @@ export function useActiveIndicatorStore({
     onRequireCompute?.();
   }, [normalizeIndicator, onRequireCompute, setActiveIndicators]);
 
+  const setResults = useCallback<ActiveIndicatorStore["setActiveIndicators"]>(action => {
+    setActiveIndicators(previous => {
+      const inputs = calculationDefinitions(previous);
+      const next = typeof action === "function" ? action(inputs) : action;
+      if (next === inputs) return previous;
+      if (inputs === previous) return next;
+      const byId = new Map(next.map(item=>[item.id,item]));
+      return previous.map(item=>byId.get(item.id) ?? item);
+    });
+  }, [setActiveIndicators]);
   return {
+    definitions: ownedIndicators,
+    replaceIndicators,
     activeIndicators,
-    setActiveIndicators,
+    setActiveIndicators: setResults,
     addIndicator,
     removeIndicator,
     toggleVisibility,
     updateIndicatorParams,
     updateIndicatorScript,
   };
+}
+
+function calculationDefinitions(definitions: IndicatorDefinition[]) {
+  return definitions.some(item=>studySpec(item)) ? definitions.filter(item=>!studySpec(item)) : definitions;
 }

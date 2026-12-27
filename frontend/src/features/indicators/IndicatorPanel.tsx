@@ -15,7 +15,12 @@ import { Checkbox, Field, Input, Select, Textarea } from "../../components/ui/Fi
 import { confirmAction, notify } from "../../components/ui/overlay/overlayApi.js";
 import { describeError } from "../../i18n/serverErrors.js";
 import { Icon } from "../../components/icons/Icon.js";
-import { useCallback, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { studySpec } from "./studyCatalog.js";
+import { studyOptionLabel } from "./studyLabels.js";
+import { IndicatorTemplates } from "./IndicatorTemplates.js";
+import type { SelectedMarketStudy } from "./marketStudySettings.js";
+import { describeInstance, LIBRARY_KEY, readLibrary, writeLibrary, type LibraryState, type IndicatorLayoutPort } from "./indicatorLibrary.js";
 import { useControlCommands } from "../app-control/useControlCommands.js";
 import { command } from "../app-control/commandRegistry.js";
 import { array, bool, choice, empty, json, number, object, optional, record, schema, text } from "../app-control/commandSchema.js";
@@ -28,6 +33,8 @@ import {
 import { indicatorDescription, indicatorDisplayName, indicatorDisplayPanes } from "./indicatorDisplayName.js";
 import { IndicatorCategoryIcon } from "./IndicatorCategoryIcon.js";
 import { IndicatorNumberInput } from "./IndicatorNumberInput.js";
+import { IndicatorColorInput } from "./IndicatorColorInput.js";
+import type { PublishIndicatorColor } from "./indicatorAppearance.js";
 import { indicatorParamLabel, indicatorSourceLabel } from "./indicatorParamLabels.js";
 import IndicatorEditor from "./IndicatorEditor";
 import { isFrontendScript } from "./frontendScriptContract.js";
@@ -92,6 +99,7 @@ export type IndicatorPanelMarketStudyStatus =
   | "loading"
   | "ready"
   | "dormant"
+  | "hidden"
   | "error";
 
 export interface IndicatorPanelMarketStudy {
@@ -137,9 +145,14 @@ export interface IndicatorPanelProps {
   paramSchemas?: Record<string, IndicatorParameterSchema[]>;
   activeControls?: (indicator: IndicatorDefinition) => ReactNode;
   onAddIndicator(indicator: IndicatorDefinition): void;
+  onReplaceIndicators?: ((items:IndicatorDefinition[])=>void) | undefined;
+  onReplaceMarketStudies?: ((items:SelectedMarketStudy[])=>void) | undefined;
+  studyDormancy?: Readonly<Record<string,string>> | undefined;
+  indicatorLayout?: IndicatorLayoutPort | undefined;
   onRemoveIndicator(indicatorId: string): void;
   onToggleVisibility(indicatorId: string): void;
   onUpdateParams(indicatorId: string, params: IndicatorParams): void;
+  onPreviewColor?: PublishIndicatorColor | undefined;
   onUpdateScript(
     indicatorId: string,
     script: string,
@@ -222,6 +235,7 @@ function renderHintPaneTarget(renderHints: Record<string, unknown> | undefined):
 
 function marketStudyStatusLabel(study: IndicatorPanelMarketStudy): string | null {
   if (!study.supported || study.status === "dormant") return t("indicator.status.dormant");
+  if (!study.visible || study.status === "hidden") return t("drawing.objects.hidden");
   if (study.error || study.status === "error") return t("indicator.status.error");
   if (study.status === "loading") return t("indicator.status.loading");
   return null;
@@ -262,9 +276,14 @@ export default function IndicatorPanel({
   paramSchemas = {},
   activeControls,
   onAddIndicator,
+  onReplaceIndicators,
+  onReplaceMarketStudies,
+  studyDormancy,
+  indicatorLayout,
   onRemoveIndicator,
   onToggleVisibility,
   onUpdateParams,
+  onPreviewColor,
   onUpdateScript,
   computing,
   realtimeMode = "enabled",
@@ -278,7 +297,40 @@ export default function IndicatorPanel({
   modeNotice = null,
   resolveIndicatorSupport,
 }: IndicatorPanelProps) {
-  useLocale();
+  const zh=useLocale().startsWith("zh");
+  const [library,setLibrary]=useState(readLibrary);
+  const [filter,setFilter]=useState("all");
+  useEffect(()=>{
+    if(!isOpen)return;
+    const reload=()=>setLibrary(readLibrary());
+    reload();
+    const listen=(event:StorageEvent)=>{if(event.key===LIBRARY_KEY)reload();};
+    window.addEventListener("storage",listen);
+    window.addEventListener("focus",reload);
+    return ()=>{
+      window.removeEventListener("storage",listen);
+      window.removeEventListener("focus",reload);
+    };
+  },[isOpen]);
+  const saveLibrary=useCallback((change:(s:LibraryState)=>LibraryState)=>{
+    const failed=()=>notify({tone:"danger",title:zh?"无法保存指标偏好":"Unable to save indicator preferences"});
+    try {
+      const next=change(readLibrary());
+      void Promise.resolve(writeLibrary(next)).catch(failed);
+      setLibrary(next);
+      return true;
+    }catch{
+      failed();
+      return false;
+    }
+  },[zh]);
+  const remember=useCallback((id:string)=>saveLibrary(s=>({...s,recent:[id,...s.recent.filter(v=>v!==id)].slice(0,12)})),[saveLibrary]);
+  const favorite=(id:string)=>{
+    const marked=library.favorites.includes(id);
+    return <IconButton className="indicator-favorite" size="sm" pressed={marked}
+      label={marked?(zh?"取消收藏":"Unfavorite"):(zh?"收藏":"Favorite")} icon={<Icon name="star" size={15}/>}
+      onClick={()=>saveLibrary(s=>({...s,favorites:marked?s.favorites.filter(v=>v!==id):[...s.favorites,id]}))}/>;
+  };
   const [tab, setTab] = useState<IndicatorPanelTab>(initialTab);
   const tabsId = useId();
   const {
@@ -302,6 +354,11 @@ export default function IndicatorPanel({
 
 
   const getSchemaForIndicator = useCallback((indicator: IndicatorDefinition): UiParamSchema[] => {
+    const spec=studySpec(indicator);
+    if(spec){
+      const schema=presets.find(p=>p.engineName===spec.code)?.paramSchema??indicator.paramSchema;
+      return normalizeParamSchema(schema).filter(field=>spec.code!=="DIVERGENCE"||field.key!=="period"||indicator.params?.oscillator==="RSI");
+    }
     const liveSchema = normalizeParamSchema(paramSchemas[indicator.id]);
     if (liveSchema.length > 0 || (indicator.language === "pine" && paramSchemas[indicator.id])) return liveSchema;
     const savedSchema = normalizeParamSchema(indicator.paramSchema);
@@ -316,14 +373,12 @@ export default function IndicatorPanel({
     indicator: IndicatorDefinition,
     key: string,
     value: unknown,
-    shouldRecompute = false,
   ) => {
     onUpdateParams(indicator.id, {
       ...(indicator.params || {}),
       [key]: value,
     });
-    if (shouldRecompute) onRecompute?.(true);
-  }, [onRecompute, onUpdateParams]);
+  }, [onUpdateParams]);
 
   const renderParamControl = useCallback((indicator: IndicatorDefinition, schema: UiParamSchema) => {
     const type = schema.type || "string";
@@ -338,8 +393,7 @@ export default function IndicatorPanel({
           title={title}
           disabled={disabled}
           checked={Boolean(value)}
-          onBlur={() => onRecompute?.(true)}
-          onChange={(e) => handleParamChange(indicator, schema.key, e.target.checked, true)}
+          onChange={(e) => handleParamChange(indicator, schema.key, e.target.checked)}
         />
       );
     }
@@ -354,14 +408,13 @@ export default function IndicatorPanel({
           title={title}
           disabled={disabled}
           value={String(value)}
-          onBlur={() => onRecompute?.(true)}
           onChange={(e) => {
-            handleParamChange(indicator, schema.key, parseParamValue(e.target.value, type), true);
+            handleParamChange(indicator, schema.key, parseParamValue(e.target.value, type));
           }}
         >
           {options.map((option) => (
             <option key={option} value={option}>
-              {isBuiltinIndicator(indicator) && schema.key === "source" ? indicatorSourceLabel(option) : option}
+              {studySpec(indicator)? studyOptionLabel(option,zh) : isBuiltinIndicator(indicator) && schema.key === "source" ? indicatorSourceLabel(option) : option}
             </option>
           ))}
         </Select>
@@ -378,9 +431,15 @@ export default function IndicatorPanel({
           min={schema.min ?? schema.minval}
           max={schema.max ?? schema.maxval}
           step={schema.step ?? (type === "int" ? 1 : 0.1)}
-          onCommit={(next) => handleParamChange(indicator, schema.key, next, true)}
+          onCommit={(next) => handleParamChange(indicator, schema.key, next)}
         />
       );
+    }
+
+    if (type === "color") {
+      return <IndicatorColorInput indicator={indicator} paramKey={schema.key}
+        title={title} disabled={disabled} value={String(value)}
+        onPreview={onPreviewColor} onCommit={handleParamChange} />;
     }
 
     if (type === "text_area") {
@@ -389,7 +448,6 @@ export default function IndicatorPanel({
           title={title}
           disabled={disabled}
           value={renderInputValue(value)}
-          onBlur={() => onRecompute?.(true)}
           onChange={(e) => {
             handleParamChange(indicator, schema.key, e.target.value);
           }}
@@ -402,26 +460,26 @@ export default function IndicatorPanel({
         size="sm"
         title={title}
         disabled={disabled}
-        type={type === "color" ? "color" : "text"}
+        type="text"
         value={renderInputValue(value)}
-        onBlur={() => onRecompute?.(true)}
         onChange={(e) => {
           handleParamChange(indicator, schema.key, parseParamValue(e.target.value, type));
         }}
       />
     );
-  }, [handleParamChange, onRecompute]);
+  }, [handleParamChange, onPreviewColor,zh]);
 
   const handleAddPreset = useCallback(async (preset: CatalogIndicator) => {
     if (isRetiredCatalogItem(preset)) return;
     try {
       const resolved = await resolvePresetForChart(preset);
-      if (resolveIndicatorSupport?.(resolved).supported === false) return;
+      if (!studySpec(resolved) && resolveIndicatorSupport?.(resolved).supported === false) return;
       onAddIndicator(resolved);
+      remember(preset.id);
     } catch (err) {
       console.error("Failed to add preset:", err);
     }
-  }, [onAddIndicator, resolveIndicatorSupport, resolvePresetForChart]);
+  }, [onAddIndicator, remember, resolveIndicatorSupport, resolvePresetForChart]);
 
   const handleDeleteCustomPreset = useCallback(async (preset: CatalogIndicator) => {
     if (isBuiltinIndicator(preset)) return;
@@ -605,11 +663,20 @@ export default function IndicatorPanel({
 
   // Filter presets by search
   const allPresets = [...presets, ...customIndicators];
+  const marketCategory=(study:IndicatorPanelMarketStudy)=>/delta|cvd/i.test(study.id)?"order-flow":categoryGroupKey(study.category,"contract-data");
+  const categories=Array.from(new Set([...allPresets.map(p=>categoryGroupKey(p.category,"custom")),...marketStudies.map(marketCategory)]));
+  const categoryName=(name:string)=>name==="levels"?(zh?"支撑与压力":"Levels"):name==="order-flow"?(zh?"订单流":"Order flow"):categoryDisplayLabel(name);
+  const accepts=(id:string,category:string)=>filter==="all"||filter===category||
+    filter==="favorites"&&library.favorites.includes(id)||filter==="recent"&&library.recent.includes(id);
   const filteredPresets = allPresets.filter((p) => {
+    if(!accepts(p.id,categoryGroupKey(p.category,"custom")))return false;
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
     return (
       p.name.toLowerCase().includes(q) ||
+      (studySpec(p)?.en??"").toLowerCase().includes(q) ||
+      (studySpec(p)?.zh??"").includes(q) ||
+      categoryName(categoryGroupKey(p.category,"custom")).toLowerCase().includes(q) ||
       indicatorDisplayName(p).toLowerCase().includes(q) ||
       p.id.toLowerCase().includes(q) ||
       (p.description || "").toLowerCase().includes(q) ||
@@ -618,7 +685,7 @@ export default function IndicatorPanel({
     );
   });
   const filteredMarketStudies = marketStudies.filter((study) => (
-    marketStudyMatchesSearch(study, searchQuery)
+    accepts(study.id,marketCategory(study)) && marketStudyMatchesSearch(study, searchQuery)
   ));
   const catalogLoading = shouldShowIndicatorCatalogLoading(
     presetsLoading,
@@ -629,20 +696,23 @@ export default function IndicatorPanel({
   // Group presets by category
   const groupedPresets: Record<string, CatalogIndicator[]> = {};
   for (const p of filteredPresets) {
-    const cat = categoryGroupKey(p.category, "custom");
+    const cat = filter==="recent"?p.id:categoryGroupKey(p.category, "custom");
     if (!groupedPresets[cat]) groupedPresets[cat] = [];
     groupedPresets[cat].push(p);
   }
   const groupedMarketStudies: Record<string, IndicatorPanelMarketStudy[]> = {};
   for (const study of filteredMarketStudies) {
-    const cat = categoryGroupKey(study.category, "contract-data");
+    const cat = filter==="recent"?study.id:marketCategory(study);
     if (!groupedMarketStudies[cat]) groupedMarketStudies[cat] = [];
     groupedMarketStudies[cat].push(study);
   }
   const groupedCategoryOrder = Array.from(new Set([
-    ...(catalogLoading ? [] : Object.keys(groupedPresets)),
+    ...Object.keys(groupedPresets),
     ...Object.keys(groupedMarketStudies),
   ]));
+  if(filter==="recent"){
+    groupedCategoryOrder.sort((a,b)=>library.recent.indexOf(a)-library.recent.indexOf(b));
+  }
 
   const isActive = (presetId: string): boolean => activeIndicators.some((i) => i.id === presetId);
 
@@ -654,8 +724,8 @@ export default function IndicatorPanel({
       command("addPreset", "Resolve a catalog preset and add it through the same support/runtime guards as the UI.", object({ presetId: text(128) }), async ({ presetId }) => {
         const preset = [...presets, ...customIndicators].find((row) => row.id === presetId); if (!preset) throw new Error("PRESET_UNAVAILABLE");
         if (isRetiredCatalogItem(preset)) throw new Error("PYNE_RETIRED: Pyne scripts are no longer supported");
-        const resolved = await resolvePresetForChart(preset); if (resolveIndicatorSupport?.(resolved).supported === false) throw new Error("INDICATOR_UNSUPPORTED");
-        if (activeIndicators.some((row) => row.id === resolved.id)) throw new Error("INDICATOR_ID_CONFLICT"); onAddIndicator(resolved);
+        const resolved = await resolvePresetForChart(preset); if (!studySpec(resolved)&&resolveIndicatorSupport?.(resolved).supported === false) throw new Error("INDICATOR_UNSUPPORTED");
+        if (!resolved.engineName&&activeIndicators.some((row) => row.id === resolved.id)) throw new Error("INDICATOR_ID_CONFLICT"); onAddIndicator(resolved);remember(preset.id);
       }),
       command("saveCustom", "Save a custom preset through the catalog service. Unsafe trust is not granted.", object({ id: optional(text(128)), name: text(128), description: text(2048, 0), script: text(48000, 0), language: choice(["pine"]), securityMode: choice(["safe", "research"]), params: record, paramSchema: array(parameterSchema, 128), renderHints: record }), async (value) => {
         if ((allowedScriptLanguages && !allowedScriptLanguages.includes(value.language))) throw new Error("SCRIPT_MODE_UNAVAILABLE");
@@ -665,8 +735,8 @@ export default function IndicatorPanel({
         if (!customIndicators.some((row) => row.id === presetId)) throw new Error("CUSTOM_PRESET_UNAVAILABLE"); await deleteCustomIndicator(presetId);
         if (activeIndicators.some((row) => row.id === presetId)) onRemoveIndicator(presetId);
       }, { available: () => allowCustomIndicators }),
-      command("marketStudy", "Add/remove/toggle a supported chart market study.", object({ studyId: text(128), action: choice(["add", "remove", "toggle"]) }), ({ studyId, action }) => {
-        const item = marketStudies.find((row) => row.id === studyId); if (!item || (action === "add" && !item.supported)) throw new Error("STUDY_UNAVAILABLE");
+      command("marketStudy", "Add, remove or toggle a market study. Unavailable studies remain dormant.", object({ studyId: text(128), action: choice(["add", "remove", "toggle"]) }), ({ studyId, action }) => {
+        if (!marketStudies.some((row) => row.id === studyId)) throw new Error("STUDY_UNAVAILABLE");
         const callback = action === "add" ? onAddMarketStudy : action === "remove" ? onRemoveMarketStudy : onToggleMarketStudyVisibility;
         if (!callback) throw new Error("STUDY_UNAVAILABLE"); callback(studyId);
       }),
@@ -737,6 +807,15 @@ export default function IndicatorPanel({
             <TabPanel tabsId={tabsId} value={libraryTab}>
               {libraryTab === "presets" && (
                 <div className="indicator-library">
+                  <div className="indicator-library-nav">
+                    {[["all",zh?"全部":"All"],["favorites",zh?"收藏":"Favorites"],["recent",zh?"最近":"Recent"],
+                      ...(onReplaceIndicators?[["templates",zh?"组合":"Templates"]]:[])].map(([key,label])=>
+                      <Button key={key} size="sm" variant="ghost" aria-pressed={filter===key} onClick={()=>setFilter(key!)}>{label}</Button>)}
+                  </div>
+                  {filter==="templates" && onReplaceIndicators ? <IndicatorTemplates state={library} save={saveLibrary} active={activeIndicators}
+                    marketStudies={marketStudies} applyMarket={onReplaceMarketStudies}
+                    presets={presets} resolve={resolvePresetForChart} apply={onReplaceIndicators} layout={indicatorLayout} close={()=>setTab("active")}/> : <>
+                  <div className="indicator-library-query">
                   <Input
                     type="search"
                     aria-label={t("indicator.search")}
@@ -744,6 +823,11 @@ export default function IndicatorPanel({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
+                  <Select size="sm" aria-label={zh?"指标分类":"Category"} value={categories.includes(filter)?filter:"all"} onChange={e=>setFilter(e.target.value)}>
+                    <option value="all">{zh?"全部分类":"Categories"}</option>
+                    {categories.map(c=><option key={c} value={c}>{categoryName(c)}</option>)}
+                  </Select>
+                  </div>
 
                   {catalogLoading && <EmptyState compact title={t("indicator.loading")} />}
 
@@ -751,18 +835,20 @@ export default function IndicatorPanel({
                     const items = groupedPresets[cat] || [];
                     const studies = groupedMarketStudies[cat] || [];
                     return (
-                      <section key={cat} className="indicator-category-group" aria-label={categoryDisplayLabel(cat)}>
-                        <h4 className="indicator-category-label">
+                      <section key={cat} className="indicator-category-group" aria-label={filter==="recent"?undefined:categoryName(cat)}>
+                        {filter!=="recent"&&<h4 className="indicator-category-label">
                           <IndicatorCategoryIcon category={cat} />
-                          <span>{categoryDisplayLabel(cat)}</span>
-                        </h4>
+                          <span>{categoryName(cat)}</span>
+                        </h4>}
                         <ul className="indicator-list">
                           {items.map((preset) => {
                             const retired = isRetiredCatalogItem(preset);
                             const support = retired
                               ? { supported: false, reason: t("indicator.pyneRetired") }
-                              : resolveIndicatorSupport?.(preset) ?? { supported: true, reason: null };
-                            const active = isActive(preset.id);
+                              : (!studySpec(preset) && resolveIndicatorSupport ? resolveIndicatorSupport(preset) : { supported: true, reason: null });
+                            const count=preset.engineName?activeIndicators.filter(i=>i.engineName===preset.engineName).length:0;
+                            const dormant = studySpec(preset) && studyDormancy?.[preset.engineName!];
+                            const active = count>0 || isActive(preset.id);
                             const addDisabled = !active && !support.supported;
                             const builtin = isBuiltinIndicator(preset);
                             const meta = [
@@ -774,6 +860,8 @@ export default function IndicatorPanel({
                                 <div className="indicator-row-main">
                                   <span className="indicator-preset-name">
                                     <strong>{indicatorDisplayName(preset)}</strong>
+                                    {count>0&&<Badge>×{count}</Badge>}
+                                    {dormant && <Badge title={dormant}>{t("indicator.status.dormant")}</Badge>}
                                     {!builtin && <Badge tone="accent">{t("indicator.customBadge")}</Badge>}
                                     {retired && <Badge tone="warning">{t("indicator.retiredBadge")}</Badge>}
                                     {!retired && !support.supported && <Badge>{t("indicator.replayUnavailable")}</Badge>}
@@ -781,11 +869,13 @@ export default function IndicatorPanel({
                                   <span className="indicator-row-desc">
                                     {[indicatorDescription(preset), meta].filter(Boolean).join(" · ")}
                                   </span>
+                                  {dormant && <span className="indicator-row-desc">{dormant}</span>}
                                   {!support.supported && support.reason && (
                                     <span className="indicator-row-warning">{support.reason}</span>
                                   )}
                                 </div>
                                 <div className="indicator-row-actions">
+                                  {favorite(preset.id)}
                                   {allowCustomIndicators && !builtin && (
                                     <IconButton
                                       size="sm"
@@ -798,10 +888,9 @@ export default function IndicatorPanel({
                                     size="sm"
                                     variant={active ? "secondary" : "ghost"}
                                     className={`indicator-add-btn ${active ? "added" : ""}`}
-                                    label={active ? t("indicator.removeFromChart") : support.reason || t("indicator.addToChart")}
-                                    pressed={active}
-                                    icon={<Icon name={active ? "check" : "plus"} size={14} />}
-                                    onClick={() => active ? onRemoveIndicator(preset.id) : handleAddPreset(preset)}
+                                    label={active ? (builtin?(zh?"再添加一个":"Add another"):t("indicator.removeFromChart")) : support.reason || t("indicator.addToChart")}
+                                    icon={<Icon name={active && !builtin ? "check" : "plus"} size={14} />}
+                                    onClick={() => active && !builtin ? onRemoveIndicator(preset.id) : handleAddPreset(preset)}
                                     disabled={addDisabled}
                                   />
                                 </div>
@@ -810,7 +899,7 @@ export default function IndicatorPanel({
                           })}
                           {studies.map((study) => {
                             const callback = study.added ? onRemoveMarketStudy : onAddMarketStudy;
-                            const disabled = !study.supported || !callback;
+                            const disabled = !callback;
                             const disabledReason = study.supported
                               ? t("indicator.actionUnavailable")
                               : study.unsupportedReason || t("indicator.unsupported");
@@ -820,14 +909,15 @@ export default function IndicatorPanel({
                                   <span className="indicator-preset-name">
                                     <strong>{study.name}</strong>
                                     <Badge>{t("indicator.marketDataBadge")}</Badge>
-                                    {!study.supported && <Badge>{t("indicator.unavailable")}</Badge>}
+                                    {!study.supported && <Badge title={disabledReason}>{t("indicator.status.dormant")}</Badge>}
                                   </span>
                                   <span className="indicator-row-desc">
                                     {[study.description, t("indicator.subPane")].filter(Boolean).join(" · ")}
                                   </span>
-                                  {!study.supported && <span className="indicator-row-warning">{disabledReason}</span>}
+                                  {!study.supported && <span className="indicator-row-desc">{disabledReason}</span>}
                                 </div>
                                 <div className="indicator-row-actions">
+                                  {favorite(study.id)}
                                   <IconButton
                                     size="sm"
                                     variant={study.added ? "secondary" : "ghost"}
@@ -837,7 +927,10 @@ export default function IndicatorPanel({
                                       : study.added ? t("indicator.removeFromChart") : t("indicator.addToChart")}
                                     pressed={study.added}
                                     icon={<Icon name={study.added ? "check" : "plus"} size={14} />}
-                                    onClick={() => callback?.(study.id)}
+                                    onClick={() => {
+                                      callback?.(study.id);
+                                      if (!study.added) remember(study.id);
+                                    }}
                                     disabled={disabled}
                                   />
                                 </div>
@@ -854,6 +947,7 @@ export default function IndicatorPanel({
                     && filteredMarketStudies.length === 0 && (
                     <EmptyState compact title={t("indicator.noMatch")} />
                   )}
+                  </>}
                 </div>
               )}
 
@@ -873,7 +967,7 @@ export default function IndicatorPanel({
                         const schema = getSchemaForIndicator(ind);
                         const freeParams = schema.length === 0 && ind.language !== "pine" ? Object.entries(ind.params || {}) : [];
                         return (
-                          <li key={ind.id} className="indicator-active-item" data-hidden={ind.visible ? undefined : "true"} data-retired={retired ? "true" : undefined}>
+                          <li key={ind.id} className="indicator-active-item" data-hidden={ind.visible === false || ind.dormantReason ? "true" : undefined} data-retired={retired ? "true" : undefined}>
                             <div className="indicator-active-header">
                               <IconButton
                                 size="sm"
@@ -884,6 +978,9 @@ export default function IndicatorPanel({
                               />
                               <span className="indicator-active-name">
                                 <strong>{indicatorDisplayName(ind)}</strong>
+                                {ind.dormantReason && <Badge title={ind.dormantReason}>{t("indicator.status.dormant")}</Badge>}
+                                {!ind.dormantReason && ind.visible===false && <Badge>{t("drawing.objects.hidden")}</Badge>}
+                                {builtin&&describeInstance(ind)&&<span className="indicator-row-tag">{describeInstance(ind)}</span>}
                                 {!builtin && <Badge tone="accent">{t("indicator.customBadge")}</Badge>}
                                 {retired && <Badge tone="warning">{t("indicator.retiredBadge")}</Badge>}
                                 <span className="indicator-row-tag">{paneText(indicatorDisplayPanes(ind, builtin))}</span>
@@ -892,13 +989,13 @@ export default function IndicatorPanel({
                                 <span className="indicator-error-badge" title={ind.error} role="img" aria-label={ind.error}><Icon name="warning" size={14} /></span>
                               )}
                               <div className="indicator-row-actions">
-                                <IconButton
+                                {!studySpec(ind)&&<IconButton
                                   size="sm"
                                   label={retired ? t("indicator.pyneRetired") : builtin ? t("indicator.viewReference") : t("indicator.editCode")}
                                   icon={<Icon name={builtin ? "book" : "pencil"} size={14} />}
                                   onClick={() => handleEditIndicator(ind)}
                                   disabled={retired}
-                                />
+                                />}
                                 <IconButton
                                   size="sm"
                                   label={t("indicator.remove")}
@@ -908,13 +1005,14 @@ export default function IndicatorPanel({
                               </div>
                             </div>
 
+                            {ind.dormantReason && <p className="indicator-row-desc indicator-study-status">{ind.dormantReason}</p>}
                             {!retired && (schema.length > 0 || freeParams.length > 0) && (
                               <div className="indicator-params">
                                 {schema.map((item) => (
                                   (item.type || "string") === "bool"
                                     ? <div key={item.key} className="indicator-param-row">{renderParamControl(ind, item)}</div>
                                     : (
-                                      <Field key={item.key} className="indicator-param-row" label={indicatorParamLabel(item.key, item.label || item.title || item.key, builtin)}>
+                                    <Field key={item.key} className="indicator-param-row" label={indicatorParamLabel(item.key, item.label || item.title || item.key, builtin&&!studySpec(ind))}>
                                         {renderParamControl(ind, item)}
                                       </Field>
                                     )
@@ -924,17 +1022,17 @@ export default function IndicatorPanel({
                                   const isNumber = typeof value === "number";
                                   return (
                                     <Field key={key} className="indicator-param-row" label={indicatorParamLabel(key, key, builtin)}>
-                                      <Input
+                                      {isColor ? <IndicatorColorInput indicator={ind} paramKey={key}
+                                        value={value} onPreview={onPreviewColor} onCommit={handleParamChange} /> : <Input
                                         size="sm"
-                                        type={isColor ? "color" : isNumber ? "number" : "text"}
+                                        type={isNumber ? "number" : "text"}
                                         value={renderInputValue(value)}
                                         step={isNumber && !Number.isInteger(value) ? "0.1" : undefined}
                                         onChange={(e) => {
                                           const newVal = isNumber ? Number(e.target.value) : e.target.value;
                                           onUpdateParams(ind.id, { ...ind.params, [key]: newVal });
                                         }}
-                                        onBlur={() => onRecompute?.(true)}
-                                      />
+                                      />}
                                     </Field>
                                   );
                                 })}
@@ -965,7 +1063,7 @@ export default function IndicatorPanel({
                         const statusMessage = marketStudyStatusMessage(study);
                         const hasError = study.supported && Boolean(study.error || study.status === "error");
                         return (
-                          <li key={study.id} className="indicator-active-item" data-hidden={study.visible ? undefined : "true"}>
+                          <li key={study.id} className="indicator-active-item" data-hidden={study.visible && study.supported ? undefined : "true"}>
                             <div className="indicator-active-header">
                               <IconButton
                                 size="sm"

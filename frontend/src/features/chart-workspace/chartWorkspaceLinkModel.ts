@@ -3,6 +3,8 @@ import { normalizeChartAccountOverlay, sameChartAccountOverlay, type ChartAccoun
 import { ALL_CELL_CHART_SETTING_KEYS, sameCellChartSettings } from "./chartWorkspaceChartSettings.js";
 import type { ChartSession } from "../chart-session/chartSessionTypes.js";
 import type { IndicatorDefinition } from "../indicators/indicatorTypes.js";
+import { isIndicatorAppearanceParam } from "../indicators/indicatorAppearance.js";
+import { editSelectedStudies, mergeSelectedStudies, type MarketStudyEdit } from "../indicators/marketStudySettings.js";
 import type {
   ChartCellId,
   ChartCellChartSettings,
@@ -232,7 +234,7 @@ export function applyChartLinkGroupPolicyUpdate(
   const anchorGroupId = relationship === "parent" ? group.parentId : groupId;
   const anchor = Object.values(next.cells).find((cell) => cell.linkGroupId === anchorGroupId);
   if (enablesSessionLink && anchor) next = applyLinkedSessionUpdate(next, anchor.id, anchor.session, true);
-  if (enablesIndicatorLink && anchor) next = applyLinkedIndicatorUpdate(next, anchor.id, anchor.indicators);
+  if (enablesIndicatorLink && anchor) next = synchronizeIndicatorGroup(next, anchor.id);
   return next;
 }
 
@@ -381,6 +383,17 @@ function mergeIndicatorDefinition(
   next.bindingId = bindingId(source);
   if (settings.parameters) next.params = structuredClone(source.params ?? {});
   else if (settings.definitions) next.params = structuredClone(target.params ?? source.params ?? {});
+  // The color controls of builtins share the params object with numeric inputs.
+  // Apply the visual link independently from calculation parameters.
+  if (settings.visual !== settings.parameters) {
+    const appearance = settings.visual ? source : target;
+    for (const key of new Set([...Object.keys(source.params ?? {}), ...Object.keys(target.params ?? {})])) {
+      if (!isIndicatorAppearanceParam(source, key)) continue;
+      if (appearance.params && Object.hasOwn(appearance.params, key)) {
+        (next.params ??= {})[key] = structuredClone(appearance.params[key]);
+      } else if (next.params) delete next.params[key];
+    }
+  }
   const copyVisual = (from: IndicatorDefinition) => {
     if (from.visible === undefined) delete next.visible;
     else next.visible = from.visible;
@@ -450,6 +463,45 @@ export function applyLinkedIndicatorUpdate(
   return { ...document, cells };
 }
 
+export function applyMarketStudyEdit(
+  document: ChartWorkspaceDocument,
+  cellId: ChartCellId,
+  action: MarketStudyEdit | { kind: "sync" },
+): ChartWorkspaceDocument {
+  const source = document.cells[cellId];
+  if (!source || (action.kind === "initialize" && source.marketStudies !== undefined)) return document;
+  const cells = { ...document.cells };
+  if (action.kind === "layout") {
+    cells[cellId] = { ...source, indicatorPaneLayout: structuredClone(action.layout) };
+  } else if (action.kind !== "sync") {
+    cells[cellId] = { ...source, marketStudies: editSelectedStudies(source.marketStudies ?? [], action) };
+  }
+  if (action.kind === "initialize") return { ...document, cells };
+  const updated = cells[cellId]!;
+  for (const peer of resolveChartLinkTargetsForChannel(document, cellId, "indicators")) {
+    const cell = cells[peer.cellId];
+    if (!cell) continue;
+    const policy = peer.policy.indicators;
+    let next = cell;
+    if (action.kind !== "layout" && (policy.definitions || policy.visual)) {
+      const merged = mergeSelectedStudies(cell.marketStudies ?? [], updated.marketStudies ?? [], policy);
+      if ((policy.definitions && !cell.marketStudies) || JSON.stringify(merged) !== JSON.stringify(cell.marketStudies ?? [])) {
+        next = { ...next, marketStudies: merged };
+      }
+    }
+    if (policy.paneLayout && updated.indicatorPaneLayout && (action.kind === "sync" || action.kind === "layout")) {
+      next = { ...next, indicatorPaneLayout: structuredClone(updated.indicatorPaneLayout) };
+    }
+    cells[peer.cellId] = next;
+  }
+  return { ...document, cells };
+}
+
+function synchronizeIndicatorGroup(document: ChartWorkspaceDocument, id: ChartCellId) {
+  const next = applyLinkedIndicatorUpdate(document, id, chartWorkspaceCell(document, id).indicators);
+  return applyMarketStudyEdit(next, id, { kind: "sync" });
+}
+
 /** Apply a membership change as one document update, retaining normal join policies. */
 export function assignCellsLinkGroup(
   document: ChartWorkspaceDocument,
@@ -489,7 +541,7 @@ export function assignCellLinkGroup(
   const anchor = peerAnchor ?? parentAnchor;
   if (!anchor) return next;
   next = applyLinkedSessionUpdate(next, anchor.id, anchor.session, true);
-  return applyLinkedIndicatorUpdate(next, anchor.id, anchor.indicators);
+  return synchronizeIndicatorGroup(next, anchor.id);
 }
 
 export function chartLinkGroupDepth(

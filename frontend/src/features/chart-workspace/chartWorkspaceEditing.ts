@@ -99,7 +99,8 @@ function blankCell(
   existing: ChartCellState | undefined,
   id: ChartCellId,
 ): ChartCellState {
-  const { quickReplay: _quickReplay, ...cell } = cloneSerializable(existing ?? source);
+  const { quickReplay: _quickReplay, indicatorPaneLayout: _indicatorPaneLayout, ...cell } =
+    cloneSerializable(existing ?? source);
   return {
     ...cell,
     id,
@@ -107,6 +108,7 @@ function blankCell(
     session: cloneSerializable(source.session),
     priceScale: { invertScale: false, priceScaleMode: 0 },
     indicators: [],
+    marketStudies: [],
     strategyAttachment: null,
     strategyTesterMode: "NATIVE",
     nativeStrategies: { activeId: "default", items: [{ id: "default", name: "", language: "pine", drafts: {}, runs: {} }] },

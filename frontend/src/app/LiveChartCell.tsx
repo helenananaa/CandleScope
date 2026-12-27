@@ -87,6 +87,8 @@ import { useAdvancedMarketDataRuntime } from "../features/advanced-market-data/u
 import { useDrawingRuntime } from "../features/drawings/useDrawingRuntime.js";
 import type { DrawingToolSelectionRuntime } from "../features/drawings/drawingToolState.js";
 import { useChartIndicatorRuntime } from "../features/indicators/useChartIndicatorRuntime.js";
+import { useCellMarketStudies } from "./useCellMarketStudies.js";
+import type { MarketStudyEdit } from "../features/indicators/marketStudySettings.js";
 import { chartIndicatorSelection } from "../features/indicators/chartIndicatorInput.js";
 import { backendSyntheticSourceFor } from "../features/market-chart-platform/marketChartSurfaceModel.js";
 import { indicatorSignature, type ControlCellObservation } from "../features/app-control/controlModel.js";
@@ -218,6 +220,7 @@ export interface LiveChartCellProps {
   onDrawingsHiddenChange(cellId: ChartCellId, hidden: boolean): void;
   onPriceScaleChange(cellId: ChartCellId, value: ChartCellState["priceScale"]): void;
   onIndicatorsChange(cellId: ChartCellId, indicators: ChartCellState["indicators"]): void;
+  onMarketStudiesChange(cellId: ChartCellId, edit: MarketStudyEdit): void;
   strategyPanelOpen: boolean;
   onStrategyPanelOpenChange(open: boolean): void;
   onStrategyTesterModeChange(cellId: ChartCellId, mode: "NATIVE" | "CANDLESCOPE"): void;
@@ -272,6 +275,7 @@ function LiveChartCell({
   onDrawingsHiddenChange,
   onPriceScaleChange,
   onIndicatorsChange,
+  onMarketStudiesChange,
   strategyPanelOpen,
   onStrategyPanelOpenChange,
   onStrategyAttachmentChange,
@@ -564,7 +568,9 @@ function LiveChartCell({
   useLayoutEffect(() => {
     workScheduler?.setCellTier(cell.id, workTier);
   }, [cell.id, workScheduler, workTier]);
+  const marketControl = useCellMarketStudies(cell, onMarketStudiesChange);
   const advancedMarketData = useAdvancedMarketDataRuntime({
+    marketControl,
     session: chartSession,
     dataMeta: sourceMarketData.view.meta,
     seriesStore: sourceMarketData.view.seriesStore,
@@ -656,6 +662,7 @@ function LiveChartCell({
   );
 
   const indicators = useChartIndicatorRuntime({
+    marketSupport: advancedMarketData.view.metricCapabilities,
     chart: chartIndicatorSelection(backendSyntheticSourceFor(liveReferenceSource), sourceMarketData.view.seriesStore, combinedSettings),
     // Workspace schema v8 persists an explicit indicator list for every cell.
     // An empty list is therefore intentional (and is required by capacity
@@ -707,7 +714,7 @@ function LiveChartCell({
         && !sourceMarketData.status.initialHistoryPending && !sourceMarketData.status.loadingMoreLeft,
       liveStatus: sourceMarketData.view.wsStatus,
       indicatorsReady: !indicators.status.computing && indicators.view.activeIndicators.every((indicator) =>
-        !indicator.error && (indicator.visible === false || indicator.lines?.some((line) => line.data.length > 0))),
+        !indicator.error && (indicator.visible === false || !!indicator.dormantReason || indicator.lines?.some((line) => line.data.length > 0))),
       barCount: sourceMarketData.status.barCount,
       loading: sourceMarketData.view.loading,
       initialHistoryPending: sourceMarketData.status.initialHistoryPending,
@@ -736,7 +743,8 @@ function LiveChartCell({
   });
 
   const orderBookOpen = active && marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.orderBook);
-  const tradeFlowOpen = active && (
+  const hasFootprint=indicators.view.studyOverlays?.some(item=>item.engineName==="FOOTPRINT")??false;
+  const tradeFlowOpen = hasFootprint || active && (
     marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.tape)
     || marketRail.openViewIds.includes(LIVE_RAIL_VIEW_IDS.profile)
   );
@@ -754,6 +762,7 @@ function LiveChartCell({
     capabilityLoading: chartSession.status.exchangeCatalogStatus === "loading",
   });
   const tradeFlow = useTradeFlowRuntime({
+    marketControl,
     identity: {
       exchange: chartSession.view.exchange,
       marketType: chartSession.view.marketType,
@@ -771,6 +780,7 @@ function LiveChartCell({
     view: { ...indicators.view, isPanelOpen: showIndicatorPanel },
     actions: {
       ...indicators.actions,
+      replaceMarketStudies: (items) => marketControl.edit({ kind: "replace", items }),
       openPanel: openIndicatorPanel,
       closePanel: closeIndicatorPanel,
       togglePanel: toggleIndicatorPanel,
@@ -778,6 +788,7 @@ function LiveChartCell({
     status: indicators.status,
   }), [
     closeIndicatorPanel,
+    marketControl,
     indicators.actions,
     indicators.status,
     indicators.view,
@@ -1024,6 +1035,14 @@ function LiveChartCell({
     resolvedTheme,
   ]);
 
+  const footprintFeed=useMemo(()=>{
+    if(!hasFootprint)return undefined;
+    const {store,identity}=tradeFlow.view;
+    return {
+      subscribe:(listener:()=>void)=>store.subscribe(listener),
+      read:()=>store.getSnapshot().records.filter(r=>r.symbol===identity.symbol&&r.exchange===identity.exchange&&r.marketType===identity.marketType),
+    };
+  },[hasFootprint,tradeFlow.view]);
   const chartModel = useMemo(() => ({
     ...model.chartWorkspace.chart,
     chartProps: {
@@ -1034,6 +1053,9 @@ function LiveChartCell({
       drawingKeyBase: drawingScopeBase,
       drawingsHidden,
       paneLayoutScope: cellStorageScope,
+      savedIndicatorLayout: cell.indicatorPaneLayout,
+      onIndicatorLayoutChange: marketControl.edit,
+      footprintFeed,
       onCrosshairMove: handleLinkedCrosshairMove,
       onViewportRangeChange: handleChartViewportRangeChange,
       onUserViewportRangeChange: handleLinkedViewportRangeChange,
@@ -1042,6 +1064,9 @@ function LiveChartCell({
     cell.id,
     workScheduler,
     cellStorageScope,
+    footprintFeed,
+    cell.indicatorPaneLayout,
+    marketControl.edit,
     chartSurface.ref,
     drawingScopeBase,
     drawingsHidden,
