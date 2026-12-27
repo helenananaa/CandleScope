@@ -200,6 +200,8 @@ export interface DrawingDocument {
   readonly documentRevision: number;
   readonly entities: ReadonlyMap<string, DrawingEntity>;
   readonly zOrder: readonly string[];
+  /** Number of drawings below the price/indicator series, in back-to-front order. */
+  readonly chartIndex: number;
 }
 
 export interface DrawingEntityInput {
@@ -216,6 +218,7 @@ export interface DrawingDocumentInput {
   scopeKey: string;
   entities?: Iterable<readonly [string, DrawingEntity]> | readonly DrawingEntity[];
   zOrder?: readonly string[];
+  chartIndex?: number;
   documentRevision?: number;
 }
 
@@ -389,6 +392,13 @@ function entityEntries(
   return Array.from(source as Iterable<readonly [string, DrawingEntity]>);
 }
 
+function checkedChartIndex(index: number, size: number): number {
+  if (!Number.isSafeInteger(index) || index < 0 || index > size) {
+    throw new RangeError("Chart layer index is outside the drawing order");
+  }
+  return index;
+}
+
 export function createDrawingDocument(input: DrawingDocumentInput): DrawingDocument {
   const revision = input.documentRevision ?? 0;
   if (typeof input.scopeKey !== "string" || !validRevision(revision)) {
@@ -420,6 +430,7 @@ export function createDrawingDocument(input: DrawingDocumentInput): DrawingDocum
     documentRevision: revision,
     entities: new FrozenReadonlyMap(mutable),
     zOrder: Object.freeze(zOrder),
+    chartIndex: checkedChartIndex(input.chartIndex === undefined ? 0 : input.chartIndex, zOrder.length),
   });
 }
 
@@ -432,6 +443,7 @@ export function commitDrawingDocumentDraft(
   document: DrawingDocument,
   entities: ReadonlyMap<string, DrawingEntity>,
   zOrderInput: readonly string[],
+  chartIndex = document.chartIndex,
 ): DrawingDocument {
   const nextRevision = document.documentRevision + 1;
   if (document.schemaVersion !== DRAWING_DOCUMENT_SCHEMA_VERSION
@@ -456,6 +468,7 @@ export function commitDrawingDocumentDraft(
     documentRevision: nextRevision,
     entities: new FrozenReadonlyMap(entities),
     zOrder: Object.freeze(zOrder),
+    chartIndex: checkedChartIndex(chartIndex, zOrder.length),
   });
 }
 
@@ -471,6 +484,7 @@ export function cloneDrawingDocument(document: DrawingDocument): DrawingDocument
     entities: [...document.entities.values()].map((entity) => createDrawingEntity(entity)),
     scopeKey: document.scopeKey,
     zOrder: document.zOrder,
+    chartIndex: document.chartIndex,
   });
 }
 

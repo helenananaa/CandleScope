@@ -24,7 +24,7 @@ import {
   commitLegacyPrimitiveCommands,
   persistentLegacyPrimitives,
 } from "./core/drawingDocumentRuntime.js";
-import type { DrawingCommand } from "./core/drawingCommands.js";
+import type { DrawingCommand, ReorderDrawingsCommand } from "./core/drawingCommands.js";
 import {
   drawingDocumentSessionRegistry,
 } from "./core/drawingDocumentStore.js";
@@ -930,6 +930,7 @@ export function useDrawingPersistenceLifecycle({
   getSceneScreenBox(id: string): ScreenBox | null;
   getSceneScreenHandles(id: string): readonly ScreenPoint[] | null;
   getObjectDocument(): DrawingDocument;
+  previewSceneOrder(order: ReorderDrawingsCommand | null, expected: DrawingDocument): void;
   subscribeObjectDocument(listener: () => void): () => void;
   getSavedDrawing(id: string): SavedDrawing | null;
   getLegacyPrimitiveRuntimeEvidence(): DrawingLegacyPrimitiveRuntimeEvidence;
@@ -1091,6 +1092,12 @@ export function useDrawingPersistenceLifecycle({
   const [scopeRetryGeneration, setScopeRetryGeneration] = useState(0);
   const activeStoreRef = useRef<DrawingDocumentStore>(initialStore);
   const historyStore = drawingDocumentSessionRegistry.getStore(symbol);
+  const previewSceneOrder = useCallback((order: ReorderDrawingsCommand | null, expected: DrawingDocument) => {
+    const stamp = scenePrimitive.plan()?.stamp;
+    if (order && (historyStore.getSnapshot() !== expected || stamp?.scopeKey !== expected.scopeKey
+      || stamp.documentRevision !== expected.documentRevision)) return;
+    scenePrimitive.previewOrder(order);
+  }, [historyStore, scenePrimitive]);
   useSyncExternalStore(historyStore.subscribe, historyStore.getSnapshot, historyStore.getSnapshot);
   const rendererRef = useRef<LegacyPrimitiveRenderer | null>(null);
   const requestedScopeRef = useRef(symbol);
@@ -2950,6 +2957,7 @@ export function useDrawingPersistenceLifecycle({
   return {
     clearDrawings,
     getObjectDocument: historyStore.getSnapshot,
+    previewSceneOrder,
     subscribeObjectDocument: historyStore.subscribe,
     canUndo: dynamicOverlayEnabled && authorityMode === "document" && historyStore.canUndo,
     canRedo: dynamicOverlayEnabled && authorityMode === "document" && historyStore.canRedo,

@@ -67,6 +67,21 @@ def test_frontend_replay_save_with_every_key_is_accepted(contract):
     assert digest == canonical_sha256(document)
 
 
+def test_chart_layer_position_is_optional_and_bounded_per_pane(contract):
+    document, run_id, entity_count = _sample(contract)
+    chart = next(iter(document["charts"].values()))
+    size = len(chart["entities"])
+    for position in (0, size // 2, size):
+        chart["chartIndex"] = position
+        _, digest = validate_drawing_document(document, run_id=run_id, entity_count=entity_count)
+        assert digest == canonical_sha256(document)
+    for invalid in (-1, size + 1, False, None, "0", 1.5):
+        chart["chartIndex"] = invalid
+        with pytest.raises(TrainingRunError) as rejected:
+            validate_drawing_document(document, run_id=run_id, entity_count=entity_count)
+        assert rejected.value.code == "REVIEW_DRAWING_INVALID"
+
+
 @pytest.mark.parametrize("kind", ["path", "channel", "range-measure"])
 def test_shipped_tools_save_on_their_own(contract, kind):
     """Path, arrow path, parallel channel and the price/time range tools (1.0.1)."""

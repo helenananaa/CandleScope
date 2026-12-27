@@ -817,6 +817,7 @@ function layoutBitmapAtlas(
     if (flattenable
       && previous?.flattenable
       && previousSpec
+      && paintSpec.entityIndex !== viewport.chartIndex
       && paintSpec.entityIndex === previousSpec.entityIndex + 1) {
       previous.paintSpecs.push(paintSpec);
     } else {

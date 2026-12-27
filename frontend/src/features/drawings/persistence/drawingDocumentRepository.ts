@@ -50,6 +50,8 @@ export interface DrawingDocumentEntityRecord {
 /** `entities` is stored in canonical z-order. */
 export interface DrawingDocumentRecordV1 {
   readonly documentSchemaVersion: typeof DRAWING_DOCUMENT_RECORD_SCHEMA_VERSION;
+  /** Omitted for legacy documents and the default (all drawings above the chart). */
+  readonly chartIndex?: number;
   readonly scopeKey: string;
   readonly documentRevision: number;
   readonly updatedAt: number;
@@ -199,6 +201,7 @@ const RECORD_KEYS = Object.freeze([
   "updatedAt",
   "entities",
 ]);
+const LAYERED_RECORD_KEYS = Object.freeze([...RECORD_KEYS, "chartIndex"]);
 const ENTITY_KEYS = Object.freeze([
   "id",
   "kind",
@@ -232,6 +235,13 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
 
 function isRevision(value: unknown): value is number {
   return Number.isSafeInteger(value) && Number(value) >= 0;
+}
+
+function hasDrawingRecordKeys(value: Record<string, unknown>): boolean {
+  return Object.hasOwn(value, "chartIndex")
+    ? hasExactKeys(value, LAYERED_RECORD_KEYS) && isRevision(value.chartIndex)
+      && Array.isArray(value.entities) && value.chartIndex <= value.entities.length
+    : hasExactKeys(value, RECORD_KEYS);
 }
 
 function isTimestamp(value: unknown): value is number {
@@ -310,6 +320,7 @@ function assembleDrawingDocumentRecord(
       documentSchemaVersion: DRAWING_DOCUMENT_RECORD_SCHEMA_VERSION,
       scopeKey: document.scopeKey,
       documentRevision: document.documentRevision,
+      ...(document.chartIndex ? { chartIndex: document.chartIndex } : {}),
       updatedAt,
       entities: Object.freeze(entities),
     });
@@ -323,7 +334,8 @@ export function encodeDrawingDocumentRecord(
   document: DrawingDocument,
   updatedAt: number = Date.now(),
 ): DrawingDocumentRecordV1 | null {
-  if (!isTimestamp(updatedAt) || !exportDrawingDocument(document)) return null;
+  if (!isTimestamp(updatedAt) || !exportDrawingDocument(document)
+    || !isRevision(document.chartIndex) || document.chartIndex > document.entities.size) return null;
   return assembleDrawingDocumentRecord(document, updatedAt);
 }
 
@@ -355,6 +367,7 @@ export async function encodeDrawingDocumentRecordAsync(
       || document.scopeKey.length === 0
       || !isRevision(document.documentRevision)
       || !Array.isArray(document.zOrder)
+      || !isRevision(document.chartIndex) || document.chartIndex > document.zOrder.length
       || document.entities === null
       || typeof document.entities !== "object"
       || typeof document.entities.get !== "function"
@@ -419,6 +432,7 @@ export async function encodeDrawingDocumentRecordAsync(
       documentSchemaVersion: DRAWING_DOCUMENT_RECORD_SCHEMA_VERSION,
       scopeKey: document.scopeKey,
       documentRevision: document.documentRevision,
+      ...(document.chartIndex ? { chartIndex: document.chartIndex } : {}),
       updatedAt,
       entities: Object.freeze(records),
     });
@@ -442,7 +456,7 @@ export function decodeDrawingDocumentRecord(
   expectedScopeKey?: string,
 ): DrawingDocument | null {
   if (!isPlainRecord(value)
-    || !hasExactKeys(value, RECORD_KEYS)
+    || !hasDrawingRecordKeys(value)
     || value.documentSchemaVersion !== DRAWING_DOCUMENT_RECORD_SCHEMA_VERSION
     || typeof value.scopeKey !== "string"
     || value.scopeKey.length === 0
@@ -460,6 +474,7 @@ export function decodeDrawingDocumentRecord(
     const document = createDrawingDocument({
       scopeKey: value.scopeKey,
       documentRevision: value.documentRevision,
+      chartIndex: isRevision(value.chartIndex) ? value.chartIndex : 0,
       entities,
       zOrder: entities.map((entity) => entity.id),
     });
@@ -514,7 +529,7 @@ export async function decodeDrawingDocumentRecordAsync(
   metrics: DrawingDocumentDecodeMetrics;
 }> | null> {
   if (!isPlainRecord(value)
-    || !hasExactKeys(value, RECORD_KEYS)
+    || !hasDrawingRecordKeys(value)
     || value.documentSchemaVersion !== DRAWING_DOCUMENT_RECORD_SCHEMA_VERSION
     || typeof value.scopeKey !== "string"
     || value.scopeKey.length === 0
@@ -579,6 +594,7 @@ export async function decodeDrawingDocumentRecordAsync(
     document = createDrawingDocument({
       scopeKey: value.scopeKey,
       documentRevision: value.documentRevision,
+      chartIndex: isRevision(value.chartIndex) ? value.chartIndex : 0,
       entities,
       zOrder: entities.map((entity) => entity.id),
     });
@@ -660,30 +676,46 @@ export function createIndexedDbDrawingDocumentBackend({
     })
   );
 
+  // Older desktop builds strictly reject extra keys in a document. Keep the
+  // chart boundary in the same transaction, under a compound key that cannot
+  // collide with any string drawing scope. A legacy edit invalidates the pair.
+  const layerKey = (scope: string) => ["chartIndex", scope];
+
   return Object.freeze({
     async get(scopeKey: string) {
       const database = await openDatabase();
       const transaction = database.transaction(storeName, "readonly");
-      const complete = transactionComplete(transaction);
-      const request = transaction.objectStore(storeName).get(scopeKey);
-      const value = await new Promise<unknown | undefined>((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result as unknown | undefined);
-        request.onerror = () => reject(request.error ?? new Error("drawing IndexedDB read failed"));
-      });
-      await complete;
+      const store = transaction.objectStore(storeName);
+      const primary = store.get(scopeKey);
+      const boundary = store.get(layerKey(scopeKey));
+      await transactionComplete(transaction);
+      const value: unknown = primary.result;
+      const layer: unknown = boundary.result;
+      if (isPlainRecord(value) && !Object.hasOwn(value, "chartIndex") && isPlainRecord(layer)
+        && layer.documentRevision === value.documentRevision && layer.updatedAt === value.updatedAt
+        && isRevision(layer.chartIndex) && Array.isArray(value.entities) && layer.chartIndex <= value.entities.length) {
+        return { ...value, chartIndex: layer.chartIndex };
+      }
       return value;
     },
 
     async put(record: DrawingDocumentRecordV1) {
       const database = await openDatabase();
       const transaction = database.transaction(storeName, "readwrite");
-      const complete = transactionComplete(transaction);
-      const request = transaction.objectStore(storeName).put(record);
-      const written = new Promise<void>((resolve, reject) => {
-        request.onsuccess = () => resolve();
-        request.onerror = () => reject(request.error ?? new Error("drawing IndexedDB write failed"));
-      });
-      await Promise.all([written, complete]);
+      const store = transaction.objectStore(storeName);
+      const { chartIndex, ...primary } = record;
+      const key = layerKey(record.scopeKey);
+      try {
+        store.put(primary);
+        if (chartIndex) store.put({
+          scopeKey: key, chartIndex, documentRevision: record.documentRevision, updatedAt: record.updatedAt,
+        });
+        else store.delete(key);
+      } catch (error) {
+        transaction.abort();
+        throw error;
+      }
+      await transactionComplete(transaction);
     },
   });
 }

@@ -130,6 +130,27 @@ test("strict v2 record codec preserves revision and ordered entities", () => {
   assert.equal(decodeDrawingDocumentRecord(tombstone, "empty")?.entities.size, 0);
 });
 
+test("chart position survives chunked and synchronous storage and defaults to the back for old records", async () => {
+  const original = document("layer", [line("a"), line("b")]);
+  const old = encodeDrawingDocumentRecord(original, 123)!;
+  assert.equal(Object.hasOwn(old, "chartIndex"), false);
+  assert.equal(decodeDrawingDocumentRecord(old)?.chartIndex, 0);
+  const layered = createDrawingDocument({ ...original, chartIndex: 1 });
+  const record = encodeDrawingDocumentRecord(layered, 123)!;
+  assert.equal(decodeDrawingDocumentRecord(record)?.chartIndex, 1);
+  for (const chartIndex of [-1, 3, true, null, "1", 0.5]) {
+    assert.equal(decodeDrawingDocumentRecord({ ...record, chartIndex }), null);
+    assert.equal(await decodeDrawingDocumentRecordAsync({ ...record, chartIndex }, { expectedScopeKey: "layer" }), null);
+  }
+  const backend = new MemoryBackend();
+  const repo = createDrawingDocumentRepository({ backend, manifestStorage: memoryStorage(new Map()) });
+  await repo.putDocument(layered, 123);
+  const loaded = await repo.load("layer");
+  assert.equal(loaded.status, "found");
+  assert.equal(loaded.status === "found" && loaded.document.chartIndex, 1);
+  assert.deepEqual(backend.records.get("layer"), record);
+});
+
 test("strict v2 decoders advance restored ids only after full document validation", async () => {
   const syncBefore = nextDrawingIdSuffix("sync-before");
   const syncRestoredSuffix = syncBefore + 100;

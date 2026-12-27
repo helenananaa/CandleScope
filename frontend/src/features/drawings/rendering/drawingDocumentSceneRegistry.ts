@@ -32,6 +32,7 @@ function canonicalDocument(document: DrawingDocument): DrawingDocument | null {
       documentRevision: document.documentRevision,
       entities: document.entities,
       zOrder: document.zOrder,
+      chartIndex: document.chartIndex,
     });
     const sharesEntities = validated.entities.size === document.entities.size
       && validated.zOrder.every((id) => validated.entities.get(id) === document.entities.get(id));

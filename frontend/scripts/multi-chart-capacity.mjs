@@ -763,7 +763,7 @@ async function drawingDocumentStats(cdp) {
         const read = transaction.objectStore('documents').getAll();
         read.onerror = () => reject(read.error || new Error('drawing document read failed'));
         read.onsuccess = () => {
-          const records = Array.isArray(read.result) ? read.result : [];
+          const records = Array.isArray(read.result) ? read.result.filter(record => typeof record?.scopeKey === "string") : [];
           database.close();
           resolve({
             documents: records.length,

@@ -72,6 +72,7 @@ export interface DrawingWorkerFreehandPaintSpec {
  * or paint this bounded payload, but it must never redo chart projection.
  */
 export interface DrawingWorkerViewportPayload {
+  readonly chartIndex?: number;
   readonly widthCssPx: number;
   readonly heightCssPx: number;
   readonly dpr: number;
@@ -409,6 +410,7 @@ function isDrawingWorkerViewportPayload(value: unknown): value is DrawingWorkerV
     || !(value.pathBreaks.buffer instanceof ArrayBuffer)
     || !validPairBuffer(value.points)) return false;
   const count = value.entityIds.length;
+  if (value.chartIndex !== undefined && (!validRevision(value.chartIndex) || value.chartIndex > count)) return false;
   if (value.kindCodes.length !== count
     || value.pointOffsets.length !== count
     || value.pointCounts.length !== count

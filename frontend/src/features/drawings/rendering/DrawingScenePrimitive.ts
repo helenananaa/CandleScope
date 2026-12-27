@@ -1,7 +1,9 @@
 import type {
   DrawingAttachedParameter,
+  PrimitivePaneRenderer,
   PrimitivePaneView,
 } from "../drawingTypes.js";
+import type { ReorderDrawingsCommand } from "../core/drawingCommands.js";
 import { drawingPerfCounters } from "../performance/drawingPerfCounters.js";
 import type { DrawingScreenDisplayList } from "./drawingDisplayList.js";
 import { DrawingSceneRenderer } from "./drawingSceneRenderer.js";
@@ -44,20 +46,11 @@ export interface DrawingScenePrimitiveOptions {
   cancelPaintRetryFrame?: DrawingSceneCancelPaintRetryFrame;
 }
 
-class DrawingScenePaneView implements PrimitivePaneView {
-  readonly #renderer: DrawingSceneRenderer;
-
-  constructor(renderer: DrawingSceneRenderer) {
-    this.#renderer = renderer;
-  }
-
-  renderer(): DrawingSceneRenderer {
-    return this.#renderer;
-  }
-
-  zOrder(): "normal" {
-    return "normal";
-  }
+function drawingPaneView(scene: DrawingSceneRenderer, order: "bottom" | "top"): PrimitivePaneView {
+  const renderer: PrimitivePaneRenderer = {
+    draw: (target) => scene.drawLayer(target, order === "bottom" ? "below" : "above"),
+  };
+  return { renderer: () => renderer, zOrder: () => order };
 }
 
 /**
@@ -67,7 +60,6 @@ class DrawingScenePaneView implements PrimitivePaneView {
  */
 export class DrawingScenePrimitive {
   readonly #renderer: DrawingSceneRenderer;
-  readonly #paneView: DrawingScenePaneView;
   readonly #paneViews: readonly PrimitivePaneView[];
   readonly #synchronizeChartFrame: () => void;
   readonly #requestPaintRetryFrame: DrawingScenePaintRetryFrame;
@@ -95,8 +87,12 @@ export class DrawingScenePrimitive {
     this.#renderer = new DrawingSceneRenderer((plan) => {
       this.#acknowledgePainted(plan);
     });
-    this.#paneView = new DrawingScenePaneView(this.#renderer);
-    this.#paneViews = Object.freeze([this.#paneView]);
+    // LWC paints bottom before all series and top after indicator overlays.
+    // Both views share the exact same projection, worker bitmap and paint ticket.
+    this.#paneViews = Object.freeze([
+      drawingPaneView(this.#renderer, "top"),
+      drawingPaneView(this.#renderer, "bottom"),
+    ]);
   }
 
   #clearPaintListeners(): void {
@@ -227,6 +223,10 @@ export class DrawingScenePrimitive {
 
   paneViews(): readonly PrimitivePaneView[] {
     return this.#paneViews;
+  }
+
+  previewOrder(order: ReorderDrawingsCommand | null): void {
+    if (this.#renderer.previewOrder(order)) this.#requestChartUpdate();
   }
 
   publishPlan(plan: DrawingScreenDisplayList): boolean {

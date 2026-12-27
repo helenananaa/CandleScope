@@ -25,6 +25,46 @@
 
 .drawing-object-group h4 { display: flex; justify-content: space-between; gap: 10px; margin: 14px 8px 8px; color: var(--text-secondary); font-size: var(--font-size-xs); font-weight: 600; }
 .drawing-object-group ul { list-style: none; padding: 0; margin: 0; }
+.drawing-object-panel { width: min(398px, calc(100vw - 16px)); }
+.drawing-object-content { overflow-anchor: none; }
+.drawing-object-row { user-select: none; }
+.drawing-object-row .drawing-layer-grip {
+  width: 22px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+}
+.drawing-object-row .drawing-layer-grip:disabled { cursor: default; opacity: .35; }
+.drawing-object-group .drawing-chart-layer {
+  margin-block: 4px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 36%, var(--drawing-border));
+  border-radius: var(--radius-md);
+  color: var(--text-accent);
+  background: color-mix(in srgb, var(--accent-blue) 8%, var(--drawing-surface));
+}
+.drawing-chart-layer[data-movable] { cursor: grab; touch-action: none; }
+.drawing-chart-layer .drawing-object-row { height: 42px; gap: 7px; padding-inline-end: 11px; }
+.drawing-chart-layer .drawing-object-row > svg { flex-shrink: 0; }
+.drawing-chart-layer .drawing-object-row > svg:first-child { margin-inline-start: 10px; }
+.drawing-chart-layer strong {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.drawing-chart-layer .drawing-object-row > span { font-size: var(--font-size-xs); font-weight: 500; }
+.drawing-object-group li[data-dragging] {
+  background: color-mix(in srgb, var(--accent-blue) 14%, var(--drawing-surface));
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--accent-blue), var(--shadow-sm);
+}
+.drawing-object-group ul:has([data-dragging]) { cursor: grabbing; }
+.drawing-object-group ul:has([data-dragging]) .drawing-object-row { pointer-events: none; }
 
 /* The row's label inside its (kit) select button: the drawing's name over its id. */
 .drawing-object-select strong { font-size: var(--font-size-sm); font-weight: 500; }

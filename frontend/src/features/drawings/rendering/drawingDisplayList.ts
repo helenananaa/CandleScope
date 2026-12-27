@@ -349,6 +349,8 @@ export interface DrawingFreehandRasterBitmap {
 
 export interface DrawingScreenDisplayList {
   readonly stamp: DrawingRenderRevisionStamp;
+  /** Boundary in the visible list, after clipping and visibility filtering. */
+  readonly chartIndex: number;
   readonly entities: readonly DrawingDisplayEntity[];
   readonly entityKindCodes: Readonly<Uint8Array>;
   readonly pointOffsets: Readonly<Uint32Array>;
@@ -400,6 +402,7 @@ export function withDrawingFreehandRaster(
       || !Number.isSafeInteger(layer.lastEntityIndex)
       || layer.lastEntityIndex < layer.entityIndex
       || layer.lastEntityIndex >= list.entities.length
+      || (layer.entityIndex < list.chartIndex && layer.lastEntityIndex >= list.chartIndex)
       || layer.entityIndex <= previousLastEntityIndex
       || !Number.isSafeInteger(layer.sourceXPhysicalPx)
       || layer.sourceXPhysicalPx < 0
@@ -907,7 +910,11 @@ function freezeRenderSpec(spec: DrawingDisplayRenderSpec): DrawingDisplayRenderS
 export function createDrawingScreenDisplayList(
   stamp: DrawingRenderRevisionStamp,
   projected: readonly ProjectedDrawingEntity[],
+  chartIndex = 0,
 ): DrawingScreenDisplayList {
+  if (!Number.isSafeInteger(chartIndex) || chartIndex < 0 || chartIndex > projected.length) {
+    throw new RangeError("Invalid display-list chart layer");
+  }
   for (const entity of projected) validateEntity(entity);
   const totalPointValues = projected.reduce((sum, entity) => sum + entity.points.length, 0);
   const totalHandleValues = projected.reduce(
@@ -1007,6 +1014,7 @@ export function createDrawingScreenDisplayList(
 
   return Object.freeze({
     stamp: Object.freeze({ ...stamp }),
+    chartIndex,
     entities: Object.freeze(entities),
     entityKindCodes: kindCodes,
     pointOffsets,

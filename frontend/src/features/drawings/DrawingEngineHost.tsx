@@ -1,8 +1,7 @@
 import type { DrawingObjectApi } from "./drawingObjectApi.js";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useDrawing } from "./drawingInteractionController.js";
-import { Menu } from "../../components/ui/index.js";
-import { t } from "../../i18n/index.js";
+import DrawingLayerMenu from "./DrawingLayerMenu.js";
 import InlineTextEditor from "../../components/InlineTextEditor.js";
 import TextEditOverlay from "../../components/TextEditOverlay";
 import TextFormatBar from "../../components/TextFormatBar";
@@ -121,7 +120,6 @@ function DrawingEngineHost({
         // persistence lifecycle just restored.
         setInteractionSurfaceMode("legacy");
     }, []);
-    const pathMenuAnchor = useRef<HTMLSpanElement>(null);
     const drawing = useDrawing({
         chartAdapter,
         chartContainerRef,
@@ -152,7 +150,7 @@ function DrawingEngineHost({
         ...(onToolChange === undefined ? {} : { onToolChange }),
     });
     const {
-        getObjectDocument, subscribeObjectDocument, selectObject, updateObject, deleteObject, reorderObject, applyObjectCommands, isControlReady, prepareControl, getControlReadiness, replayHistory,
+        getObjectDocument, subscribeObjectDocument, selectObject, updateObject, deleteObject, reorderObject, previewLayerOrder, applyObjectCommands, isControlReady, prepareControl, getControlReadiness, replayHistory,
         clearAll,
         deselectAll,
         completeSurfaceDispose,
@@ -207,7 +205,7 @@ function DrawingEngineHost({
         }
         onApiChange?.({
             ...(interactionSurfaceMode === "overlay" ? { control: { isReady: isControlReady, prepare: prepareControl, readiness: getControlReadiness, applyCommands: applyObjectCommands, history: replayHistory } } : {}),
-            ...(interactionSurfaceMode === "overlay" ? { objects: { getObjectDocument, subscribeObjectDocument, selectObject, updateObject, deleteObject, reorderObject } } : {}),
+            ...(interactionSurfaceMode === "overlay" ? { objects: { getObjectDocument, subscribeObjectDocument, selectObject, updateObject, deleteObject, reorderObject, previewLayerOrder } } : {}),
             clearAll,
             deselectAll,
             completeSurfaceDispose,
@@ -222,7 +220,7 @@ function DrawingEngineHost({
             ),
         });
     }, [
-        interactionSurfaceMode, getObjectDocument, subscribeObjectDocument, selectObject, updateObject, deleteObject, reorderObject, applyObjectCommands, isControlReady, prepareControl, getControlReadiness, replayHistory,
+        interactionSurfaceMode, getObjectDocument, subscribeObjectDocument, selectObject, updateObject, deleteObject, reorderObject, previewLayerOrder, applyObjectCommands, isControlReady, prepareControl, getControlReadiness, replayHistory,
         clearAll,
         deselectAll,
         completeSurfaceDispose,
@@ -274,12 +272,8 @@ function DrawingEngineHost({
                 />
             )}
 
-            {!readOnly && drawing.pathMenu && <>
-                <span ref={pathMenuAnchor} aria-hidden="true" style={{ position: "fixed", pointerEvents: "none", left: drawing.pathMenu.x, top: drawing.pathMenu.y }} />
-                <Menu open anchorRef={pathMenuAnchor} onClose={drawing.closePathMenu} label={t("drawing.variant.path-line")}
-                    items={[{ id: "path-vertex", label: t(drawing.pathMenu.vertex ? "drawing.path.remove" : "drawing.path.insert"),
-                        disabled: drawing.pathMenu.disabled, onSelect: drawing.pathMenu.apply }]} />
-            </>}
+            {!readOnly && drawing.drawingMenu && <DrawingLayerMenu menu={drawing.drawingMenu}
+                onClose={drawing.closeDrawingMenu} reorder={reorderObject} />}
             {!readOnly && drawing.editingTextId && drawing.editingTextPos && (
                 drawing.inlineText ? <InlineTextEditor key={drawing.editingTextId}
                     editor={drawing.inlineText} box={drawing.editingTextPos} inputRef={drawing.editInputRef}

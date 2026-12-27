@@ -546,6 +546,7 @@ function queryCandidates(
 
 function workerViewportPayload(list: DrawingScreenDisplayList): DrawingWorkerViewportPayload {
   return Object.freeze({
+    chartIndex: list.chartIndex,
     widthCssPx: list.stamp.widthCssPx,
     heightCssPx: list.stamp.heightCssPx,
     dpr: list.stamp.dpr,

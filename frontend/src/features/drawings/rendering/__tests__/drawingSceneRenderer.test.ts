@@ -479,6 +479,50 @@ function groupedInkPlan() {
   return { plan, closes: () => closes };
 }
 
+test("split passes paint one side each, preview without committing, and retire incompatible grouped ink", () => {
+  const old = groupedInkPlan();
+  const plan = createDrawingScreenDisplayList(stamp, [inkStroke("a"), inkStroke("b")], 1);
+  assert.throws(() => withDrawingFreehandRaster(plan, old.plan.freehandRaster!));
+  const painted: unknown[] = [];
+  const renderer = new DrawingSceneRenderer(item => painted.push(item));
+  renderer.setPlan(old.plan);
+  renderer.setPlan(plan);
+  assert.equal(old.closes(), 1);
+  const strokes = (layer: "below" | "above") => {
+    const { target, calls } = recordingTarget();
+    renderer.drawLayer(target, layer);
+    return calls.filter(call => call.name === "stroke").length;
+  };
+  assert.equal(strokes("below"), 1);
+  assert.equal(painted.length, 0);
+  assert.equal(strokes("above"), 1);
+  assert.deepEqual(painted, [plan]);
+  renderer.previewOrder({ type: "reorder", order: ["b", "a"], chartIndex: 2 });
+  assert.equal(strokes("below"), 2);
+  assert.equal(strokes("above"), 0);
+  assert.equal(painted.length, 1);
+  renderer.previewOrder(null);
+  assert.equal(strokes("below"), 1);
+  assert.equal(strokes("above"), 1);
+  assert.equal(painted.length, 2);
+});
+
+test("cursor-only foreground paints do not report another full chart paint", () => {
+  const plan = createDrawingScreenDisplayList(stamp, [inkStroke("a")]);
+  const painted: unknown[] = [];
+  const renderer = new DrawingSceneRenderer(item => painted.push(item));
+  const { target, calls } = recordingTarget();
+  renderer.setPlan(plan);
+  renderer.drawLayer(target, "below");
+  renderer.drawLayer(target, "above");
+  renderer.drawLayer(target, "above");
+  assert.equal(calls.filter(call => call.name === "stroke").length, 2);
+  assert.equal(painted.length, 1);
+  renderer.drawLayer(target, "below");
+  renderer.drawLayer(target, "above");
+  assert.equal(painted.length, 2);
+});
+
 test("pen-up keeps old worker pixels while drawing the new stroke and acknowledging the new plan", () => {
   const old = groupedInkPlan();
   const painted: unknown[] = [];

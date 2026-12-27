@@ -6015,7 +6015,9 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         onAddAlertAtPrice={onAddAlertAtPrice}
       />
 
-      {shouldMountDrawingEngine && <DrawingObjectList host={drawingControlsHost} readOnly={drawingReadOnly} apis={drawingObjectApis} currentInterval={interval} panes={activeSubPanes} onSelectPane={publishHoveredPaneId} />}
+      {supportsDrawingFeatures && (drawingControlsHost || shouldMountDrawingEngine) && <DrawingObjectList host={drawingControlsHost} readOnly={drawingReadOnly}
+        apis={drawingObjectApis} symbol={symbol} currentInterval={interval}
+        panes={activeSubPanes} onSelectPane={publishHoveredPaneId} />}
 
       {DrawingEngineHost && shouldMountDrawingEngine && drawingPaneSurfaces
         .filter((surface) => drawingPaneMountKeys.has(surface.drawingKey))

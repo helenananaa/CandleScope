@@ -1,4 +1,5 @@
 import type { PrimitiveCanvasTarget, PrimitivePaneRenderer } from "../drawingTypes.js";
+import type { ReorderDrawingsCommand } from "../core/drawingCommands.js";
 import {
   accumulateDrawingPerfFrameWork,
 } from "../performance/drawingPerfCounters.js";
@@ -501,6 +502,7 @@ function canKeepInkRaster(
     return false;
   }
   for (const layer of raster.layers) {
+    if (layer.entityIndex < next.chartIndex && layer.lastEntityIndex >= next.chartIndex) return false;
     for (let i = layer.entityIndex; i <= layer.lastEntityIndex; i += 1) {
       const before = previous.entities[i];
       const after = next.entities[i];
@@ -532,6 +534,10 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
   readonly #onPainted: ((plan: DrawingScreenDisplayList) => void) | null;
   #plan: DrawingScreenDisplayList | null = null;
   #inkRaster: DrawingFreehandRasterBitmap | undefined;
+  #preview: { scopeKey: string; revision: number; order: ReorderDrawingsCommand } | null = null;
+  #previewIndices: number[] | null = null;
+  #chartIndex = 0;
+  #backgroundPainted: DrawingScreenDisplayList | null = null;
 
   constructor(onPainted: ((plan: DrawingScreenDisplayList) => void) | null = null) {
     this.#onPainted = onPainted;
@@ -549,6 +555,36 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
     // Keep the exact incoming plan for hit testing and paint acknowledgements.
     this.#inkRaster = next;
     this.#plan = plan;
+    this.#backgroundPainted = plan?.chartIndex === 0 ? plan : null;
+    if (this.#preview && (this.#preview.scopeKey !== plan?.stamp.scopeKey
+      || this.#preview.revision !== plan.stamp.documentRevision)) this.#preview = null;
+    this.#resolveOrder();
+  }
+
+  /** Only reorder the already projected items. Never change the hit index or the saved revision on hover. */
+  previewOrder(order: ReorderDrawingsCommand | null): boolean {
+    if (!this.#plan || (!order && !this.#preview)) return false;
+    const { scopeKey, documentRevision } = this.#plan.stamp;
+    this.#preview = order ? { scopeKey, revision: documentRevision, order } : null;
+    this.#resolveOrder();
+    return true;
+  }
+
+  #resolveOrder(): void {
+    const plan = this.#plan;
+    this.#chartIndex = plan?.chartIndex ?? 0;
+    this.#previewIndices = null;
+    if (!plan || !this.#preview) return;
+    const { order, chartIndex } = this.#preview.order;
+    const byId = new Map(plan.entities.map((entity, index) => [entity.id, index]));
+    this.#previewIndices = [];
+    this.#chartIndex = 0;
+    order.forEach((id, i) => {
+      const index = byId.get(id);
+      if (index === undefined) return;
+      if (i < (chartIndex ?? 0)) this.#chartIndex++;
+      this.#previewIndices!.push(index);
+    });
   }
 
   plan(): DrawingScreenDisplayList | null {
@@ -556,14 +592,30 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
   }
 
   draw(target: PrimitiveCanvasTarget): void {
+    this.drawLayer(target, "all");
+  }
+
+  drawLayer(target: PrimitiveCanvasTarget, layer: "below" | "above" | "all"): void {
     const plan = this.#plan;
     if (!plan) return;
+    const indices = this.#previewIndices;
+    const start = layer === "above" ? this.#chartIndex : 0;
+    const end = layer === "below" ? this.#chartIndex : plan.entities.length;
+    // LWC also repaints just the foreground for crosshair moves. A cursor
+    // refresh must not issue a new full-scene paint receipt on every move.
+    if (start === end && layer === "above" && this.#backgroundPainted !== plan) return;
+    if (start === end && layer === "below") {
+      if (!indices) this.#backgroundPainted = plan;
+      return;
+    }
     const startedAt = drawingPerfNow();
-    if (plan.entities.length > 0) {
+    if (end > start) {
       target.useBitmapCoordinateSpace((scope) => {
         const horizontalPixelRatio = scope.horizontalPixelRatio;
         const verticalPixelRatio = scope.verticalPixelRatio;
-        const raster = this.#inkRaster;
+        // A drag can split a flattened worker tile. Use its source paths for
+        // this transient frame, keeping the atlas alive for cancellation.
+        const raster = indices ? undefined : this.#inkRaster;
         const matchingRaster = raster !== undefined
           && raster.widthCssPx === plan.stamp.widthCssPx
           && raster.heightCssPx === plan.stamp.heightCssPx
@@ -573,12 +625,15 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
           ? raster
           : null;
         let rasterLayerCursor = 0;
+        while (matchingRaster && rasterLayerCursor < matchingRaster.layers.length
+          && matchingRaster.layers[rasterLayerCursor]!.entityIndex < start) rasterLayerCursor++;
         let rasterCoveredThroughEntityIndex = -1;
         this.#dashedScratch[0] = 6 * horizontalPixelRatio;
         this.#dashedScratch[1] = 4 * horizontalPixelRatio;
         this.#dottedScratch[0] = horizontalPixelRatio;
         this.#dottedScratch[1] = 4 * horizontalPixelRatio;
-        for (let entityIndex = 0; entityIndex < plan.entities.length; entityIndex += 1) {
+        for (let i = start; i < end; i += 1) {
+          const entityIndex = indices ? indices[i]! : i;
           if (entityIndex <= rasterCoveredThroughEntityIndex) continue;
           const entity = plan.entities[entityIndex];
           if (!entity) continue;
@@ -683,6 +738,12 @@ export class DrawingSceneRenderer implements PrimitivePaneRenderer {
     // A non-null empty display list is still a visible scene state: invoking
     // draw proves that the chart consumed that exact empty revision. Null
     // means no scene is published and therefore cannot acknowledge anything.
-    this.#onPainted?.(plan);
+    if (indices || plan !== this.#plan) return;
+    if (layer === "below") {
+      this.#backgroundPainted = plan;
+    } else if (layer === "all" || this.#backgroundPainted === plan) {
+      this.#backgroundPainted = null;
+      this.#onPainted?.(plan);
+    }
   }
 }
