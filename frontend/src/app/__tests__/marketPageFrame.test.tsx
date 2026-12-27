@@ -283,6 +283,8 @@ test("right rail grows independent accordion cards inside one outer scrolling su
   const styles = readAppStyles();
   assert.match(styles, /\.market-rail-panel \{[\s\S]*?overflow-y: auto;/);
   assert.match(styles, /\.market-rail-panel \{[\s\S]*?overscroll-behavior-y: contain;/);
+  assert.match(styles, /\.market-rail-panel \{[^}]*overflow-anchor: none;/,
+    "new trades must not move the outer rail when a tape row is at the top of the viewport");
   assert.match(styles, /\.market-rail-accordion-section \{[\s\S]*?flex: 0 0 auto;/);
   assert.match(styles, /\.market-rail-accordion-trigger \{[\s\S]*?min-height: 36px;/);
   assert.match(styles, /\.market-rail-view-host \{[\s\S]*?flex: 0 0 auto;/);

@@ -40,6 +40,9 @@
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior-y: contain;
+  /* Live rows are prepended inside the docks. Anchoring to one of them
+     would scroll the entire stack when a trade arrives. */
+  overflow-anchor: none;
   box-shadow:
     inset 0 10px 12px -14px rgba(15, 23, 42, 0.7),
     inset 0 -10px 12px -14px rgba(15, 23, 42, 0.7);
