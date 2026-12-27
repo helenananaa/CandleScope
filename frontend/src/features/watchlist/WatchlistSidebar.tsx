@@ -1,6 +1,6 @@
 import { watchlistDisplayName } from "./watchlistDisplayName.js";
 import { sortWatchlists, type WatchlistSortColumn, type WatchlistSortDirection } from "./watchlistSort.js";
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t, translateExchangeName, translateMarketType } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { markPerfOnce } from "../../runtime/performance/perfMarks";
@@ -15,7 +15,8 @@ import type {
 } from "react";
 import type { SymbolSelection } from "../symbol-search/useSymbolSearchRuntime.js";
 import type { WatchlistRuntime } from "./useWatchlistRuntime.js";
-import type { WatchlistPriceStore } from "./watchlistPriceStore.js";
+import { watchlistChanges, type WatchlistPriceStore } from "./watchlistPriceStore.js";
+import { watchlistQuoteColors } from "./watchlistQuoteColors.js";
 import type { SubscriptionTier, WatchlistGroup } from "./watchlistTypes.js";
 import {
   createWatchlistId,
@@ -26,7 +27,6 @@ import {
 import { Icon } from "../../components/icons/Icon.js";
 import { Button, IconButton, isContextMenuKey, MenuItemButton, moveMenuFocus, OptionButton, useAnchoredPopup } from "../../components/ui/index.js";
 
-/** Remove trailing zeros after decimal point: "1.2000" → "1.2", "3.00" → "3" */
 /** Fixed decimals per magnitude, so a live value keeps its width as it ticks */
 function decimalsFor(value: number): number {
   const abs = Math.abs(value);
@@ -40,13 +40,15 @@ function formatPrice(p: number): string {
   return p.toFixed(decimalsFor(p));
 }
 
-/** Change uses the price's decimals so both columns line up */
-function formatChange(change: number, price: number): string {
-  return change.toFixed(decimalsFor(price));
-}
-
-function formatPct(pct: number): string {
-  return pct.toFixed(2);
+function changeCell(value: number | undefined, decimals: number, suffix = "") {
+  if (value === undefined || !Number.isFinite(value)) return { text: "—", tone: "wl-col-empty" };
+  const digits = value.toFixed(decimals);
+  // Decide the sign after rounding, independently for each column. Avoid a
+  // green zero, a red "-0.00%", or a negative percentage prefixed with "+".
+  if (Number(digits) === 0) return { text: (0).toFixed(decimals) + suffix, tone: "wl-val-flat" };
+  return value > 0
+    ? { text: "+" + digits + suffix, tone: "wl-val-up" }
+    : { text: digits + suffix, tone: "wl-val-down" };
 }
 
 const TIER_OPTIONS: ReadonlyArray<{
@@ -130,38 +132,39 @@ const WatchlistSymbolLiveColumns = memo(function WatchlistSymbolLiveColumns({
   useLocale();
   const tick = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const price = tick?.price;
+  const tier = tierKnown ? (subscriptionTier ?? "none") : (tick ? "price" : "none");
+  const hasPrice = typeof price === "number" && Number.isFinite(price) && tier !== "none";
+  // An offline quote stays visible, but cannot trigger or carry over a flash.
+  const stale = hasPrice && tick?.stale === true;
+  const livePrice = hasPrice && !stale ? price : undefined;
   const previousPriceRef = useRef<number | undefined>(undefined);
   const [flashDirection, setFlashDirection] = useState<PriceFlashDirection | undefined>();
 
   useEffect(() => {
     const previousPrice = previousPriceRef.current;
-    previousPriceRef.current = price;
-    if (price === undefined || previousPrice === undefined || price === previousPrice) return undefined;
+    previousPriceRef.current = livePrice;
+    if (previousPrice === undefined || livePrice === previousPrice) return;
     const publishTimer = setTimeout(() => {
-      setFlashDirection(price > previousPrice ? "up" : "down");
+      setFlashDirection(livePrice === undefined ? undefined : livePrice > previousPrice ? "up" : "down");
     }, 0);
-    const clearTimer = setTimeout(() => setFlashDirection(undefined), 1_200);
+    const clearTimer = livePrice === undefined ? undefined : setTimeout(() => setFlashDirection(undefined), 1_200);
     return () => {
       clearTimeout(publishTimer);
       clearTimeout(clearTimer);
     };
-  }, [price]);
+  }, [livePrice]);
 
-  const tier = tierKnown ? (subscriptionTier ?? "none") : (tick ? "price" : "none");
   const tierDot = tier === "full" ? "wl-tier-full" : tier === "price" ? "wl-tier-price" : "";
   const tierTitle = tier === "full"
     ? fullTierTitle || t("watchlist.tier.full.title")
     : t("watchlist.tier.price.title");
-  const hasPrice = typeof price === "number" && tier !== "none";
-  // The feed cannot reach the exchange: keep the last price, visibly not current.
-  const stale = hasPrice && tick?.stale === true;
   const staleTitle = stale ? t("watchlist.priceStale") : undefined;
-  const staleClass = stale ? " wl-stale" : "";
-  const change = hasPrice
-    ? (tick?.daily_change ?? (price - (tick?.open ?? price)))
-    : null;
-  const changePct = hasPrice ? (tick?.daily_change_pct ?? tick?.change_pct ?? 0) : null;
-  const isUp = change !== null ? change >= 0 : null;
+  const priceTone = !hasPrice ? "wl-col-empty" : stale ? "wl-stale" : flashDirection ? `wl-flash-${flashDirection}` : "";
+  const changes = hasPrice && tick ? watchlistChanges(tick) : undefined;
+  const amount = changeCell(changes?.change, hasPrice ? decimalsFor(price) : 0);
+  const percent = changeCell(changes?.changePct, 2, "%");
+  const tone = (cell: ReturnType<typeof changeCell>) =>
+    stale && cell.tone !== "wl-col-empty" ? "wl-stale" : cell.tone;
 
   return (
     <>
@@ -173,27 +176,17 @@ const WatchlistSymbolLiveColumns = memo(function WatchlistSymbolLiveColumns({
           {translateExchangeName(exchange)}
         </span>
       </span>
-      {hasPrice ? (
-        <>
-          <span className={`wl-col-price ${!stale && flashDirection ? `wl-flash-${flashDirection}` : ""}${staleClass}`}
-            title={staleTitle} aria-label={stale ? `${formatPrice(price)} · ${staleTitle}` : undefined}
-            data-price-stale={stale ? "true" : undefined}>
-            {formatPrice(price)}
-          </span>
-          <span className={`wl-col-change ${isUp ? "wl-val-up" : "wl-val-down"}${staleClass}`} title={staleTitle}>
-            {isUp ? "+" : ""}{formatChange(change ?? 0, price ?? 0)}
-          </span>
-          <span className={`wl-col-changepct ${isUp ? "wl-val-up" : "wl-val-down"}${staleClass}`} title={staleTitle}>
-            {isUp ? "+" : ""}{formatPct(changePct ?? 0)}%
-          </span>
-        </>
-      ) : (
-        <>
-          <span className="wl-col-price wl-col-empty">—</span>
-          <span className="wl-col-change wl-col-empty">—</span>
-          <span className="wl-col-changepct wl-col-empty">—</span>
-        </>
-      )}
+      <span className={`wl-col-price ${priceTone}`}
+        title={staleTitle} aria-label={stale ? `${formatPrice(price)} · ${staleTitle}` : undefined}
+        data-price-stale={stale ? "true" : undefined}>
+        {hasPrice ? formatPrice(price) : "—"}
+      </span>
+      <span className={`wl-col-change ${tone(amount)}`} title={staleTitle ?? amount.text}>
+        {amount.text}
+      </span>
+      <span className={`wl-col-changepct ${tone(percent)}`} title={staleTitle ?? percent.text}>
+        {percent.text}
+      </span>
     </>
   );
 });
@@ -228,9 +221,10 @@ export default function WatchlistSidebar({
   layout,
   actions,
   priceStore, subscriptionTiers, subscriptionResourceSummaries, onTierChange,
-  onRequestClose,
+  onRequestClose, upColor, downColor,
 }: WatchlistSidebarProps) {
   useLocale();
+  const quoteColors = useMemo<WatchlistCssVars>(() => watchlistQuoteColors(upColor, downColor), [upColor, downColor]);
   const setWatchlists = useCallback((updater: SetStateAction<WatchlistGroup[]>) => {
     if (actions?.setWatchlists) {
       actions.setWatchlists(updater);
@@ -670,6 +664,7 @@ export default function WatchlistSidebar({
     <>
       <div
         className={`watchlist-pane ${sidebarCollapsed ? "collapsed" : ""}`}
+        style={quoteColors}
       >
         {/* ── Header ── */}
         <div className="wl-header">

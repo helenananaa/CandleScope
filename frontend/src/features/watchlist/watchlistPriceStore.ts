@@ -13,6 +13,13 @@ export interface WatchlistPriceTick extends Record<string, unknown> {
 
 export type WatchlistPriceSnapshot = Readonly<Record<string, Readonly<WatchlistPriceTick>>>;
 
+/** A price-only tick can lack either daily field. Keep missing values distinct from a flat day. */
+export function watchlistChanges(tick: WatchlistPriceTick) {
+  const change = tick.daily_change ?? (tick.price !== undefined && tick.open !== undefined
+    ? tick.price - tick.open : undefined);
+  return { change, changePct: tick.daily_change_pct ?? tick.change_pct };
+}
+
 export interface WatchlistPriceStore {
   getSnapshot(): WatchlistPriceSnapshot;
   getSymbolSnapshot(symbol: string): Readonly<WatchlistPriceTick> | undefined;

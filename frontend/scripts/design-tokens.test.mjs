@@ -59,6 +59,29 @@ test("every text token reaches WCAG AA on every surface in both themes", () => {
   assert.ok(contrast("#ffffff", dark["--accent-solid"]) >= 4.5, "--text-on-accent must be legible on --accent-solid");
 });
 
+test("watchlist quotes remain readable over normal, selected and hovered rows including their tint", () => {
+  const css = readFileSync(TOKENS, "utf8");
+  const dark = blockDeclarations(css, ":root");
+  const light = { ...dark, ...blockDeclarations(css, "[data-theme='light']") };
+  const mix = (top, base, alpha) => "#" + [1, 3, 5].map(i => {
+    const channel = color => parseInt(color.slice(i, i + 2), 16);
+    return Math.round(channel(top) * alpha + channel(base) * (1 - alpha)).toString(16).padStart(2, "0");
+  }).join("");
+  for (const [theme, colors] of Object.entries({ dark, light })) {
+    const base = colors["--surface-1"];
+    const selected = mix(colors["--accent-blue"], base, 0.06);
+    for (const hue of ["green", "red"]) {
+      const key = `--quote-${hue}`;
+      for (const background of [base, selected, colors["--surface-hover"]]) {
+        const ink = background === colors["--surface-hover"] ? colors[key + "-hover"] ?? colors[key] : colors[key];
+        const tint = mix(ink, background, 0.09);
+        assert.ok(contrast(ink, background) >= 4.5, `${theme} ${hue} price on ${background}`);
+        assert.ok(contrast(colors[key + "-on-tint"], tint) >= 4.5, `${theme} ${hue} percentage on ${tint}`);
+      }
+    }
+  }
+});
+
 test("Chinese text never falls back to a Korean font", () => {
   const css = readFileSync(TOKENS, "utf8");
   const root = css.match(/:root\s*\{([^}]*)\}/)?.[1] ?? "";
