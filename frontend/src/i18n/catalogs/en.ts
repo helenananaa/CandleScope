@@ -640,7 +640,7 @@ export const en = {
   "settings.appearance.lineBreakFooter": "3 is the common setting. A line from the latest unclosed source bar may disappear if price retraces; synthetic prices must not be used as exact trade or backtest prices.",
   "settings.appearance.timezoneTitle": "Display timezone",
   "settings.appearance.timezoneDescription": "Timezone used by chart axis and crosshair time labels",
-  "settings.appearance.timezoneLocal": "Local time (browser default)",
+  "settings.appearance.timezoneLocal": "Local time (system)",
   "settings.appearance.timezoneCommon": "Common",
   "settings.appearance.timezoneAll": "All timezones",
   "settings.appearance.timezoneUtc": "UTC (Coordinated Universal Time)",

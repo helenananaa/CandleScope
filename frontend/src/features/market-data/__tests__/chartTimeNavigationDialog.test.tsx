@@ -6,6 +6,7 @@ import {
   CHART_TIME_ZONE_MODE_KEY,
   chartTimeLabel,
   chartTimeZone,
+  initialChartClock,
   readChartTimeZoneMode,
   writeChartTimeZoneMode,
 } from "../chartTimeZoneMode.js";
@@ -28,7 +29,7 @@ function withStorage<T>(storage: unknown, run: () => T): T {
   }
 }
 
-test("Go to date stays UTC unless local time was chosen, and remembers the choice", () => {
+test("standalone Go to date stays UTC unless local time was chosen, and remembers the choice", () => {
   const storage = new MemoryStorage();
   withStorage(storage, () => {
     assert.equal(readChartTimeZoneMode(), "utc");
@@ -46,16 +47,40 @@ test("Go to date stays UTC unless local time was chosen, and remembers the choic
   assert.equal(chartTimeZone("local", "Asia/Shanghai"), "Asia/Shanghai");
 });
 
+test("chart navigation starts on the display zone regardless of a standalone replay preference", () => {
+  withStorage(new MemoryStorage(), () => {
+    writeChartTimeZoneMode("utc");
+    const ny = initialChartClock("America/New_York");
+    assert.equal(chartTimeZone(ny.mode, ny.localZone), "America/New_York");
+    assert.equal(ny.named, true);
+    assert.equal(ny.remember, false);
+    assert.equal(initialChartClock("Local").mode, "local");
+    writeChartTimeZoneMode("local");
+    assert.equal(initialChartClock("UTC").mode, "utc");
+    assert.equal(initialChartClock("UTC").remember, false);
+    assert.equal(initialChartClock().mode, "local");
+    assert.equal(initialChartClock().remember, true);
+  });
+});
+
 test("located times name their offset, which follows daylight saving", () => {
   assert.equal(chartTimeLabel(Date.UTC(2026, 10, 1, 5, 30), "America/New_York"), "2026-11-01 01:30:00 UTC−04:00");
   assert.equal(chartTimeLabel(Date.UTC(2026, 10, 1, 6, 30), "America/New_York"), "2026-11-01 01:30:00 UTC−05:00");
   assert.equal(chartTimeLabel(Date.UTC(2026, 10, 1, 6, 30), "UTC"), "2026-11-01 06:30:00 UTC");
 });
 
+test("the native date dialog puts the Windows caption under the same blur as the chart", () => {
+  const source = readFileSync(new URL("../ChartTimeNavigationDialog.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../chartTimeNavigation.css", import.meta.url), "utf8");
+  assert.match(source, /<DesktopModalCaption nativeDialog\s*\/>/);
+  assert.match(css, /\.chart-time-dialog::backdrop\s*\{[^}]*backdrop-filter:\s*blur\(/);
+});
+
 test("the dialog labels its input with the zone and reports DST adjustments", () => {
   const source = readFileSync(new URL("../ChartTimeNavigationDialog.tsx", import.meta.url), "utf8");
   assert.match(source, /<SegmentedControl label=\{t\("chartTime\.zone"\)\}/);
-  assert.match(source, /t\("chartTime\.inputZoned", \{ zone: localZone \}\) : t\("chartTime\.input"\)/);
+  assert.match(source, /compactZoneOffset\(parsed\.timeMs, zone\)/);
+  assert.match(source, /t\("chartTime\.inputZoned", \{ zone: inputZone \}\) : t\("chartTime\.input"\)/);
   assert.match(source, /parseZonedDateTimeInput\(value, zone, instant\)/);
   assert.match(source, /"chartTime\.gap"/);
   assert.match(source, /"chartTime\.overlap"/);

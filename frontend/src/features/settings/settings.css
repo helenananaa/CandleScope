@@ -7,7 +7,7 @@
    ═══════════════════════════════════════════════════════════ */
 
 /* Match the native caption bounds across display scaling and maximization. */
-.ui-layer > .st-caption {
+.desktop-modal-caption {
   position: fixed;
   top: 0;
   right: 0;
@@ -22,6 +22,9 @@
   background: var(--surface-1);
   fill: none;
   stroke: currentColor;
+}
+body > .desktop-modal-caption {
+  z-index: var(--z-modal);
 }
 .st-overlay {
   position: fixed;

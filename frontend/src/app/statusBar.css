@@ -42,7 +42,7 @@
   justify-content: flex-end;
 }
 
-.status-bar :is(.status-left, .status-right) > * {
+.status-bar :is(.status-left, .status-right, .status-market-info) > * {
   display: inline-flex;
   align-items: center;
   height: 23px;
@@ -50,12 +50,136 @@
 }
 
 /* A thin rule between items on each side. */
-.status-bar :is(.status-left, .status-right) > * + *::before {
+.status-bar :is(.status-left, .status-right, .status-market-info) > * + *::before {
   content: "";
   width: 1px;
   height: 10px;
   margin-right: 12px;
   background: var(--border-subtle);
+}
+
+/* Only the market details can wrap inside the live right group. The time stays in view. */
+.status-bar[data-runtime-source="live"] .status-right {
+  flex-wrap: nowrap;
+  min-width: min-content;
+}
+
+.status-right .status-market-info {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-content: flex-start;
+  overflow: hidden;
+  min-width: 0;
+  column-gap: var(--space-3);
+}
+
+.status-right :is(.market-clock, .status-version) {
+  flex: none;
+}
+
+@media (max-width: 1000px) {
+  .status-bar .status-right > .status-version {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .status-bar .status-right > .status-market-info,
+  .status-bar .status-right > .market-clock::before {
+    display: none;
+  }
+}
+
+.market-clock .ui-control {
+  height: 21px;
+  padding: 0 var(--space-1);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.market-clock .ui-control:is(:hover, [aria-expanded="true"]) {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+.market-clock .ui-control:focus-visible {
+  outline-offset: -2px;
+}
+
+.market-clock-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.market-clock-time time {
+  font: 500 var(--font-size-sm)/1 var(--font-mono);
+  color: var(--text-primary);
+}
+
+.market-zone-picker {
+  display: flex;
+  flex-direction: column;
+  width: 316px;
+  height: min(420px, calc(100vh - 56px));
+  overflow: hidden;
+}
+
+.market-zone-search {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.market-zone-search label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+.market-zone-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1) 0;
+  scrollbar-gutter: stable;
+}
+
+.market-zone-list .ui-menu-icon {
+  flex: 0 0 14px;
+}
+
+.market-zone-heading {
+  margin-top: var(--space-1);
+  padding: var(--space-2) 10px var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+
+.market-zone-list .ui-menu-label {
+  overflow-wrap: anywhere;
+}
+
+.market-zone-list .ui-menu-item[aria-selected="true"] {
+  color: var(--text-accent);
+  background: color-mix(in srgb, var(--accent-blue) 12%, transparent);
+}
+
+.market-zone-list .ui-menu-item[data-highlighted="true"] {
+  outline: 1px solid var(--accent-blue);
+  outline-offset: -1px;
+}
+
+.market-zone-list p {
+  color: var(--text-muted);
+  text-align: center;
+  font-size: var(--font-size-sm);
 }
 
 .status-warning {

@@ -188,6 +188,7 @@ export default function HistoryStudyOverlay({ cellId, revision, workspaceId, lin
         loading={false} dataMeta={dataMeta} datasetKey={input.id} upColor={style.upColor} downColor={style.downColor}
         {...(style.chartType === undefined ? {} : { chartType: normalizeMainChartType(style.chartType) })}
         theme={style.theme} customBg={style.customBg} inheritApplicationTheme={style.inheritApplicationTheme ?? true}
+        timezone={style.timezone ?? "Local"}
         followLatest canLoadMoreLeft={false} canRestoreLatestWindow={false}
         mainOverlayLines={indicators.view.mainOverlayLines} subPanes={indicators.view.subPanes}
         indicatorDrawings={indicators.view.drawings}
@@ -253,6 +254,7 @@ export default function HistoryStudyOverlay({ cellId, revision, workspaceId, lin
       </p>}
     </footer>
     {navigation.open && <ChartTimeNavigationDialog cellId={cellId} onClose={() => navigation.setOpen(false)}
+      displayTimezone={style.timezone ?? "Local"}
       onSubmit={navigation.submit} initialTimeMs={(rows.at(-1)?.time ?? cursorMs / 1000) * 1000}
       hint={t("study.viewDateHint")} />}
   </div>;

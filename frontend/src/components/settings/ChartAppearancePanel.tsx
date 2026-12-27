@@ -12,6 +12,7 @@ import type {
     PriceBoxSizeMode,
 } from "../../features/settings/chartAppearanceSettings.js";
 import { useCellChartTheme } from "../../features/settings/chartAppearanceSettings.js";
+import { commonTimeZones, displayTimeZoneLabel, otherTimeZones } from "../../features/settings/displayTimeZones.js";
 import { marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
 import {
     LOCALE_OPTIONS,
@@ -364,20 +365,12 @@ export default function ChartAppearancePanel({ settings, onUpdate, appearanceSco
                     value={settings.timezone || 'Local'}
                     onChange={(event) => handleUpdate('timezone', event.target.value)}
                 >
-                    <option value="Local">{t("settings.appearance.timezoneLocal")}</option>
+                    <option value="Local">{displayTimeZoneLabel("Local")}</option>
                     <optgroup label={t("settings.appearance.timezoneCommon")}>
-                        <option value="UTC">{t("settings.appearance.timezoneUtc")}</option>
-                        <option value="America/New_York">{t("settings.appearance.timezoneNewYork")}</option>
-                        <option value="Europe/London">{t("settings.appearance.timezoneLondon")}</option>
-                        <option value="Asia/Shanghai">{t("settings.appearance.timezoneShanghai")}</option>
-                        <option value="Asia/Tokyo">{t("settings.appearance.timezoneTokyo")}</option>
-                        <option value="Asia/Singapore">{t("settings.appearance.timezoneSingapore")}</option>
-                        <option value="Asia/Hong_Kong">{t("settings.appearance.timezoneHongKong")}</option>
+                        {commonTimeZones.map(zone => <option key={zone} value={zone}>{displayTimeZoneLabel(zone)}</option>)}
                     </optgroup>
                     <optgroup label={t("settings.appearance.timezoneAll")}>
-                        {Intl.supportedValuesOf('timeZone').map((timezone) => (
-                            <option key={timezone} value={timezone}>{timezone.replace('_', ' ')}</option>
-                        ))}
+                        {otherTimeZones().map(zone => <option key={zone} value={zone}>{displayTimeZoneLabel(zone)}</option>)}
                     </optgroup>
                 </Select>
             </div>

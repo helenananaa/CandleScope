@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { t, tPlural, translateMarketType, translateWsStatus } from "../i18n/index.js";
 import { useLocale } from "../i18n/useLocale.js";
 import MarketStatusBar from "./MarketStatusBar.js";
+import MarketClock from "./MarketClock.js";
 import { APP_VERSION } from "../shared/appVersion.js";
 import type { TerminalHistoryGap } from "../features/market-data/klineContracts.js";
 import { statusBarConnectionState, type ConnectionStatus } from "./statusBarState.js";
@@ -30,6 +31,8 @@ export interface StatusBarModel {
 export interface StatusBarProps {
   status: StatusBarModel;
   extensions?: ReactNode;
+  timezone?: string | undefined;
+  onTimezoneChange?(zone: string): void;
 }
 
 function connectionLabel(status: StatusBarModel): string {
@@ -63,7 +66,7 @@ function historyGapDetail(gap: TerminalHistoryGap): string {
   return `${t("status.historyGap")} · ${start === end ? start : `${start}–${end}`} UTC · ${gap.reason}`;
 }
 
-function StatusBar({ status, extensions }: StatusBarProps) {
+function StatusBar({ status, extensions, timezone, onTimezoneChange }: StatusBarProps) {
   useLocale();
   const historyGapLabel = status.historyGap ? historyGapDetail(status.historyGap) : null;
   const {
@@ -117,12 +120,15 @@ function StatusBar({ status, extensions }: StatusBarProps) {
         )}
       </>}
       right={<>
-        {extensions}
-        <span>{dataSource === "mock"
-          ? t("status.demoMode")
-          : `${exchangeLabel} ${localizedMarketLabel(marketLabel)}`}</span>
-        <span title={t("status.klineScopeDetail")}>{t("status.klineScope")} {wsLabel}</span>
-        <span>{`CandleScope v${APP_VERSION}`}</span>
+        <span className="status-market-info">
+          {extensions}
+          <span>{dataSource === "mock"
+            ? t("status.demoMode")
+            : `${exchangeLabel} ${localizedMarketLabel(marketLabel)}`}</span>
+          <span title={t("status.klineScopeDetail")}>{t("status.klineScope")} {wsLabel}</span>
+        </span>
+        {onTimezoneChange && <MarketClock timezone={timezone || "Local"} onChange={onTimezoneChange} />}
+        <span className="status-version">{`CandleScope v${APP_VERSION}`}</span>
       </>}
     />
   );

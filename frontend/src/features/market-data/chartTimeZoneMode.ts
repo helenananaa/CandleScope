@@ -1,6 +1,7 @@
 import { formatZoneOffset, formatZonedDateTimeInput } from "../../utils/zonedDateTimeInput.js";
+import { resolveDisplayTimeZone } from "../settings/displayTimeZones.js";
 
-/** Which clock Go to date reads and writes (PL-7). UTC stays the default. */
+/** The non-UTC choice follows the chart, or the device on standalone replay surfaces. */
 export type ChartTimeZoneMode = "utc" | "local";
 export const CHART_TIME_ZONE_MODE_KEY = "candlescope.chartTime.zone.v1";
 
@@ -10,6 +11,15 @@ export function readChartTimeZoneMode(): ChartTimeZoneMode {
 
 export function writeChartTimeZoneMode(mode: ChartTimeZoneMode): void {
   try { localStorage.setItem(CHART_TIME_ZONE_MODE_KEY, mode); } catch { /* the choice just isn't remembered */ }
+}
+
+/** Snapshot the clock when opening. Typing a date must never reinterpret it mid-edit. */
+export function initialChartClock(displayTimezone?: string) {
+  const named = !!displayTimezone && displayTimezone !== "UTC" && displayTimezone !== "Local";
+  const localZone = resolveDisplayTimeZone(named ? displayTimezone : "Local");
+  const mode: ChartTimeZoneMode = displayTimezone === undefined ? readChartTimeZoneMode()
+    : displayTimezone === "UTC" ? "utc" : "local";
+  return { mode, localZone, named, remember: displayTimezone === undefined };
 }
 
 export function chartTimeZone(mode: ChartTimeZoneMode, localZone: string): string {

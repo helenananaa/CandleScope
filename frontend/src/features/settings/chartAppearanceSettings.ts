@@ -9,6 +9,7 @@ import {
   type LocaleId,
 } from "../../i18n/index.js";
 import { normalizeMainChartType } from "../../shared/mainChartTypes.js";
+import { isValidTimeZone } from "../../utils/zonedDateTimeInput.js";
 import { CHART_THEME_COLORS, chartSchemeForBackground, marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
 import type { Dispatch, SetStateAction } from "react";
 import type { MainChartType } from "../../shared/mainChartTypes.js";
@@ -101,6 +102,10 @@ function boundedInteger(value: unknown, fallback: number, minimum: number, maxim
 export function normalizeSettings(settings: unknown = {}): ChartSettings {
   const source = isRecord(settings) ? settings : {};
   const normalized = { ...DEFAULT_SETTINGS, ...source };
+  if (source.timezone !== undefined && source.timezone !== "Local"
+    && (typeof source.timezone !== "string" || !isValidTimeZone(source.timezone))) {
+    normalized.timezone = "Local";
+  }
   normalized.chartType = normalizeMainChartType(source.chartType ?? normalized.chartType);
   normalized.renkoBoxSizeMode = normalizeBoxSizeMode(
     source.renkoBoxSizeMode,
@@ -287,14 +292,14 @@ function loadSettings(): ChartSettings {
   }
 }
 
-let settingsSurfaces = 0;
+let captionCovers = 0;
 
 /** Keep the native caption in sync even if Settings changes the theme. */
 export function coverDesktopCaption() {
   if (typeof window === "undefined" || !window.candlescopeDesktop?.integratedTitleBar) return;
-  if (++settingsSurfaces === 1) reportDesktopAppearance(document.documentElement);
+  if (++captionCovers === 1) reportDesktopAppearance(document.documentElement);
   return () => {
-    if (--settingsSurfaces === 0) reportDesktopAppearance(document.documentElement);
+    if (--captionCovers === 0) reportDesktopAppearance(document.documentElement);
   };
 }
 
@@ -310,7 +315,7 @@ function reportDesktopAppearance(root: HTMLElement): void {
   const color = token("--surface-1");
   const symbolColor = token("--text-primary");
   bridge.setAppearance(bridge.integratedTitleBar && hex.test(color) && hex.test(symbolColor)
-    ? { background, titleBar: { color, symbolColor, ...(settingsSurfaces > 0 ? { blurred: true } : {}) } }
+    ? { background, titleBar: { color, symbolColor, ...(captionCovers > 0 ? { blurred: true } : {}) } }
     : { background });
 }
 

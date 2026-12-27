@@ -52,6 +52,7 @@ export type IconName =
   | "play"
   | "stop"
   | "calendar"
+  | "calendar-arrow"
   | "upload";
 
 const PATHS: Record<IconName, ReactNode> = {
@@ -280,6 +281,12 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <rect x="4" y="5" width="16" height="15" rx="2" />
       <path d="M4 10h16M8.5 3v4M15.5 3v4" />
+    </>
+  ),
+  "calendar-arrow": (
+    <>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M3 10h18M8 3v4M16 3v4M8 15.5h8m-3-3 3 3-3 3" />
     </>
   ),
   upload: <path d="M12 15V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" />,

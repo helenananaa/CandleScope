@@ -931,7 +931,7 @@ export const zhCN = {
   "settings.appearance.lineBreakFooter": "常用设置为 3。最新未收盘源 K 线触发的新价线可能随价格回撤而消失；合成价格不应用作精确成交价或回测成交价。",
   "settings.appearance.timezoneTitle": "显示时区",
   "settings.appearance.timezoneDescription": "图表坐标轴及十字线时间标签使用的时区",
-  "settings.appearance.timezoneLocal": "本地时间（浏览器默认）",
+  "settings.appearance.timezoneLocal": "本地时间（跟随系统）",
   "settings.appearance.timezoneCommon": "常用地区",
   "settings.appearance.timezoneAll": "所有时区",
   "settings.appearance.timezoneUtc": "UTC（世界协调时间）",

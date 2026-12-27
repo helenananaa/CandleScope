@@ -624,6 +624,10 @@ function LiveChartCell({
     ...(appearanceWorkspace ? { workspace: appearanceWorkspace } : {}),
   }), [cell.id, cell.chartSettings, globalSettings.settings, globalSettings.setSettings, onChartSettingsChange, styleLinkedCharts, appearanceWorkspace]);
   const ownAppearance = hasCellAppearanceOverride(cell.chartSettings);
+  const setApplicationSettings = globalSettings.setSettings;
+  const changeTimezone = useCallback((timezone: string) => {
+    setApplicationSettings(previous => ({ ...previous, timezone }));
+  }, [setApplicationSettings]);
 
   const priceScale = cell.priceScale;
   const setInvertScale = useCallback((invertScale: boolean) => {
@@ -1022,6 +1026,7 @@ function LiveChartCell({
   const quickReplayStyle = useMemo(() => ({
     upColor: drawnUpColor,
     downColor: drawnDownColor,
+    timezone: globalSettings.settings.timezone ?? "Local",
     chartType: combinedSettings.chartType,
     theme: resolvedTheme,
     inheritApplicationTheme: cell.chartSettings.theme === undefined,
@@ -1030,6 +1035,7 @@ function LiveChartCell({
     cell.chartSettings.theme,
     combinedSettings.chartType,
     combinedSettings.customBg,
+    globalSettings.settings.timezone,
     drawnDownColor,
     drawnUpColor,
     resolvedTheme,
@@ -1377,6 +1383,7 @@ function LiveChartCell({
             }] : []),
             ...(timeNavigation.available ? [{
               id: "chart-time", label: t("chartTime.title"), title: t("chartTime.shortcut"), hasPopup: "dialog" as const,
+              icon: "calendar-arrow" as const,
               onSelect: () => timeNavigation.setOpen(true),
             }] : []),
           ]}
@@ -1417,6 +1424,7 @@ function LiveChartCell({
           <LazyFeatureSurfaces surfaces={featureSurfaces} />
           {timeNavigation.open && <Suspense fallback={null}><ChartTimeNavigationDialog
             key={chartSession.view.sessionKey} cellId={cell.id} onClose={() => timeNavigation.setOpen(false)}
+            displayTimezone={globalSettings.settings.timezone ?? "Local"}
             onSubmit={timeNavigation.submit} shortcuts={timeNavigation.shortcuts} /></Suspense>}
           {studySetup && marketWorkspaceResources && <Suspense fallback={null}><HistoryStudySetupPopover key={`${workspaceId}:${cell.id}`}
             anchorRef={studyButtonRef}
@@ -1428,7 +1436,7 @@ function LiveChartCell({
         portalHosts.featureSurfaces,
       )}
       {active && portalHosts.statusBar && createPortal(
-        <StatusBar status={model.statusBar} />,
+        <StatusBar status={model.statusBar} timezone={globalSettings.settings.timezone} onTimezoneChange={changeTimezone} />,
         portalHosts.statusBar,
       )}
     </>

@@ -347,7 +347,7 @@ export const zhHant = {
   "settings.appearance.lineBreakFooter": "常用設定為 3。最新未收盤來源 K 線觸發的新價線可能隨價格回撤而消失；合成價格不應用作精確成交價或回測成交價。",
   "settings.appearance.timezoneTitle": "顯示時區",
   "settings.appearance.timezoneDescription": "圖表座標軸及十字線時間標籤使用的時區",
-  "settings.appearance.timezoneLocal": "本地時間（瀏覽器預設）",
+  "settings.appearance.timezoneLocal": "本地時間（跟隨系統）",
   "settings.appearance.timezoneCommon": "常用地區",
   "settings.appearance.timezoneAll": "所有時區",
   "settings.appearance.timezoneUtc": "UTC（世界協調時間）",

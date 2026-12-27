@@ -50,6 +50,7 @@ import { tradingErrorMessage } from "./useTradingAccountsRuntime.js";
 export interface QuickReplayChartStyle {
   upColor: string;
   downColor: string;
+  timezone?: string;
   chartType?: string;
   theme: string;
   inheritApplicationTheme?: boolean;
@@ -522,6 +523,7 @@ export default function QuickReplayOverlay({
               {...(style.chartType === undefined ? {} : { chartType: normalizeMainChartType(style.chartType) })}
               theme={style.theme} inheritApplicationTheme={style.inheritApplicationTheme ?? true}
               customBg={style.customBg}
+              timezone={style.timezone ?? "Local"}
               followLatest
               canLoadMoreLeft={false}
               canRestoreLatestWindow={false}
@@ -654,6 +656,7 @@ export default function QuickReplayOverlay({
         <span className="trading-help">{t("trading.replay.keys")}</span>
       </footer>
       {dateOpen && <Suspense fallback={null}><ChartTimeNavigationDialog cellId={DATE_TARGET}
+        displayTimezone={style.timezone ?? "Local"}
         onClose={() => setDateOpen(false)} onSubmit={goToTime} initialTimeMs={cursor * 1000}
         hint={t("chartTime.replayCursorHint")} /></Suspense>}
     </div>
