@@ -31,6 +31,7 @@
 @import "./features/indicators/indicators.css" layer(features);
 @import "./features/alerts/alerts.css" layer(features);
 @import "./app/rightDrawer.css" layer(features);
+@import "./features/app-update/appUpdate.css" layer(features);
 @import "./components/chartNotices.css" layer(features);
 @import "./features/replay/replay.css" layer(features);
 @import "./features/chart-workspace/chartWorkspace.css" layer(features);

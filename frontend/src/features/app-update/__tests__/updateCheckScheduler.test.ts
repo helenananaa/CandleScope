@@ -84,7 +84,7 @@ test("with Check for updates off, nothing is requested until it is turned on", a
   await settle();
   assert.equal(h.requests, 1, "turning it on checks right away");
   assert.equal(h.notices.length, 1);
-  assert.deepEqual(JSON.parse(storage.data["candlescope-update-check"]!), { enabled: true, skippedVersions: [] });
+  assert.deepEqual(JSON.parse(storage.data["candlescope-update-check"]!), { enabled: true, autoDownload: true, skippedVersions: [] });
   h.stop();
 });
 
@@ -114,7 +114,7 @@ test("skip this version is remembered for that version only", async () => {
   assert.equal(first.notices.length, 1);
   first.notices[0]!.skip();
   first.stop();
-  assert.deepEqual(JSON.parse(storage.data["candlescope-update-check"]!), { enabled: true, skippedVersions: ["1.0.1"] });
+  assert.deepEqual(JSON.parse(storage.data["candlescope-update-check"]!), { enabled: true, autoDownload: true, skippedVersions: ["1.0.1"] });
 
   const relaunched = harness({ storage });
   await settle();

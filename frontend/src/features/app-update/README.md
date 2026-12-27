@@ -1,26 +1,53 @@
-# App update check
+# Desktop updates
 
-The desktop app asks GitHub whether a newer CandleScope release exists and, if so,
-shows a quiet notice that links to that release's page. It never downloads or
-installs anything. The browser build skips the check: it is always current.
+The main desktop window checks GitHub at startup and at most once every 24 hours.
+The browser does not check. Only published stable CandleScope tags are offered.
+Plugin releases, prereleases and drafts are excluded.
 
-- `releaseModel.ts`: pure rules. App releases are published, non-draft,
-  non-prerelease releases tagged exactly `vMAJOR.MINOR.PATCH`; plugin releases in
-  the same repository (`candlescope-plugin-pine-compat-v0.3.3`) and release
-  candidates are ignored. Versions compare by semver against `APP_VERSION`. The
-  release page link is built from the version, never read from the response.
-- `updateCheckService.ts`: one unauthenticated `GET /repos/…/releases` through the
-  page's own network stack (system proxy, normal certificate checks). Any failure
-  throws.
-- `updateCheckScheduler.ts`: checks at startup, then at most once every 24 hours,
-  only while "Check for updates" is on. Failures (network, rate limit, bad JSON,
-  an intercepted certificate) are logged to the console and never shown.
-- `updateCheckPreferences.ts`: the setting and the skipped versions, in this
-  profile's browser storage (`candlescope-update-check`).
-- `useAppUpdateCheck.ts`: the React wiring. `App.tsx` runs the check in the
-  desktop main window only; `AboutSettingsPanel` shows the switch on desktop.
+## User controls
 
-"View release" opens the page through the desktop shell's external-link allowlist
-(`desktop/support-links.mjs`), which accepts `…/releases/tag/vX.Y.Z` pages only.
-"Skip this version" is remembered per version. Closing the notice hides that
-version until the next launch.
+Settings → About has a manual check, a check schedule switch and, on supported
+Windows installations, an automatic download switch. A manual check also shows
+a skipped release and always waits for a download click. The close button hides
+the notice for the session. Remind later shows it again in four hours while the
+app stays open. Skip persists for that version. A closed notice remains available
+in Settings. Only confirming restart or install on exit arms an update.
+A scheduled install can be cancelled before quitting.
+
+## Trust and download
+
+- The renderer requests a stable version, never an executable, URL or directory.
+  The managed main frame alone can call the privileged IPC handlers.
+- The per-user NSIS receipt must match the running x64 app, its location and its
+  version. ZIP and unsupported installs use the existing GitHub link. A nonstandard
+  external data directory cannot safely be snapshotted and requires manual installation.
+- The host downloads the exact tag's manifest from the fixed repository and checks
+  both pinned signatures before interpreting it. Unverified or incompatible releases
+  stay manual. See [release policy](../../../../docs/DESKTOP_RELEASE.md).
+- The downloader uses electron-builder v2 block maps. It validates the previous
+  cached installer, requests changed byte ranges and verifies the reconstructed
+  installer. Missing caches, unavailable ranges and invalid maps fall back to a full
+  download. The signed whole-file hash and size are mandatory in both paths.
+  Cancelling clears the partial download. The network stack uses the system proxy.
+- The release page is opened through the existing support-link allowlist. The app
+  never runs release notes, external commands from manifests or unverified installers.
+
+## Recovery
+
+After the app closes its windows and stops services, a small .NET Framework helper
+waits for the parent to exit. It checks the installer again while holding a read lock,
+checks the per-user registration, snapshots the profile and copies the app to a
+temporary sibling. A backup or validation failure stops installation. Allow free space
+for the download, the app copy, installation and the profile backup, including local
+market data. Cache folders, logs and the update working directory are excluded.
+External storage and operating-system credentials are outside the snapshot.
+
+A failed installer or mismatched receipt triggers program rollback. On the first
+startup, a host boot error offers to restore the program and data. When accepted,
+the failed startup's files are kept in `after-update`. A successful startup needs both
+the desktop host and renderer to acknowledge readiness before removing the previous
+program copy. The last successful cold backup is retained in
+`%APPDATA%\CandleScope Replay\updates-v1\backups\<id>\profile`.
+The first line of `last-backup` identifies it. If the application cannot start at all,
+keep copies of the whole profile and backups before reinstalling. Restore only with
+the app closed and a version that supports the saved data.

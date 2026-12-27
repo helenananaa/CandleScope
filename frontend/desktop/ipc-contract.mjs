@@ -1,4 +1,6 @@
 export const DESKTOP_IPC = Object.freeze({
+  updateCommand: "candlescope:desktop:update",
+  updateState: "candlescope:desktop:update-state",
   aiControlStatus: "candlescope:ai-control:status",
   aiControlMode: "candlescope:ai-control:mode",
   aiControlPublish: "candlescope:ai-control:publish",

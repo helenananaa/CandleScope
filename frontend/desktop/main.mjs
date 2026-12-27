@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, screen, shell } from "electron";
+import { installation, installing, markHealthy, offerRecovery, reportLastUpdate, windowsSession } from "./update/windows.mjs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,6 +57,17 @@ let backendPort = Number(process.env.CANDLESCOPE_DESKTOP_BACKEND_PORT || 18080);
 const evidenceSession = createEvidenceSession(process.env);
 evidenceSession?.configureApp(app);
 const gotSingleInstanceLock = app.requestSingleInstanceLock({ source: "desktop-shell" });
+const updateConfig = installation(app);
+let updates = null;
+let rendererReady = false;
+let bootComplete = false;
+let acknowledged = false;
+
+function acknowledgeUpdate() {
+  if (acknowledged || !rendererReady || !bootComplete || !updateConfig) return;
+  acknowledged = true;
+  void markHealthy(updateConfig).catch(() => console.warn("Could not finalize desktop update backup"));
+}
 
 const localMcp = new LocalMcpHost();
 const registeredControlContents = new WeakSet();
@@ -270,10 +282,30 @@ async function boot() {
     manager.setAppearance(event.sender, validateAppearancePayload(payload));
   });
 
+  if (updateConfig && !evidenceSession) {
+    updates = windowsSession(updateConfig, {
+      app, dialog, net,
+      publish: (state) => {
+        const main = manager.windows.get("main-window");
+        if (main && !main.isDestroyed()) main.webContents.send(DESKTOP_IPC.updateState, state);
+      },
+    });
+    trustedIpc.handle(DESKTOP_IPC.updateCommand, (event, action, version) => {
+      if (windowIdForSender(event.sender) !== "main-window") throw new Error("Only the main window can manage updates");
+      if (action === "healthy") {
+        rendererReady = true;
+        acknowledgeUpdate();
+        return updates.state;
+      }
+      return updates.command(action, version);
+    });
+  }
   trustedIpc.on(DESKTOP_IPC.backendEndpoint, (event) => {
     event.returnValue = {
       port: backendPort, windowId: windowIdForSender(event.sender), controlScopes: workflowScopes, pineChartTransport,
       backendStatus: currentBackendStatus(),
+      installedUpdater: Boolean(updates) && windowIdForSender(event.sender) === "main-window",
+      installedVersion: updateConfig?.current,
     };
   });
   trustedIpc.handle(DESKTOP_IPC.backendStatusGet, () => currentBackendStatus());
@@ -457,9 +489,12 @@ async function boot() {
     return;
   }
   await manager.restoreCached(cached);
+  bootComplete = true;
+  acknowledgeUpdate();
+  if (updates) void reportLastUpdate(updateConfig, dialog, app.getLocale().startsWith("zh")).catch(() => {});
 }
 
-if (!gotSingleInstanceLock) {
+if (!gotSingleInstanceLock || installing(app.getPath("userData"))) {
   app.quit();
 } else {
   app.on("second-instance", () => {
@@ -482,6 +517,12 @@ if (!gotSingleInstanceLock) {
       console.error("Could not save startup diagnostics", logError);
     }
     const chinese = app.getLocale().toLowerCase().startsWith("zh");
+    if (updateConfig && !bootComplete && await offerRecovery(updateConfig, dialog, chinese).catch(() => false)) {
+      supervisor?.beginQuit();
+      await Promise.allSettled([localMcp.close(), unifiedPlugins?.stop(), supervisor?.stop(), assetServer?.close()]);
+      app.exit(1);
+      return;
+    }
     const sidecarFailed = error?.code === "SIDECAR_STARTUP_FAILED";
     // The backend named its own cause (for example a data folder it refuses to use).
     const backendFailed = sidecarFailed && Boolean(error?.diagnostics?.backendFailure);
@@ -521,7 +562,20 @@ app.on("will-quit", (event) => {
   if (shutdownComplete || (!supervisor && !assetServer && !localMcp.server)) return;
   event.preventDefault();
   supervisor?.beginQuit();
-  shutdownPromise ??= Promise.resolve(localMcp.close()).then(() => unifiedPlugins?.stop()).then(() => Promise.all([supervisor?.stop(), assetServer?.close(), strategyStorage.flush()])).finally(() => {
+  shutdownPromise ??= (async () => {
+    const stopped = [
+      ...await Promise.allSettled([localMcp.close()]),
+      ...await Promise.allSettled([unifiedPlugins?.stop()]),
+      ...await Promise.allSettled([supervisor?.stop(), assetServer?.close(), strategyStorage.flush()]),
+    ];
+    const clean = stopped.every(result => result.status === "fulfilled" && result.value !== false);
+    if (!clean) console.warn("One or more desktop services failed to stop");
+    await updates?.shutdown(clean);
+  })().catch(() => {
+    dialog.showErrorBox("CandleScope", app.getLocale().startsWith("zh")
+      ? "无法安全开始更新。已保留当前版本，请下次启动后重试。"
+      : "The update could not start safely. The current version was kept. Try again after reopening.");
+  }).finally(() => {
     shutdownComplete = true;
     app.quit();
   });

@@ -381,15 +381,17 @@ export class SidecarSupervisor extends EventEmitter {
     this.cancelRecovery();
     const pending = this.startPromise;
     if (pending) await pending.catch(() => {});
-    await this.terminateChild();
+    const clean = await this.terminateChild();
     if (!this.quitting && this.state.phase !== "stopped") {
       this.publish({ phase: "stopped", attempt: 0, retryAt: null, error: null });
     }
+    return clean;
   }
 
   async terminateChild() {
     const child = this.child;
     this.child = null;
+    let clean = true;
     if (child && child.exitCode === null && child.signalCode === null) {
       let shutdownTimer;
       let onExit;
@@ -409,9 +411,13 @@ export class SidecarSupervisor extends EventEmitter {
         clearTimeout(shutdownTimer);
         child.off("exit", onExit);
       }
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      if (child.exitCode === null && child.signalCode === null) {
+        clean = false;
+        child.kill("SIGKILL");
+      }
     }
     if (child?.pid && this.options.processGroup) await this.reapProcessGroup(child.pid);
     await this.closeLog();
+    return clean;
   }
 }

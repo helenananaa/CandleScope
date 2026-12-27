@@ -13,6 +13,7 @@ on:
       - "frontend/vite.config.js"
       - "frontend/public/brand/candlescope-app-icon-1024.png"
       - "frontend/scripts/*desktop*"
+      - "frontend/scripts/windows-update/**"
       - "frontend/scripts/prepare-control-adapter.mjs"
       - "frontend/scripts/prepare-mihomo.py"
       - "frontend/scripts/vite-loopback-alias.mjs"
@@ -133,6 +134,7 @@ jobs:
         run: >-
           node scripts/desktop-package-smoke.mjs
           --executable "$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe"
+          --expect-updater
           --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core"
           --out ../output/windows-package-smoke
       - name: Uninstall silently and keep user data
@@ -160,6 +162,7 @@ jobs:
         run: >-
           node scripts/desktop-package-smoke.mjs
           --executable "$RUNNER_TEMP/CandleScope Unpacked/CandleScope.exe"
+          --expect-manual
           --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core"
           --out ../output/windows-zip-smoke
       - name: Record checksums and source identity
@@ -173,6 +176,7 @@ jobs:
           name: CandleScope-windows-x64-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             frontend/desktop-dist/*-setup.exe
+            frontend/desktop-dist/*-setup.exe.blockmap
             frontend/desktop-dist/*.zip
             frontend/desktop-dist/SHA256SUMS
             frontend/desktop-dist/build-manifest.json

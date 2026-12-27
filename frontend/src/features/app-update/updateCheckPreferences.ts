@@ -7,11 +7,12 @@ const MAX_SKIPPED_VERSIONS = 20;
 export interface UpdateCheckPreferences {
   /** "Check for updates" in Settings; on unless turned off. */
   readonly enabled: boolean;
+  readonly autoDownload: boolean;
   /** Versions whose notice the user chose to skip. */
   readonly skippedVersions: readonly string[];
 }
 
-const DEFAULTS: UpdateCheckPreferences = Object.freeze({ enabled: true, skippedVersions: Object.freeze([]) });
+const DEFAULTS: UpdateCheckPreferences = Object.freeze({ enabled: true, autoDownload: true, skippedVersions: Object.freeze([]) });
 
 function parse(raw: string | null): UpdateCheckPreferences {
   if (!raw) return DEFAULTS;
@@ -22,7 +23,7 @@ function parse(raw: string | null): UpdateCheckPreferences {
     const skipped = Array.isArray(record.skippedVersions)
       ? record.skippedVersions.filter((item): item is string => typeof item === "string" && item.length <= 32)
       : [];
-    return { enabled: record.enabled !== false, skippedVersions: skipped.slice(-MAX_SKIPPED_VERSIONS) };
+    return { enabled: record.enabled !== false, autoDownload: record.autoDownload !== false, skippedVersions: skipped.slice(-MAX_SKIPPED_VERSIONS) };
   } catch {
     return DEFAULTS;
   }
@@ -31,6 +32,7 @@ function parse(raw: string | null): UpdateCheckPreferences {
 export interface UpdateCheckPreferencesStore {
   get(): UpdateCheckPreferences;
   setEnabled(enabled: boolean): void;
+  setAutoDownload(enabled: boolean): void;
   skipVersion(version: string): void;
   subscribe(listener: () => void): () => void;
 }
@@ -56,6 +58,10 @@ export function createUpdateCheckPreferences(storage: () => StorageLike | null =
     setEnabled(enabled) {
       const before = read();
       if (before.enabled !== enabled) write({ ...before, enabled });
+    },
+    setAutoDownload(autoDownload) {
+      const before = read();
+      if (before.autoDownload !== autoDownload) write({ ...before, autoDownload });
     },
     skipVersion(version) {
       const before = read();

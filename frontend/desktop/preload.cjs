@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 const channels = {
+  updateCommand: "candlescope:desktop:update",
+  updateState: "candlescope:desktop:update-state",
   aiControlStatus: "candlescope:ai-control:status",
   aiControlMode: "candlescope:ai-control:mode",
   aiControlPublish: "candlescope:ai-control:publish",
@@ -60,6 +62,11 @@ if (!Number.isInteger(backendPort) || backendPort < 1 || backendPort > 65535) {
 }
 
 contextBridge.exposeInMainWorld("candlescopeDesktop", Object.freeze({
+  ...(endpoint.installedUpdater ? {
+    installedVersion: endpoint.installedVersion,
+    updateCommand: (action, version) => ipcRenderer.invoke(channels.updateCommand, action, version),
+    onUpdateState: (listener) => subscribe(channels.updateState, listener),
+  } : {}),
   strategyStorage: Object.freeze({
     getItem: (key) => ipcRenderer.sendSync(channels.strategyStorageRead, key),
     setItem: (key, value) => ipcRenderer.invoke(channels.strategyStorageWrite, key, value),

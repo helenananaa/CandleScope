@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkPolicy } from "../../frontend/desktop/update/manifest.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -12,7 +13,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 export const EXPECTED_PACKAGES = [
   { platform: "darwin", arch: "arm64", label: "macOS, Apple silicon (M1 and later)", files: (v) => [`CandleScope-${v}-macos-arm64.dmg`, `CandleScope-${v}-macos-arm64.zip`] },
   { platform: "darwin", arch: "x64", label: "macOS, Intel", files: (v) => [`CandleScope-${v}-macos-x64.dmg`, `CandleScope-${v}-macos-x64.zip`] },
-  { platform: "win32", arch: "x64", label: "Windows 10 and 11 (x64)", files: (v) => [`CandleScope-${v}-windows-x64-setup.exe`, `CandleScope-${v}-windows-x64.zip`] },
+  { platform: "win32", arch: "x64", label: "Windows 10 and 11 (x64)", files: (v) => [`CandleScope-${v}-windows-x64-setup.exe`, `CandleScope-${v}-windows-x64.zip`, `CandleScope-${v}-windows-x64-setup.exe.blockmap`] },
 ];
 
 export function readVersions(root = repoRoot) {
@@ -94,7 +95,7 @@ export function assembleRelease({ input, output, version, commit }) {
 
 export function releaseBody({ version, notes, repository, ref, dryRun }) {
   const section = releaseNotesSection(notes, version) ?? (dryRun ? releaseNotesSection(notes, "Unreleased") : null);
-  const rows = EXPECTED_PACKAGES.map((item) => `| ${item.label} | ${item.files(version).map((name) => `\`${name}\``).join(" or ")} |`);
+  const rows = EXPECTED_PACKAGES.map((item) => `| ${item.label} | ${item.files(version).filter(name => !name.endsWith(".blockmap")).map((name) => `\`${name}\``).join(" or ")} |`);
   return [
     ...(dryRun ? ["> Dry run: built from an untagged commit. Nothing was published.", ""] : []),
     "## Downloads",
@@ -146,6 +147,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (result.errors.length) {
       for (const error of result.errors) console.error(`::error::${error}`);
       process.exit(1);
+    }
+    if (options.tag && !result.prerelease) {
+      checkPolicy(JSON.parse(readFileSync(path.join(repoRoot, ".github/desktop-update-policy.json"), "utf8")), result.version);
     }
     console.log(`Version ${result.version}${result.prerelease ? " (prerelease)" : ""}`);
     output({ version: result.version, prerelease: String(result.prerelease) });
