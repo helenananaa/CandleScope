@@ -41,11 +41,11 @@ test("the caller's abort cancels the request", async () => {
 });
 
 test("preferences default to on, survive bad storage and keep each skipped version once", () => {
-  assert.deepEqual(createUpdateCheckPreferences(() => null).get(), { enabled: true, skippedVersions: [] });
+  assert.deepEqual(createUpdateCheckPreferences(() => null).get(), { enabled: true, autoDownload: true, skippedVersions: [] });
   const data: Record<string, string> = { "candlescope-update-check": "{not json" };
   const storage = { getItem: (key: string) => data[key] ?? null, setItem: (key: string, value: string) => { data[key] = value; } };
   const preferences = createUpdateCheckPreferences(() => storage);
-  assert.deepEqual(preferences.get(), { enabled: true, skippedVersions: [] });
+  assert.deepEqual(preferences.get(), { enabled: true, autoDownload: true, skippedVersions: [] });
   let changes = 0;
   preferences.subscribe(() => changes++);
   preferences.skipVersion("1.0.1");
@@ -53,7 +53,8 @@ test("preferences default to on, survive bad storage and keep each skipped versi
   preferences.setEnabled(false);
   preferences.setEnabled(false);
   assert.equal(changes, 2);
-  assert.deepEqual(createUpdateCheckPreferences(() => storage).get(), { enabled: false, skippedVersions: ["1.0.1"] });
+  preferences.setAutoDownload(false);
+  assert.deepEqual(createUpdateCheckPreferences(() => storage).get(), { enabled: false, autoDownload: false, skippedVersions: ["1.0.1"] });
   const throwing = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
   const memoryOnly = createUpdateCheckPreferences(() => throwing);
   memoryOnly.setEnabled(false);

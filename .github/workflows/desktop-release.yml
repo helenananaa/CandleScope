@@ -12,6 +12,8 @@ on:
     paths:
       - ".github/workflows/desktop-release.yml"
       - ".github/scripts/desktop_release*"
+      - ".github/desktop-update-policy.json"
+      - "frontend/desktop/update/**"
   workflow_dispatch:
 
 permissions:
@@ -41,7 +43,7 @@ jobs:
         with:
           node-version: "24"
       - name: Test release helpers
-        run: node --test .github/scripts/desktop_release.test.mjs
+        run: node --test .github/scripts/desktop_release*.test.mjs
       - name: Tag, app version and release notes agree
         id: check
         env:
@@ -96,6 +98,13 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           cat dist/release/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - name: Sign the verified Windows update for a stable tag
+        if: github.event_name == 'push' && github.ref_type == 'tag' && needs.version.outputs.prerelease == 'false'
+        env:
+          CANDLESCOPE_UPDATE_SIGNING_KEY: ${{ secrets.CANDLESCOPE_UPDATE_SIGNING_KEY }}
+          CANDLESCOPE_UPDATE_MLDSA65_KEY: ${{ secrets.CANDLESCOPE_UPDATE_MLDSA65_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: node .github/scripts/desktop_release_sign.mjs dist/release "$VERSION"
       - name: Upload the assembled release
         uses: actions/upload-artifact@v4
         with:

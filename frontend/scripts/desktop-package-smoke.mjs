@@ -59,6 +59,11 @@ try {
     assert.equal(identity.packaged, true);
     assert.equal(path.resolve(identity.userData), profile);
     await page.waitForFunction(() => Boolean(window.candlescopeDesktop), null, { timeout: 30_000 });
+    if (process.argv.includes("--expect-updater") || process.argv.includes("--expect-manual")) {
+      const automatic = await page.evaluate(() => typeof window.candlescopeDesktop?.updateCommand === "function");
+      const stable = await app.evaluate(({ app }) => /^\d+\.\d+\.\d+$/.test(app.getVersion()));
+      assert.equal(automatic, stable && process.argv.includes("--expect-updater"), "Updater eligibility must match the installation type");
+    }
     const bootstrap = await phase("desktop-bootstrap", () => page.evaluate(() => window.candlescopeDesktop.getBootstrap()));
     assert.equal(bootstrap.sidecar.running, true);
     assert.ok(bootstrap.sidecar.command.startsWith(path.join(identity.resources, "python-runtime")));

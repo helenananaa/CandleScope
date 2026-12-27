@@ -1,3 +1,4 @@
+import type { UpdateBridge } from "../features/app-update/updateCenter.js";
 import type { AiControlBridge } from "../features/ai-control/aiControlTypes.js";
 import type {
   ChartWindowId,
@@ -56,7 +57,8 @@ export interface DesktopTopologyResult {
   message?: string;
 }
 
-interface NativeDesktopBridge extends Partial<AiControlBridge>, BackendStatusBridge {
+interface NativeDesktopBridge extends Partial<AiControlBridge>, Partial<UpdateBridge>, BackendStatusBridge {
+  readonly installedVersion?: string;
   strategyStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): Promise<void> };
   readonly controlScopes?: readonly string[];
   onControlRequest?(listener: (request: import("../features/app-control/controlModel.js").ControlRequest) => void): () => void;

@@ -34,6 +34,7 @@ import { cellsWithAppearanceOverride, sharedCellAppearanceTheme } from "../featu
 import { resolveChartLinkTargetsForChannel } from "../features/chart-workspace/chartWorkspaceLinkModel.js";
 import { useChartAppearanceOffer } from "./useChartAppearanceOffer.js";
 import { updateChecksSupported, useAppUpdateCheck } from "../features/app-update/useAppUpdateCheck.js";
+import { UpdateNotification } from "../features/app-update/AppUpdate.js";
 import WorkspaceLayoutTree from "../features/chart-workspace/WorkspaceLayoutTree.js";
 import WorkspaceLayoutPicker from "../features/chart-workspace/WorkspaceLayoutPicker.js";
 import { CHART_WORKSPACE_FEATURE_FLAGS } from "../features/chart-workspace/chartWorkspaceCapacity.js";
@@ -774,6 +775,7 @@ export default function App() {
     <AppProviders>
       <MarketDataWorkspaceProvider>
         <LiveWorkspaceApp />
+        <UpdateNotification />
       </MarketDataWorkspaceProvider>
     </AppProviders>
   );

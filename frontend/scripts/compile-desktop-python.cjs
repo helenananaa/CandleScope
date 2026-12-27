@@ -5,6 +5,7 @@ module.exports = async (context) => {
   const resources = context.electronPlatformName === "darwin"
     ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, "Contents", "Resources")
     : path.join(context.appOutDir, "resources");
+  if (context.electronPlatformName === "win32") require("./build-desktop-updater.cjs")(resources);
   const runtime = path.join(resources, "python-runtime");
   const python = path.join(runtime, "python", ...(context.electronPlatformName === "win32" ? ["python.exe"] : ["bin", "python3"]));
   // Replace even current timestamp caches (including imports made by this

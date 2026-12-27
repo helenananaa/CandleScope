@@ -60,6 +60,25 @@ test("only Windows renderers reserve space for overlay controls", () => {
     assert.equal(load([], { port: 29125 }, {}, platform).integratedTitleBar, platform === "win32");
   }
 });
+test("the update bridge is opt-in from the host and only forwards commands and a version", async () => {
+  assert.equal(load(["--installed-updater"], { port: 29123 }).updateCommand, undefined);
+  const calls = [];
+  const listeners = new Map();
+  const bridge = load([], { port: 29123, installedUpdater: true, installedVersion: "1.2.2" }, {
+    invoke: async (...args) => { calls.push(args); return { phase: "available" }; },
+    on: (channel, handler) => listeners.set(channel, handler),
+    removeListener: (channel, handler) => { if (listeners.get(channel) === handler) listeners.delete(channel); },
+  });
+  assert.equal(bridge.installedVersion, "1.2.2");
+  await bridge.updateCommand("prepare", "1.3.0", "untrusted");
+  assert.deepEqual(calls, [["candlescope:desktop:update", "prepare", "1.3.0"]]);
+  const states = [];
+  const off = bridge.onUpdateState(state => states.push(state));
+  listeners.get("candlescope:desktop:update-state")({}, { phase: "ready" });
+  assert.deepEqual(states, [{ phase: "ready" }]);
+  off();
+  assert.equal(listeners.size, 0);
+});
 test("app appearance is reported on its own channel", () => {
   const sent = [];
   const bridge = load([], { port: 29125 }, { send: (channel, payload) => sent.push([channel, payload]) });

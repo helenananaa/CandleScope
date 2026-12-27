@@ -3,10 +3,10 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 
-// Each architecture ships two files: macOS a DMG and a ZIP, Windows an installer and a ZIP.
+// Verify the NSIS differential map alongside its installer.
 const expected = {
   darwin: { pattern: /\.(dmg|zip)$/, count: 2, signature: "ad-hoc", describe: "one DMG and one ZIP" },
-  win32: { pattern: /(-setup\.exe|\.zip)$/, count: 2, signature: "unsigned", describe: "one setup EXE and one ZIP" },
+  win32: { pattern: /(-setup\.exe(?:\.blockmap)?|\.zip)$/, count: 3, signature: "unsigned", describe: "one setup EXE, blockmap and ZIP" },
 }[process.platform];
 if (!expected) throw new Error(`No desktop distributables are defined for ${process.platform}`);
 const directory = path.resolve("desktop-dist");

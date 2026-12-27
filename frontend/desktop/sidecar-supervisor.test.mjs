@@ -213,7 +213,7 @@ test("private stdin shutdown runs child cleanup before the process exits", async
     gracefulStdin: true, healthUrl: `http://127.0.0.1:${port}/health`, healthTimeoutMs: 5000,
     shutdownTimeoutMs: 1500, logPath});
   await supervisor.start();
-  await supervisor.stop();
+  assert.equal(await supervisor.stop(), true);
   assert.match(await readFile(logPath, "utf8"), /graceful cleanup complete/);
   await assert.rejects(fetch(`http://127.0.0.1:${port}/health`));
 });
@@ -228,7 +228,7 @@ test("an unresponsive private-pipe child is still forcibly reclaimed", async () 
   await supervisor.start();
   const child = supervisor.child;
   const exited = new Promise(resolve => child.once("exit", resolve));
-  await supervisor.stop();
+  assert.equal(await supervisor.stop(), false, "a forced stop is not a clean update boundary");
   await exited;
   await assert.rejects(fetch(`http://127.0.0.1:${port}/health`));
 });
