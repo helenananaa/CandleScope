@@ -13,7 +13,7 @@ from app.core.proxy_pool import normalize_proxy_pool
 from app.research_data.access import require_local_research_access
 from .refresh import refresher
 from .runtime import managed
-from .source import SubscriptionError, download, source_id
+from .source import SubscriptionError, download, source_id, subscription_url
 from .store import REFERENCE
 
 router = APIRouter(prefix="/proxy/subscriptions", dependencies=[Depends(require_local_research_access)])
@@ -59,6 +59,7 @@ async def preview(body: Source):
             url = body.url.get_secret_value() if body.url else await asyncio.to_thread(_saved_url, body.saved_route_id)
             if len(url) > 8192:
                 raise SubscriptionError("Subscription URL is too long")
+            url = subscription_url(url)
             nodes, skipped = await download(url)
         except SubscriptionError as exc:
             raise HTTPException(400, str(exc)) from None

@@ -92,7 +92,8 @@ async def test_trusted_import_save_restore_refresh_failure_and_disable(tmp_path,
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1/settings/proxy/") as cli:
         denied = await cli.post("subscriptions/preview", json={"url": SOURCE}, headers={"Origin": "https://untrusted.invalid"})
         assert denied.status_code == 403
-        view = (await cli.post("subscriptions/preview", json={"url": SOURCE})).json()
+        view = (await cli.post("subscriptions/preview", json={"url": f"  {SOURCE}#display-label  "})).json()
+        assert view["source"] == api.source_id(SOURCE)
         assert view["skipped"] == 1 and len(view["nodes"]) == 2
         assert SOURCE not in str(view) and "password" not in str(view)
         selected = [n["id"] for n in view["nodes"]]
@@ -101,7 +102,9 @@ async def test_trusted_import_save_restore_refresh_failure_and_disable(tmp_path,
         assert saved.status_code == 200 and config.load_proxy_settings()["routes"] == rows
         draft = SimpleNamespace(proxy_mode="pool", proxy_routes=rows, proxy_strategy="balanced")
         bound = get_proxy_pool().routes(draft, "okx")
-        assert len({r.url for r in bound}) == 2 and all(r.egress_group == "shared" for r in bound)
+        assert len({r.url for r in bound}) == 2
+        assert len({r.egress_group for r in bound}) == 2
+        assert all(r.egress_group.startswith("exit_") for r in bound)
         for path in tmp_path.rglob("*"):
             if path.is_file():
                 assert SOURCE.encode() not in path.read_bytes() and b"test-password" not in path.read_bytes()

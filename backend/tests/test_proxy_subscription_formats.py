@@ -100,6 +100,47 @@ def test_base64_bodies_in_either_alphabet_with_or_without_padding_or_line_breaks
             parse_nodes(body, SOURCE)
 
 
+@pytest.mark.parametrize("mode", ["http", "tls"])
+def test_shadowsocks_builtin_obfs_matches_yaml_and_sip002(mode):
+    yaml = f"""proxies:
+  - name: first
+    type: ss
+    server: ss.example.invalid
+    port: 8388
+    cipher: aes-128-gcm
+    password: test-password
+    plugin: obfs
+    plugin-opts: {{mode: {mode}, host: example.invalid}}
+"""
+    link = ("ss://" + b64("aes-128-gcm:test-password", urlsafe=True, pad=False)
+            + f"@ss.example.invalid:8388/?plugin=obfs-local%3Bobfs%3D{mode}%3Bobfs-host%3Dexample.invalid#first")
+    nodes, skipped = parse_nodes(yaml.encode(), SOURCE)
+    assert len(nodes) == 1 and skipped == 0
+    assert parse_nodes(b64(link).encode(), SOURCE) == (nodes, 0)
+    assert next(iter(nodes.values()))["plugin-opts"] == {"mode": mode, "host": "example.invalid"}
+
+
+@pytest.mark.parametrize("fields", [
+    "plugin: external, plugin-opts: {mode: http, host: test.invalid}",
+    "plugin: obfs, plugin-opts: {mode: http, host: test.invalid, extra: x}",
+    "plugin: obfs, plugin-opts: {mode: unknown, host: test.invalid}",
+    "plugin: obfs, plugin-opts: {mode: http, host: [test.invalid]}",
+    "plugin-opts: {mode: http, host: test.invalid}",
+    "plugin: obfs",
+])
+def test_invalid_plugins_are_skipped_without_downgrading_to_plain_ss(fields):
+    payload = ("proxies:\n  - {name: good, type: ss, server: a.invalid, port: 443}\n"
+               "  - {name: bad, type: ss, server: b.invalid, port: 443, " + fields + "}")
+    nodes, skipped = parse_nodes(payload.encode(), SOURCE)
+    assert [node["name"] for node in nodes.values()] == ["good"] and skipped == 1
+
+
+def test_obfs_links_reject_extra_commands_duplicate_options_and_control_characters():
+    link = "ss://" + b64("aes-128-gcm:test-password") + "@ss.example.invalid:8388/?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dtest.invalid"
+    for suffix in ("%3Bextra%3Dx", "%3Bobfs%3Dtls", "%0D%0AInjected", "&plugin=obfs"):
+        assert share_link(link + suffix) is None
+
+
 def test_node_ids_follow_the_name_so_a_format_change_keeps_selections():
     yaml = b"proxies:\n  - {name: kept, type: trojan, server: tj.example.invalid, port: 443, password: secret}\n"
     link = b"trojan://secret@tj.example.invalid:443?sni=tj.example.invalid#kept"
@@ -167,7 +208,7 @@ def _certificates(tmp_path):
 
 
 @pytest.fixture
-async def provider(tmp_path, monkeypatch):
+async def https_provider(tmp_path, monkeypatch):
     """An HTTPS provider on 127.0.0.1 that answers for every *.test name.
 
     Hosts map to 127.0.0.1, which the private-address check treats as public here,
@@ -188,16 +229,67 @@ async def provider(tmp_path, monkeypatch):
     site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=server_tls)
     await site.start()
     port = site._server.sockets[0].getsockname()[1]
-    monkeypatch.setattr(source, "_TLS", client_tls)
     monkeypatch.setattr(source, "_addresses", lambda host, *_: ["10.1.2.3" if host == "lan.test" else "127.0.0.1"])
     monkeypatch.setattr(source, "_public", lambda address: address == "127.0.0.1")
     try:
-        yield pages, seen, lambda host, path: f"https://{host}:{port}{path}"
+        yield pages, seen, lambda host, path: f"https://{host}:{port}{path}", client_tls
     finally:
         await runner.cleanup()
 
 
+@pytest.fixture
+def provider(https_provider, monkeypatch):
+    pages, seen, url, client_tls = https_provider
+    monkeypatch.setattr(source, "_DOWNLOAD_SSL", client_tls)
+    return pages, seen, url
+
+
 LINKS = b"trojan://secret@tj.example.invalid:443#first\ntrojan://secret@tj.example.invalid:444#second\n"
+
+
+@pytest.mark.anyio
+async def test_default_downloader_verifies_certificates(https_provider):
+    # Exercise the production connector before the other fixture replaces its TLS setting.
+    pages, seen, url, _ = https_provider
+    pages["/start"] = (200, {}, LINKS)
+    with pytest.raises(SubscriptionError, match="certificate verification failed"):
+        await source.download(url("sub.test", "/start"))
+    assert not seen
+
+
+@pytest.mark.anyio
+async def test_timeout_and_unsupported_nodes_are_distinct_from_invalid_urls(monkeypatch):
+    async def timeout(*args):
+        raise TimeoutError(SOURCE)
+
+    monkeypatch.setattr(source, "_fetch", timeout)
+    with pytest.raises(SubscriptionError, match="timed out") as failure:
+        await source.download(SOURCE)
+    assert "private-test-token" not in str(failure.value)
+    with pytest.raises(SubscriptionError, match="Unsupported Shadowsocks plugin"):
+        parse_nodes(b"proxies: [{name: first, type: ss, plugin: obfs}]", SOURCE)
+
+
+@pytest.mark.anyio
+async def test_subscription_label_is_not_part_of_request_or_identity(provider):
+    pages, seen, url = provider
+    path = "/start?token=a%23b&v=2"
+    pages[path] = (200, {}, LINKS)
+    start = url("sub.test", path)
+    nodes, skipped = await source.download(f"  {start}#订阅名称  ")
+    assert (nodes, skipped) == parse_nodes(LINKS, start)
+    assert seen == [f"sub.test{path}"]
+
+
+@pytest.mark.anyio
+async def test_labels_do_not_bypass_subscription_url_checks(provider):
+    _, seen, url = provider
+    start = url("sub.test", "/start")
+    for invalid in (start.replace("https:", "http:"), start.replace("://", "://name:secret@"), "https://"):
+        with pytest.raises(SubscriptionError) as failure:
+            await source.download(invalid + "#private-label")
+        assert "secret" not in str(failure.value) and "private-label" not in str(failure.value)
+    assert not seen
 
 
 @pytest.mark.anyio

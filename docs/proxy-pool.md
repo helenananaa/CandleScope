@@ -6,9 +6,13 @@
 
 在「机场订阅」粘贴 HTTPS 订阅链接，点击「预览节点」，勾选节点后点击「使用所选节点」。可以先测试连接，然后保存。下次打开设置，可按已有订阅旁的「刷新」重新选择。同名节点会保留线路排序、出口组和并发设置。未选中的线路会在保存后从该订阅移除。其他订阅和手动线路各自独立。
 
+粘贴订阅链接时可以保留末尾的 `#备注`。CandleScope 会去掉链接两端的空白和 `#` 起的片段，保留查询参数中的 `%23` 等编码。只改备注不会创建新的订阅来源。
+
 保存刷新结果后，端点和协议参数未变的节点会保留已有连接。已移除、停用或参数发生变化的节点会关闭旧入口上的连接；后续请求由代理池在当前启用的线路中选路。如果保存配置失败，后端会恢复原入口的端口和认证信息。如果内核无法确认旧连接已关闭，后端会停止该内核，并按已保存的配置恢复。
 
-订阅链接需为 HTTPS。内容可以是 Clash/Mihomo YAML（顶层 `proxies` 列表和 `proxy-providers`）、每行一条的分享链接列表（`ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://` 或 `hy2://`、`anytls://`、`socks://` 或 `socks5://`），或上述任一格式的 Base64 编码（标准或 URL 安全字母表，可无填充、可换行）。`proxy-providers` 中的 inline provider 直接读取；HTTPS provider 各下载一次，最多 8 个，provider 里再引用的 provider 不展开；`override` 只应用 `additional-prefix` 和 `additional-suffix`，`filter` 与其他 override 字段忽略；`file` provider 指向服务商自己的磁盘，忽略。任一 provider 下载失败时整个预览失败，不会只导入其中一部分。HTTP 跳转最多跟随 5 次，每一跳都必须是 HTTPS。跳转目标和 provider 地址由服务商决定，只能解析到公网地址；用户填写的订阅主机本身不受此限制，可以在局域网内。检查作用于连接实际使用的解析结果。支持常用的 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、AnyTLS、HTTP 和 SOCKS5 节点字段，分享链接转换后同样经过这份字段白名单。带插件的 Shadowsocks、加密方式不是 none 的 VLESS、WebSocket 和 gRPC 以外的传输（如 h2、TCP HTTP 伪装）、端口范围写在地址里的 Hysteria2，以及 SSR、TUIC 等其他协议无法转换，计入跳过数，不会猜测字段。预览会显示跳过的节点数。节点 ID 由用户填写的订阅地址和节点名决定，与跳转后的地址和内容格式无关，服务商更换格式后已选节点保持不变；两个 provider 列出完全相同的同名节点时合并为一个，同名但参数不同时预览失败。订阅里的路由规则、监听端口和 TUN 设置由 CandleScope 自己配置。
+订阅链接需为 HTTPS。内容可以是 Clash/Mihomo YAML（顶层 `proxies` 列表和 `proxy-providers`）、每行一条的分享链接列表（`ss://`、`vmess://`、`vless://`、`trojan://`、`hysteria2://` 或 `hy2://`、`anytls://`、`socks://` 或 `socks5://`），或上述任一格式的 Base64 编码（标准或 URL 安全字母表，可无填充、可换行）。`proxy-providers` 中的 inline provider 直接读取；HTTPS provider 各下载一次，最多 8 个，provider 里再引用的 provider 不展开；`override` 只应用 `additional-prefix` 和 `additional-suffix`，`filter` 与其他 override 字段忽略；`file` provider 指向服务商自己的磁盘，忽略。任一 provider 下载失败时整个预览失败，不会只导入其中一部分。HTTP 跳转最多跟随 5 次，每一跳都必须是 HTTPS。跳转目标和 provider 地址由服务商决定，只能解析到公网地址；用户填写的订阅主机本身不受此限制，可以在局域网内。检查作用于连接实际使用的解析结果。支持常用的 VLESS、VMess、Trojan、Shadowsocks、Hysteria2、AnyTLS、HTTP 和 SOCKS5 节点字段，分享链接转换后同样经过这份字段白名单。除下方所列 obfs 外的 Shadowsocks 插件、加密方式不是 none 的 VLESS、WebSocket 和 gRPC 以外的传输（如 h2、TCP HTTP 伪装）、端口范围写在地址里的 Hysteria2，以及 SSR、TUIC 等其他协议无法转换，计入跳过数，不会猜测字段。预览会显示跳过的节点数。节点 ID 由用户填写的订阅地址和节点名决定，与跳转后的地址和内容格式无关，服务商更换格式后已选节点保持不变；两个 provider 列出完全相同的同名节点时合并为一个，同名但参数不同时预览失败。订阅里的路由规则、监听端口和 TUN 设置由 CandleScope 自己配置。
+
+Shadowsocks 支持 Mihomo 内置的 simple-obfs。Clash 节点使用 `plugin: obfs`，`plugin-opts` 中提供 `mode`（`http` 或 `tls`）和 `host`。SS 分享链接支持 URL 编码的 `plugin=obfs-local;obfs=http;obfs-host=example.org`，也可使用 `tls` 模式。缺少主机名、模式无效或含额外插件参数的节点会跳过，程序不会启动外部插件。
 
 桌面包携带固定版本的 Mihomo，每个启用节点使用独立的本机认证入口。已有 TUN 可以继续运行。订阅链接和节点参数以加密快照保存在用户数据目录，密钥存入 macOS 钥匙串或 Windows 凭据管理器。普通代理设置保存节点引用。源码运行时可用 `CANDLESCOPE_MIHOMO` 指定内核可执行文件，或在 PATH 提供 `mihomo`。
 
@@ -24,7 +28,11 @@
 
 实时订阅容量默认 **64**，可设置为 1–4096。旧配置自动使用默认值。相同描述符的多个会话共享一份容量，停止最后一个会话时才释放该描述符的容量。容量达到上限或所有线路冷却时，会等待可用容量，且不把这种等待当作网络失败。原生共享连接的批次大小受最小适用线路容量约束，保证备用线路能够承接批次。容量是本地调度上限，不是交易所的官方连接数上限，也不代表多了一份出口 IP 额度。
 
-**出口组表示实际出口 IP 的额度归属，不等同于代理地址。** 两个不同端口或不同代理地址仍可能使用同一个出口。它们应使用相同组，例如 `shared`。只有确认实际出口独立，才使用不同组，例如 `exit_a` 和 `exit_b`。不知道出口关系时保持默认 `shared`。这版不会自动探测公网出口 IP，也不会将多条本地代理自动视为多份额度。
+**新增线路按检测到的公网 IP 自动分组，组名可以手动修改。** 新增订阅节点或填完新线路的代理地址并离开输入框后，应用会通过各条已启用的有效线路请求 `https://api64.ipify.org`，比较本次检测的公网 IP。ipify 会看到各线路的出口 IP。请求不携带订阅链接和节点配置。后端只返回同组的线路 ID，不保存检测到的 IP。检测不会切换正在使用的代理池，点击保存后才会应用编辑结果。
+
+每条新线路先获得独立的 `exit_…` 组名。检测到相同出口的新线路合并为一组，有匹配的已有组时沿用其名称。检测失败或同一出口已有多个不同组名时，保留新线路的初始分组并提示手动核对。已保存的分组（包括 `shared`）、手动修改和订阅刷新时的原有分组都保留。
+
+出口组决定公共行情的 IP 额度归属。TUN 开关、代理地址或端口不能证明公网出口独立，动态线路以及不同目标网站也可能使用不同出口。实际共用 IP 的线路请填相同组名，无法确认的线路可以统一填 `shared`。
 
 示例（PUT `/api/v1/settings/proxy` 的配置体）：
 

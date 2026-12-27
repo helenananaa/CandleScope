@@ -1,5 +1,6 @@
 import { useState } from "react";
 import ProxySubscriptionImport from "../../features/settings/ProxySubscriptionImport.js";
+import { newProxyRoute, useProxyEgress } from "../../features/settings/proxyEgress.js";
 import { Button, OptionButton } from "../ui/Button.js";
 import { Checkbox, Field, Input, Select } from "../ui/Field.js";
 import { Disclosure, InlineAlert } from "../ui/Display.js";
@@ -14,9 +15,6 @@ import type {
     ProxyRouteConfig,
     ProxyPoolStatus,
 } from "../../features/settings/proxySettingsRuntime.js";
-
-/** The exit group a new route starts in; the help names it, so it is passed in, not translated. */
-const DEFAULT_EGRESS_GROUP = "shared";
 
 interface ProxyModeOption {
     value: ProxyMode;
@@ -72,8 +70,9 @@ export default function ProxySettingsPanel({
     useLocale();
     const [importing, setImporting] = useState(false);
     const busy = proxyLoading || importing;
+    const egress = useProxyEgress(proxyRoutes, proxySavedRoutes ?? [], onProxyRoutesChange);
     const updateRoute = (id: string, patch: Partial<ProxyRouteConfig>) => {
-        onProxyRoutesChange?.(proxyRoutes.map((route) => route.id === id ? { ...route, ...patch } : route));
+        onProxyRoutesChange?.(proxyRoutes.map((route) => route.id === id ? { ...route, ...egress.edit(route, patch) } : route));
     };
     const testTone = proxyTestResult?.success ? "success" : proxyTestResult?.partial ? "warning" : "danger";
     return (
@@ -118,14 +117,15 @@ export default function ProxySettingsPanel({
             {proxyMode === 'pool' && (
                 <div className="st-proxy-pool">
                     {onProxyRoutesChange && <ProxySubscriptionImport routes={proxyRoutes} saved={proxySavedRoutes ?? []}
-                        onChange={onProxyRoutesChange} disabled={proxyLoading} onBusy={setImporting} />}
-                    <Field label={t("settings.proxy.strategy")} hint={t("settings.proxy.poolHelp", { group: DEFAULT_EGRESS_GROUP })}>
+                        onChange={egress.importRoutes} disabled={proxyLoading || egress.checking} onBusy={setImporting} />}
+                    <Field label={t("settings.proxy.strategy")} hint={t("settings.proxy.poolHelp", { group: "shared" })}>
                         <Select value={proxyStrategy} disabled={busy}
                             onChange={(event) => onProxyStrategyChange?.(event.target.value === "balanced" ? "balanced" : "failover")}>
                             <option value="failover">{t("settings.proxy.failover")}</option>
                             <option value="balanced">{t("settings.proxy.balanced")}</option>
                         </Select>
                     </Field>
+                    {egress.checking && <div role="status" className="st-group-desc">{t("settings.proxy.egressChecking")}</div>}
                     {proxyRoutes.map((route, index) => {
                         const saved = proxySavedRoutes?.find((item) => item.id === route.id);
                         const matchesSaved = !proxySavedRoutes || (saved && saved.url === route.url
@@ -146,9 +146,11 @@ export default function ProxySettingsPanel({
                                 </Field>
                                 {!route.url.startsWith("mihomo://") && <Field label={t("settings.proxy.address")}>
                                     <Input type="password" autoComplete="off" placeholder="http://127.0.0.1:7890" value={route.url}
+                                        onBlur={() => egress.checkAddress(route.id)}
                                         onChange={(event) => updateRoute(route.id, { url: event.target.value })} />
                                 </Field>}
-                                <Field label={t("settings.proxy.egressGroup")}>
+                                <Field label={t("settings.proxy.egressGroup")}
+                                    hint={egress.failed.includes(route.id) ? t("settings.proxy.egressUnverified") : undefined}>
                                     <Input value={route.egress_group} onChange={(event) => updateRoute(route.id, { egress_group: event.target.value })} />
                                 </Field>
                                 <Field label={t("settings.proxy.concurrency")} hint={t("settings.proxy.archiveConcurrency", { count: Math.max(0, route.max_concurrency - 1) })}>
@@ -211,8 +213,7 @@ export default function ProxySettingsPanel({
                     })}
                     <div>
                         <Button disabled={busy || proxyRoutes.length >= 16}
-                            onClick={() => onProxyRoutesChange?.([...proxyRoutes, { id: crypto.randomUUID(), name: "", url: "",
-                                egress_group: DEFAULT_EGRESS_GROUP, enabled: true, exchanges: [], max_concurrency: 4, max_ws_subscriptions: 64 }])}>
+                            onClick={() => onProxyRoutesChange?.([...proxyRoutes, newProxyRoute()])}>
                             {t("settings.proxy.add")}
                         </Button>
                     </div>
@@ -227,10 +228,10 @@ export default function ProxySettingsPanel({
             )}
 
             <div className="st-form-actions">
-                <Button onClick={onProxyTest} disabled={busy}>
+                <Button onClick={onProxyTest} disabled={busy || egress.checking}>
                     {proxyLoading ? t("settings.proxy.testing") : t("settings.proxy.test")}
                 </Button>
-                <Button variant="primary" onClick={onProxySave} disabled={busy || !proxyDirty}>
+                <Button variant="primary" onClick={onProxySave} disabled={busy || egress.checking || !proxyDirty}>
                     {proxyLoading ? t("settings.proxy.saving") : t("settings.proxy.save")}
                 </Button>
                 {proxyDirty && <span className="st-unsaved">{t("settings.unsaved.badge")}</span>}

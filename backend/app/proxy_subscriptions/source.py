@@ -25,19 +25,19 @@ MAX_PROVIDERS = 8
 MAX_REDIRECTS = 5
 _REDIRECTS = {301, 302, 303, 307, 308}
 # Certificate verification for every hop; tests swap in a context that trusts a test CA.
-_TLS: object = True
+_DOWNLOAD_SSL = True
 _COMMON = {"name", "type", "server", "port", "udp", "ip-version"}
-_TLS = {"tls", "servername", "sni", "skip-cert-verify", "alpn", "client-fingerprint", "fingerprint"}
+_TLS_FIELDS = {"tls", "servername", "sni", "skip-cert-verify", "alpn", "client-fingerprint", "fingerprint"}
 _STREAM = {"network", "ws-opts", "grpc-opts", "reality-opts", "ws-path", "ws-headers"}
 _FIELDS = {
-    "http": _TLS | {"username", "password"},
-    "socks5": _TLS | {"username", "password"},
-    "vless": _TLS | _STREAM | {"uuid", "flow", "packet-encoding"},
-    "vmess": _TLS | _STREAM | {"uuid", "alterId", "cipher", "packet-encoding"},
-    "hysteria2": _TLS | {"password", "up", "down", "ports", "mport", "obfs", "obfs-password"},
-    "ss": {"cipher", "password", "udp-over-tcp"},
-    "trojan": _TLS | _STREAM | {"password"},
-    "anytls": _TLS | {"password"},
+    "http": _TLS_FIELDS | {"username", "password"},
+    "socks5": _TLS_FIELDS | {"username", "password"},
+    "vless": _TLS_FIELDS | _STREAM | {"uuid", "flow", "packet-encoding"},
+    "vmess": _TLS_FIELDS | _STREAM | {"uuid", "alterId", "cipher", "packet-encoding"},
+    "hysteria2": _TLS_FIELDS | {"password", "up", "down", "ports", "mport", "obfs", "obfs-password"},
+    "ss": {"cipher", "password", "udp-over-tcp", "plugin", "plugin-opts"},
+    "trojan": _TLS_FIELDS | _STREAM | {"password"},
+    "anytls": _TLS_FIELDS | {"password"},
 }
 _NESTED = {
     "ws-opts": {"path", "headers", "max-early-data", "early-data-header-name"},
@@ -94,7 +94,12 @@ def _supported(node):
         return False
     if not isinstance(node.get("server"), str) or type(node.get("port")) is not int:
         return False
+    if "plugin" in node or "plugin-opts" in node:
+        if node.get("plugin") != "obfs" or not formats.valid_obfs_options(node.get("plugin-opts")):
+            return False
     for key, value in node.items():
+        if key == "plugin-opts":
+            continue  # Validated together with the plugin name above.
         if key in _NESTED:
             if not isinstance(value, dict) or value.keys() - _NESTED[key]:
                 return False
@@ -113,6 +118,11 @@ def _supported(node):
         elif type(value) not in (str, int, bool):
             return False
     return True
+
+
+def subscription_url(url: str) -> str:
+    """Drop a pasted label without decoding or rewriting signed query parameters."""
+    return url.partition("#")[0].strip()
 
 
 def source_id(url):
@@ -204,6 +214,11 @@ def _index(document: _Document, source: str):
             raise SubscriptionError("Duplicate node name in subscription")
         result[node_id] = node
     if not result:
+        if document.candidates and all(
+            isinstance(node, dict) and node.get("type") == "ss" and node.get("plugin")
+            for node in document.candidates
+        ):
+            raise SubscriptionError("Unsupported Shadowsocks plugin or options")
         raise SubscriptionError("No supported nodes in subscription")
     return result, skipped
 
@@ -291,20 +306,25 @@ async def _fetch(session, url, trusted, label):
 
 async def download(url: str):
     try:
+        url = subscription_url(url)
         parsed = urlsplit(url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.fragment:
+        if parsed.scheme != "https" or not parsed.hostname:
             raise SubscriptionError("Expected an HTTPS subscription URL")
+        if "@" in parsed.netloc:
+            raise SubscriptionError("Subscription URL cannot include a username or password")
         trusted = parsed.hostname.rstrip(".")
         async with asyncio.timeout(60):
             async with aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=20), headers={"User-Agent": "clash-verge/CandleScope"},
-                connector=aiohttp.TCPConnector(resolver=_Resolver(trusted), ssl=_TLS),
+                connector=aiohttp.TCPConnector(resolver=_Resolver(trusted), ssl=_DOWNLOAD_SSL),
             ) as session:
                 document = await asyncio.to_thread(_read, await _fetch(session, url, trusted, "Subscription"))
                 for provider in document.providers:
                     try:
                         body = await _fetch(session, _hop(provider.url, trusted), trusted, "Subscription provider")
-                    except (aiohttp.ClientError, OSError, TimeoutError):
+                    except TimeoutError:
+                        raise SubscriptionError("Subscription provider download timed out") from None
+                    except (aiohttp.ClientError, OSError):
                         raise SubscriptionError("Could not fetch a subscription provider") from None
                     nested = await asyncio.to_thread(_read, body, nested=True)
                     document.skipped += nested.skipped
@@ -312,5 +332,9 @@ async def download(url: str):
         return await asyncio.to_thread(_index, document, url)
     except SubscriptionError:
         raise
-    except (aiohttp.ClientError, OSError, ValueError, TimeoutError):
+    except TimeoutError:
+        raise SubscriptionError("Subscription download timed out") from None
+    except aiohttp.ClientConnectorCertificateError:
+        raise SubscriptionError("Subscription HTTPS certificate verification failed") from None
+    except (aiohttp.ClientError, OSError, ValueError):
         raise SubscriptionError("Could not fetch subscription") from None

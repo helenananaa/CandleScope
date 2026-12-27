@@ -454,6 +454,16 @@ export interface ProxySubscriptionPreview {
   nodes: Array<{ id: string; name: string; protocol: string }>;
 }
 
+/** Successful probes grouped by matching egress. The backend never returns IPs. */
+export async function probeProxyEgress(routes: Pick<ProxyRouteConfig, "id" | "url">[], signal: AbortSignal) {
+  const result = await request(`${API_BASE}/settings/proxy/egress-groups`, {
+    method: "POST", body: { mode: "pool", routes }, signal,
+  });
+  if (!isJsonRecord(result) || !Array.isArray(result.groups) ||
+      !result.groups.every(group => Array.isArray(group) && group.every(id => typeof id === "string"))) return [];
+  return result.groups;
+}
+
 export async function previewProxySubscription(body: { url: string } | { saved_route_id: string }) {
   return await request(`${API_BASE}/settings/proxy/subscriptions/preview`, { method: "POST", body }) as ProxySubscriptionPreview;
 }
