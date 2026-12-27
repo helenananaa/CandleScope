@@ -1,4 +1,5 @@
 import { normalizeChartQuickReplay } from "./chartQuickReplayState.js";
+import { parsePaneArrangement, parseSelectedStudies } from "../indicators/marketStudySettings.js";
 import { normalizeChartAccountOverlay } from "./chartAccountOverlaySettings.js";
 import { pickCellChartSettings } from "./chartWorkspaceChartSettings.js";
 import { normalizeNativeStrategies } from "../backtest/native/nativeStrategyCollection.js";
@@ -482,6 +483,8 @@ function normalizeCellState(
     diagnostics.push({ code: "invalid-cell-link-group", path: `cells.${id}.linkGroupId` });
   }
   const quickReplay = normalizeChartQuickReplay(source.quickReplay);
+  const marketStudies = parseSelectedStudies(source.marketStudies);
+  const indicatorPaneLayout = parsePaneArrangement(source.indicatorPaneLayout);
   // A Pyne attachment is not valid as an attachment; it stays on the chart as a retired reference.
   const retiredFromAttachment = migrateFromV7 ? null : retiredAttachment(source.strategyAttachment);
   const retiredStrategyAttachment = retiredFromAttachment
@@ -497,6 +500,8 @@ function normalizeCellState(
     accountOverlay: normalizeChartAccountOverlay(source.accountOverlay),
     priceScale: normalizePriceScale(source.priceScale),
     indicators: normalizeIndicators(source.indicators),
+    ...(marketStudies ? { marketStudies } : {}),
+    ...(indicatorPaneLayout ? { indicatorPaneLayout } : {}),
     ...(source.strategyTesterMode === "NATIVE" || source.strategyTesterMode === "CANDLESCOPE" ? { strategyTesterMode: source.strategyTesterMode } : {}),
     ...(source.nativeStrategies ? { nativeStrategies: normalizeNativeStrategies(source.nativeStrategies) } : {}),
     strategyAttachment: migrateFromV7 || retiredFromAttachment

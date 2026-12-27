@@ -17,6 +17,13 @@ test("future-time carrier points use the latest legend values", () => {
   assert.equal(shouldUseLatestChartPaneLegend(null, { time: 1_700_000_000 }, null), true);
 });
 
+test("an inactive trend leg shows only on a historical crosshair, in the original color", () => {
+  const leg={latestValueMissing:true, color:"#169955",data:[{time:300,value:12,color:"transparent"}]};
+  assert.equal(resolveChartPaneLegendValues([leg],null)[0]!.value,null);
+  assert.equal(resolveChartPaneLegendValues([leg],300)[0]!.value,12);
+  assert.equal(resolveChartPaneLegendValues([leg],300)[0]!.color,"#169955");
+});
+
 test("pane legend uses the newest finite value while the crosshair is inactive", () => {
   const values = resolveChartPaneLegendValues([{
     id: "volume",

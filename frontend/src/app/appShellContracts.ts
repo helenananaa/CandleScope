@@ -21,6 +21,7 @@ import type { TopBarProps } from "./TopBar.js";
 export interface IndicatorShellRuntime {
   view: IndicatorRuntime["view"] & { isPanelOpen: boolean };
   actions: IndicatorRuntime["actions"] & {
+    replaceMarketStudies?(items:import("../features/indicators/marketStudySettings.js").SelectedMarketStudy[]):void;
     openPanel(): void;
     closePanel(): void;
     togglePanel(): void;
@@ -98,6 +99,7 @@ export interface AppShellViewModelContext {
   indicatorView: IndicatorShellRuntime["view"];
   indicatorActions: IndicatorShellRuntime["actions"];
   indicatorComputing: boolean;
+  indicatorShowComputing?: boolean;
   indicatorRealtimeMode: IndicatorRuntime["status"]["realtimeMode"];
   indicatorRealtimeSupported: boolean;
   watchlistView: WatchlistRuntime["view"];

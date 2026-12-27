@@ -16,6 +16,7 @@ import type { ExchangeCapabilityPayload } from "../../services/apiPayloadParsers
 import type { TradeFlowIdentity, TradeFlowRuntime } from "./tradeFlowTypes.js";
 
 export interface UseTradeFlowRuntimeOptions {
+  marketControl?: import("../indicators/marketStudySettings.js").MarketStudyControl;
   identity: TradeFlowIdentity;
   interval: IntervalString;
   seriesStore: SeriesWindowView | null;
@@ -46,6 +47,7 @@ function supportMessage(
 }
 
 export function useTradeFlowRuntime({
+  marketControl,
   identity: rawIdentity,
   interval,
   seriesStore,
@@ -60,7 +62,7 @@ export function useTradeFlowRuntime({
     marketType,
     symbol,
   ]);
-  const { preferences, actions: preferenceActions } = useTradeFlowPreferences();
+  const { preferences, actions: preferenceActions } = useTradeFlowPreferences(marketControl);
   // This store intentionally has no effect cleanup. StrictMode replays effects
   // while preserving state, so destroying it there would permanently disable
   // the remounted realtime stream; it is released normally with the component.

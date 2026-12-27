@@ -54,6 +54,7 @@ import { resolveLiquidationCapability } from "../liquidations/liquidationCapabil
 import { useLiquidationRuntime } from "../liquidations/useLiquidationRuntime.js";
 
 interface UseAdvancedMarketDataRuntimeOptions {
+  marketControl?: import("../indicators/marketStudySettings.js").MarketStudyControl;
   session: ChartSessionRuntime;
   dataMeta: ChartDataCommitMeta;
   seriesStore: SeriesWindowView | null;
@@ -221,6 +222,7 @@ export function isAdvancedMarketHistoryRequestCurrent({
 }
 
 export function useAdvancedMarketDataRuntime({
+  marketControl,
   session,
   dataMeta,
   seriesStore,
@@ -254,14 +256,16 @@ export function useAdvancedMarketDataRuntime({
     add: addMarketStudy,
     remove: removeMarketStudy,
     toggleVisibility: toggleMarketStudyVisibility,
-  } = useMarketMetricSelection();
+  } = useMarketMetricSelection(undefined, marketControl);
   const metricCapabilities = useMemo(() => ({
     funding_rate: {
       supported: capabilitySnapshot.channels.funding_rate.supported,
+      history: capabilitySnapshot.channels.funding_rate.history,
       reason: capabilitySnapshot.channels.funding_rate.reason,
     },
     open_interest: {
       supported: capabilitySnapshot.channels.open_interest.supported,
+      history: capabilitySnapshot.channels.open_interest.history,
       reason: capabilitySnapshot.channels.open_interest.reason,
     },
     liquidation: liquidationCapability,

@@ -54,7 +54,7 @@ export function useTradeFlowPanes(
   const { cvd, delta } = runtime.view.preferences.indicators;
   const cvdVisible = cvd.added && cvd.visible;
   const deltaVisible = delta.added && delta.visible;
-  const enabled = cvdVisible || deltaVisible;
+  const enabled = runtime.view.supported && (cvdVisible || deltaVisible);
   const revisionSource = useMemo(
     () => createSeriesProjectionRevisionSource(seriesStore, enabled),
     [enabled, seriesStore],

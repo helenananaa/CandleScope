@@ -1,4 +1,5 @@
 import type { MutableRefObject } from "react";
+import type { PaneArrangement } from "../features/indicators/indicatorLibrary.js";
 import { ensurePane, setPaneHeights } from "../chart-adapter/paneManager.js";
 import { chartSeriesTypes } from "../chart-adapter/lightweightChartSurface.js";
 import type { createMainSeries, createFutureTimeAxisSeries } from "../chart-adapter/seriesLifecycle.js";
@@ -20,6 +21,30 @@ interface PanePlaceholderEntry {
 export interface PanePlaceholderState {
   chart: AdapterChart | null;
   seriesByPane: Map<number, PanePlaceholderEntry>;
+}
+
+// A spot chart can only measure the panes that are on screen. Reinsert known
+// slots at the same relative scale before templateLayout filters out removals.
+export function capturePaneArrangement(
+  current: PaneArrangement,
+  saved: PaneArrangement | null,
+): PaneArrangement {
+  if (!saved) return current;
+  const active = new Set(current.order);
+  if (saved.order.every((id) => active.has(id))) return current;
+  const known = new Set(saved.order);
+  const sharedHeight = (layout: PaneArrangement, other: Set<string>) =>
+    layout.heights.reduce((sum, height, i) => sum + (other.has(layout.order[i]!) ? height : 0), 0);
+  const scale = sharedHeight(current, known) / sharedHeight(saved, active);
+  if (!Number.isFinite(scale) || scale <= 0) return current;
+  const order = [...current.order];
+  const heights = [...current.heights];
+  saved.order.forEach((id, i) => {
+    if (active.has(id)) return;
+    order.splice(i, 0, id);
+    heights.splice(i, 0, saved.heights[i]! * scale);
+  });
+  return { order, heights };
 }
 
 // The configuration key identifies a set of panes. Store its heights in

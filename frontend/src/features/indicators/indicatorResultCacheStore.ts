@@ -1,5 +1,6 @@
 import type { MarketInputVersion } from "../market-data/manager/sharedMarketCache.js";
 import { isFrontendScript } from "./frontendScriptContract.js";
+import { buildIndicatorComputeParams } from "./indicatorComputeRuntime.js";
 import { reconcilePineScenes } from "./pineDrawingState.js";
 import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey, resolveKlineSeriesIdentity, type KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 import {
@@ -47,7 +48,6 @@ import type {
   IndicatorDefinition,
   IndicatorLine,
   IndicatorParameterSchema,
-  IndicatorParams,
   IndicatorPartialSeedRange,
   IndicatorRange,
   IndicatorRangeSegment,
@@ -192,7 +192,7 @@ function indicatorIdentity(
   context: IndicatorContextInput = {},
 ): string {
   const builtin = isBuiltinIndicator(indicator);
-  const computeParams = resolveCacheComputeParams(indicator, context);
+  const computeParams = buildIndicatorComputeParams(indicator, context);
   return stableJson([
     indicator.id || "",
     indicator.executionTarget || "hosted",
@@ -206,24 +206,6 @@ function indicatorIdentity(
     indicator.securityMode || "",
     stableJson(computeParams || {}),
   ]);
-}
-
-function resolveCacheComputeParams(
-  indicator: IndicatorDefinition,
-  context: IndicatorContextInput = {},
-): IndicatorParams {
-  const params = indicator.params || {};
-  if (
-    (indicator.id !== "vol" && indicator.engineName !== "VOL") ||
-    (!context.candleUpColor && !context.candleDownColor)
-  ) {
-    return params;
-  }
-  return {
-    ...params,
-    up_color: context.candleUpColor || params.up_color || "#22c55e",
-    down_color: context.candleDownColor || params.down_color || "#ef4444",
-  };
 }
 
 function emptyNormalized(): NormalizedIndicatorPayload {

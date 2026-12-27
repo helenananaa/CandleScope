@@ -271,6 +271,16 @@ class BinancePlugin(BuiltinExchangePlugin):
                     cooldown_seconds=backoff,
                 ),
                 RateLimitRule(
+                    name="binance_futures_long_short_accounts",
+                    bucket_key="binance:futures:open_interest_history:ip",
+                    endpoint="/futures/data/globalLongShortAccountRatio",
+                    market_types=("futures",),
+                    capacity=open_interest_history_capacity,
+                    refill_interval_seconds=300.0,
+                    max_concurrency=futures_concurrency,
+                    cooldown_seconds=backoff,
+                ),
+                RateLimitRule(
                     name="binance_futures_open_interest_history",
                     bucket_key="binance:futures:open_interest_history:ip",
                     endpoint="/futures/data/openInterestHist",

@@ -9,6 +9,7 @@ interface RealtimeHistogramColorOptions {
   line: IndicatorLine;
   upColor: string;
   value: unknown;
+  shared?: boolean;
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -34,10 +35,16 @@ export function resolveRealtimeHistogramColor({
   line,
   upColor,
   value,
+  shared,
 }: RealtimeHistogramColorOptions): string | undefined {
   if (line.type !== "histogram") return undefined;
 
   const builtinName = getBuiltinIndicatorName(indicator).trim().toUpperCase();
+  if (shared && builtinName === "MACD") {
+    const numericValue = finiteNumber(value);
+    if (numericValue == null) return undefined;
+    return numericValue >= 0 ? "#22c55e" : "#ef4444";
+  }
   const resolvedUpColor = colorParam(indicator, ["hist_up_color", "up_color"])
     || line.color
     || upColor;
@@ -48,6 +55,9 @@ export function resolveRealtimeHistogramColor({
     const open = finiteNumber(bar?.open);
     const close = finiteNumber(bar?.close);
     if (open == null || close == null) return undefined;
+    // Raw builtin results are shared across charts with different display
+    // overrides. Use the same candle palette as the history request.
+    if (shared && builtinName === "VOL") return close >= open ? upColor : downColor;
     return close >= open ? resolvedUpColor : resolvedDownColor;
   }
 

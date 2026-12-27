@@ -711,6 +711,7 @@ function LiveWorkspaceApp() {
                       onDrawingsHiddenChange={workspace.actions.setCellDrawingsHidden}
                       onPriceScaleChange={workspace.actions.updateCellPriceScale}
                       onIndicatorsChange={workspace.actions.updateCellIndicators}
+                      onMarketStudiesChange={workspace.actions.updateCellMarketStudies}
                       strategyPanelOpen={strategyPanelOpen}
                       onStrategyPanelOpenChange={setStrategyPanelOpen}
                       onStrategyAttachmentChange={workspace.actions.updateCellStrategyAttachment}

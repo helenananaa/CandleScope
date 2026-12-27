@@ -39,6 +39,7 @@ export function seedReplayChartWorkspace(runId: string, seed: ReplayWorkspaceSee
       const overlay = normalizeChartAccountOverlay(cell.accountOverlay);
       return [id, { id:cell.id, session:cell.session, linkGroupId:cell.linkGroupId,
         accountOverlay: { ...overlay, accountId: null },
+        marketStudies:cell.marketStudies, indicatorPaneLayout:cell.indicatorPaneLayout,
         drawingLayerSet:cell.drawingLayerSet, drawingsHidden:cell.drawingsHidden, chartSettings:cell.chartSettings,
         priceScale:cell.priceScale, indicators:cell.indicators.map((indicator) => ({
           ...indicator, error:null, renderHints:undefined,

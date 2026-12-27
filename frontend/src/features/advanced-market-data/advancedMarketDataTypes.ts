@@ -165,6 +165,7 @@ export type AdvancedMarketStudyStatus =
   | "error";
 
 export interface AdvancedMarketMetricCapability {
+  history?: boolean;
   supported: boolean;
   reason: string | null;
 }

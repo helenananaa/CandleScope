@@ -331,6 +331,8 @@ export function createTemplateChartWorkspaceDocument(
     accountOverlay: normalizeChartAccountOverlay(anchor.accountOverlay),
     priceScale: cloneSerializable(anchor.priceScale),
     indicators: cloneSerializable(anchor.indicators),
+    ...(anchor.marketStudies ? { marketStudies: cloneSerializable(anchor.marketStudies) } : {}),
+    ...(anchor.indicatorPaneLayout ? { indicatorPaneLayout: cloneSerializable(anchor.indicatorPaneLayout) } : {}),
   });
   const targetCount = chartWorkspaceTemplateCellCount(templateId);
   const targetCellIds: ChartCellId[] = [...CHART_CELL_IDS];

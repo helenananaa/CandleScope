@@ -106,6 +106,7 @@ export function applyRealtimeIndicatorValuesToLines({
       && value !== undefined
       && Number.isFinite(Number(value));
     const histogramColor = resolveRealtimeHistogramColor({
+      shared: true,
       bar,
       downColor: candleDownColor,
       indicator,

@@ -4,8 +4,14 @@ import { replayIndicatorPresentation } from "../replayIndicatorPresentation.js";
 import type { IndicatorRuntime } from "../../indicators/indicatorRuntimeContract.js";
 import type { IndicatorDefinition } from "../../indicators/indicatorTypes.js";
 import { buildIndicatorPaneData } from "../../indicators/indicatorPaneProjection.js";
+import { studyPresets } from "../../indicators/studyCatalog.js";
 
 const idle = { active: 0, phase: null, prepared: null, target: null } as const;
+test("volume primitives need no plot lines to finish replay preparation", () => {
+  const overlays = studyPresets(true).filter(item => ["VRVP", "SVP", "FOOTPRINT"].includes(item.engineName!));
+  assert.equal(overlays.length, 3);
+  assert.equal(replayIndicatorPresentation(view(overlays), idle, false).statusText, null);
+});
 const preparing = { active: 1, phase: "prefix", prepared: 1250, target: 2000, fraction: 0.25 } as const;
 function view(activeIndicators: IndicatorDefinition[]): IndicatorRuntime["view"] {
   return { activeIndicators, ...buildIndicatorPaneData(activeIndicators), markers: [], fills: [], hlines: [], bgcolors: [], barcolors: [],

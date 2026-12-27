@@ -289,6 +289,11 @@ export function buildIndicatorSeriesOptions(
 
   if (!isHistogram) {
     options.crosshairMarkerVisible = crosshairMarkerVisible;
+    if(line?.type==="dots"){
+      options.lineVisible=false;
+      options.pointMarkersVisible=true;
+      options.pointMarkersRadius=3;
+    }
   }
   if (line?.nativeScene) {
     options.crosshairMarkerVisible = false;

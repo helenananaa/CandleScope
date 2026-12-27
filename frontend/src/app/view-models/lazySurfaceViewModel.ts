@@ -15,7 +15,8 @@ function marketStudyStatus(
   if (status === "loading") return "loading";
   if (status === "active") return "ready";
   if (status === "error") return "error";
-  if (status === "hidden" || status === "unavailable") return "dormant";
+  if (status === "hidden") return "hidden";
+  if (status === "unavailable") return "dormant";
   return "idle";
 }
 
@@ -27,7 +28,7 @@ export function buildLazySurfaceViewModel({
   chartSettings,
   displayData,
   indicatorActions,
-  indicatorComputing,
+  indicatorComputing, indicatorShowComputing,
   indicatorRealtimeMode,
   indicatorRealtimeSupported,
   indicatorView,
@@ -54,13 +55,18 @@ export function buildLazySurfaceViewModel({
       onClose: indicatorActions.closePanel,
       activeIndicators: indicatorView.activeIndicators,
       paramSchemas: indicatorView.paramSchemas,
-      computing: indicatorComputing,
+      computing: indicatorShowComputing ?? indicatorComputing,
       realtimeMode: indicatorRealtimeMode,
       pineAlertsSupported: indicatorRealtimeSupported,
       onAddIndicator: indicatorActions.addIndicator,
+      onReplaceIndicators: indicatorActions.replaceIndicators,
+      onReplaceMarketStudies: indicatorActions.replaceMarketStudies,
+      studyDormancy: indicatorView.studyDormancy,
+      indicatorLayout: indicatorView.indicatorLayout,
       onRemoveIndicator: indicatorActions.removeIndicator,
       onToggleVisibility: indicatorActions.toggleVisibility,
       onUpdateParams: indicatorActions.updateIndicatorParams,
+      onPreviewColor: indicatorActions.previewIndicatorColor,
       onUpdateScript: indicatorActions.updateIndicatorScript,
       onRecompute: indicatorActions.recompute,
       marketStudies: [
@@ -74,9 +80,7 @@ export function buildLazySurfaceViewModel({
           supported: study.supported,
           unsupportedReason: study.supportReason,
           ...(study.canRefreshHistory ? { canRefreshHistory: true } : {}),
-          status: study.id === "market:liquidations" && study.status === "hidden"
-            ? "ready" as const
-            : marketStudyStatus(study.status),
+          status: marketStudyStatus(study.status),
           statusText: study.status === "hidden"
             ? study.id === "market:liquidations"
               ? t("study.hiddenLiq")
@@ -102,7 +106,7 @@ export function buildLazySurfaceViewModel({
               : selection.added && selection.visible
                 ? "ready" as const
                 : selection.added
-                  ? "dormant" as const
+                  ? "hidden" as const
                   : "idle" as const,
             statusText: !tradeFlowView.supported
               ? tradeFlowView.supportMessage

@@ -73,6 +73,7 @@ function createRuntime(): ChartWorkspaceRuntime {
       updateCellAccountOverlay: () => undefined,
       updateCellPriceScale: () => undefined,
       updateCellIndicators: () => undefined,
+      updateCellMarketStudies: () => undefined,
       updateCellNativeStrategies: () => undefined,
       updateCellStrategyTesterMode: () => undefined,
       updateCellStrategyAttachment: () => undefined,

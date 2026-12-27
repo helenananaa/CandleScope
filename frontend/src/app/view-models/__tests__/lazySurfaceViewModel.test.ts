@@ -70,6 +70,9 @@ test("indicator panel receives capability-aware market studies and routed action
   });
 
   const panel = buildLazySurfaceViewModel(context).indicatorPanel;
+  const background = { ...context, indicatorComputing: true, indicatorShowComputing: false };
+  assert.equal(buildLazySurfaceViewModel(background).indicatorPanel.computing, false);
+  assert.equal(buildLazySurfaceViewModel({ ...background, indicatorShowComputing: true }).indicatorPanel.computing, true);
   assert.deepEqual(panel.marketStudies?.[0], {
     id: "market:funding-rate",
     name: "资金费率",
@@ -92,7 +95,7 @@ test("indicator panel receives capability-aware market studies and routed action
     visible: false,
     supported: true,
     unsupportedReason: null,
-    status: "dormant",
+    status: "hidden",
     statusText: "已隐藏；右侧成交/分布视图不受影响",
     error: null,
   });
@@ -184,6 +187,6 @@ test("hidden liquidation study reports that collection continues", () => {
   });
 
   const study = buildLazySurfaceViewModel(context).indicatorPanel.marketStudies?.[0];
-  assert.equal(study?.status, "ready");
+  assert.equal(study?.status, "hidden");
   assert.equal(study?.statusText, "已隐藏，仍在后台采集观测爆仓");
 });

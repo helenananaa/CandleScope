@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
+import { selectedPreference, type MarketStudyControl } from "../indicators/marketStudySettings.js";
 
 import {
   MARKET_METRIC_DEFINITIONS,
@@ -203,19 +204,29 @@ export class MarketMetricSelectionStore {
 }
 
 export const marketMetricSelectionStore = new MarketMetricSelectionStore();
+const noSubscription = () => () => {};
 
 export function useMarketMetricSelection(
   store: MarketMetricSelectionStore = marketMetricSelectionStore,
+  control?: MarketStudyControl,
 ): MarketMetricSelectionController {
   const selections = useSyncExternalStore(
-    store.subscribe,
+    control ? noSubscription : store.subscribe,
     store.getSnapshot,
     store.getServerSnapshot,
   );
-  return {
+  return useMemo<MarketMetricSelectionController>(() => control ? {
+    selections: MARKET_METRIC_DEFINITIONS.map((item) => ({
+      ...item,
+      ...selectedPreference(control.items, item.id),
+    })),
+    add: (id) => control.edit({ kind: "add", id }),
+    remove: (id) => control.edit({ kind: "remove", id }),
+    toggleVisibility: (id) => control.edit({ kind: "toggle", id }),
+  } : {
     selections,
     add: store.add,
     remove: store.remove,
     toggleVisibility: store.toggleVisibility,
-  };
+  }, [control, selections, store]);
 }

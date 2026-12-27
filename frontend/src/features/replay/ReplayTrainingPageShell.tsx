@@ -29,6 +29,7 @@ import DrawingToolbar from "../../components/DrawingToolbar.js";
 import IntervalSelector from "../../components/IntervalSelector.js";
 import SingleChartPanes from "../../components/SingleChartPanes.js";
 import IndicatorPanel from "../indicators/IndicatorPanel.js";
+import { useReplayTradeFlow } from "./useReplayTradeFlow.js";
 import type { IndicatorHLine, IndicatorMarker } from "../indicators/indicatorTypes.js";
 import type { IndicatorSubPane } from "../indicators/indicatorPaneProjection.js";
 import {
@@ -244,6 +245,23 @@ export default function ReplayTrainingPageShell({
     ));
   }, [activeIntervalViewportTransfer, history.viewportTransferUnavailable]);
   const review = integrityRuntime.review;
+  const footprintEnabled=review===null&&indicators.view.studyOverlays?.some(item=>item.engineName==="FOOTPRINT");
+  const footprintSequence=viewer.tapeObservation===undefined?runtime.store.sourceSequence:
+    Math.min(runtime.store.sourceSequence,viewer.tapeObservation?.sourceSequence??0);
+  const footprintCursor=viewer.tapeObservation===undefined?runtime.store.virtualTimeMs:viewer.tapeObservation?.virtualTimeMs;
+  const footprintFlow=useReplayTradeFlow({
+    runId:footprintEnabled?viewer.viewerState?.run_id??null:null,
+    trackId:viewer.viewerState?.selected_track_id??null,
+    sourceKind:runtime.store.sessionConfig?.source_kind??null,
+    revealedSequence:footprintSequence,
+    projectionKey:JSON.stringify([runtime.store.generation,runtime.store.dataEpoch,viewer.tapeObservation?.historyEpoch]),
+  });
+  const footprintFeed=useMemo(()=>footprintEnabled&&footprintCursor!=null?{
+    read:()=>footprintFlow.tape.filter(item=>item.source_sequence<=footprintSequence&&item.trade_time_ms<=footprintCursor).map(item=>({
+      tradeTimeMs:item.trade_time_ms,price:Number(item.price),quantity:Number(item.quantity),
+      aggressorSide:item.aggressor_side==="BUY"?"buy" as const:"sell" as const,
+    })),
+  }:undefined,[footprintEnabled,footprintFlow.tape,footprintSequence,footprintCursor]);
   const [noteTimes, setNoteTimes] = useState<{ runId: string | null; epoch: string | null; values: readonly number[] } | null>(null);
   const reportNoteTimes = useCallback((values: readonly number[]) => setNoteTimes({
     runId: integrityRuntime.runId, epoch: runtime.store.dataEpoch, values,
@@ -1157,6 +1175,12 @@ export default function ReplayTrainingPageShell({
       drawingAutoSelectEnabled={drawings.view.drawingAutoSelectEnabled}
       onSelectedDrawingChange={drawings.actions.handleSelectedDrawingChange}
       mainOverlayLines={review === null ? indicators.view.mainOverlayLines : reviewIndicators.view.mainOverlayLines}
+      indicatorColorPreview={review === null ? indicators.view.colorPreview : reviewIndicators.view.colorPreview}
+      indicatorLayout={review === null ? indicators.view.indicatorLayout : reviewIndicators.view.indicatorLayout}
+      savedIndicatorLayout={review === null ? indicators.marketControl?.layout : undefined}
+      onIndicatorLayoutChange={review === null ? indicators.marketControl?.edit : undefined}
+      studyOverlays={review === null ? indicators.view.studyOverlays : reviewIndicators.view.studyOverlays}
+      footprintFeed={footprintFeed}
       subPanes={review === null ? indicators.view.subPanes : reviewIndicators.view.subPanes}
       indicatorStatusText={review === null ? indicators.status.preparationText : reviewIndicators.status.preparationText}
       indicatorMarkers={review === null ? chartMarkers : reviewChartMarkers}
@@ -1422,11 +1446,18 @@ export default function ReplayTrainingPageShell({
               activeIndicators={indicators.view.activeIndicators}
               paramSchemas={indicators.view.paramSchemas}
               onAddIndicator={indicators.actions.addIndicator}
+              onReplaceIndicators={indicators.actions.replaceIndicators}
+              studyDormancy={indicators.view.studyDormancy}
+              onReplaceMarketStudies={indicators.marketControl
+                ? (items) => indicators.marketControl?.edit({ kind: "replace", items })
+                : undefined}
+              indicatorLayout={indicators.view.indicatorLayout}
               onRemoveIndicator={indicators.actions.removeIndicator}
               onToggleVisibility={indicators.actions.toggleVisibility}
               onUpdateParams={indicators.actions.updateIndicatorParams}
+              onPreviewColor={indicators.actions.previewIndicatorColor}
               onUpdateScript={indicators.actions.updateIndicatorScript}
-              computing={indicators.status.computing}
+              computing={indicators.status.showComputing ?? indicators.status.computing}
               realtimeMode={null}
               pineAlertsSupported={indicators.status.realtimeSupported}
               onRecompute={indicators.actions.recompute}

@@ -12,11 +12,17 @@ import { ChartLoadingStatus } from "./ChartLoadingStatus.js";
 import { PineScenePrimitive } from "../chart-adapter/pineScenePrimitive.js";
 import { usePanePriceScaleMenu } from "./usePanePriceScaleMenu.js";
 import NativePaneDrawingHost from "./NativePaneDrawingHost.js";
-import { buildPaneDescriptors, type PaneDescriptor } from "./singleChartIndicatorPanes.js";
+import { buildPaneDescriptors, previewIndicatorSeriesColor, type PaneDescriptor } from "./singleChartIndicatorPanes.js";
+import type { IndicatorColorPreviewSource } from "../features/indicators/indicatorAppearance.js";
+import type { IndicatorLayoutPort, PaneArrangement } from "../features/indicators/indicatorLibrary.js";
+import type { FootprintFeed } from "../features/indicators/studyVolume.js";
+import { VolumeStudyPrimitive } from "../chart-adapter/volumeStudyPrimitive.js";
+import type { IndicatorDefinition } from "../features/indicators/indicatorTypes.js";
 import {
   ensurePanePlaceholderSeries,
   moveMainPane,
   orderedPaneHeights,
+  capturePaneArrangement,
   preparePaneLayout,
   reindexPanePlaceholderSeries,
   resolveMainPaneIndex,
@@ -376,6 +382,12 @@ export interface SingleChartPanesProps {
   drawingAutoSelectEnabled?: boolean;
   onSelectedDrawingChange?: ((drawing: SelectedDrawingMeta | null) => void) | null;
   mainOverlayLines?: IndicatorLine[];
+  indicatorColorPreview?: IndicatorColorPreviewSource | undefined;
+  indicatorLayout?: IndicatorLayoutPort | undefined;
+  savedIndicatorLayout?: PaneArrangement | undefined;
+  onIndicatorLayoutChange?: ((action: { kind: "layout"; layout: PaneArrangement }) => void) | undefined;
+  studyOverlays?: IndicatorDefinition[] | undefined;
+  footprintFeed?: FootprintFeed | undefined;
   subPanes?: IndicatorSubPane[];
   indicatorMarkers?: IndicatorMarker[];
   externalMarkerSource?: ExternalMarkerSource | null;
@@ -927,6 +939,12 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   drawingAutoSelectEnabled = false,
   onSelectedDrawingChange,
   mainOverlayLines = resolveStableOptionalChartCollection<IndicatorLine>(),
+  indicatorColorPreview,
+  indicatorLayout,
+  savedIndicatorLayout,
+  onIndicatorLayoutChange,
+  studyOverlays,
+  footprintFeed,
   subPanes = resolveStableOptionalChartCollection<IndicatorSubPane>(),
   indicatorMarkers = resolveStableOptionalChartCollection<IndicatorMarker>(),
   externalMarkerSource = null,
@@ -1330,9 +1348,20 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     ReadonlySet<string>
   >(() => new Set());
   const [paneOrder, setPaneOrder] = useState<string[]>(() => {
+    if (savedIndicatorLayout) return [...savedIndicatorLayout.order];
     const stored = loadPaneOrder(paneLayoutScope);
     return stored.includes("main") ? stored : ["main", ...stored];
   });
+  const layoutChangeRef = useRef(onIndicatorLayoutChange);
+  const savedLayoutKey = JSON.stringify(savedIndicatorLayout ?? null);
+  const savedLayout = useMemo(() => JSON.parse(savedLayoutKey) as PaneArrangement | null, [savedLayoutKey]);
+  const [templateLayout, setTemplateLayout] = useState<PaneArrangement | null>(savedLayout);
+  useLayoutEffect(() => { layoutChangeRef.current = onIndicatorLayoutChange; }, [onIndicatorLayoutChange]);
+  useLayoutEffect(() => {
+    if (!savedLayout) return;
+    setPaneOrder([...savedLayout.order]);
+    setTemplateLayout(savedLayout);
+  }, [savedLayout]);
   const [collapsedPaneIds, setCollapsedPaneIds] = useState<string[]>([]);
   const [hoveredPaneId, setHoveredPaneId] = useState<string | null>(null);
   const [maximizedPaneId, setMaximizedPaneId] = useState<string | null>(null);
@@ -1342,6 +1371,24 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   const resolvedDescriptor = getChartTypeDescriptor(resolvedChartType);
   const resolvedAxisMode = resolvedDescriptor.axisMode;
   const usesDerivedAxis = resolvedAxisMode === "derived-ordinal";
+  const volumeLayer=useRef<VolumeStudyPrimitive|null>(null);
+  const showVolumeLayer=Boolean(studyOverlays?.length);
+  useEffect(()=>{
+    const series=mainSeriesRef.current;
+    if(!series||!showVolumeLayer)return;
+    const layer=new VolumeStudyPrimitive(()=>displayRowsRef.current,parseIntervalSeconds(interval)??60);
+    volumeLayer.current=layer;
+    series.attachPrimitive(layer);
+    const release=indicatorColorPreview?.subscribe((edit,restore)=>layer.recolor(edit,restore));
+    return ()=>{
+      release?.();
+      volumeLayer.current=null;
+      try{series.detachPrimitive(layer);}catch{layer.detached();}
+    };
+  },[showVolumeLayer,datasetKey,interval,drawingSeriesGeneration,indicatorColorPreview]);
+  useEffect(()=>{
+    volumeLayer.current?.update(studyOverlays??[],footprintFeed);
+  },[studyOverlays,footprintFeed,datasetKey,interval,drawingSeriesGeneration,indicatorColorPreview]);
   useEffect(() => {
     const series = mainSeriesRef.current;
     if (!externalMarkerSource || !series || usesDerivedAxis) return undefined;
@@ -1744,10 +1791,13 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   useEffect(() => {
     savePaneOrder(paneOrder, paneLayoutScope);
   }, [paneLayoutScope, paneOrder]);
-  const activePaneIds = useMemo(
-    () => reconcilePaneOrder(paneOrder, ["main", ...subPanes.map((pane) => pane.id)]),
+  // Live updates replace pane data during separator drags. Keep the resize
+  // observer and its in-flight gesture alive until the actual pane set changes.
+  const activePaneIdsKey = useMemo(
+    () => reconcilePaneOrder(paneOrder, ["main", ...subPanes.map((pane) => pane.id)]).join("\u0000"),
     [paneOrder, subPanes],
   );
+  const activePaneIds = useMemo(() => activePaneIdsKey.split("\u0000"), [activePaneIdsKey]);
   const activeSubPanes = useMemo(() => {
     const paneById = new Map(subPanes.map((pane) => [pane.id, pane]));
     return activePaneIds
@@ -1802,11 +1852,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   activeSubPaneCountRef.current = activeSubPanes.length;
   activeSubPanesRef.current = activeSubPanes;
   activePaneIdsRef.current = activePaneIds;
-  const subPaneIdsKey = useMemo(
-    () => activeSubPanes.map((pane) => pane.id).join(","),
-    [activeSubPanes],
-  );
-  const activePaneIdsKey = useMemo(() => activePaneIds.join("\u0000"), [activePaneIds]);
   const desiredMainPaneIndex = Math.max(0, activePaneIds.indexOf("main"));
   useEffect(() => {
     const activeIds = new Set(activePaneIds);
@@ -1886,6 +1931,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     };
 
     let trackingFrame: number | null = null;
+    let initialHeights: number[] = [];
     let settleFrame: number | null = null;
     let followLatestResizeFrame: number | null = null;
     let observedWidth = wrapper.getBoundingClientRect().width;
@@ -1989,12 +2035,20 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         || trackingFrame !== null) {
         return;
       }
+      initialHeights = readPaneHeights(chart);
       trackPaneResize();
     };
     const stopPaneResizeTracking = () => {
       if (trackingFrame !== null) {
         frameLifecycle.cancel(trackingFrame);
         trackingFrame = null;
+        if (!paneLayoutControlledRef.current && layoutChangeRef.current) {
+          const heights = readPaneHeights(chart);
+          if (heights.length === activePaneIds.length && heights.every((h) => h > 0)
+            && heights.some((h, i) => h !== initialHeights[i])) {
+            layoutChangeRef.current({ kind: "layout", layout: { order: [...activePaneIds], heights } });
+          }
+        }
       }
       syncOverlays();
       frameLifecycle.cancel(settleFrame);
@@ -2014,8 +2068,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     const scrollViewport = wrapper.parentElement;
     scrollViewport?.addEventListener("scroll", syncOverlays);
     wrapper.addEventListener("pointerdown", startPaneResizeTracking, true);
-    window.addEventListener("pointerup", stopPaneResizeTracking);
-    window.addEventListener("pointercancel", stopPaneResizeTracking);
+    window.addEventListener("pointerup", stopPaneResizeTracking, true);
+    window.addEventListener("pointercancel", stopPaneResizeTracking, true);
     window.addEventListener("blur", stopPaneResizeTracking);
     window.addEventListener("resize", syncSize);
     return () => {
@@ -2031,12 +2085,12 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       resizeObserver?.disconnect();
       scrollViewport?.removeEventListener("scroll", syncOverlays);
       wrapper.removeEventListener("pointerdown", startPaneResizeTracking, true);
-      window.removeEventListener("pointerup", stopPaneResizeTracking);
-      window.removeEventListener("pointercancel", stopPaneResizeTracking);
+      window.removeEventListener("pointerup", stopPaneResizeTracking, true);
+      window.removeEventListener("pointercancel", stopPaneResizeTracking, true);
       window.removeEventListener("blur", stopPaneResizeTracking);
       window.removeEventListener("resize", syncSize);
     };
-  }, [activePaneIds, activePaneIdsKey, notifyDrawingFrameInvalidation, readableMinimums, seriesReady, subPaneIdsKey]);
+  }, [activePaneIds, notifyDrawingFrameInvalidation, readableMinimums, seriesReady]);
 
   const saveCurrentPaneHeights = useCallback((
     chart = chartRef.current,
@@ -4745,7 +4799,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         line.name || "",
         line.id || "",
         line.type || "line",
-        line.color || "",
         line.lineWidth || "",
         line.lineStyle || "",
         line.scale || "",
@@ -4823,7 +4876,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
             existing.series.detachPrimitive(existing.nativePrimitive);
             delete existing.nativePrimitive;
           }
-          const declaredTailUpdate = !usesDerivedAxis && line.renderUpdate === "tail";
+          // A palette change (including returning to defaults) can recolor
+          // history without changing the last point's value or color.
+          const declaredTailUpdate = !usesDerivedAxis && line.renderUpdate === "tail"
+            && existing.lineConfig.histogramPalette === line.histogramPalette;
           if (needsIndicatorSeriesDataUpdate(existing.data, validData, declaredTailUpdate)) {
             const trustedTrailingUpdate = !usesDerivedAxis && (
               declaredTailUpdate
@@ -4974,6 +5030,13 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   }, [datasetKey, desiredMainPaneIndex, drawingEngineToolActive, indicatorDatasetOwned, indicatorReconcileReady, interval, materializeRuntimePaneLayout, paneDescriptors, refreshScrolledAwayFromLatest, seriesReady, showCrosshairDetails, usesDerivedAxis]);
 
   useEffect(() => {
+    if (!indicatorDatasetOwned || !indicatorReconcileReady) return;
+    return indicatorColorPreview?.subscribe((preview, restore) => {
+      previewIndicatorSeriesColor(indicatorSeriesRef.current, preview, restore);
+    });
+  }, [indicatorColorPreview, indicatorDatasetOwned, indicatorReconcileReady, paneDescriptors, seriesReady]);
+
+  useEffect(() => {
     const chart = chartRef.current;
     const wrapper = wrapperRef.current;
     if (!chart || !wrapper || activeSubPaneCount === 0) return;
@@ -5009,6 +5072,41 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     };
   }, [activeSubPanes.length, paneDescriptors.length, paneHeightStorageKey, seriesReady]);
 
+  useLayoutEffect(() => {
+    if (!indicatorLayout) return;
+    indicatorLayout.current = {
+      capture() {
+        const order = [...activePaneIdsRef.current];
+        const heights = readPaneHeights(chartRef.current);
+        return order.length === heights.length && heights.every((h) => h > 0)
+          ? capturePaneArrangement({ order, heights }, templateLayout)
+          : templateLayout;
+      },
+      restore(layout) {
+        setPaneOrder([...layout.order]);
+        setMaximizedPaneId(null);
+        setCollapsedPaneIds([]);
+        setTemplateLayout(layout);
+        layoutChangeRef.current?.({ kind: "layout", layout });
+      },
+    };
+    return () => { indicatorLayout.current = null; };
+  }, [indicatorLayout, templateLayout]);
+  useEffect(() => {
+    if (!templateLayout || paneLayoutControlledRef.current) return;
+    const chart = chartRef.current;
+    const ids = activePaneIdsRef.current;
+    if (!chart || ids.length < 2 || chart.panes().length !== ids.length || paneDescriptors.length !== ids.length) return;
+    // Missing panes may be dormant or still awaiting a first market sample.
+    // Apply the available subset now and reproject when membership changes.
+    if (!ids.some((id) => id !== "main" && templateLayout.order.includes(id))) return;
+    const existing = readPaneHeights(chart);
+    const next = ids.map((id, index) =>
+      templateLayout.heights[templateLayout.order.indexOf(id)] ?? existing[index] ?? 80);
+    setPaneHeights(chart, next);
+    materializeRuntimePaneLayout(chart, containerRef.current);
+    saveCurrentPaneHeights();
+  }, [templateLayout, activePaneIdsKey, paneDescriptors.length, seriesReady, materializeRuntimePaneLayout, saveCurrentPaneHeights]);
   const captureExpandedPaneHeights = useCallback(() => {
     const heights = readPaneHeights(chartRef.current);
     if (heights.length !== activePaneIds.length) return false;
@@ -5020,13 +5118,14 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
 
   const handleMovePane = useCallback((paneId: string, direction: "up" | "down") => {
     saveCurrentPaneHeights();
-    const incomingIds = ["main", ...subPanes.map((pane) => pane.id)];
-    setPaneOrder((previous) => movePaneInOrder(
-      reconcilePaneOrder(previous, incomingIds),
-      paneId,
-      direction,
-    ));
-  }, [saveCurrentPaneHeights, subPanes]);
+    const current = activePaneIdsRef.current;
+    const order = movePaneInOrder(current, paneId, direction);
+    setPaneOrder(order);
+    const heights = orderedPaneHeights(readPaneHeights(chartRef.current), current, order);
+    if (heights && heights.every((h) => h > 0)) {
+      layoutChangeRef.current?.({ kind: "layout", layout: { order, heights } });
+    }
+  }, [saveCurrentPaneHeights]);
 
   const handleTogglePaneCollapse = useCallback((paneId: string) => {
     const alreadyCollapsed = collapsedPaneIds.includes(paneId);

@@ -254,6 +254,9 @@ function StrategyResearchChartPanes({
           drawingAutoSelectEnabled: drawings.view.drawingAutoSelectEnabled,
           onSelectedDrawingChange: drawings.actions.handleSelectedDrawingChange,
           mainOverlayLines: indicators.view.mainOverlayLines,
+          indicatorColorPreview: indicators.view.colorPreview,
+          indicatorLayout: indicators.view.indicatorLayout,
+          studyOverlays: indicators.view.studyOverlays,
           subPanes: indicators.view.subPanes,
           indicatorMarkers: indicators.view.markers,
           indicatorFills: indicators.view.fills,
@@ -514,11 +517,15 @@ export function StrategyResearchImportedWorkspace({
       paramSchemas={indicators.view.paramSchemas}
       {...(indicatorScopeControls ? { activeControls: indicatorScopeControls } : {})}
       onAddIndicator={indicators.actions.addIndicator}
+      onReplaceIndicators={indicators.actions.replaceIndicators}
+      studyDormancy={indicators.view.studyDormancy}
+      indicatorLayout={indicators.view.indicatorLayout}
       onRemoveIndicator={removeIndicator}
       onToggleVisibility={indicators.actions.toggleVisibility}
       onUpdateParams={indicators.actions.updateIndicatorParams}
+      onPreviewColor={indicators.actions.previewIndicatorColor}
       onUpdateScript={indicators.actions.updateIndicatorScript}
-      computing={indicators.status.computing}
+      computing={indicators.status.showComputing ?? indicators.status.computing}
       realtimeMode="historical-only"
       pineAlertsSupported={indicators.status.realtimeSupported}
       onRecompute={indicators.actions.recompute}

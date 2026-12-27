@@ -99,6 +99,8 @@ export type NormalizedIndicatorSeriesEntry =
   | NormalizedIndicatorWhitespaceEntry;
 
 export interface IndicatorLine {
+  /** Sparse series can be inactive at the last revealed bar. */
+  latestValueMissing?: boolean;
   inputAxis?: "display-ordinal";
   nativeScene?: Record<string, unknown>;
   id?: string;
@@ -120,6 +122,7 @@ export interface IndicatorLine {
   trackPrice?: boolean;
   data?: IndicatorDataEntry[];
   colorData?: IndicatorDataEntry[] | null;
+  histogramPalette?: string;
   renderUpdate?: "tail" | "full" | null;
   /** Owner indicator's partial-seed spans; read by legends, ignored by renderers. */
   partialSeed?: readonly IndicatorPartialSeedRange[];

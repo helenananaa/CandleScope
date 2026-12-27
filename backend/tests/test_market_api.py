@@ -76,6 +76,79 @@ def _client(data_manager: object | None = None) -> TestClient:
     return TestClient(app)
 
 
+def test_account_ratio_uses_reported_time_and_excludes_later_samples(monkeypatch) -> None:
+    async def fetch(**options):
+        assert options["path"] == "/futures/data/globalLongShortAccountRatio"
+        assert options["market_type"] == "futures"
+        assert options["params"] == {
+            "symbol": "BTCUSDT", "period": "15m", "limit": 500, "endTime": 1_700_000_000_000,
+        }
+        return [
+            {"timestamp": timestamp, "longShortRatio": ratio, "symbol": "BTCUSDT"}
+            for timestamp, ratio in (
+                (1_700_000_000_001, "99"), (1_700_000_000_000, "0.97"),
+                (1_699_999_100_000, "1.25"), (1_700_000_000_000, "0.98"),
+            )
+        ]
+
+    monkeypatch.setattr("app.exchanges.catalog_http.fetch_catalog_json", fetch)
+    client = _client(_MarketDataManager())
+    response = client.get(
+        "/api/v1/market/long-short-ratio?symbol=BTCUSDT&period=15m&end_ms=1700000000000"
+    )
+    assert response.status_code == 200
+    assert response.json() == {"data": [
+        {"time": 1_699_999_100_000, "value": 1.25},
+        {"time": 1_700_000_000_000, "value": 0.98},
+    ]}
+
+
+def test_account_ratio_rejects_invalid_market_and_distinguishes_failure_from_empty(monkeypatch) -> None:
+    client = _client(_MarketDataManager())
+    path = "/api/v1/market/long-short-ratio?symbol=BTCUSDT"
+    for query in ("period=1m", "market_type=spot", "exchange=other", "limit=501"):
+        assert client.get(f"{path}&{query}").status_code == 422
+
+    async def fetch(**_options):
+        return rows
+
+    monkeypatch.setattr("app.exchanges.catalog_http.fetch_catalog_json", fetch)
+    rows = []
+    assert client.get(path).json() == {"data": []}
+    rows.append({"symbol": "BTCUSDT", "timestamp": 1_700_000_000_000, "longShortRatio": "NaN"})
+    assert client.get(path).status_code == 502
+    rows[0].update(symbol="OTHER", longShortRatio="1")
+    assert client.get(path).status_code == 502
+
+
+def test_account_ratio_respects_shared_admission_and_retry_after(monkeypatch) -> None:
+    from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred
+
+    calls = 0
+
+    async def fetch(**options):
+        nonlocal calls
+        calls += 1
+        assert options["params"]["limit"] == 42
+        if calls == 2:
+            return []
+        raise RateLimitDeferred(RateLimitAdmission(
+            allowed=False, bucket_key="history", rule_name="sample", cost=1,
+            reason="endpoint_concurrency", retry_after_seconds=0.001 if calls == 1 else 25,
+            retry_at_monotonic=None, retry_at_ms=None,
+        ))
+
+    monkeypatch.setattr("app.exchanges.catalog_http.fetch_catalog_json", fetch)
+    client = _client(_MarketDataManager())
+    path = "/api/v1/market/long-short-ratio?symbol=BTCUSDT&limit=42"
+    assert client.get(path).json() == {"data": []}
+    assert calls == 2
+    response = client.get(path)
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "25"
+    assert calls == 3
+
+
 def test_market_snapshot_returns_records_and_explicit_missing_keys() -> None:
     dm = _MarketDataManager()
     client = _client(dm)

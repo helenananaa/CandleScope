@@ -5,12 +5,56 @@ import {
   flattenBgcolorRegions,
   sliceBgcolorRegionsForVisibleRange,
 } from "../bgcolorPrimitiveRenderer.js";
-import { flattenIndicatorMarkers } from "../markerRenderer.js";
+import { flattenIndicatorMarkers, renderMarkers } from "../markerRenderer.js";
+import { attachExternalMarkerSource, type ExternalMarkerSnapshot } from "../externalMarkerSource.js";
+import { partialMock } from "../../test/testHelpers.js";
+import type { MainSeriesHandle } from "../chartAdapterTypes.js";
 import type { OrdinalAxisTime } from "../../features/chart-representation/chartRepresentationTypes.js";
 
 function ordinal(order: number, sourceTime = 100, sourceOrdinal = 0): OrdinalAxisTime {
   return { order, sourceTime, sourceOrdinal };
 }
+
+test("empty marker lanes avoid series reads on repaint and reattach on the next marker", () => {
+  const events: string[] = [];
+  const targetSeries = partialMock<MainSeriesHandle>({
+    attachPrimitive: () => { events.push("attach"); },
+    detachPrimitive: () => { events.push("detach"); },
+  });
+  const input: Parameters<typeof renderMarkers>[0] = {
+    targetSeries, markerTargetRef: { current: null }, indicatorMarkers: [],
+    markerStateRef: { current: { target: null, state: "empty" } },
+    paneId: "main", recordPerfEvent: () => {},
+  };
+  renderMarkers(input);
+  renderMarkers({ ...input, indicatorMarkers: [{ data: [] }] });
+  assert.equal(events.length, 0);
+  for (let i = 0; i < 2; i++) {
+    renderMarkers({ ...input, indicatorMarkers: [{ data: [{ time: 111, text: "Signal" }] }] });
+    renderMarkers({ ...input, indicatorMarkers: [{ data: [{ time: 222, text: "Updated" }] }] });
+    renderMarkers(input);
+  }
+  assert.deepEqual(events, ["attach", "detach", "attach", "detach"]);
+  assert.equal(input.markerTargetRef.current, null);
+
+  events.length = 0;
+  let snapshot: ExternalMarkerSnapshot = { revision: 1, markers: [] };
+  let update = () => {};
+  const release = attachExternalMarkerSource({
+    targetSeries, recordPerfEvent: () => {},
+    source: { getSnapshot: () => snapshot, subscribe(listener) {
+      update = listener;
+      return () => { events.push("unsubscribe"); };
+    } },
+  });
+  assert.equal(events.length, 0);
+  const markers = [{ time: 111, color: "#ffffff", id: "fill", shape: "arrowUp", position: "belowBar" }] as const;
+  snapshot = { revision: 2, markers }; update();
+  snapshot = { revision: 3, markers: [] }; update();
+  snapshot = { revision: 4, markers }; update();
+  release();
+  assert.deepEqual(events, ["attach", "detach", "attach", "unsubscribe", "detach"]);
+});
 
 test("marker and bgcolor numeric times keep ascending numeric order", () => {
   const markers = flattenIndicatorMarkers([{

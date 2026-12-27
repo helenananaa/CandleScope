@@ -164,6 +164,9 @@ export interface ChartCellState {
   accountOverlay?: import("./chartAccountOverlaySettings.js").ChartAccountOverlaySettings;
   priceScale: ChartCellPriceScale;
   indicators: IndicatorDefinition[];
+  /** Absent only on cells that predate per-chart market selections. */
+  marketStudies?: import("../indicators/marketStudySettings.js").SelectedMarketStudy[];
+  indicatorPaneLayout?: import("../indicators/indicatorLibrary.js").PaneArrangement;
   strategyAttachment: ChartStrategyAttachmentRecord | null;
   /**
    * A Pyne strategy this chart had attached in a build before PR #105, kept as stored. It is

@@ -366,7 +366,7 @@ export class IndicatorStreamConnection {
   }
 
   private shouldDispatch(message: IndicatorWsMessage): boolean {
-    if (message.type === "connected" || message.type === "heartbeat") return false;
+    if (message.type === "connected" || message.type === "heartbeat" || message.type === "indicator.unsubscribed") return false;
     const clientId = message.clientId;
     if (!clientId || !this.desiredSubscriptions.has(clientId)) return false;
     if (message.type === "indicator.error" || message.type === "error") return true;

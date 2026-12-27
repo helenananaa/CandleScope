@@ -9,6 +9,8 @@ import type {
 } from "./tradeFlowTypes.js";
 import { tradeFlowIndicatorKey } from "./tradeFlowTypes.js";
 
+import { selectedPreference, type MarketStudyControl } from "../indicators/marketStudySettings.js";
+
 const STORAGE_KEY = "candlescope-trade-flow-preferences-v1";
 
 export const TRADE_FLOW_NOTIONAL_OPTIONS = [
@@ -108,7 +110,7 @@ export function loadTradeFlowPreferences(
   }
 }
 
-export function useTradeFlowPreferences(): {
+export function useTradeFlowPreferences(control?: MarketStudyControl): {
   preferences: TradeFlowPreferences;
   actions: TradeFlowPreferenceActions;
 } {
@@ -187,5 +189,21 @@ export function useTradeFlowPreferences(): {
     toggleIndicatorVisibility,
   ]);
 
-  return { preferences, actions };
+  // Only the two indicator choices belong to the workspace. Tape filters,
+  // dock selection and large trade thresholds remain local rail preferences.
+  return useMemo(() => control ? {
+    preferences: {
+      ...preferences,
+      indicators: {
+        cvd: selectedPreference(control.items, "trade-flow:cvd"),
+        delta: selectedPreference(control.items, "trade-flow:delta"),
+      },
+    },
+    actions: {
+      ...actions,
+      addIndicator: (id: TradeFlowIndicatorId) => control.edit({ kind: "add", id }),
+      removeIndicator: (id: TradeFlowIndicatorId) => control.edit({ kind: "remove", id }),
+      toggleIndicatorVisibility: (id: TradeFlowIndicatorId) => control.edit({ kind: "toggle", id }),
+    },
+  } : { preferences, actions }, [actions, preferences, control]);
 }

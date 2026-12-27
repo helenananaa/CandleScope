@@ -3,6 +3,7 @@ import type { IndicatorRuntime } from "../indicators/indicatorRuntimeContract.js
 import type { IndicatorSubPane } from "../indicators/indicatorPaneProjection.js";
 import { getBuiltinIndicatorName } from "../indicators/indicatorPayloadRuntime.js";
 import { indicatorDisplayName } from "../indicators/indicatorDisplayName.js";
+import { studySpec } from "../indicators/studyCatalog.js";
 import type { ReplayIndicatorPreparation } from "./replayCanonicalIndicators.js";
 
 // These are the built-in output contracts. Script placement belongs to its
@@ -11,7 +12,7 @@ const BUILTIN_PANES: Readonly<Record<string, string>> = { RSI: "separate", ATR: 
 
 export function replayIndicatorPresentation(view: IndicatorRuntime["view"], preparation: ReplayIndicatorPreparation, computingNow: boolean) {
   const visible = view.activeIndicators.filter(indicator => indicator.visible !== false);
-  const pending = visible.some(indicator => !indicator.lines?.length && !indicator.error
+  const pending = visible.some(indicator => !indicator.dormantReason && studySpec(indicator)?.display !== "overlay" && !indicator.lines?.length && !indicator.error
     && (computingNow || Boolean(getBuiltinIndicatorName(indicator))));
   const fraction = preparation.active === 1 && visible.length === 1 ? preparation.fraction : null;
   const computing = t("indicator.computing") + (typeof fraction === "number" && Number.isFinite(fraction)

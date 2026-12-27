@@ -4,7 +4,7 @@ import { ChartCalculationSessions } from "./chartCalculationSessions.js";
 import { usesChartCalculation } from "./pineChartTransport.js";
 import { indicatorWarmPlanKey, type IndicatorWarmPlan } from "../market-data/manager/chartDataFlowManager.js";
 import { bindSharedIndicatorPrefix } from "./indicatorInputBinding.js";
-import { buildIndicatorOhlcvSignature } from "./indicatorComputeRuntime.js";
+import { buildIndicatorComputeParams, buildIndicatorOhlcvSignature } from "./indicatorComputeRuntime.js";
 import { captureStableSeries } from "../market-data/window/stableSeriesSnapshot.js";
 import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey, resolveKlineSeriesIdentity, type KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -46,6 +46,9 @@ import {
   indicatorOutputReducer,
 } from "./indicatorOutputReducer.js";
 import { buildIndicatorPaneData } from "./indicatorPaneProjection.js";
+import { useIndicatorAppearance } from "./useIndicatorAppearance.js";
+import { useChartStudies } from "./useChartStudies.js";
+import { liveStudyMarket } from "./liveStudyMarket.js";
 import type {
   IndicatorRealtimeMode,
   IndicatorRuntime,
@@ -100,6 +103,8 @@ import { createIndicatorRangeBatcher } from "./indicatorRangeBatcher.js";
 import {
   createIndicatorHydrationScheduler,
   hydrateIndicatorDefinitionsFromCache,
+  pendingDisplayLines,
+  type PendingIndicatorDisplay,
 } from "./indicatorHydrationRuntime.js";
 import { buildIndicatorRangeLifecycleKey } from "./indicatorRangeLifecycle.js";
 import {
@@ -133,6 +138,7 @@ import {
 } from "./indicatorWindowDeltaRuntime.js";
 import {
   formatIndicatorError,
+  getBuiltinIndicatorName,
   mergeIndicatorLines,
   normalizeIndicatorPayload,
   normalizeParamSchema,
@@ -161,6 +167,7 @@ import type {
 export { buildIndicatorRangeLifecycleKey } from "./indicatorRangeLifecycle.js";
 
 export interface UseIndicatorRuntimeOptions {
+  marketSupport?: import("./marketStudySettings.js").StudyMarketSupport;
   seriesIdentity?: KlineSeriesIdentityInput;
   autoAddVolume?: boolean;
   session?: ChartSessionRuntime;
@@ -523,7 +530,7 @@ function buildHostedCatchupSignature({
       stringSignature(indicator.script || ""),
       indicator.language || "",
       indicator.securityMode || "",
-      JSON.stringify(indicator.params || {}),
+      JSON.stringify(buildIndicatorComputeParams(indicator)),
     ].join(":"))
     .sort()
     .join("|");
@@ -615,6 +622,8 @@ export function useIndicatorRuntime(
 
   const {
     activeIndicators,
+    definitions,
+    replaceIndicators,
     setActiveIndicators,
     addIndicator,
     removeIndicator: removeActiveIndicator,
@@ -1379,6 +1388,7 @@ export function useIndicatorRuntime(
           const bar = update.bar;
           const resolveHistogramColor = (line: IndicatorLine, value: unknown) => (
             resolveRealtimeHistogramColor({
+              shared: true,
               bar,
               downColor: candleDownColorRef.current,
               indicator,
@@ -3286,33 +3296,74 @@ export function useIndicatorRuntime(
     }
   }, [realtimeEnabled]);
 
+  const hydrationScope = JSON.stringify([currentSeriesKey, datasetKey, identityJson, inputSource?.scope, projectionOwner]);
+  const hydrationOwner = useRef<{ scope: string; keys: Map<string, string> } | null>(null);
+  const [pendingDisplays, setPendingDisplays] = useState(() => new Map<string, PendingIndicatorDisplay>());
   useLayoutEffect(() => {
     indicatorHydrationScheduler.activate(indicatorHydrationLifecycleKey);
-    // Context ownership changes synchronously: the first chart commit must not
-    // retain outputs from the previous product/config. Warm line arrays are
-    // cheap stable cache views, so publish them now without cloning.
-    outputDispatch({ type: "reset-context" });
-    setActiveIndicators((previous) => hydrateIndicatorDefinitionsFromCache(
-      previous,
-      resolveCachedIndicatorResults(previous, getIndicatorCacheContext()),
-      {
-        clearMissing: true,
-        reconcileLines: (indicator, lines) => reapplyProvisionalIndicatorPreview(
-          indicator,
-          lines,
-          null,
-        ),
-      },
-    ));
+    const context = getIndicatorCacheContext();
+    const current = activeIndicatorsRef.current;
+    const previous = hydrationOwner.current?.scope === hydrationScope ? hydrationOwner.current.keys : null;
+    const keys = new Map(current.map(item => [item.id, buildIndicatorResultCacheKey(item, {
+      ...context, localInputKey: undefined,
+    })]));
+    hydrationOwner.current = { scope: hydrationScope, keys };
+    const changed = current.filter(item => previous?.get(item.id) !== keys.get(item.id));
+    const changedIds = new Set(changed.map(item => item.id));
+    if (!previous) {
+      outputDispatch({ type: "reset-context" });
+    } else {
+      for (const id of previous.keys()) {
+        if (!keys.has(id) || changedIds.has(id)) outputDispatch({ type: "remove-indicator", indicatorId: id });
+      }
+    }
+    const cached = resolveCachedIndicatorResults(changed, context);
+    const hydrated = hydrateIndicatorDefinitionsFromCache(current, cached, {
+      changedIds,
+      reconcileLines: (indicator, lines) => reapplyProvisionalIndicatorPreview(indicator, lines, null),
+    });
+    if (hydrated !== current) setActiveIndicators(hydrated);
+    setPendingDisplays(held => {
+      const next = new Map<string, PendingIndicatorDisplay>();
+      if (!previous) return next;
+      for (const [index, item] of hydrated.entries()) {
+        if (!previous.has(item.id) || !getBuiltinIndicatorName(item) || !item.lines || item.error) continue;
+        const before = current[index]!;
+        const oldLines = pendingDisplayLines(before, held.get(item.id));
+        if (oldLines?.some(line => line.data.length) && !item.lines.some(line => line.data.length)
+          && !cached.some(entry => entry.indicatorId === item.id)) {
+          next.set(item.id, { empty: item.lines, previous: oldLines });
+        }
+      }
+      return next;
+    });
   }, [
     activeIndicatorsRef,
     getIndicatorCacheContext,
+    hydrationScope,
     indicatorHydrationLifecycleKey,
     indicatorHydrationScheduler,
     outputDispatch,
     reapplyProvisionalIndicatorPreview,
     setActiveIndicators,
   ]);
+
+  useEffect(() => {
+    if (!pendingDisplays.size) return;
+    // Release completed snapshots promptly and bound the display lifetime if
+    // the stream stalls without returning an explicit result.
+    const remaining = new Map(pendingDisplays);
+    for (const item of activeIndicators) {
+      const held = remaining.get(item.id);
+      if (held && (item.error || item.lines !== held.empty)) remaining.delete(item.id);
+    }
+    if (remaining.size !== pendingDisplays.size) setPendingDisplays(remaining);
+  }, [activeIndicators, pendingDisplays]);
+  useEffect(() => {
+    if (!pendingDisplays.size) return;
+    const timer = setTimeout(() => setPendingDisplays(new Map()), 2000);
+    return () => clearTimeout(timer);
+  }, [pendingDisplays]);
 
   useEffect(() => {
     const scheduleHydration = () => {
@@ -3419,8 +3470,11 @@ export function useIndicatorRuntime(
     [activeIndicators, outputState],
   );
 
+  const { displayIndicators, paneIndicators, colorPreview, previewIndicatorColor } = useIndicatorAppearance(
+    activeIndicators, candleUpColor, candleDownColor, pendingDisplays,
+  );
   const paneData = useMemo(
-    () => buildIndicatorPaneData(activeIndicators, {
+    () => buildIndicatorPaneData(paneIndicators, {
       markers: visibleOutputState.markers,
       fills: visibleOutputState.fills,
       hlines: visibleOutputState.hlines,
@@ -3428,7 +3482,7 @@ export function useIndicatorRuntime(
       drawings: visibleOutputState.drawings,
     }),
     [
-      activeIndicators,
+      paneIndicators,
       visibleOutputState.bgcolors,
       visibleOutputState.drawings,
       visibleOutputState.fills,
@@ -3438,7 +3492,8 @@ export function useIndicatorRuntime(
   );
 
   const view = useMemo(() => ({
-    activeIndicators,
+    activeIndicators: displayIndicators,
+    colorPreview,
     mainOverlayLines: paneData.mainOverlayLines,
     subPanes: paneData.subPanes,
     markers: visibleOutputState.markers,
@@ -3449,12 +3504,24 @@ export function useIndicatorRuntime(
     barcolors: visibleOutputState.barcolors,
     signals: visibleOutputState.signals,
     paramSchemas: visibleOutputState.paramSchemas,
-  }), [activeIndicators, paneData, visibleOutputState]);
+  }), [colorPreview, displayIndicators, paneData, visibleOutputState]);
 
+  const extended = useChartStudies(view, definitions, {
+    marketSupport:options.marketSupport,
+    market:liveStudyMarket, getRange:getCurrentVisibleRange,
+    bars: chartData, source: options.marketData?.view.seriesStore ?? null, scope:hydrationScope,
+    interval, exchange, marketType, symbol, provided:false, revision:chartDataMeta?.version ?? 0,
+  });
+  const ensureStudyRange=extended.ensure;
   const actions = useMemo(() => ({
     addIndicator,
+    replaceIndicators,
     computeAll,
-    ensureVisibleIndicatorRange,
+    ensureVisibleIndicatorRange(range:unknown){
+      ensureStudyRange(range);
+      return ensureVisibleIndicatorRange(range);
+    },
+    previewIndicatorColor,
     recompute,
     removeIndicator,
     requestIndicatorRange,
@@ -3463,8 +3530,11 @@ export function useIndicatorRuntime(
     updateIndicatorScript,
   }), [
     addIndicator,
+    replaceIndicators,
     computeAll,
     ensureVisibleIndicatorRange,
+    ensureStudyRange,
+    previewIndicatorColor,
     recompute,
     removeIndicator,
     requestIndicatorRange,
@@ -3495,17 +3565,18 @@ export function useIndicatorRuntime(
 
   const realtimeSupported = isLegacyKlineSeriesIdentity(exchange, seriesIdentity);
   const status = useMemo(() => ({
-    computing,
+    computing: computing || extended.computing,
+    showComputing: computing || extended.showComputing,
     realtimeMode: !realtimeEnabled
       ? "historical-only" as const
       : hasRealtimeUnavailableHostedIndicator
         ? "degraded" as const
         : "enabled" as const,
     realtimeSupported,
-  }), [computing, hasRealtimeUnavailableHostedIndicator, realtimeEnabled, realtimeSupported]);
+  }), [computing, extended.computing, extended.showComputing, hasRealtimeUnavailableHostedIndicator, realtimeEnabled, realtimeSupported]);
 
   return {
-    view,
+    view: extended.view,
     actions,
     status,
   };

@@ -75,7 +75,7 @@ export function attachExternalMarkerSource({
   targetSeries: MainSeriesHandle;
   recordPerfEvent: PerfEventRecorder;
 }): () => void {
-  const plugin: ISeriesMarkersPluginApi<ChartTime> = createSeriesMarkers(targetSeries, []);
+  let plugin: ISeriesMarkersPluginApi<ChartTime> | null = null;
   let lastRevision = -1;
 
   const render = () => {
@@ -85,7 +85,16 @@ export function attachExternalMarkerSource({
     const markers = [...snapshot.markers]
       .sort((left, right) => compareChartTimes(left.time, right.time))
       .map((marker) => ({ ...marker })) as SeriesMarker<ChartTime>[];
-    plugin.setMarkers(markers);
+    // Keep listening for new trades without making each color preview
+    // materialize all candles for a marker layer with no entries.
+    if (!markers.length) {
+      plugin?.detach();
+      plugin = null;
+    } else if (plugin) {
+      plugin.setMarkers(markers);
+    } else {
+      plugin = createSeriesMarkers(targetSeries, markers);
+    }
     recordPerfEvent("chart.externalMarkerSeries.setMarkers", {
       markers: markers.length,
       revision: snapshot.revision,
@@ -96,6 +105,6 @@ export function attachExternalMarkerSource({
   const unsubscribe = source.subscribe(render);
   return () => {
     unsubscribe();
-    try { plugin.detach(); } catch { /* chart or series may already be disposed */ }
+    try { plugin?.detach(); } catch { /* chart or series may already be disposed */ }
   };
 }

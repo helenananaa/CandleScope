@@ -44,7 +44,9 @@ import { replayCommandAdvancesCursor, type ReplayViewerRuntime } from "./useRepl
 import { ChartCalendarContext, chartCalendar } from "../market-data/chartCalendar.js";
 import { replayCalendarOffset } from "./replayViewportNavigation.js";
 import { useReplayChartProjection } from "./replayChartProjection.js";
-import { useReplaySharedIndicatorRuntime } from "./useReplaySharedIndicatorRuntime.js";
+import { loadReplayOrderFlowPreferences, useReplaySharedIndicatorRuntime } from "./useReplaySharedIndicatorRuntime.js";
+import { KLINE_ORDER_FLOW_INDICATOR_DEFINITIONS } from "../indicators/klineOrderFlowStudy.js";
+import type { MarketStudyControl } from "../indicators/marketStudySettings.js";
 import { useReplayIntegrityRuntime } from "./useReplayIntegrityRuntime.js";
 import type { ReplayIntegrityRuntime } from "./useReplayIntegrityRuntime.js";
 import ReplayTrainingPageShell from "./ReplayTrainingPageShell.js";
@@ -169,7 +171,24 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
     load: () => cell.indicators,
     save: (indicators) => workspace.actions.updateCellIndicators(cell.id, indicators),
   }), [cell.id, cell.indicators, workspace.actions]);
-  const indicators = useReplaySharedIndicatorRuntime(runtime, viewer, scope, persistence, { ...globalSettings.settings, ...cell.chartSettings });
+  const marketControl = useMemo<MarketStudyControl>(() => {
+    const legacy = cell.marketStudies === undefined ? loadReplayOrderFlowPreferences(scope) : null;
+    const items = cell.marketStudies ?? KLINE_ORDER_FLOW_INDICATOR_DEFINITIONS.flatMap(({ id, key }) =>
+      legacy?.[key].added ? [{ id, visible: legacy[key].visible }] : []);
+    return {
+      items,
+      edit: (action) => workspace.actions.updateCellMarketStudies(cell.id, action),
+      layout: cell.indicatorPaneLayout,
+    };
+  }, [cell.id, cell.marketStudies, cell.indicatorPaneLayout, scope, workspace.actions]);
+  useEffect(() => {
+    if (cell.marketStudies === undefined && marketControl.items.length) {
+      marketControl.edit({ kind: "initialize", items: marketControl.items });
+    }
+  }, [cell.marketStudies, marketControl]);
+  const indicators = useReplaySharedIndicatorRuntime(runtime, viewer, scope, persistence, {
+    ...globalSettings.settings, ...cell.chartSettings,
+  }, marketControl);
   const resolvedTheme = useCellChartTheme(cell.chartSettings.theme, globalSettings.resolvedTheme);
   const settings = useMemo<ChartSettingsRuntime>(() => ({
     ...globalSettings,

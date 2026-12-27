@@ -39,6 +39,8 @@ export interface ScriptRuntimeCatalog {
 }
 
 export interface IndicatorDefinition {
+  /** Runtime-only capability status. Never persist this as user visibility. */
+  dormantReason?: string;
   runtimeNotice?: "pine.host.recovered" | "pine.host.resetNotice" | "pine.host.runtimeResetNotice" | "pine.host.alertFailed" | null;
   id: string;
   /** Stable identity shared by linked chart groups; computed results remain cell-local. */
@@ -129,6 +131,7 @@ export type IndicatorAnnotationPoint =
   | (IndicatorAnnotationPointFields & { value: number; time?: number });
 
 export interface IndicatorLine {
+  latestValueMissing?: boolean;
   inputAxis?: "display-ordinal";
   nativeScene?: Record<string, unknown>;
   data: IndicatorValuePoint[];
@@ -151,6 +154,8 @@ export interface IndicatorLine {
   base?: number;
   trackPrice?: boolean;
   colorData?: IndicatorColorPoint[] | null;
+  /** Display-only override. A change also affects previously settled bars. */
+  histogramPalette?: string;
   /** Internal renderer hint. Historical snapshot/patch/range paths reset it. */
   renderUpdate?: "tail" | "full" | null;
   /** Owner indicator's partial-seed spans, attached by pane projection for legends. */
@@ -844,7 +849,7 @@ export interface IndicatorErrorMessage extends IndicatorWsBase {
 }
 
 export interface IndicatorControlMessage extends IndicatorWsBase {
-  type: "heartbeat" | "connected";
+  type: "heartbeat" | "connected" | "indicator.unsubscribed";
 }
 
 export type IndicatorWsMessage =

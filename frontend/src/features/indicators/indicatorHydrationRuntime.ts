@@ -25,6 +25,22 @@ export interface IndicatorHydrationRequest extends IndicatorHydrationIdentity {
   run(identity: IndicatorHydrationIdentity): void;
 }
 
+export interface PendingIndicatorDisplay {
+  empty: IndicatorLine[];
+  previous: IndicatorLine[];
+}
+
+/** These lines are only for the renderer. Never merge the previous period
+ * into a fresh range request or expose its values as the new calculation.
+ * The first snapshot, range, explicit empty result or error retires it. */
+export function pendingDisplayLines(
+  indicator: IndicatorDefinition,
+  pending: PendingIndicatorDisplay | undefined,
+): IndicatorLine[] | undefined {
+  return pending && !indicator.error && indicator.lines === pending.empty
+    ? pending.previous : indicator.lines;
+}
+
 export interface IndicatorHydrationScheduleResult {
   key: string;
   status: "deduplicated" | "disposed" | "scheduled";
@@ -65,10 +81,12 @@ export function hydrateIndicatorDefinitionsFromCache(
   entries: IndicatorCacheResult[] = [],
   {
     clearMissing = true,
+    changedIds,
     preserveOutsideComputedRanges = false,
     reconcileLines,
   }: {
     clearMissing?: boolean;
+    changedIds?: ReadonlySet<string>;
     preserveOutsideComputedRanges?: boolean;
     reconcileLines?: (
       indicator: IndicatorDefinition,
@@ -79,6 +97,7 @@ export function hydrateIndicatorDefinitionsFromCache(
   const cachedById = new Map(entries.map((entry) => [entry.indicatorId, entry]));
   let changed = false;
   const next = indicators.map((indicator) => {
+    if (changedIds && !changedIds.has(indicator.id)) return indicator;
     const cached = cachedById.get(indicator.id);
     if (cached) {
       const schema = cached.schema.length > 0 ? cached.schema : indicator.paramSchema;
