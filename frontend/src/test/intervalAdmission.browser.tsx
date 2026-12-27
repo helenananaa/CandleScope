@@ -5,6 +5,8 @@ import { useChartSession } from "../features/chart-session/useChartSession.js";
 import type { ChartSession, ChartSessionRuntime } from "../features/chart-session/chartSessionTypes.js";
 import { USER_PREFS_KEY } from "../features/chart-session/chartSessionModel.js";
 import { ChartIntervalUnavailable } from "../app/ChartIntervalUnavailable.js";
+import IntervalSelector from "../components/IntervalSelector.js";
+import "../index.css";
 import StatusBar from "../app/StatusBar.js";
 import { t } from "../i18n/index.js";
 import fixture from "../../../backend/tests/fixtures/interval_admission.json";
@@ -155,6 +157,30 @@ export async function checkIntervalAdmission() {
     assert(!runtimes.gate!.status.marketDataReady && !runtimes.gate!.status.webSocketReady, "restored unqualified 5m admitted data work");
     checks.push("Gate spot: unqualified native 5m refused like the backend; 7m derives from 1m");
     assert(requests.length === 1, "concurrent cells did not share the capability read");
+
+    // The compact picker used to widen the final minute chip on hover/focus,
+    // moving it to a new line and immediately losing the pointer.
+    const minutes = [1, 3, 5, 15, 30].map(n => ({ value: `${n}m`, label: `${n}m`, seconds: n * 60 }));
+    flushSync(() => root.render(<IntervalSelector variant="compact" defaultOpen interval="15m"
+      capabilityReady capabilityLoading={false} nativeIntervals={minutes}
+      intervalGroups={[{ label: "Minutes", labelZh: "分钟", items: minutes.map(item => ({ ...item, isCustom: false })) }]}
+      customIntervalRecords={[]} savedCustomIntervals={[]} intervalNotice={null}
+      onSelectInterval={() => {}} onCreateCustomInterval={() => ({ ok: true, added: true })}
+      onRemoveCustomInterval={() => {}} onRestoreCustomInterval={() => {}}
+      onTogglePinCustomInterval={() => {}} onClearCustomIntervals={() => {}} />));
+    const chip = host.querySelector<HTMLButtonElement>('[data-interval-chip="30m"]')!;
+    const pin = chip.parentElement!.querySelector<HTMLButtonElement>(".interval-chip-action")!;
+    const panel = host.querySelector<HTMLElement>(".interval-panel")!;
+    const geometry = () => [chip.offsetWidth, chip.parentElement!.offsetTop, panel.offsetHeight].join("/");
+    const initial = geometry();
+    chip.focus();
+    assert(geometry() === initial, "Focusing 30m moved the interval grid");
+    pin.focus();
+    assert(geometry() === initial && document.activeElement === pin, "Focusing the pin moved 30m");
+    flushSync(() => pin.click());
+    assert(geometry() === initial, "Pinning 30m moved the interval grid");
+    flushSync(() => pin.click());
+    checks.push("30m and its pin retain their dimensions and row on focus and pin changes");
     return { passed: true, checks, requests, scope: "Real session hooks and UI with controlled capabilities; not live provider or packaged native acceptance" };
   } finally {
     flushSync(() => root.unmount()); host.remove(); window.fetch = originalFetch;

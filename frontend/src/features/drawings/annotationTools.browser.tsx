@@ -1,5 +1,6 @@
 import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
+import DrawingToolbar from "../../components/DrawingToolbar.js";
 import SingleChartPanes from "../../components/SingleChartPanes.js";
 import type { ChartSurfaceHandle } from "../../chart-adapter/useChartSurfaceRuntime.js";
 import { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
@@ -353,6 +354,33 @@ export async function checkAnnotationTools() {
       "No live pen stroke after switching chart types");
     await pointer("pointerup", 430, 220);
     assert(byType("freehand") && saved().length === before.length + 1, "Pen did not commit exactly once");
+    // Reproduce a workspace splitter crossing a settings panel, not just a
+    // variant menu. The checkbox must receive the pointer at the crossing.
+    host.style.height = "800px";
+    await act(async () => root.render(<>
+      <DrawingToolbar activeTool="fibonacci" penColor="#497df4" penSize={2}
+        onClearAll={() => {}} onToggleDrawingsHidden={() => {}} onPositionSizeChange={() => {}} />
+      <div className="multi-chart-grid">
+        <div className="workspace-split-handle-layer">
+          <div className="workspace-split-handle workspace-split-handle-horizontal" />
+        </div>
+      </div>
+    </>));
+    const fib = host.querySelector('[data-drawing-tool="fibonacci"]');
+    assert(fib, "Missing Fibonacci tool");
+    await act(async () => fib.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 })));
+    await settle();
+    const row = [...host.querySelectorAll(".fib-level-row")].find(item => item.textContent?.trim() === "0.382");
+    const checkbox = row?.querySelector(".fib-level-check");
+    assert(checkbox, "Missing Fibonacci level");
+    const box = checkbox.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const splitter = host.querySelector<HTMLElement>(".workspace-split-handle")!;
+    splitter.style.cssText = `top:${y - splitter.parentElement!.getBoundingClientRect().top - 4}px;width:100%;height:8px`;
+    assert(document.elementFromPoint(x, y) === checkbox, "Grid splitter intercepts Fibonacci settings");
+    await press("Escape");
+    assert(document.elementFromPoint(x, y) === splitter, "Grid splitter not restored after closing the panel");
     return { status: "PASS", saved: before, scope: "Real Chromium pointer creation (arrow, three-click channel, rectangle, plain/arrow paths, callout, price label), vertex edits, channel width drag, callout target drag, price label drag, zone options, text editor zoom, history, interval switch, IndexedDB remount, export and pen after chart type changes" };
   } finally { await act(async () => root.unmount()); host.remove(); }
 }

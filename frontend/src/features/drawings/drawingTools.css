@@ -18,9 +18,9 @@
      context below the global indicator/alert backdrops (140+). */
   z-index: calc(var(--z-rail) + 10);
 }
-/* The flyout cannot escape the toolbar's stacking context. Raise that
-   context above the grid splitters only while a menu is visible. */
-.drawing-toolbar:has(.tool-flyout) {
+/* Menus and settings dialogs share the toolbar's stacking context.
+   Raise it above workspace splitters for the lifetime of any flyout. */
+.drawing-toolbar[data-drawing-flyout] {
   z-index: calc(var(--z-rail) + 30);
 }
 .drawing-toolbar-loading {
@@ -226,8 +226,6 @@
   cursor: pointer;
   text-align: center;
   outline: none;
-  -webkit-appearance: none;
-  appearance: none;
 }
 .drawing-font-size-select:hover {
   border-color: var(--accent-blue);
@@ -236,9 +234,9 @@
   border-color: var(--accent-blue);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-blue) 15%, transparent);
 }
-.drawing-font-size-select option {
-  background: var(--surface-1);
-  color: var(--text-primary);
+.drawing-font-size-select::picker-icon { display: none; }
+@supports not ((appearance: base-select) and selector(select::picker(select))) {
+  .drawing-font-size-select { appearance: none; }
 }
 /* Bold, italic and underline toggles show their letter as the icon. */
 .drawing-format-glyph { font: 14px/1 var(--font-sans); }

@@ -55,8 +55,15 @@ let installed = false;
 function install() {
   if (installed || typeof document === "undefined") return;
   installed = true;
+  const supportsOpenSelect = typeof CSS !== "undefined" && CSS.supports("selector(select:open)");
   window.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !hasOpenOverlay()) return;
+    // A themed native picker dispatches Escape from the focused option.
+    // Keep it away from dialog shortcuts without cancelling the browser's close.
+    if (supportsOpenSelect && event.target instanceof Element && event.target.closest("select:open")) {
+      event.stopPropagation();
+      return;
+    }
     // A listener added to window during this dispatch runs after every listener already
     // there, so the stack decides last. Removed on the next tick if propagation stopped.
     const afterOthers = (late: KeyboardEvent) => {

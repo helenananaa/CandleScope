@@ -95,6 +95,128 @@
   background-size: 10px 6px;
 }
 
+/* Also supply theme colours to older native pickers where supported. */
+:where(select:not([multiple], [size], .monaco-editor *)) :where(option, optgroup) {
+  background-color: var(--surface-overlay);
+  color: var(--text-primary);
+}
+
+/* Keep the browser's form, keyboard and top-layer behaviour. Only opt
+ * single-line dropdowns into the themed picker, including compact controls
+ * outside the field kit. List boxes and editor-owned selects stay native. */
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select:not([multiple], [size]:not([size="0"], [size="1"]), .monaco-editor *) {
+    appearance: base-select;
+    align-items: center;
+    cursor: pointer;
+
+    &:not(.ui-select) {
+      gap: var(--space-2);
+      padding: 4px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-control);
+      background: var(--surface-0);
+      color: var(--text-primary);
+      font: var(--font-size-md)/1.4 var(--font-sans);
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+    }
+
+    &:open {
+      border-color: var(--focus-ring);
+    }
+
+    &::picker-icon {
+      content: "";
+      flex: none;
+      width: 10px;
+      height: 6px;
+      background: var(--select-chevron) center / contain no-repeat;
+    }
+
+    /* The kit reserves space for its own chevron in the trigger padding. */
+    &.ui-select::picker-icon {
+      display: none;
+    }
+
+    &::picker(select) {
+      appearance: base-select;
+      box-sizing: border-box;
+      inline-size: max-content;
+      min-inline-size: min(max(132px, anchor-size(width)), 100vw - 16px);
+      max-inline-size: min(max(360px, anchor-size(width)), 100vw - 16px);
+      max-block-size: min(320px, 48dvh);
+      overflow: auto;
+      overscroll-behavior: contain;
+      margin-block: 4px;
+      padding: var(--space-1);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--surface-overlay);
+      box-shadow: var(--shadow-md);
+      color: var(--text-primary);
+      font: var(--font-size-md)/1.4 var(--font-sans);
+      text-align: start;
+    }
+
+    & optgroup {
+      background: transparent;
+      color: var(--text-secondary);
+      font: 600 var(--font-size-xs)/1.5 var(--font-sans);
+    }
+
+    & optgroup:not(:first-child) {
+      margin-top: var(--space-1);
+      padding-top: var(--space-1);
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    & option:not([hidden]) {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      min-height: 30px;
+      padding: 6px 10px;
+      border-radius: var(--radius-control);
+      color: var(--text-primary);
+      background: transparent;
+      font: var(--font-size-md)/1.4 var(--font-sans);
+      text-align: start;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+    }
+
+    & option::checkmark {
+      order: 1;
+      margin-inline-start: auto;
+      color: currentColor;
+    }
+
+    & option:checked {
+      background: color-mix(in srgb, var(--accent-blue) 13%, transparent);
+      color: var(--text-accent);
+    }
+
+    & option:enabled:hover:not(:checked) {
+      background: var(--surface-hover);
+    }
+
+    & option:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: -2px;
+    }
+
+    & option:disabled {
+      background: transparent;
+      color: var(--text-muted);
+      cursor: not-allowed;
+    }
+  }
+}
+
 .ui-datetime {
   display: flex;
   align-items: center;

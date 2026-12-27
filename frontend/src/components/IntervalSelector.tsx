@@ -738,7 +738,8 @@ function IntervalSelector({
     const pinned = item.isCustom
       ? Boolean(record?.pinned)
       : compact && favoriteSignatures.has(intervalSemanticSignature(item.value));
-    const pinOnly = compact && !(manage && item.isCustom);
+    const canRemove = manage && item.isCustom;
+    const hasActions = compact || canRemove;
     const togglePinned = () => {
       if (item.isCustom) onTogglePinCustomInterval(item.value);
       else toggleFavoriteInterval(item.value);
@@ -746,7 +747,7 @@ function IntervalSelector({
     return (
       <div
         key={item.value}
-        className={clsx("interval-chip-wrap", manage && item.isCustom && "manage", pinOnly && "manage pin-only")}
+        className={clsx("interval-chip-wrap", hasActions && "manage", hasActions && !canRemove && "pin-only")}
       >
         <Button
           size="sm"
@@ -764,9 +765,9 @@ function IntervalSelector({
         >
           {item.isCustom && <span className="interval-custom-dot" />}
           {formatIntervalLabel(item.label || item.value)}
-          {pinned && <span className="interval-chip-star" aria-hidden="true"><Icon name="star" size={10} filled /></span>}
+          {pinned && !hasActions && <span className="interval-chip-star" aria-hidden="true"><Icon name="star" size={10} filled /></span>}
         </Button>
-        {pinOnly && (
+        {hasActions && (
           <div className="interval-chip-actions">
             <IconButton
               size="sm"
@@ -777,26 +778,16 @@ function IntervalSelector({
               pressed={pinned}
               icon={<Icon name="star" size={12} filled={pinned} />}
             />
-          </div>
-        )}
-        {manage && item.isCustom && (
-          <div className="interval-chip-actions">
-            <IconButton
-              size="sm"
-              className="interval-chip-action"
-              onClick={() => onTogglePinCustomInterval(item.value)}
-              label={record?.pinned ? t("interval.unpin", {}, locale) : t("interval.pin", {}, locale)}
-              pressed={Boolean(record?.pinned)}
-              icon={<Icon name="star" size={12} filled={Boolean(record?.pinned)} />}
-            />
-            <IconButton
-              size="sm"
-              variant="danger"
-              className="interval-chip-action"
-              onClick={() => handleRemove(item.value)}
-              label={t("interval.deleteNamed", { value: item.value }, locale)}
-              icon={<Icon name="close" size={14} />}
-            />
+            {canRemove && (
+              <IconButton
+                size="sm"
+                variant="danger"
+                className="interval-chip-action"
+                onClick={() => handleRemove(item.value)}
+                label={t("interval.deleteNamed", { value: item.value }, locale)}
+                icon={<Icon name="close" size={14} />}
+              />
+            )}
           </div>
         )}
       </div>

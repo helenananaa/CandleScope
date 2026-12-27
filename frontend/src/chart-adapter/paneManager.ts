@@ -92,6 +92,22 @@ export function readPaneHeights(chart: AdapterChart | null | undefined): number[
     : [];
 }
 
+// The chart host has no padding or border. Match the fractional content size
+// seen by autoSize's ResizeObserver: clientWidth rounds 609.98 to 610, while
+// Lightweight Charts floors to an even 608. Prefer layout dimensions if an
+// ancestor transform has scaled the bounding rect.
+export function measurePaneContainer(container: HTMLElement) {
+  const bounds = container.getBoundingClientRect?.();
+  const dimension = (client: number, measured?: number) => {
+    if (measured && (!client || Math.abs(measured - client) <= 0.5)) return Math.floor(measured);
+    return Math.floor(client || 0);
+  };
+  return {
+    width: dimension(container.clientWidth, bounds?.width),
+    height: dimension(container.clientHeight, bounds?.height),
+  };
+}
+
 /**
  * Force Lightweight Charts to synchronously materialize pane widgets created
  * while autoSize is active. A normal resize() is ignored in autoSize mode, so
@@ -109,9 +125,7 @@ export function materializePaneLayout(
     return false;
   }
 
-  const bounds = container.getBoundingClientRect?.();
-  const width = Math.floor(Number(container.clientWidth) || Number(bounds?.width) || 0);
-  const height = Math.floor(Number(container.clientHeight) || Number(bounds?.height) || 0);
+  const { width, height } = measurePaneContainer(container);
   if (width <= 0 || height <= 0) return false;
 
   let restoreAutoSize = true;
