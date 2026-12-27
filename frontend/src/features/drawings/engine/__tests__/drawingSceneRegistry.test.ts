@@ -374,6 +374,7 @@ test("registry accepts exactly 512 entities and rejects a forged 513th without m
   overflowEntities.set(overflowEntity.id, overflowEntity);
   const forgedOverflow = Object.freeze({
     schemaVersion: DRAWING_DOCUMENT_SCHEMA_VERSION,
+    chartIndex: 0,
     scopeKey: "scope-budget",
     documentRevision: 1,
     entities: overflowEntities,

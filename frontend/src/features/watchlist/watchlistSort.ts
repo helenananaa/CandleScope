@@ -1,5 +1,5 @@
 import { parseSymbolKey } from "../../utils/symbolKey.js";
-import type { WatchlistPriceSnapshot } from "./watchlistPriceStore.js";
+import { watchlistChanges, type WatchlistPriceSnapshot } from "./watchlistPriceStore.js";
 import type { SubscriptionTier, WatchlistGroup } from "./watchlistTypes.js";
 
 export type WatchlistSortColumn = "symbol" | "price" | "change" | "changePct";
@@ -17,9 +17,7 @@ export function sortWatchlists(
     if (column === "symbol") return parseSymbolKey(key).symbol;
     const tick = prices[key];
     if (tiers?.[key] === "none" || typeof tick?.price !== "number" || !Number.isFinite(tick.price)) return undefined;
-    const result = column === "price" ? tick.price
-      : column === "change" ? (tick.daily_change ?? tick.price - (tick.open ?? tick.price))
-        : (tick.daily_change_pct ?? tick.change_pct ?? 0);
+    const result = column === "price" ? tick.price : watchlistChanges(tick)[column];
     return Number.isFinite(result) ? result : undefined;
   };
   return groups.map((group) => ({

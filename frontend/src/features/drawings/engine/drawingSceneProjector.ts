@@ -3802,6 +3802,7 @@ export function projectDrawingScene({
     const ordinaryAnchorsById = projectOrdinaryTwoPointBatch(entries, frame, adapter);
     if (ordinaryAnchorsById === PROJECTION_FAILED) return null;
     const projected: ProjectedDrawingEntity[] = [];
+    let chartIndex = 0;
     for (const { node, renderEntity } of entries) {
       const result = projectEntity(
         renderEntity,
@@ -3815,10 +3816,13 @@ export function projectDrawingScene({
       if (result === PROJECTION_FAILED) return null;
       if (result) {
         const visible = clipProjectedEntityToPane(result, frame);
-        if (visible) projected.push(visible);
+        if (visible) {
+          if (node.zIndex < document.chartIndex) chartIndex += 1;
+          projected.push(visible);
+        }
       }
     }
-    return createDrawingScreenDisplayList(stamp, projected);
+    return createDrawingScreenDisplayList(stamp, projected, chartIndex);
   } catch {
     return null;
   }

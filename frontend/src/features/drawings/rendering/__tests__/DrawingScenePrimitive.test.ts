@@ -29,16 +29,17 @@ const stamp: DrawingRenderRevisionStamp = Object.freeze({
   dpr: 1.5,
 });
 
-test("scene primitive permanently reuses one normal pane view and owns no LWC hitTest", () => {
+test("scene primitive reuses both chart passes and owns no LWC hitTest", () => {
   const primitive = new DrawingScenePrimitive();
   const first = primitive.paneViews();
   const second = primitive.paneViews();
   assert.strictEqual(first, second);
   assert.equal(Object.isFrozen(first), true);
-  assert.equal(first.length, 1);
+  assert.equal(first.length, 2);
   assert.strictEqual(first[0], second[0]);
   assert.strictEqual(first[0]?.renderer(), second[0]?.renderer());
-  assert.equal(first[0]?.zOrder?.(), "normal");
+  assert.equal(first[0]?.zOrder?.(), "top");
+  assert.equal(first[1]?.zOrder?.(), "bottom");
   assert.equal("hitTest" in primitive, false);
 });
 

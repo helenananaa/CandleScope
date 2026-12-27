@@ -60,6 +60,19 @@ test("a rejected drawing is left out and the others are saved", () => {
   assert.deepEqual(charts.btc.entities.map(({ id }) => id), ["segment", "path-1"], "the chart itself keeps the drawing");
 });
 
+test("omitting a rejected recording preserves each other drawing's side of the chart", () => {
+  const exclusions: ReplayDrawingExclusions = new Map();
+  const charts = { btc: { ...chart(entity("a"), entity("b"), entity("c")), chartIndex: 2 } };
+  excludeRejectedDrawings(exclusions, charts, [
+    { chart: "btc", id: "a", kind: "line", reason: "INVALID" },
+    { chart: "btc", id: "c", kind: "line", reason: "INVALID" },
+  ]);
+  const saved = replayDrawingSaveDocument("run", charts, exclusions);
+  assert.equal(saved.document.charts.btc!.chartIndex, 1);
+  assert.deepEqual(saved.document.charts.btc!.entities, [entity("b")]);
+  assert.equal(charts.btc.chartIndex, 2);
+});
+
 test("editing or deleting a left-out drawing offers it again", () => {
   const exclusions: ReplayDrawingExclusions = new Map();
   const named = [{ chart: "btc", id: "path-1", kind: "path", reason: "UNSUPPORTED_FIELD" } as const];

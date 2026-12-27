@@ -213,6 +213,8 @@ function ManagedLayer({ kind, side, modalDrawer = false, onClose, closeOnEscape 
 }
 
 export interface PopoverProps {
+  /** A native modal dialog must own its popovers, since the rest of the document is inert. */
+  portalHost?: HTMLElement;
   open: boolean;
   onClose: () => void;
   /** The control that opened it; focus returns there and the popover sits next to it. */
@@ -231,7 +233,7 @@ export interface PopoverProps {
 /** Floating panel anchored to a control. Escape or a click outside closes it. */
 export function Popover(props: PopoverProps) {
   if (!props.open || typeof document === "undefined") return null;
-  return createPortal(<PopoverLayer {...props} />, overlayHost());
+  return createPortal(<PopoverLayer {...props} />, props.portalHost ?? overlayHost());
 }
 
 function PopoverLayer({ open, onClose, anchorRef, anchorPoint, placement = "bottom-start", label, role = "dialog", children, className, initialFocusRef }: PopoverProps) {
@@ -297,6 +299,7 @@ export interface MenuItem {
 }
 
 export interface MenuProps {
+  portalHost?: HTMLElement;
   open: boolean;
   onClose: () => void;
   /** The trigger; focus returns there. A context menu passes anchorPoint instead. */
@@ -308,7 +311,7 @@ export interface MenuProps {
 }
 
 /** Action menu: arrow keys move, Enter chooses, Escape closes and returns focus to the trigger. */
-export function Menu({ open, onClose, anchorRef, anchorPoint, label, items, placement = "bottom-start" }: MenuProps) {
+export function Menu({ open, onClose, anchorRef, anchorPoint, label, items, placement = "bottom-start", portalHost }: MenuProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const firstRef = useRef<HTMLButtonElement>(null);
   const firstEnabled = items.findIndex((item) => !item.disabled);
@@ -320,7 +323,8 @@ export function Menu({ open, onClose, anchorRef, anchorPoint, label, items, plac
   // When any item can be checked, every item keeps a mark column so the labels line up.
   const checkable = items.some((item) => item.checked !== undefined);
   return (
-    <Popover open={open} onClose={onClose} {...(anchorRef ? { anchorRef } : {})} {...(anchorPoint ? { anchorPoint } : {})} label={label} role="menu"
+    <Popover open={open} onClose={onClose} {...(portalHost ? { portalHost } : {})}
+      {...(anchorRef ? { anchorRef } : {})} {...(anchorPoint ? { anchorPoint } : {})} label={label} role="menu"
       placement={placement} initialFocusRef={firstRef} className="ui-menu">
       <div ref={listRef} className="ui-menu-list" onKeyDown={onKeyDown}>
         {items.map((item, index) => (

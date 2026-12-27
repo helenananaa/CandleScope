@@ -1095,6 +1095,12 @@ test("processor groups only consecutive opaque source-over freehands into one at
     assert.equal(response.result.byteLength, 19 * 38 * 4);
   }
   assert.equal(context.strokes.length, 3, "every grouped entity is painted once in z order");
+  const next = createDrawingWorkerJobHeader(2, 2, stamp({ documentRevision: 2 }));
+  await processor.handleMessage(request(next, { ...payload, chartIndex: 1 }));
+  const split = responses.at(-1);
+  assert.ok(split?.type === "drawing-worker/result" && split.result.kind === "bitmap-draw-result");
+  assert.deepEqual(split.result.layers.map(layer => [layer.entityIndex, layer.lastEntityIndex]),
+    [[0, 0], [1, 1], [3, 3]], "a flattened tile cannot span the chart");
 });
 
 test("DPR2 atlas padding retains thick round and square caps without crossing pane bounds", async () => {

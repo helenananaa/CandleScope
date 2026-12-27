@@ -58,6 +58,7 @@ function documentsEqual(left: DrawingDocument, right: DrawingDocument): boolean 
   if (left.scopeKey !== right.scopeKey
     || left.schemaVersion !== right.schemaVersion
     || left.documentRevision !== right.documentRevision
+    || left.chartIndex !== right.chartIndex
     || !canonicalDrawingValueEquals(left.zOrder, right.zOrder)
     || left.entities.size !== right.entities.size) return false;
   for (const [id, entity] of left.entities) {
@@ -91,6 +92,7 @@ export function createDrawingDocumentStore(
         documentRevision: initial.documentRevision,
         entities: initial.entities,
         zOrder: initial.zOrder,
+        chartIndex: initial.chartIndex,
       });
   let currentDirtyRevision: number | null = null;
   const listeners = new Set<DrawingDocumentStoreListener>();
@@ -158,7 +160,7 @@ export function createDrawingDocumentStore(
           } });
         }
       }
-      commands.push({ type: "reorder", order: target.zOrder });
+      commands.push({ type: "reorder", order: target.zOrder, chartIndex: target.chartIndex });
       replaying = direction;
       try { return commit(commands); }
       finally { replaying = null; }
@@ -195,6 +197,7 @@ export function createDrawingDocumentStore(
           documentRevision: document.documentRevision,
           entities: document.entities,
           zOrder: document.zOrder,
+          chartIndex: document.chartIndex,
         });
       } catch (error) {
         return loadFailure(snapshot, error);

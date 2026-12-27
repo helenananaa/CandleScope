@@ -18,6 +18,18 @@ test("change and percentage use the same daily values and fallback as displayed 
   assert.deepEqual(sortWatchlists([group], "change", "asc", prices)[0]?.symbols, ["ETHUSDT", "SOLUSDT", "BTCUSDT", "MISSING"]);
   assert.deepEqual(sortWatchlists([group], "changePct", "desc", prices)[0]?.symbols, ["SOLUSDT", "BTCUSDT", "ETHUSDT", "MISSING"]);
 });
+test("a price-only tick sorts after an actual zero change in either direction", () => {
+  const partial = {
+    BTCUSDT: { symbol: "BTCUSDT", price: 40000 },
+    ETHUSDT: { symbol: "ETHUSDT", price: 1200, open: 1200, daily_change_pct: 0 },
+  };
+  for (const column of ["change", "changePct"] as const) {
+    for (const direction of ["asc", "desc"] as const) {
+      assert.deepEqual(sortWatchlists([group], column, direction, partial)[0]?.symbols,
+        ["ETHUSDT", "BTCUSDT", "SOLUSDT", "MISSING"]);
+    }
+  }
+});
 test("disabled and non-finite quotes stay last without changing their relative order", () => {
   const invalid = { ...prices, SOLUSDT: { symbol: "SOLUSDT", price: NaN } };
   assert.deepEqual(sortWatchlists([group], "price", "asc", invalid, { BTCUSDT: "none" })[0]?.symbols, ["ETHUSDT", "BTCUSDT", "SOLUSDT", "MISSING"]);

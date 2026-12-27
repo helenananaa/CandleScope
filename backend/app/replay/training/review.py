@@ -440,7 +440,7 @@ def _validate_drawing_record(
     every drawing is still checked and _DrawingEntitiesRejected lists them.
     """
 
-    if not _drawing_plain_object(document) or set(document) != _DRAWING_ROOT_KEYS:
+    if not _drawing_plain_object(document) or set(document) - {"chartIndex"} != _DRAWING_ROOT_KEYS:
         raise ValueError("drawing document root keys are invalid")
     if document["documentSchemaVersion"] != 1:
         raise ValueError("drawing document schema is unsupported")
@@ -459,6 +459,12 @@ def _validate_drawing_record(
         or len(entities) != entity_count
     ):
         raise ValueError("drawing document entity count is invalid")
+
+    # Earlier v1 records put every drawing above the series. The optional
+    # boundary counts real entities only and is local to this pane.
+    chart_index = document.get("chartIndex", 0)
+    if not _drawing_safe_integer(chart_index) or chart_index > entity_count:
+        raise ValueError("drawing chart layer index is invalid")
 
     seen_ids: set[str] = set()
     rejected: list[dict[str, object]] = []

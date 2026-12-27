@@ -1,11 +1,13 @@
 /* Watchlist sidebar and context menu. */
-/* Rail colors arrive inline from settings; darken them for text on light surfaces. */
+/* Shared order book and trade text. Watchlist quotes have their own inks on the pane. */
 [data-theme='light'] .right-market-rail {
   --wl-up-text: color-mix(in srgb, var(--wl-up-color) 55%, var(--text-primary));
   --wl-down-text: color-mix(in srgb, var(--wl-down-color) 55%, var(--text-primary));
 }
 
 .watchlist-pane {
+  --wl-pct-width: 64px;
+  --wl-pct-gap: 4px;
   container: watchlist / inline-size;
   display: flex;
   flex: 1 1 auto;
@@ -93,6 +95,10 @@
 .wl-sym-wrapper { position: relative; }
 
 .wl-sym-row:hover { background: var(--surface-hover); }
+.wl-sym-row:hover:not(.active) {
+  --wl-up-ink: var(--wl-up-hover);
+  --wl-down-ink: var(--wl-down-hover);
+}
 .wl-sym-row.active {
   background: color-mix(in srgb, var(--accent-blue) 6%, transparent);
   border-right-color: var(--accent-blue);
@@ -124,24 +130,7 @@
   background: color-mix(in srgb, var(--text-muted) 16%, transparent);
 }
 
-.wl-col-change {
-  width: 72px;
-}
-.wl-col-changepct {
-  width: 62px;
-}
-
-/* Value colors (up/down for change and change%) */
-.wl-val-up { color: var(--wl-up-text, var(--text-up)); }
-.wl-val-down { color: var(--wl-down-text, var(--text-down)); }
-/* Price flash: just color change on update, no scale/jump */
-/* On the price cell, whose own colour (.wl-col-price, below) these replace while it flashes. */
-.wl-col-price.wl-flash-up {
-  color: var(--wl-up-text, var(--text-up));
-}
-.wl-col-price.wl-flash-down {
-  color: var(--wl-down-text, var(--text-down));
-}
+.wl-col-change, .wl-th-change { width: 80px; }
 
 /* The row's keyboard control holds the ticker and price columns; it looks like the row. */
 .wl-sym-select {
@@ -315,15 +304,14 @@
   flex-shrink: 0;
 }
 .wl-th-change {
-  width: 72px;
   justify-content: flex-end;
   text-align: right;
   flex-shrink: 0;
 }
 .wl-th-changepct {
-  width: 62px;
-  justify-content: flex-end;
-  text-align: right;
+  width: var(--wl-pct-width);
+  margin-inline-start: var(--wl-pct-gap);
+  justify-content: center;
   flex-shrink: 0;
 }
 .wl-th-actions {
@@ -456,6 +444,7 @@
 }
 
 .wl-sym-name {
+  container: wl-symbol / inline-size;
   font-size: var(--font-size-sm);
   font-weight: 600;
   font-family: var(--font-mono);
@@ -495,23 +484,42 @@
 .wl-col-price,
 .wl-col-change,
 .wl-col-changepct {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-family: var(--font-mono);
-  font-weight: 500;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   text-align: right;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   flex-shrink: 0;
-  transition: color 0.3s ease;
 }
 .wl-col-price {
   width: 76px;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
   color: var(--text-primary);
+  transition: color 0.18s ease;
 }
-
+@media (prefers-reduced-motion: reduce) {
+  .wl-col-price { transition: none; }
+}
+.wl-col-price.wl-flash-up, .wl-col-change.wl-val-up { color: var(--wl-up-ink); }
+.wl-col-price.wl-flash-down, .wl-col-change.wl-val-down { color: var(--wl-down-ink); }
+.wl-col-changepct {
+  width: var(--wl-pct-width);
+  margin-inline-start: var(--wl-pct-gap);
+  text-align: center;
+  line-height: 22px;
+  border-radius: var(--radius-control);
+}
+.wl-col-changepct.wl-val-up {
+  color: var(--wl-up-on-tint);
+  background: color-mix(in srgb, var(--wl-up-ink) 9%, transparent);
+}
+.wl-col-changepct.wl-val-down {
+  color: var(--wl-down-on-tint);
+  background: color-mix(in srgb, var(--wl-down-ink) 9%, transparent);
+}
+.wl-val-flat,
 .wl-col-empty {
   color: var(--text-muted);
 }
@@ -528,19 +536,17 @@
   .wl-th-change,
   .wl-col-change { display: none; }
 }
-/* Narrower rail (a 1024px window): the exchange badge gives way, change % stays, and the delete
-   button is drawn over the row's end while it shows instead of keeping a column, so a ticker of
-   nine characters fits (a longer one is shortened; its title holds it). */
-@container watchlist (max-width: 270px) {
+/* A wider rail also reveals the absolute change, so size badges against the space
+   actually left for the symbol, not just the width of the full panel. */
+@container wl-symbol (max-width: 93px) {
   .wl-exchange-badge { display: none; }
-  .wl-th-actions { display: none; }
-  .wl-sym-del {
-    position: absolute;
-    top: 50%;
-    right: 6px;
-    transform: translateY(-50%);
-    background: var(--surface-hover);
-  }
+}
+/* Keep the delete action in its own column instead of covering the price or percentage. */
+@container watchlist (max-width: 270px) {
+  .wl-sym-grip { display: none; }
+  .wl-sym-row, .wl-table-header { padding-inline: 4px; }
+  .wl-table-header > .wl-th-name { padding-inline-start: 7px; }
+  .wl-col-changepct, .wl-th-changepct { margin-inline-start: 0; }
 }
 /* Very narrow rail: ticker and last price only */
 @container watchlist (max-width: 230px) {

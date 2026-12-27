@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { DrawingChartAdapter } from "./drawingTypes.js";
+import { drawingHistoryDirection } from "./drawingKeyboardOwnership.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { IconButton } from "../../components/ui/index.js";
@@ -40,16 +41,14 @@ export default function DrawingHistoryBar({ container, adapter, scope, canUndo, 
     const element = container.current;
     if (!element) return;
     const keydown = (event: KeyboardEvent) => {
-      if (owner !== scope || event.defaultPrevented || event.altKey
-        || !(event.ctrlKey || event.metaKey) || document.querySelector("dialog[open]")) return;
+      if (owner !== scope || document.querySelector("dialog[open]")) return;
+      const direction = drawingHistoryDirection(event);
+      if (!direction) return;
       const target = event.target;
       // Clicking the chart focuses its cell, which contains the chart rather than sitting inside it.
       if (target instanceof HTMLElement && target !== document.body && !element.contains(target)
         && !target.contains(element) && !bar.current?.contains(target)) return;
-      if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable="true"]')) return;
-      const key = event.key.toLowerCase();
-      const direction = key === "z" ? (event.shiftKey ? "redo" : "undo") : key === "y" ? "redo" : null;
-      if (direction && (direction === "undo" ? canUndo : canRedo) && replay(direction)) event.preventDefault();
+      if ((direction === "undo" ? canUndo : canRedo) && replay(direction)) event.preventDefault();
     };
     document.addEventListener("keydown", keydown);
     return () => {

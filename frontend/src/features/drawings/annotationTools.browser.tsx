@@ -7,9 +7,49 @@ import { SeriesWindowStore } from "../market-data/window/seriesWindowStore.js";
 import type { KlineBar } from "../market-data/marketDataTypes.js";
 import type { DrawingToolId, SavedDrawing } from "./drawingTypes.js";
 import { exportDrawingDocument } from "./core/drawingCodec.js";
+import type { DrawingDocument } from "./core/drawingDocument.js";
+import {
+  createIndexedDbDrawingDocumentBackend, decodeDrawingDocumentRecord, DRAWING_DOCUMENT_DATABASE_NAME,
+  DRAWING_DOCUMENT_STORE_NAME, encodeDrawingDocumentRecord,
+} from "./persistence/drawingDocumentRepository.js";
+import { renderExportImage } from "../export/exportService.js";
 import "../../index.css";
 
 function assert(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
+
+async function verifyLayerStorage(document: DrawingDocument) {
+  const encoded = encodeDrawingDocumentRecord(document);
+  assert(encoded && encoded.chartIndex === 1, "Missing chart layer in snapshot");
+  const scopeKey = `legacy-reader-${crypto.randomUUID()}`;
+  const backend = createIndexedDbDrawingDocumentBackend();
+  await backend.put({ ...encoded, scopeKey });
+  assert(decodeDrawingDocumentRecord(await backend.get(scopeKey))?.chartIndex === 1, "Lost chart position in IndexedDB");
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DRAWING_DOCUMENT_DATABASE_NAME);
+    request.onerror = () => reject(request.error ?? new Error("Could not open drawing database"));
+    request.onsuccess = () => resolve(request.result);
+  });
+  try {
+    const tx = db.transaction(DRAWING_DOCUMENT_STORE_NAME, "readwrite");
+    const store = tx.objectStore(DRAWING_DOCUMENT_STORE_NAME);
+    const read = store.get(scopeKey);
+    read.onsuccess = () => {
+      const previous: unknown = read.result;
+      if (!previous || typeof previous !== "object") return tx.abort();
+      store.put({ ...previous, documentRevision: encoded.documentRevision + 1 });
+    };
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("Legacy drawing edit aborted"));
+    });
+    const primary: unknown = read.result;
+    assert(primary && typeof primary === "object" && !Object.hasOwn(primary, "chartIndex")
+      && decodeDrawingDocumentRecord(primary)?.entities.size === 1,
+      "A legacy reader would reject the primary record");
+    assert(decodeDrawingDocumentRecord(await backend.get(scopeKey))?.chartIndex === 0,
+      "Outdated chart position was attached to a legacy edit");
+  } finally { db.close(); }
+}
 
 /**
  * Real chart gestures, document history, export and IndexedDB for paths,
@@ -63,6 +103,70 @@ export async function checkAnnotationTools() {
   try {
     await act(async () => render());
     await until(() => !!api()?.control?.isReady(), "Drawing control not ready");
+
+    // Compare exported pixels, not just a document flag. A solid magenta line
+    // must disappear under candles but remain visible in the gaps between them.
+    const probeColor = "#ff00ff";
+    const layerDoc = () => api()!.objects!.getObjectDocument();
+    const sampleLine = async () => {
+      const lease = await chart.current!.prepareExport();
+      assert(lease, "Could not prepare the layered chart for export");
+      try {
+        const { blob } = await renderExportImage({ rootElement: host }, {
+          scale: 1, format: "png", includeContext: false, watermarkEnabled: false,
+        });
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width; canvas.height = bitmap.height;
+        const context = canvas.getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        let magenta = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i]! > 235 && pixels[i + 1]! < 20 && pixels[i + 2]! > 235) magenta++;
+        }
+        return magenta;
+      } finally { await lease.restore(); }
+    };
+    await act(async () => {
+      api()!.control!.applyCommands([{ type: "create", entity: {
+        id: "overlap", kind: "line",
+        geometry: { kind: "line", lineType: "line-segment", dataPoints: [
+          { time: Number(rows[0]!.time), price: 100.25 }, { time: Number(rows.at(-1)!.time), price: 100.25 },
+        ] },
+        style: { kind: "line", color: probeColor, lineWidth: 8 },
+      } }], layerDoc().scopeKey, layerDoc().documentRevision);
+    });
+    await settle();
+    const inFront = await sampleLine();
+    const layers = host.querySelector<HTMLButtonElement>(".drawing-object-trigger")!;
+    const layerKey = async (element: HTMLElement, key: string, ctrlKey = false) => {
+      await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true })); });
+      await settle();
+    };
+    await act(async () => layers.click());
+    await settle();
+    const panel = host.querySelector<HTMLDialogElement>(".drawing-object-panel[open]")!;
+    const grip = panel.querySelector<HTMLButtonElement>("[data-chart-layer] .drawing-layer-grip")!;
+    assert(grip && panel.querySelectorAll("[data-chart-layer] button").length === 1, "Chart has drawing-only actions");
+    await layerKey(grip, "ArrowUp");
+    assert(layerDoc().chartIndex === 1 && panel.querySelector("li")?.hasAttribute("data-chart-layer"), "Moving chart layer failed");
+    await layerKey(panel.querySelector("input")!, "z", true);
+    assert(layerDoc().chartIndex === 1, "Undo in search changed the drawings");
+    await layerKey(grip, "z", true);
+    assert(layerDoc().chartIndex === 0, "Panel undo failed");
+    await layerKey(grip, "y", true);
+    assert(layerDoc().chartIndex === 1, "Panel redo failed");
+    await act(async () => panel.querySelector<HTMLButtonElement>(".drawing-properties-header button")!.click());
+    await settle();
+    const behind = await sampleLine();
+    assert(behind > 100 && behind < inFront, `Export lost chart occlusion: ${behind} / ${inFront}`);
+    await verifyLayerStorage(layerDoc());
+    await layerKey(layers, "z", true);
+    assert(layerDoc().chartIndex === 0 && await sampleLine() === inFront, "Undo did not restore foreground pixels");
+    await act(async () => { assert(api()!.control!.history("undo"), "Fixture cleanup failed"); });
+    await settle();
 
     const press = async (key: string) => {
       await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
@@ -149,6 +253,13 @@ export async function checkAnnotationTools() {
     await until(() => saved().length === 3, "Two clicks did not create an arrow");
     const arrow = byType("line");
     assert(arrow?.lineType === "line-segment" && arrow.arrowEnd === true, "Arrow was not saved as a flagged segment");
+    await pointer("contextmenu", 170, 290);
+    const below = document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')[1];
+    assert(below && !below.disabled, "Missing move-below-chart command on arrow");
+    await act(async () => below.click()); await settle();
+    assert(layerDoc().chartIndex === 1 && layerDoc().zOrder[0] === arrow.id, "Arrow stayed above chart");
+    await history("undo");
+    assert(layerDoc().chartIndex === 0 && layerDoc().zOrder.at(-1) === arrow.id, "Layer change needs one undo");
 
     // Channel: the second click must not commit; the third sets the width.
     await selectTool("channel-parallel");

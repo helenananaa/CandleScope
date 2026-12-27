@@ -126,15 +126,21 @@ export function replayDrawingSaveDocument(
       continue;
     }
     const entities = chart.entities as readonly unknown[];
-    const saved = entities.filter((entity) => {
+    const chartIndex = typeof chart.chartIndex === "number" ? chart.chartIndex : 0;
+    let removedBelow = 0;
+    const saved = entities.filter((entity, index) => {
       const current = entityRevision(entity);
       if (!current) return true;
       const key = exclusionKey(scope, current.id);
       if (exclusions.get(key)?.revision !== current.revision) return true;
       stillExcluded.add(key);
+      if (index < chartIndex) removedBelow++;
       return false;
     });
-    kept[scope] = saved.length === entities.length ? chart : { ...chart, entities: saved };
+    kept[scope] = saved.length === entities.length ? chart : {
+      ...chart, entities: saved,
+      ...(removedBelow ? { chartIndex: chartIndex - removedBelow } : {}),
+    };
     count += saved.length;
   }
   for (const key of [...exclusions.keys()]) {

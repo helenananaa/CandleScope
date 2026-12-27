@@ -1,5 +1,9 @@
 /** Multi-select, groups, copy/paste and favorite drawing tools (PL-4), for every registered locale. */
 const english = {
+  "drawing.layers.chart": "Chart layer",
+  "drawing.layers.above": "Move above chart",
+  "drawing.layers.below": "Move below chart",
+  "drawing.layers.move": "Drag or use ↑ ↓ to reorder",
   "drawing.multi.label": "Selected drawings",
   "drawing.multi.selected": "{count} selected",
   "drawing.multi.group": "Group",
@@ -17,6 +21,10 @@ const english = {
 type DrawingSelectionMessages = Readonly<Record<keyof typeof english, string>>;
 
 const simplified: DrawingSelectionMessages = {
+  "drawing.layers.chart": "图表层",
+  "drawing.layers.above": "移至图表上方",
+  "drawing.layers.below": "移至图表下方",
+  "drawing.layers.move": "拖动或用 ↑ ↓ 调整顺序",
   "drawing.multi.label": "已选绘图",
   "drawing.multi.selected": "已选 {count} 个",
   "drawing.multi.group": "编组",
@@ -32,6 +40,10 @@ const simplified: DrawingSelectionMessages = {
 };
 
 const traditional: DrawingSelectionMessages = {
+  "drawing.layers.chart": "圖表層",
+  "drawing.layers.above": "移至圖表上方",
+  "drawing.layers.below": "移至圖表下方",
+  "drawing.layers.move": "拖曳或用 ↑ ↓ 調整順序",
   "drawing.multi.label": "已選繪圖",
   "drawing.multi.selected": "已選 {count} 個",
   "drawing.multi.group": "編組",
@@ -58,6 +70,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
   "zh-HK": traditional,
   "zh-MO": traditional,
   ja: {
+    "drawing.layers.chart": "チャートレイヤー",
+    "drawing.layers.above": "チャートの前面へ",
+    "drawing.layers.below": "チャートの背面へ",
+    "drawing.layers.move": "ドラッグまたは ↑ ↓ で並べ替え",
     "drawing.multi.label": "選択中の描画",
     "drawing.multi.selected": "{count} 件を選択中",
     "drawing.multi.group": "グループ化",
@@ -72,6 +88,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · ショートカット Alt+{key}",
   },
   ko: {
+    "drawing.layers.chart": "차트 레이어",
+    "drawing.layers.above": "차트 앞으로 이동",
+    "drawing.layers.below": "차트 뒤로 이동",
+    "drawing.layers.move": "드래그하거나 ↑ ↓ 키로 순서 변경",
     "drawing.multi.label": "선택한 드로잉",
     "drawing.multi.selected": "{count}개 선택됨",
     "drawing.multi.group": "그룹화",
@@ -86,6 +106,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · 단축키 Alt+{key}",
   },
   ar: {
+    "drawing.layers.chart": "طبقة الرسم البياني",
+    "drawing.layers.above": "نقل أمام الرسم البياني",
+    "drawing.layers.below": "نقل خلف الرسم البياني",
+    "drawing.layers.move": "اسحب أو استخدم ↑ ↓ لتغيير الترتيب",
     "drawing.multi.label": "الرسومات المحددة",
     "drawing.multi.selected": "تم تحديد {count}",
     "drawing.multi.group": "تجميع",
@@ -100,6 +124,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · الاختصار Alt+{key}",
   },
   cs: {
+    "drawing.layers.chart": "Vrstva grafu",
+    "drawing.layers.above": "Přesunout před graf",
+    "drawing.layers.below": "Přesunout za graf",
+    "drawing.layers.move": "Řazení tažením nebo klávesami ↑ ↓",
     "drawing.multi.label": "Vybrané kresby",
     "drawing.multi.selected": "Vybráno: {count}",
     "drawing.multi.group": "Seskupit",
@@ -114,6 +142,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Zkratka Alt+{key}",
   },
   de: {
+    "drawing.layers.chart": "Chartebene",
+    "drawing.layers.above": "Vor den Chart verschieben",
+    "drawing.layers.below": "Hinter den Chart verschieben",
+    "drawing.layers.move": "Mit der Maus oder ↑ ↓ umsortieren",
     "drawing.multi.label": "Ausgewählte Zeichnungen",
     "drawing.multi.selected": "{count} ausgewählt",
     "drawing.multi.group": "Gruppieren",
@@ -128,6 +160,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Tastenkürzel Alt+{key}",
   },
   es: {
+    "drawing.layers.chart": "Capa del gráfico",
+    "drawing.layers.above": "Mover delante del gráfico",
+    "drawing.layers.below": "Mover detrás del gráfico",
+    "drawing.layers.move": "Arrastra o usa ↑ ↓ para reordenar",
     "drawing.multi.label": "Dibujos seleccionados",
     "drawing.multi.selected": "{count} seleccionados",
     "drawing.multi.group": "Agrupar",
@@ -142,6 +178,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Atajo Alt+{key}",
   },
   fr: {
+    "drawing.layers.chart": "Calque du graphique",
+    "drawing.layers.above": "Placer devant le graphique",
+    "drawing.layers.below": "Placer derrière le graphique",
+    "drawing.layers.move": "Glissez ou utilisez ↑ ↓ pour réorganiser",
     "drawing.multi.label": "Dessins sélectionnés",
     "drawing.multi.selected": "{count} sélectionnés",
     "drawing.multi.group": "Grouper",
@@ -156,6 +196,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Raccourci Alt+{key}",
   },
   he: {
+    "drawing.layers.chart": "שכבת התרשים",
+    "drawing.layers.above": "העברה לפני התרשים",
+    "drawing.layers.below": "העברה מאחורי התרשים",
+    "drawing.layers.move": "גררו או השתמשו במקשים ↑ ↓ לשינוי הסדר",
     "drawing.multi.label": "שרטוטים שנבחרו",
     "drawing.multi.selected": "{count} נבחרו",
     "drawing.multi.group": "קיבוץ",
@@ -170,6 +214,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · קיצור Alt+{key}",
   },
   hi: {
+    "drawing.layers.chart": "चार्ट की परत",
+    "drawing.layers.above": "चार्ट के आगे लाएँ",
+    "drawing.layers.below": "चार्ट के पीछे ले जाएँ",
+    "drawing.layers.move": "क्रम बदलने के लिए खींचें या ↑ ↓ दबाएँ",
     "drawing.multi.label": "चुनी गई ड्रॉइंग",
     "drawing.multi.selected": "{count} चुनी गईं",
     "drawing.multi.group": "समूह बनाएँ",
@@ -184,6 +232,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · शॉर्टकट Alt+{key}",
   },
   hu: {
+    "drawing.layers.chart": "Grafikonréteg",
+    "drawing.layers.above": "Áthelyezés a grafikon elé",
+    "drawing.layers.below": "Áthelyezés a grafikon mögé",
+    "drawing.layers.move": "Átrendezés húzással vagy az ↑ ↓ billentyűkkel",
     "drawing.multi.label": "Kijelölt rajzok",
     "drawing.multi.selected": "{count} kijelölve",
     "drawing.multi.group": "Csoportosítás",
@@ -198,6 +250,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Billentyűparancs Alt+{key}",
   },
   id: {
+    "drawing.layers.chart": "Lapisan grafik",
+    "drawing.layers.above": "Pindahkan ke depan grafik",
+    "drawing.layers.below": "Pindahkan ke belakang grafik",
+    "drawing.layers.move": "Seret atau gunakan ↑ ↓ untuk mengurutkan",
     "drawing.multi.label": "Gambar yang dipilih",
     "drawing.multi.selected": "{count} dipilih",
     "drawing.multi.group": "Kelompokkan",
@@ -212,6 +268,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Pintasan Alt+{key}",
   },
   it: {
+    "drawing.layers.chart": "Livello del grafico",
+    "drawing.layers.above": "Porta davanti al grafico",
+    "drawing.layers.below": "Porta dietro al grafico",
+    "drawing.layers.move": "Trascina o usa ↑ ↓ per riordinare",
     "drawing.multi.label": "Disegni selezionati",
     "drawing.multi.selected": "{count} selezionati",
     "drawing.multi.group": "Raggruppa",
@@ -226,6 +286,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Scorciatoia Alt+{key}",
   },
   ms: {
+    "drawing.layers.chart": "Lapisan carta",
+    "drawing.layers.above": "Alih ke hadapan carta",
+    "drawing.layers.below": "Alih ke belakang carta",
+    "drawing.layers.move": "Seret atau gunakan ↑ ↓ untuk menyusun semula",
     "drawing.multi.label": "Lukisan yang dipilih",
     "drawing.multi.selected": "{count} dipilih",
     "drawing.multi.group": "Kumpulkan",
@@ -240,6 +304,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Pintasan Alt+{key}",
   },
   nl: {
+    "drawing.layers.chart": "Grafieklaag",
+    "drawing.layers.above": "Voor de grafiek plaatsen",
+    "drawing.layers.below": "Achter de grafiek plaatsen",
+    "drawing.layers.move": "Sleep of gebruik ↑ ↓ om te rangschikken",
     "drawing.multi.label": "Geselecteerde tekeningen",
     "drawing.multi.selected": "{count} geselecteerd",
     "drawing.multi.group": "Groeperen",
@@ -254,6 +322,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Sneltoets Alt+{key}",
   },
   pl: {
+    "drawing.layers.chart": "Warstwa wykresu",
+    "drawing.layers.above": "Przenieś przed wykres",
+    "drawing.layers.below": "Przenieś za wykres",
+    "drawing.layers.move": "Przeciągnij lub użyj ↑ ↓, aby zmienić kolejność",
     "drawing.multi.label": "Zaznaczone rysunki",
     "drawing.multi.selected": "Zaznaczone: {count}",
     "drawing.multi.group": "Grupuj",
@@ -268,6 +340,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Skrót Alt+{key}",
   },
   "pt-BR": {
+    "drawing.layers.chart": "Camada do gráfico",
+    "drawing.layers.above": "Mover para a frente do gráfico",
+    "drawing.layers.below": "Mover para trás do gráfico",
+    "drawing.layers.move": "Arraste ou use ↑ ↓ para reordenar",
     "drawing.multi.label": "Desenhos selecionados",
     "drawing.multi.selected": "{count} selecionados",
     "drawing.multi.group": "Agrupar",
@@ -282,6 +358,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Atalho Alt+{key}",
   },
   "pt-PT": {
+    "drawing.layers.chart": "Camada do gráfico",
+    "drawing.layers.above": "Mover para a frente do gráfico",
+    "drawing.layers.below": "Mover para trás do gráfico",
+    "drawing.layers.move": "Arraste ou utilize ↑ ↓ para reordenar",
     "drawing.multi.label": "Desenhos selecionados",
     "drawing.multi.selected": "{count} selecionados",
     "drawing.multi.group": "Agrupar",
@@ -296,6 +376,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Atalho Alt+{key}",
   },
   ro: {
+    "drawing.layers.chart": "Stratul graficului",
+    "drawing.layers.above": "Mută în fața graficului",
+    "drawing.layers.below": "Mută în spatele graficului",
+    "drawing.layers.move": "Trage sau folosește ↑ ↓ pentru reordonare",
     "drawing.multi.label": "Desene selectate",
     "drawing.multi.selected": "{count} selectate",
     "drawing.multi.group": "Grupează",
@@ -310,6 +394,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Comandă rapidă Alt+{key}",
   },
   ru: {
+    "drawing.layers.chart": "Слой графика",
+    "drawing.layers.above": "Переместить перед графиком",
+    "drawing.layers.below": "Переместить за график",
+    "drawing.layers.move": "Измените порядок перетаскиванием или клавишами ↑ ↓",
     "drawing.multi.label": "Выбранные рисунки",
     "drawing.multi.selected": "Выбрано: {count}",
     "drawing.multi.group": "Сгруппировать",
@@ -324,6 +412,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Сочетание Alt+{key}",
   },
   sv: {
+    "drawing.layers.chart": "Diagramlager",
+    "drawing.layers.above": "Flytta framför diagrammet",
+    "drawing.layers.below": "Flytta bakom diagrammet",
+    "drawing.layers.move": "Dra eller använd ↑ ↓ för att ändra ordning",
     "drawing.multi.label": "Markerade ritningar",
     "drawing.multi.selected": "{count} markerade",
     "drawing.multi.group": "Gruppera",
@@ -338,6 +430,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Kortkommando Alt+{key}",
   },
   th: {
+    "drawing.layers.chart": "เลเยอร์กราฟ",
+    "drawing.layers.above": "ย้ายไปด้านหน้ากราฟ",
+    "drawing.layers.below": "ย้ายไปด้านหลังกราฟ",
+    "drawing.layers.move": "ลากหรือใช้ ↑ ↓ เพื่อจัดลำดับ",
     "drawing.multi.label": "ภาพวาดที่เลือก",
     "drawing.multi.selected": "เลือก {count} รายการ",
     "drawing.multi.group": "จัดกลุ่ม",
@@ -352,6 +448,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · ทางลัด Alt+{key}",
   },
   tr: {
+    "drawing.layers.chart": "Grafik katmanı",
+    "drawing.layers.above": "Grafiğin önüne taşı",
+    "drawing.layers.below": "Grafiğin arkasına taşı",
+    "drawing.layers.move": "Sıralamak için sürükleyin veya ↑ ↓ kullanın",
     "drawing.multi.label": "Seçili çizimler",
     "drawing.multi.selected": "{count} seçili",
     "drawing.multi.group": "Grupla",
@@ -366,6 +466,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Kısayol Alt+{key}",
   },
   uk: {
+    "drawing.layers.chart": "Шар графіка",
+    "drawing.layers.above": "Перемістити перед графіком",
+    "drawing.layers.below": "Перемістити за графік",
+    "drawing.layers.move": "Змініть порядок перетягуванням або клавішами ↑ ↓",
     "drawing.multi.label": "Вибрані малюнки",
     "drawing.multi.selected": "Вибрано: {count}",
     "drawing.multi.group": "Згрупувати",
@@ -380,6 +484,10 @@ export const drawingSelectionMessages: Readonly<Record<CatalogLocale, DrawingSel
     "drawing.favorites.button": "{tool} · Сполучення Alt+{key}",
   },
   vi: {
+    "drawing.layers.chart": "Lớp biểu đồ",
+    "drawing.layers.above": "Đưa lên trước biểu đồ",
+    "drawing.layers.below": "Đưa ra sau biểu đồ",
+    "drawing.layers.move": "Kéo hoặc dùng ↑ ↓ để sắp xếp lại",
     "drawing.multi.label": "Hình vẽ đã chọn",
     "drawing.multi.selected": "Đã chọn {count}",
     "drawing.multi.group": "Nhóm",

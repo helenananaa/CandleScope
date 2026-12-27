@@ -49,6 +49,7 @@ export interface ClearDrawingsCommand {
 
 export interface ReorderDrawingsCommand {
   readonly order: readonly string[];
+  readonly chartIndex?: number;
   readonly type: "reorder";
 }
 
@@ -81,6 +82,7 @@ interface MutableDrawingDraft {
   changed: boolean;
   entities: Map<string, DrawingEntity>;
   zOrder: string[];
+  chartIndex: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -115,6 +117,7 @@ function applyCreate(draft: MutableDrawingDraft, command: CreateDrawingCommand):
   }
   draft.entities.set(entity.id, entity);
   draft.zOrder.splice(at, 0, entity.id);
+  if (at < draft.chartIndex) draft.chartIndex += 1;
   draft.changed = true;
 }
 
@@ -161,6 +164,7 @@ function applyDelete(draft: MutableDrawingDraft, command: DeleteDrawingCommand):
   draft.entities.delete(command.id);
   const index = draft.zOrder.indexOf(command.id);
   if (index >= 0) draft.zOrder.splice(index, 1);
+  if (index >= 0 && index < draft.chartIndex) draft.chartIndex -= 1;
   draft.changed = true;
 }
 
@@ -168,6 +172,7 @@ function applyClear(draft: MutableDrawingDraft): void {
   if (draft.entities.size === 0) return;
   draft.entities.clear();
   draft.zOrder.length = 0;
+  draft.chartIndex = 0;
   draft.changed = true;
 }
 
@@ -180,7 +185,12 @@ function applyReorder(draft: MutableDrawingDraft, command: ReorderDrawingsComman
     throw new TypeError("drawing reorder must be an exact entity-id permutation");
   }
   const order = orderValue as string[];
-  if (order.every((id, index) => draft.zOrder[index] === id)) return;
+  const chartIndex = command.chartIndex === undefined ? draft.chartIndex : command.chartIndex;
+  if (!Number.isSafeInteger(chartIndex) || chartIndex < 0 || chartIndex > order.length) {
+    throw new RangeError("Chart layer index is outside the drawing order");
+  }
+  if (chartIndex === draft.chartIndex && order.every((id, index) => draft.zOrder[index] === id)) return;
+  draft.chartIndex = chartIndex;
   draft.zOrder = [...order];
   draft.changed = true;
 }
@@ -229,6 +239,7 @@ export function applyDrawingCommands(
     changed: false,
     entities: new Map(document.entities),
     zOrder: [...document.zOrder],
+    chartIndex: document.chartIndex,
   };
   for (let index = 0; index < commands.length; index += 1) {
     try {
@@ -239,7 +250,7 @@ export function applyDrawingCommands(
   }
   if (!draft.changed) return Object.freeze({ changed: false, document, ok: true });
   try {
-    const next = commitDrawingDocumentDraft(document, draft.entities, draft.zOrder);
+    const next = commitDrawingDocumentDraft(document, draft.entities, draft.zOrder, draft.chartIndex);
     if (!fitsDrawingStorageBudget(next)) {
       return fail(document, commands.length - 1, "drawing document exceeds storage limits or cannot be encoded");
     }

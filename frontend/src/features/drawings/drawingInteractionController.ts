@@ -1,7 +1,8 @@
-import { drawingObjectOrder } from "./drawingObjectApi.js";
+import { drawingLayerOrder } from "./drawingObjectApi.js";
 import { projectStrokeForDrag, type SavedStroke } from "./interaction/freehandDrag.js";
 import { drawingToolForSavedObject, isAutomaticObjectEditing, rememberAutomaticObjectTool, automaticObjectTool, clearAutomaticObjectTool } from "./drawingAutoSelection.js";
 import type { DrawingObjectApi } from "./drawingObjectApi.js";
+import type { DrawingContextMenu } from "./DrawingLayerMenu.js";
 import { drawingVisibleAtInterval } from "./drawingVisibility.js";
 // Moved to interaction/dynamicDraftDecorations.ts; re-exported for existing callers.
 export {
@@ -1066,8 +1067,8 @@ export interface DrawingInteractionRuntime extends DrawingObjectApi {
   primitivesRef: MutableRefObject<DrawingPrimitive[]>;
   selectedPrimId: string | null;
   selectedDrawingMeta: SelectedDrawingMeta | null;
-  pathMenu: Readonly<{ x: number; y: number; vertex: boolean; disabled: boolean; apply(): void }> | null;
-  closePathMenu(): void;
+  drawingMenu: DrawingContextMenu | null;
+  closeDrawingMenu(): void;
   selectedDrawingSettingsRequest: Readonly<{ id: string; revision: number }> | null;
   subscribeVisibleScenePublication(
     listener: (stamp: DrawingCommittedPaintTicket) => void,
@@ -1323,9 +1324,9 @@ export function useDrawing({
       ? { mutatePrimitiveVisualState: false }
       : { onSelectionChange: notifyDrawingSceneInvalidation }),
   });
-  const [pathMenu, setPathMenu] = useState<DrawingInteractionRuntime["pathMenu"]>(null);
-  const closePathMenu = useCallback(() => setPathMenu(null), []);
-  useEffect(closePathMenu, [closePathMenu, symbol, drawingInterval, drawingCoordinateKey, activeTool, readOnly]);
+  const [drawingMenu, setDrawingMenu] = useState<DrawingContextMenu | null>(null);
+  const closeDrawingMenu = useCallback(() => setDrawingMenu(null), []);
+  useEffect(closeDrawingMenu, [closeDrawingMenu, symbol, drawingInterval, drawingCoordinateKey, activeTool, readOnly]);
 
   const [selectedDrawingSettingsRequest, setSelectedDrawingSettingsRequest] = useState<
     Readonly<{ id: string; revision: number }> | null
@@ -1682,6 +1683,7 @@ export function useDrawing({
     getSceneScreenHandles: getPaneSceneScreenHandles,
     getSavedDrawing,
     getObjectDocument,
+    previewSceneOrder,
     subscribeObjectDocument,
     getLegacyPrimitiveRuntimeEvidence,
     getActiveDocumentTarget,
@@ -4672,10 +4674,25 @@ export function useDrawing({
     handleMouseUp();
   }, [handleMouseUp, interactionSurfaceMode, multiSelection]);
 
-  // Finish a path at its last fixed vertex. Other pending placements cancel.
+  const previewLayerOrder = useCallback<DrawingObjectApi["previewLayerOrder"]>((order, expected) => {
+    if (order && (readOnly || interactionSurfaceMode !== "overlay" || exportVisibilityIntentGate.isLocked())) return;
+    previewSceneOrder(order, expected);
+  }, [readOnly, interactionSurfaceMode, exportVisibilityIntentGate, previewSceneOrder]);
+
+  const reorderObject = useCallback<DrawingObjectApi["reorderObject"]>((id, placement, expected) => {
+    if (readOnly || interactionSurfaceMode !== "overlay" || (expected && getObjectDocument() !== expected)
+      || !prepareTerminalTextMutation()) return false;
+    const document = getObjectDocument();
+    if (expected && document !== expected) return false;
+    const command = drawingLayerOrder(document, id, placement);
+    if (!command) return false;
+    if (command.order === document.zOrder && command.chartIndex === document.chartIndex) return true;
+    return !!persistSceneCommands([command])?.committed;
+  }, [readOnly, interactionSurfaceMode, prepareTerminalTextMutation, getObjectDocument, persistSceneCommands]);
 
   const handleContextMenu = useCallback(
     (e: MouseEvent) => {
+      // Finish a path at its last fixed vertex. Other pending placements cancel.
       const tool = activeToolRef.current;
       if ((isTwoPointCreationTool(tool) || isAxisLineToolId(tool)) && anchorDataRef.current) {
         e.preventDefault();
@@ -4688,31 +4705,37 @@ export function useDrawing({
       const pos = getChartPos(e);
       if (!pos || !isInsideDrawingPanePlot(pos)) return;
       const hit = hitTestInteractive(pos.x, pos.y);
-      if (!hit || !isDrawingEntityHit(hit) || hit.saved.type !== "path" || !hit.saved.id) return;
+      if (!hit || !isDrawingEntityHit(hit) || !hit.saved.id) return;
       const saved = hit.saved, id = hit.saved.id;
-      const captured = getObjectDocument().entities.get(id);
+      const document = getObjectDocument();
+      const captured = document.entities.get(id);
+      if (!captured) return;
+      e.preventDefault();
+      e.stopPropagation();
+      selectPrimitive(id);
+      const menu = { x: e.clientX, y: e.clientY, id, document };
+      if (saved.type !== "path") {
+        setDrawingMenu(menu);
+        return;
+      }
       const index = hit.pointIndex ?? -1;
       const vertex = index >= 0;
       let insert: DrawingDataPoint | null = null;
       let segment = -1;
       if (!vertex) {
         const match = /^segment-(\d+)$/.exec(hit.zone ?? "");
-        if (!match) return;
+        if (!match) return setDrawingMenu(menu);
         segment = Number(match[1]);
         const start = saved.dataPoints[segment], end = saved.dataPoints[segment + 1];
         const a = start && dataToScreen(start), b = end && dataToScreen(end);
-        if (!a || !b) return;
+        if (!a || !b) return setDrawingMenu(menu);
         const dx = b.x - a.x, dy = b.y - a.y, length2 = dx * dx + dy * dy;
         const t = length2 ? Math.max(0, Math.min(1, ((pos.x - a.x) * dx + (pos.y - a.y) * dy) / length2)) : 0;
         insert = screenToDrawingData(a.x + t * dx, a.y + t * dy, { snap: drawingSnapEnabledRef.current && !e.altKey });
-        if (!insert) return;
+        if (!insert) return setDrawingMenu(menu);
       }
-      e.preventDefault();
-      e.stopPropagation();
-      selectPrimitive(id);
-      setPathMenu({ x: e.clientX, y: e.clientY, vertex, disabled: !!saved.locked || (vertex && saved.dataPoints.length <= 2),
+      setDrawingMenu({ ...menu, path: { vertex, disabled: !!saved.locked || (vertex && saved.dataPoints.length <= 2),
         apply() {
-          closePathMenu();
           if (saved.locked || !prepareTerminalTextMutation() || getObjectDocument().entities.get(id) !== captured) return;
           const points = [...saved.dataPoints];
           if (vertex && points.length > 2) points.splice(index, 1);
@@ -4722,9 +4745,9 @@ export function useDrawing({
           const commands = drawingCommandsForSavedDrawing(candidate, { type: "update", geometryCommand: "resize" });
           if (commands && persistSceneCommands(commands)?.committed) selectPrimitive(id);
         },
-      });
+      } });
     },
-    [readOnly, interactionSurfaceMode, finishPath, removePreview, closePathMenu, prepareUserMutationScope, prepareTerminalTextMutation,
+    [readOnly, interactionSurfaceMode, finishPath, removePreview, prepareUserMutationScope, prepareTerminalTextMutation,
       getChartPos, isInsideDrawingPanePlot, hitTestInteractive, getObjectDocument, dataToScreen, screenToDrawingData,
       persistSceneCommands, selectPrimitive],
   );
@@ -5268,6 +5291,7 @@ export function useDrawing({
   const prepareExport = useCallback(async (
     options: DrawingExportPrepareOptions = {},
   ): Promise<DrawingExportLease> => {
+    previewSceneOrder(null, getObjectDocument());
     const barrier = exportBarrierRef.current;
     if (!barrier) throw new Error("Drawing export barrier is unavailable");
     const prepareBarrierLease = async (): Promise<DrawingExportLease> => {
@@ -5291,7 +5315,7 @@ export function useDrawing({
     } finally {
       exportRequestRef.current = null;
     }
-  }, []);
+  }, [previewSceneOrder, getObjectDocument]);
 
   // ── Selected-text helpers (consumed by floating format toolbar) ──
 
@@ -5448,15 +5472,6 @@ export function useDrawing({
     selectPrimitive(id);
     return true;
   }, [enterObjectTool, getSavedDrawing, drawingInterval, interactionSurfaceMode, prepareTerminalTextMutation, selectPrimitive]);
-  const reorderObject = useCallback((id: string, placement: "front" | "back") => {
-    if (interactionSurfaceMode !== "overlay" || !prepareTerminalTextMutation()) return false;
-    const document = getObjectDocument();
-    const order = drawingObjectOrder(document, id, placement);
-    if (!order) return false;
-    if (order === document.zOrder) return true;
-    return !!persistSceneCommands([{ type: "reorder", order }])?.committed;
-  }, [interactionSurfaceMode, prepareTerminalTextMutation, getObjectDocument, persistSceneCommands]);
-
   const deleteObject = useCallback((id: string) => {
     if (interactionSurfaceMode !== "overlay" || !getSavedDrawing(id) || !prepareTerminalTextMutation()) return false;
     if (!persistSceneCommands([{ type: "delete", id }])?.committed) return false;
@@ -5621,7 +5636,7 @@ export function useDrawing({
     primitivesRef,
     selectedPrimId,
     selectedDrawingMeta,
-    pathMenu, closePathMenu,
+    drawingMenu, closeDrawingMenu,
     selectedDrawingSettingsRequest,
     // Text editing state (for rendering the inline editor in the component)
     inlineText: draftText ? {
@@ -5654,6 +5669,7 @@ export function useDrawing({
     updateObject,
     deleteObject,
     reorderObject,
+    previewLayerOrder,
     applyObjectCommands,
     isControlReady,
     prepareControl,
