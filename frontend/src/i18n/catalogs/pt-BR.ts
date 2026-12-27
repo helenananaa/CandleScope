@@ -1868,7 +1868,7 @@ export const ptBR = {
   "settings.proxy.strategy": "Estratégia de roteamento",
   "settings.proxy.failover": "Rota principal e reserva",
   "settings.proxy.balanced": "Balanceamento inteligente",
-  "settings.proxy.poolHelp": "REST considera cota e latência. O balanceamento considera capacidade, tráfego recente e filas para assinaturas WebSocket novas ou reconectadas. Assinaturas ativas mantêm a rota. As novas rotas são agrupadas pelo IP de saída detectado pelo ipify. Em caso de dúvida, use {group}. A ordem define a prioridade.",
+  "settings.proxy.poolHelp": "REST considera cota e latência. O balanceamento considera capacidade, tráfego recente e filas para assinaturas WebSocket novas ou reconectadas. Assinaturas ativas mantêm a rota. As novas rotas são agrupadas pelo IP público informado por api64.ipify.org. Você pode ajustar os grupos manualmente. Em caso de dúvida, use {group}. A ordem define a prioridade.",
   "settings.proxy.egressChecking": "Verificando os IPs de saída…",
   "settings.proxy.egressUnverified": "Não foi possível determinar o grupo. Confira manualmente.",
   "settings.proxy.route": "Rota {index}",
