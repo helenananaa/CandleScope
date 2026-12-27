@@ -13,6 +13,7 @@ import AccountFeeRates from "./AccountFeeRates.js";
 import AccountFunding from "./AccountFunding.js";
 import { accountErrorHelp } from "./accountErrors.js";
 import { balanceDetails, balanceMargin, positionMargin } from "./accountMargin.js";
+import { keyedOverviewRows } from "./overviewRows.js";
 import { accountFreshness, formatAccountAge, type AccountSnapshotKind } from "./accountFreshness.js";
 import type { LinkedNoteRequest } from "./journalDraft.js";
 import { AccountApiError, accountSession, getAccountFacts,
@@ -178,7 +179,7 @@ export default function ReadOnlyAccountDock({ height, onRequestClose, trading }:
           <h4>{t("account.positions", {}, locale)}</h4>
           {snapshotLine("positions")}
           {!positionData.length && <p className="readonly-account-empty">{t("account.empty", {}, locale)}</p>}
-          {positionData.map((item, index) => { const risk = positionMargin(item); return <article className="readonly-account-card" data-stale={staleCard("positions")} key={`${scalar(item.positionId)}:${index}`}><strong>{scalar(item.instrument)} · {leg(item.positionSide)}</strong><dl>
+          {keyedOverviewRows(positionData, "positionId").map(({ item, key }) => { const risk = positionMargin(item); return <article className="readonly-account-card" data-stale={staleCard("positions")} key={key}><strong>{scalar(item.instrument)} · {leg(item.positionSide)}</strong><dl>
             {pair("account.contracts", item.contracts)}{pair("account.entry", item.entryPrice)}{pair("account.mark", item.markPrice)}{pair("account.pnl", item.unrealizedPnl, unit(item.settleCurrency))}
             {pair("account.marginMode", risk.marginMode && t(`account.marginMode.${risk.marginMode}`, {}, locale))}
             {pair("account.leverage", risk.leverage && `${risk.leverage}×`)}
@@ -189,11 +190,11 @@ export default function ReadOnlyAccountDock({ height, onRequestClose, trading }:
           <h4>{t("account.openOrders", {}, locale)}</h4>
           {snapshotLine("open_orders")}
           {!openOrders.length && <p className="readonly-account-empty">{t("account.empty", {}, locale)}</p>}
-          {openOrders.map((item, index) => <article className="readonly-account-card" data-stale={staleCard("open_orders")} key={`${scalar(item.orderId)}:${index}`}><strong>{scalar(item.instrument)} · {leg(item.positionSide)}</strong><dl>{pair("account.contracts", item.contracts)}{pair("account.price", item.price)}</dl></article>)}
+          {keyedOverviewRows(openOrders, "orderId").map(({ item, key }) => <article className="readonly-account-card" data-stale={staleCard("open_orders")} key={key}><strong>{scalar(item.instrument)} · {leg(item.positionSide)}</strong><dl>{pair("account.contracts", item.contracts)}{pair("account.price", item.price)}</dl></article>)}
           <h4>{t("account.balance", {}, locale)}</h4><p className="readonly-account-help">{t("account.balanceHelp", {}, locale)}</p>
           {snapshotLine("balances")}
           {balances.length > 0 && <p className="readonly-account-help">{t("account.marginHelp", {}, locale)}</p>}
-          {balances.map((item, index) => { const margin = balanceMargin(item); return <article className="readonly-account-card" data-stale={staleCard("balances")} key={`${scalar(item.ccy)}:${index}`}><strong>{scalar(item.ccy)}</strong><dl>{pair("account.equity", item.eq)}{pair("account.cash", item.cashBal)}
+          {keyedOverviewRows(balances, "ccy").map(({ item, key }) => { const margin = balanceMargin(item); return <article className="readonly-account-card" data-stale={staleCard("balances")} key={key}><strong>{scalar(item.ccy)}</strong><dl>{pair("account.equity", item.eq)}{pair("account.cash", item.cashBal)}
             {pair("account.availableMargin", margin.availableMargin, margin.availableMargin ? unit(margin.currency) : "")}
             {pair("account.exchangeTime", date(margin.updatedMs))}</dl></article>; })}
           {status && <AccountFeeRates snapshots={status.snapshots} locale={locale} date={date} />}
