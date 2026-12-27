@@ -103,10 +103,10 @@
   border-radius: 50%;
   background: var(--text-muted);
 }
-.ob-status-live { color: var(--wl-up-text); }
+.ob-status-live { color: var(--text-success); }
 .ob-status-live .ob-status-dot {
-  background: var(--wl-up-color);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wl-up-color) 18%, transparent);
+  background: var(--color-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-success) 18%, transparent);
 }
 .ob-status-connecting .ob-status-dot,
 .ob-status-reconnecting .ob-status-dot {
@@ -168,7 +168,7 @@
   user-select: none;
 }
 .ob-column-header span:not(:first-child),
-.ob-level-row span:not(:first-child) {
+.ob-level-row span:not(.ob-price, .ob-depth-bar) {
   text-align: right;
 }
 .ob-book-scroll {
@@ -209,9 +209,18 @@
 }
 .ob-level-row:hover { background: var(--surface-hover); }
 .ob-level-row > span:not(.ob-depth-bar) { position: relative; z-index: 1; }
-.ob-level-row .ob-price { text-align: left; }
-.ob-ask .ob-price { color: var(--wl-down-text); }
-.ob-bid .ob-price { color: var(--wl-up-text); }
+.ob-ask { --ob-price-ink: var(--wl-down-on-tint); }
+.ob-bid { --ob-price-ink: var(--wl-up-on-tint); }
+.ob-level-row .ob-price {
+  text-align: left;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--ob-price-ink);
+}
+/* Hover and the longest depth bars can overlap the price. */
+.ob-level-row:hover .ob-price {
+  color: color-mix(in srgb, var(--ob-price-ink) 96%, var(--text-primary));
+}
 .ob-depth-bar {
   position: absolute;
   inset: 1px 0 1px auto;

@@ -62,7 +62,7 @@
   --text-up: var(--candle-up);
   --text-down: var(--candle-down);
 
-  /* The watchlist maps these hues to either direction via the user's settings. */
+  /* The market rail maps these hues to either direction via the user's settings. */
   --quote-green: #2ad67d;
   --quote-red: #ff606b;
   --quote-green-hover: var(--quote-green);

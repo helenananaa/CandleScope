@@ -113,7 +113,7 @@ const TapeRow = React.memo(function TapeRow({
       <span className="tf-tape-side" aria-label={trade.aggressorSide === "buy" ? t("trade.buy") : t("trade.sell")}>
         {trade.aggressorSide === "buy" ? "B" : "S"}
       </span>
-      <span>{formatPrice(trade.price)}</span>
+      <span className="tf-tape-price">{formatPrice(trade.price)}</span>
       <span>{formatQuantity(trade.quantity)}</span>
       <span>{formatNotional(trade.quoteQuantity)}</span>
       <time dateTime={new Date(trade.tradeTimeMs).toISOString()}>{formatTapeTime(trade.tradeTimeMs, timezone)}</time>
@@ -183,7 +183,7 @@ function TradeFlowTape({ runtime, timezone }: { runtime: TradeFlowRuntime; timez
     <div className="tf-body">
       <TradeFlowSummary snapshot={snapshot} />
       {/* The side column has no heading: its B / S marks are coloured and each has a name, and
-          no language's word for "side" fits its 28 px ("Сторона"). */}
+          the translated label for "side" would not fit in that column. */}
       <div className="tf-tape-header" aria-hidden="true">
         <span /><span>{t("trade.price")}</span><span>{t("trade.qty")}</span><span>{t("trade.notional")}</span><span>{t("trade.time")}</span>
       </div>

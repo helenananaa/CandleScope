@@ -16,6 +16,7 @@ import {
 import { t } from "../i18n/index.js";
 import { useLocale } from "../i18n/useLocale.js";
 import type { MarketRailViewDescriptor } from "./marketRailTypes.js";
+import { marketRailQuoteColors } from "./marketRailQuoteColors.js";
 import { scrollBehavior } from "../utils/reducedMotion.js";
 import { usePhoneLayout } from "./phoneLayout.js";
 
@@ -222,6 +223,7 @@ export default function MarketRightRailFrame({
   }, [panelOpen, phoneSheet]);
 
   const colorVars = useMemo<RailCssVars>(() => ({
+    ...marketRailQuoteColors(upColor, downColor),
     "--wl-up-color": upColor,
     "--wl-down-color": downColor,
     "--market-activity-bar-width": `${MARKET_ACTIVITY_BAR_WIDTH}px`,

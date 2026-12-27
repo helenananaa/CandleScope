@@ -1,6 +1,6 @@
 import { watchlistDisplayName } from "./watchlistDisplayName.js";
 import { sortWatchlists, type WatchlistSortColumn, type WatchlistSortDirection } from "./watchlistSort.js";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t, translateExchangeName, translateMarketType } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { markPerfOnce } from "../../runtime/performance/perfMarks";
@@ -16,7 +16,6 @@ import type {
 import type { SymbolSelection } from "../symbol-search/useSymbolSearchRuntime.js";
 import type { WatchlistRuntime } from "./useWatchlistRuntime.js";
 import { watchlistChanges, type WatchlistPriceStore } from "./watchlistPriceStore.js";
-import { watchlistQuoteColors } from "./watchlistQuoteColors.js";
 import type { SubscriptionTier, WatchlistGroup } from "./watchlistTypes.js";
 import {
   createWatchlistId,
@@ -221,10 +220,9 @@ export default function WatchlistSidebar({
   layout,
   actions,
   priceStore, subscriptionTiers, subscriptionResourceSummaries, onTierChange,
-  onRequestClose, upColor, downColor,
+  onRequestClose,
 }: WatchlistSidebarProps) {
   useLocale();
-  const quoteColors = useMemo<WatchlistCssVars>(() => watchlistQuoteColors(upColor, downColor), [upColor, downColor]);
   const setWatchlists = useCallback((updater: SetStateAction<WatchlistGroup[]>) => {
     if (actions?.setWatchlists) {
       actions.setWatchlists(updater);
@@ -664,7 +662,6 @@ export default function WatchlistSidebar({
     <>
       <div
         className={`watchlist-pane ${sidebarCollapsed ? "collapsed" : ""}`}
-        style={quoteColors}
       >
         {/* ── Header ── */}
         <div className="wl-header">
