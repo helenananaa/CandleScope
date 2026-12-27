@@ -1186,7 +1186,7 @@ function LiveChartCell({
           {chartSession.status.historyIntervalAvailable && !chartSession.status.realtimeIntervalAvailable && (
             <span role="status" className="multi-chart-cell-history-only">{t("interval.historyOnly")}</span>
           )}
-          <span className="multi-chart-cell-market">
+          <span className="multi-chart-cell-market" title={`${chartSession.view.exchange} · ${chartSession.view.marketType}`}>
             {chartSession.view.exchange} · {chartSession.view.marketType}
           </span>
           {sourceMarketData.view.wsStatus === "offline" && (

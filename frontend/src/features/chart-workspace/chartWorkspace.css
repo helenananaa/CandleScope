@@ -103,9 +103,9 @@
 .workspace-split-handle-vertical::after {
   top: 0;
   bottom: 0;
-  left: 50%;
+  left: calc(50% - 0.5px);
   width: 1px;
-  transform: translateX(-50%);
+  background: var(--border-strong);
 }
 .workspace-split-handle-horizontal {
   cursor: row-resize;
@@ -181,9 +181,9 @@
 }
 .multi-chart-cell[data-density="compact"] .multi-chart-cell-market {
   max-width: 70px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.multi-chart-cell:is([data-density="compact"], [data-density="minimal"]) .workspace-cell-link-select > span {
+  display: none;
 }
 .multi-chart-cell[data-density="minimal"] .multi-chart-cell-header {
   height: 24px;
@@ -206,10 +206,6 @@
 }
 .multi-chart-cell[data-density="minimal"] .multi-chart-cell-link {
   margin-left: auto;
-}
-.multi-chart-cell[data-density="minimal"] .multi-chart-cell-link select {
-  width: 36px;
-  padding-inline: 1px;
 }
 .multi-chart-cell[data-density="minimal"] :is(
   .multi-chart-cell-maximize,
@@ -237,6 +233,12 @@
   color: var(--text-warning);
 }
 .multi-chart-cell-market {
+  /* Give the group selector its natural width before filling the remaining space. */
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-muted);
   text-transform: uppercase;
 }
@@ -1020,6 +1022,17 @@
   max-width: 100%;
   border: 0;
   font-family: inherit;
+}
+.multi-chart-cell-header .workspace-cell-link-select {
+  height: 20px;
+  padding-block: 0;
+}
+.multi-chart-cell-header .workspace-cell-link-select select {
+  height: 100%;
+  min-height: 0;
+  padding-inline: 0;
+  gap: 4px;
+  background: transparent;
 }
 .workspace-link-members fieldset {
   min-width: 0;

@@ -10,6 +10,11 @@ import { enabledCapabilities } from "../features/replay/__tests__/fixtures.js";
 import { parseReplayCapabilities } from "../features/replay/replayParser.js";
 import { CHART_APPEARANCE_OFFER_KEY } from "../features/settings/chartAppearanceSettings.js";
 import { t } from "../i18n/index.js";
+import { createDefaultChartWorkspace } from "../features/chart-workspace/chartWorkspaceStorage.js";
+import { createChartWorkspaceLayoutTree } from "../features/chart-workspace/chartWorkspaceLayout.js";
+import WorkspaceLayoutTree from "../features/chart-workspace/WorkspaceLayoutTree.js";
+import WorkspaceCellLinkSelect from "../features/chart-workspace/WorkspaceCellLinkSelect.js";
+import "../index.css";
 
 const frame = () => new Promise(requestAnimationFrame);
 const settle = async () => { await frame(); await frame(); await frame(); };
@@ -92,6 +97,43 @@ export async function checkWorkspaceAlerts() {
     const deadline = performance.now() + 3500;
     while (host.textContent !== "enabled" && performance.now() < deadline) await frame();
     if (host.textContent !== "enabled" || calls !== 2) failures.push("capability did not recover");
+
+    const workspace = createDefaultChartWorkspace();
+    workspace.cells["cell-1"]!.linkGroupId = null;
+    flushSync(() => root.render(
+      <div style={{ width: 960, height: 320 }}>
+        <WorkspaceLayoutTree tree={createChartWorkspaceLayoutTree("split-vertical")} maximizedCellId={null}
+          onSplitRatioChange={() => {}} onCellDrop={() => {}}
+          renderCell={(cellId) => (
+            <div className="multi-chart-cell" data-density={cellId === "cell-1" ? "minimal" : "compact"}>
+              <header className="multi-chart-cell-header">
+                <span className="multi-chart-cell-market">
+                  {workspace.cells[cellId]!.session.exchange} · {workspace.cells[cellId]!.session.marketType}
+                </span>
+                <WorkspaceCellLinkSelect document={workspace} cellId={cellId} disabled={false}
+                  onChange={() => {}} onCreate={() => {}} />
+                <span aria-hidden="true" style={{ flex: "0 0 320px" }} />
+              </header>
+            </div>
+          )} />
+      </div>,
+    ));
+    await settle();
+    const pills = host.querySelectorAll(".workspace-cell-link-select");
+    if (pills.length !== 2) failures.push("missing chart link controls");
+    for (const pill of pills) {
+      const header = pill.parentElement!.getBoundingClientRect();
+      const rect = pill.getBoundingClientRect();
+      const control = pill.querySelector("select")!;
+      const select = control.getBoundingClientRect();
+      if (rect.height <= 0 || rect.top <= header.top || rect.bottom >= header.bottom
+        || select.top < rect.top || select.bottom > rect.bottom
+        || control.scrollWidth > control.clientWidth) failures.push("clipped chart link control");
+    }
+    const splitter = host.querySelector<HTMLElement>(".workspace-split-handle-vertical")!;
+    const divider = getComputedStyle(splitter, "::after");
+    if (divider.backgroundColor === "rgba(0, 0, 0, 0)" || parseFloat(divider.height) < splitter.clientHeight
+      || parseFloat(divider.width) >= splitter.clientWidth) failures.push("missing or oversized column divider");
     if (failures.length) throw new Error(failures.join(", "));
     return { passed: true };
   } finally {
