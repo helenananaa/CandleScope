@@ -61,8 +61,11 @@ class SnapshotStore:
             os.replace(name, self.root / revision)
         finally:
             Path(name).unlink(missing_ok=True)
+        # The node key includes both source and name. Its prefix alone is shared
+        # by every node in the subscription, and the revision changes on refresh.
         return [{"id": "sub_" + key, "name": node["name"], "url": f"mihomo://{revision}/{key}",
-                 "egress_group": "shared", "enabled": True} for key, node in nodes.items()]
+                 "egress_group": "exit_" + hashlib.sha256(key.encode()).hexdigest()[:12],
+                 "enabled": True} for key, node in nodes.items()]
 
     def read(self, revision):
         if not re.fullmatch("[0-9a-f]{64}", revision):

@@ -82,6 +82,7 @@ async def world(tmp_path, monkeypatch):
         chosen = {key: node for key, node in nodes.items() if node["name"] in ("first", "second")}
         rows = store.save(SOURCE, chosen)
         rows[0]["max_concurrency"] = 1
+        rows[0]["egress_group"] = "verified"
         manual = {"id": "manual", "name": "manual", "url": "http://127.0.0.1:7890", "egress_group": "shared", "enabled": True}
         saved = await cli.put("", json={"mode": "pool", "routes": [rows[0], manual, rows[1]]}, follow_redirects=True)
         assert saved.status_code == 200
@@ -111,6 +112,8 @@ async def test_changed_chosen_nodes_follow_the_provider_and_nothing_is_added(wor
     after = routes()
     assert [r["id"] for r in after] == [r["id"] for r in before]  # third is not added
     assert after[1] == before[1] and after[0]["max_concurrency"] == 1
+    assert after[0]["egress_group"] == "verified"
+    assert after[2]["egress_group"] == before[2]["egress_group"]
     assert after[0]["url"] != before[0]["url"] and after[2]["url"] != before[2]["url"]
     assert world["manager"].active.core is core  # Staged in place: unchanged nodes keep connections.
     nodes = core.nodes

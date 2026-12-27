@@ -16,6 +16,7 @@ import logging
 import secrets
 import sys
 import time
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -51,6 +52,7 @@ from app.data_engine.data_manager import (
 logger = logging.getLogger("candlescope.settings")
 
 from app.proxy_subscriptions import api as subscription_api
+from app.proxy_subscriptions.egress import detect_egress_groups
 from app.proxy_subscriptions.runtime import ManagedRoutes, managed
 from app.proxy_subscriptions.source import SubscriptionError
 from app.research_data.access import require_local_research_access
@@ -680,6 +682,36 @@ async def get_proxy_status(request: Request) -> dict:
     return get_proxy_pool().snapshot(config)
 
 
+@router.post("/proxy/egress-groups")
+async def proxy_egress_groups(body: ProxyTestRequest, request: Request) -> dict:
+    """Probe enabled draft routes without changing the live proxy pool."""
+    require_local_research_access(request)
+    if body.mode != "pool":
+        raise HTTPException(400, "Egress detection requires proxy pool mode")
+    return await finish_cleanup(_probe_egress([r for r in body.routes if r["enabled"]]))
+
+
+async def _probe_egress(routes):
+    async with _draft_routes(routes) as endpoints:
+        return {"groups": await detect_egress_groups(endpoints)}
+
+
+@asynccontextmanager
+async def _draft_routes(routes):
+    """Resolve managed references for a single test, isolated from the active pool."""
+    if not any(r["enabled"] and r["url"].startswith("mihomo://") for r in routes):
+        yield routes
+        return
+    draft = ManagedRoutes(managed.store)
+    try:
+        await _blocking(draft.activate, routes)
+        yield [dict(r, url=draft.active.resolve(r["url"])) if r["enabled"] else r for r in routes]
+    except SubscriptionError as exc:
+        raise HTTPException(400, str(exc)) from None
+    finally:
+        await _blocking(draft.close)
+
+
 @router.post("/proxy/test")
 async def test_proxy_connection(body: ProxyTestRequest, request: Request) -> dict:
     """Test proxy connectivity by making requests to all registered exchange APIs.
@@ -696,15 +728,8 @@ async def test_proxy_connection(body: ProxyTestRequest, request: Request) -> dic
 
 
 async def _test_subscription_draft(body, request):
-    draft = ManagedRoutes(managed.store)
-    try:
-        await _blocking(draft.activate, body.routes)
-        routes = [dict(r, url=draft.active.resolve(r["url"])) if r["enabled"] else r for r in body.routes]
+    async with _draft_routes(body.routes) as routes:
         return await _test_proxy_connection(body.model_copy(update={"routes": routes}), request)
-    except SubscriptionError as exc:
-        raise HTTPException(400, str(exc)) from None
-    finally:
-        await _blocking(draft.close)
 
 
 async def _test_proxy_connection(body, request):

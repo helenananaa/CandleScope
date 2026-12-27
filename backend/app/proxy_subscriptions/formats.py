@@ -124,6 +124,29 @@ def _transport(node, network, *, path=None, host=None, service=None, header=None
     return False
 
 
+def valid_obfs_options(options):
+    """Mihomo's built-in simple-obfs only. Never accept commands or extra headers."""
+    if not isinstance(options, dict) or options.keys() != {"mode", "host"}:
+        return False
+    host = options["host"]
+    return (options["mode"] in ("http", "tls") and isinstance(host, str)
+            and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}", host) is not None)
+
+
+def _ss_obfs(value):
+    plugin, *parts = value.rstrip(";").split(";")
+    if plugin not in ("obfs-local", "obfs"):
+        return None
+    names = {"obfs": "mode", "obfs-host": "host"}
+    options = {}
+    for part in parts:
+        key, sep, arg = part.partition("=")
+        if not sep or key not in names or names[key] in options:
+            return None
+        options[names[key]] = arg
+    return options if valid_obfs_options(options) else None
+
+
 def _ss(link):
     rest, _, fragment = link[len("ss://"):].partition("#")
     if "@" not in rest:  # Legacy form: Base64 of method:password@host:port.
@@ -133,10 +156,17 @@ def _ss(link):
     plain = unquote(secret)
     method, _, password = (plain if ":" in plain else _base64_text(secret)).partition(":")
     parts = urlsplit("//" + address)
-    if _query(parts).get("plugin") or not method or not password:
-        return None  # Plugins (obfs, v2ray-plugin) have no allowlisted fields.
+    if not method or not password:
+        return None
     server, port = _address(parts)
-    return _named({"type": "ss", "server": server, "port": port, "cipher": method, "password": password}, fragment)
+    node = {"type": "ss", "server": server, "port": port, "cipher": method, "password": password}
+    plugins = [v for k, v in parse_qsl(parts.query, keep_blank_values=True) if k == "plugin"]
+    if plugins:
+        options = _ss_obfs(plugins[0]) if len(plugins) == 1 else None
+        if options is None:
+            return None
+        node.update({"plugin": "obfs", "plugin-opts": options})
+    return _named(node, fragment)
 
 
 def _vmess(link):
