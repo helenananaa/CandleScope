@@ -238,6 +238,7 @@ STAGES = {
         "test_platform_marketplace_migration.py", "test_plugin_center.py",
         "test_plugin_github_import_v3.py", "test_plugin_integration_gateway_v2.py",
         "test_unified_marketplace.py", "test_plugin_marketplace_v2.py",
+        "test_plugin_hybrid_signatures.py", "test_plugin_marketplace_multi_runtime_phase10.py",
         "test_plugin_host_v2.py", "test_plugin_host_architecture.py",
         "test_plugin_capabilities_v2.py",
     ),

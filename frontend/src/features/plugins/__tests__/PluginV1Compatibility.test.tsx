@@ -234,7 +234,7 @@ test("Marketplace v2 renders publisher, maintenance, sandbox, and permission ass
       publisher: {
         publisherId: "candlescope",
         displayName: "CandleScope Official",
-        keyId: `ed25519:${"e".repeat(64)}`,
+        keyId: `hybrid1:${"e".repeat(64)}`,
         status: "active",
         verificationTier: "official",
       },
@@ -255,7 +255,7 @@ test("Marketplace v2 renders publisher, maintenance, sandbox, and permission ass
         dependencies: [],
         sha256Sums: `${"9".repeat(64)}  aho.cspkg\n`,
         sha256SumsSha256: `sha256:${"6".repeat(64)}`,
-        publisherKeyId: `ed25519:${"e".repeat(64)}`,
+        publisherKeyId: `hybrid1:${"e".repeat(64)}`,
         minimumHostVersion: "0.4.0",
         rolloutStage: "preview",
         officialMaintained: true,

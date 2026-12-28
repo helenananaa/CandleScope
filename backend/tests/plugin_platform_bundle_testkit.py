@@ -188,6 +188,7 @@ def _transcript_for_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
 def build_hello_platform_bundle(
     directory: Path,
     *,
+    plugin_id: str | None = None,
     version: str = "0.1.0",
     bad_second_entrypoint: bool = False,
     required_permission: bool = False,
@@ -202,6 +203,8 @@ def build_hello_platform_bundle(
         required_permission=required_permission,
         required_symbols=required_symbols,
     )
+    if plugin_id is not None:
+        manifest["plugin"]["id"] = plugin_id
     transcript = _transcript_for_manifest(manifest) if manifest["probes"] else None
     source = directory / "source"
     (source / "wheels").mkdir(parents=True)

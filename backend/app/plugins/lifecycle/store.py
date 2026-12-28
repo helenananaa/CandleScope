@@ -36,6 +36,8 @@ from app.plugins.security.storage import (
     security_lock,
 )
 
+from ..signatures import SignatureError
+from ..trust import PluginTrust
 from . import grants
 from .appearance import APPEARANCE_KINDS, appearance_kind
 from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
@@ -94,16 +96,36 @@ class PackageStore:
 
     Callers must authenticate management actions before invoking mutations. The
     acknowledgement binds reviewed bytes/trust; it is not an authentication token.
-    No default path, environment toggle, production API or executable is installed.
+    Development exceptions are restricted and require a fresh explicit approval.
     """
 
-    def __init__(self, root: Path | str):
+    def __init__(self, root: Path | str, *, trust: PluginTrust | None = None):
         configured = Path(root).absolute()
         self.root = configured.parent.resolve() / configured.name
         self.packages = self.root / "packages"
         self.registry = self.root / "registry.json"
         self.journal = self.root / "transaction.json"
         self.lock = self.root / "owner.lock"
+        self.development = os.environ.get("CANDLESCOPE_PLUGIN_DEVELOPMENT") == "1"
+        self._trust = trust
+
+    @property
+    def trust(self) -> PluginTrust:
+        if self._trust is None:
+            self._trust = PluginTrust.load()
+        return self._trust
+
+    def _admit(self, package: VerifiedPackage, *, record=None, marketplace=None) -> None:
+        if record is not None:
+            marketplace = record.get("marketplace")
+        try:
+            self.trust.admit(
+                package,
+                marketplace=marketplace,
+                development=self.development and (record is None or record.get("development") is True),
+            )
+        except SignatureError as exc:
+            raise LifecycleError(str(exc)) from exc
 
     def _check_path(self, path: Path) -> None:
         try:
@@ -271,7 +293,10 @@ class PackageStore:
         if (
             not isinstance(record, dict)
             or not fields <= record.keys()
-            or record.keys() - fields - {"marketplace"}
+            or record.keys() - fields - {"marketplace", "development"}
+            or ("development" in record and (
+                record["development"] is not True or record["trust"] != "restricted" or "marketplace" in record
+            ))
             or not _sha256(record["packageSha256"])
             or type(record["enabled"]) is not bool
             or record["trust"] not in ("restricted", "full-trust")
@@ -349,6 +374,11 @@ class PackageStore:
             package = self._verified(record["packageSha256"], cache)
             if isinstance(package, Exception):
                 failed[plugin_id] = package
+                continue
+            try:
+                self._admit(package, record=record)
+            except LifecycleError as exc:
+                failed[plugin_id] = exc
                 continue
             manifest = package.manifest
             if (
@@ -510,12 +540,17 @@ class PackageStore:
         return result
 
     def stage(
-        self, source: Path | str, *, marketplace_digest: str | None = None
+        self, source: Path | str, *, marketplace_digest: str | None = None,
+        marketplace_publisher: dict[str, str] | None = None,
     ) -> VerifiedPackage:
-        return self.stage_restoring(source, marketplace_digest=marketplace_digest)[0]
+        return self.stage_restoring(
+            source, marketplace_digest=marketplace_digest,
+            marketplace_publisher=marketplace_publisher,
+        )[0]
 
     def stage_restoring(
-        self, source: Path | str, *, marketplace_digest: str | None = None
+        self, source: Path | str, *, marketplace_digest: str | None = None,
+        marketplace_publisher: dict[str, str] | None = None,
     ) -> tuple[VerifiedPackage, bool]:
         """stage(), and whether it wrote back the copy of an installed package.
 
@@ -525,6 +560,11 @@ class PackageStore:
         verified = verify_package(source)
         if marketplace_digest is not None and marketplace_digest != verified.sha256:
             raise LifecycleError("archive does not match its signed marketplace digest")
+        # Compare the *independent* publisher from the authenticated index
+        # with the signer in the bundle before recording any reservation.
+        if (marketplace_publisher is None) != (marketplace_digest is None):
+            raise LifecycleError("a marketplace reservation needs its signed release and publisher")
+        self._admit(verified, marketplace=marketplace_publisher)
         if verified.manifest.host_api_version not in ACTIVATED_API_VERSIONS:
             return verified, False
         with self._locked() as before:
@@ -636,6 +676,16 @@ class PackageStore:
             temporary.unlink(missing_ok=True)
         return staged
 
+    def installed_metadata(self, record: dict) -> tuple[dict, str | None]:
+        """Catalog disabled and blocked installations without treating them as activatable."""
+        with self._locked():
+            package = self._package(record["packageSha256"])
+            try:
+                self._admit(package, record=record)
+            except LifecycleError as exc:
+                return package.manifest.to_wire(), str(exc)
+            return package.manifest.to_wire(), None
+
     def review(self, digest: str) -> dict:
         with self._locked() as state:
             return self._review(self._package(digest), state)
@@ -645,11 +695,21 @@ class PackageStore:
         with self._locked() as state:
             return self._review(package, state)
 
-    @staticmethod
-    def _review(package: VerifiedPackage, state: dict) -> dict:
+    def _review(self, package: VerifiedPackage, state: dict) -> dict:
         capabilities = grants.review(package.manifest)
+        review = package.review()
+        try:
+            if package.sha256 in state.get("marketplacePackages", []):
+                raise LifecycleError("marketplace-owned plugins require marketplace approval")
+            self._admit(package)
+        except LifecycleError as exc:
+            review["activationBlocked"] = str(exc)
+        else:
+            review["publisherVerified"] = package.signer_id is not None
+            if package.signer_id is None:
+                review["development"] = True
         return {
-            **package.review(),
+            **review,
             **({"capabilities": capabilities} if capabilities is not None else {}),
             "registryRevision": state["revision"],
         }
@@ -688,8 +748,12 @@ class PackageStore:
 
     def materialize(self, digest: str) -> tuple[Path, dict[str, str]]:
         """Create a private, complete execution tree from verified bytes, never extractall."""
-        with self._locked():
+        with self._locked() as state:
             verified = self._package(digest)
+            record = state["plugins"].get(verified.manifest.id)
+            if record is None or record["packageSha256"] != digest:
+                record = {}
+            self._admit(verified, record=record)
             runs = self.root / "runs"
             self._check_path(runs)
             runs.mkdir(exist_ok=True)
@@ -707,9 +771,10 @@ class PackageStore:
             root.mkdir()
             try:
                 with zipfile.ZipFile(self._archive(digest)) as archive:
-                    descriptor = loads_strict(archive.read("bundle.json"))
+                    # Use the signed file table from verification, never a
+                    # fresh descriptor read after reopening the archive.
                     files = {}
-                    for name, expected in descriptor["files"].items():
+                    for name, expected in verified.files.items():
                         target = root / name
                         target.parent.mkdir(parents=True, exist_ok=True)
                         actual, size = hashlib.sha256(), 0
@@ -853,7 +918,8 @@ class PackageStore:
     ) -> dict:
         with self._locked() as before:
             after = self._next(before, expected_revision)
-            manifest = self._package(digest).manifest
+            package = self._package(digest)
+            manifest = package.manifest
             if acknowledgement != grants.acknowledgement(manifest, digest):
                 raise LifecycleError(
                     "explicit approval must match reviewed package bytes, trust and capabilities"
@@ -866,7 +932,13 @@ class PackageStore:
                 raise LifecycleError(
                     "marketplace-owned plugins require marketplace approval"
                 )
+            self._admit(package)
+            prior = before["plugins"].get(manifest.id)
+            if package.signer_id is None and prior and not prior.get("development"):
+                raise LifecycleError("development packages cannot replace installed plugins")
             self._set_active(after, manifest, digest)
+            if package.signer_id is None:
+                after["plugins"][manifest.id]["development"] = True
             self._commit(before, after, target=manifest.id)
             return copy.deepcopy(after)
 
@@ -922,7 +994,9 @@ class PackageStore:
                 )
             if digest not in before.get("marketplacePackages", []):
                 raise LifecycleError("marketplace package has not been staged")
-            manifest = self._package(digest).manifest
+            package = self._package(digest)
+            self._admit(package, marketplace=grant)
+            manifest = package.manifest
             previous = before["plugins"].get(manifest.id)
             if previous_generation != (previous and previous["generation"]):
                 raise RevisionConflict("marketplace activation changed since review")

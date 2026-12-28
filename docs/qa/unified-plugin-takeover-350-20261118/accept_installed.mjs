@@ -19,7 +19,7 @@ const cli = (...args) => JSON.parse(execFileSync(python, [
 ], { encoding: "utf8" })).result;
 const stage = (source, label) => {
   const archive = path.join(evidence, label + ".cspkg");
-  cli("build", source, archive);
+  cli("build", source, archive, "--key", path.join(process.env.RUNNER_TEMP, "qa-publisher.key"), "--publisher", "candlescope.official");
   return cli("stage", "--root", store, archive);
 };
 function approve(review) {

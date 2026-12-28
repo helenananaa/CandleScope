@@ -12,7 +12,7 @@ test("packaged smoke waits for initial load before navigating on both launches",
     const output = path.join(root, "evidence");
     const module = path.join(root, "playwright.cjs");
     const setup = path.join(root, "fetch.mjs");
-    writeFileSync(setup, 'globalThis.fetch = async () => new Response(JSON.stringify({ desktop_instance_id: "fixture" }), { status: 200 });\n');
+    writeFileSync(setup, 'globalThis.fetch = async () => new Response(JSON.stringify({ desktop_instance_id: "fixture", unified_plugins: { executors_attached: true, errors: 0 } }), { status: 200 });\n');
     writeFileSync(module, `
       const assert = require("node:assert/strict");
       const path = require("node:path");
@@ -21,6 +21,18 @@ test("packaged smoke waits for initial load before navigating on both launches",
         launches++;
         let loaded = false;
         const resources = path.join(env.CANDLESCOPE_DESKTOP_USER_DATA, "resources");
+        const fs = require("node:fs");
+        const bundles = path.join(resources, "python-runtime", "plugins");
+        const store = path.join(env.CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT, "unified");
+        const plugins = {};
+        fs.mkdirSync(bundles, { recursive: true });
+        fs.mkdirSync(store, { recursive: true });
+        for (const [id, name] of [["candlescope.pine-compat", "pine"], ["candlescope.python-indicator", "python"]]) {
+          const sha256 = "sha256:" + (name === "pine" ? "a" : "b").repeat(64);
+          fs.writeFileSync(path.join(bundles, "unified-" + name + ".json"), JSON.stringify({ sha256 }));
+          plugins[id] = { packageSha256: sha256, enabled: true, generation: name === "pine" ? 1 : 2 };
+        }
+        fs.writeFileSync(path.join(store, "registry.json"), JSON.stringify({ plugins }));
         const page = {
           setDefaultTimeout() {}, setDefaultNavigationTimeout() {},
           async waitForURL(predicate, options) {
@@ -56,6 +68,8 @@ test("packaged smoke waits for initial load before navigating on both launches",
     assert.equal(report.result, "passed");
     assert.equal(report.launches.length, 2);
     assert.equal(report.launches[1].pages.length, 3);
+    assert.equal(report.launches[0].plugins["candlescope.pine-compat"].generation, 1);
+    assert.deepEqual(report.launches[0].plugins, report.launches[1].plugins);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

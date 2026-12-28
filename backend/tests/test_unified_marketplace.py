@@ -67,7 +67,7 @@ def signed_package(
     (source / "sbom/cyclonedx.json").write_bytes(sbom)
     (source / "data.json").write_text(data)
     output = tmp_path / f"{plugin_id}-{version}.cspkg"
-    package = build_package(source, output)
+    package = build_package(source, output, signer=builder.publisher_private_key.bundle_signer(PUBLISHER_ID))
     builder.add_release_statement(
         {
             "pluginId": plugin_id,

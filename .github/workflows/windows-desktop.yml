@@ -26,6 +26,11 @@ on:
   workflow_dispatch:
   # The desktop release workflow builds its Windows installer with this same job.
   workflow_call:
+    secrets:
+      CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY:
+        required: false
+      CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -94,11 +99,19 @@ jobs:
           mkdir -p "$(dirname "$wheel")"
           curl -fsSL --retry 3 -o "$wheel" "$url"
           echo "$sha  $wheel" | sha256sum -c -
-      - name: Package Windows app, installer and ZIP
+      - name: Prepare the standalone runtime and bundled plugins
         run: |
           wheels=(../backend/.cache/ccxt-fork/*/ccxt-*.whl)
           test "${#wheels[@]}" -eq 1
-          CANDLESCOPE_CCXT_WHEEL="${wheels[0]}" npm run desktop:package:win -- --x64
+          CANDLESCOPE_CCXT_WHEEL="${wheels[0]}" npm run desktop:runtime:prepare
+      - name: Sign first-party plugins for a release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY: ${{ secrets.CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY }}
+          CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY: ${{ secrets.CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY }}
+        run: .desktop-runtime/runtime/python/python.exe -I -S -B scripts/desktop_plugin_signatures.py .desktop-runtime/runtime --sign-release
+      - name: Package Windows app, installer and ZIP
+        run: npm run desktop:package:win -- --prepared-runtime --x64
       - name: Check sidecar and retired runtimes with bundled Python
         working-directory: backend
         env:

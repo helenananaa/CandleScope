@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from app.plugins.security.management import LocalManagementGuard
+from app.plugins.trust import PluginTrust
 from app.plugins.marketplace import (
     MarketplaceError,
     MarketplaceRoot,
@@ -137,8 +138,17 @@ def marketplace_roots_from_environment(
                 "PLUGIN_MARKETPLACE_ROOTS_INVALID",
                 "marketplace roots must be a regular file",
             )
-        return load_marketplace_roots_bytes(path.read_bytes())
-    except (OSError, MarketplaceError) as exc:
+        roots = load_marketplace_roots_bytes(path.read_bytes())
+        if roots:
+            policy = PluginTrust.load()
+            for root in roots:
+                if root.key_id not in policy.market_keys or root.key_id in policy.revoked_keys:
+                    raise MarketplaceError(
+                        "PLUGIN_MARKETPLACE_ROOTS_INVALID",
+                        "marketplace root is not an active host authority",
+                    )
+        return roots
+    except (OSError, MarketplaceError, ValueError) as exc:
         raise core_error(
             "PLUGIN_CORE_MARKETPLACE_ROOTS_INVALID",
             "build-pinned marketplace roots could not be loaded",

@@ -36,6 +36,11 @@ on:
       # plugin layer, since the migration checks also read legacy_v2 and the rest.
       - 'backend/app/plugins/**'
       - 'backend/scripts/unified_plugin.py'
+      - '.github/scripts/plugin_qa_keys.py'
+      - 'backend/scripts/plugin_signing.py'
+      - 'backend/app/official-plugin-trust.json'
+      - 'frontend/scripts/desktop_plugin_signatures.py'
+      - 'frontend/scripts/finalize-desktop.cjs'
       - 'backend/ccxt-fork.lock.json'
       - 'docs/qa/unified-installed-processes.cjs'
       - 'docs/qa/unified-installed-processes.test.cjs'
@@ -104,7 +109,11 @@ jobs:
         with:
           version: '0.12.23'
       - name: Install contract dependencies
-        run: python -m pip install fastapi==0.115.6 jsonschema==4.25.1
+        run: python -m pip install fastapi==0.115.6 jsonschema==4.25.1 cryptography==51.0.1
+      - name: Pin throwaway installed-test keys in this disposable checkout
+        run: |
+          python .github/scripts/plugin_qa_keys.py "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/qa-policy.json" backend/app/official-plugin-trust.json
       - name: Build the pinned Rust packages
         id: rust
         run: |
@@ -113,9 +122,10 @@ jobs:
           legacy=examples/plugins/aho-corasick-adapter/Cargo.toml
           cargo fetch --locked --manifest-path "$legacy"
           cargo build --release --locked --offline --manifest-path "$legacy" --target-dir "$RUNNER_TEMP/legacy"
-          python examples/unified-plugins/aho-corasick/build_candidate.py "$RUNNER_TEMP/aho-corasick.cspkg"
+          python examples/unified-plugins/aho-corasick/build_candidate.py "$RUNNER_TEMP/aho-unsigned.cspkg"
+          python backend/scripts/unified_plugin.py sign "$RUNNER_TEMP/aho-unsigned.cspkg" "$RUNNER_TEMP/aho-corasick.cspkg" --key "$RUNNER_TEMP/qa-publisher.key" --publisher candlescope.official
       - name: Build the self-contained Hello Command candidate
-        run: python backend/scripts/unified_plugin.py build examples/unified-plugins/hello-command "$RUNNER_TEMP/hello-command.cspkg"
+        run: python backend/scripts/unified_plugin.py build examples/unified-plugins/hello-command "$RUNNER_TEMP/hello-command.cspkg" --key "$RUNNER_TEMP/qa-publisher.key" --publisher candlescope.official
       - name: Verify the candidate; the source marketplace policy refuses it without isolation
         id: candidate
         run: |
@@ -160,7 +170,8 @@ jobs:
           CANDLESCOPE_QA_PLAYWRIGHT: ${{ runner.temp }}/driver/node_modules/playwright-core
         run: |
           qa=docs/qa/unified-pine-351-20261118
-          python "$qa/build_upgrade.py" "$APP/Contents/Resources/python-runtime/plugins/unified-pine.json" "$RUNNER_TEMP/pine-upgrade.cspkg"
+          python "$qa/build_upgrade.py" "$APP/Contents/Resources/python-runtime/plugins/unified-pine.json" "$RUNNER_TEMP/pine-unsigned.cspkg"
+          python backend/scripts/unified_plugin.py sign "$RUNNER_TEMP/pine-unsigned.cspkg" "$RUNNER_TEMP/pine-upgrade.cspkg" --key "$RUNNER_TEMP/qa-publisher.key" --publisher candlescope.official
           node "$qa/accept_installed.cjs" "$APP" "$OUT/pine.json" "$RUNNER_TEMP/pine-upgrade.cspkg"
       - name: Check out the Platform v2 predecessor that seeds the migration profile
         uses: actions/checkout@v4
@@ -188,7 +199,10 @@ jobs:
           # The predecessor's own SDK comes before the packaged site-packages: the packaged
           # SDK is the one under test and need not keep what the predecessor imports.
           PYTHONPATH="$seed/backend:$seed/packages/candlescope-plugin-sdk/src:$runtime/site-packages" \
-            "$runtime/python/bin/python3" "$seed/$qa/seed_marketplace.py" "$RUNNER_TEMP/marketplace"
+            "$runtime/python/bin/python3" "$seed/$qa/seed_marketplace.py" "$RUNNER_TEMP/single-signature"
+          node "$qa/accept_installed.cjs" "$APP" "$RUNNER_TEMP/single-signature" "$OUT/legacy-blocked.json" --verify-legacy-blocked
+          PYTHONPATH="$GITHUB_WORKSPACE/backend:$GITHUB_WORKSPACE/packages/candlescope-plugin-sdk/src:$runtime/site-packages" \
+            "$runtime/python/bin/python3" "$qa/seed_marketplace.py" "$RUNNER_TEMP/marketplace" --market-key "$RUNNER_TEMP/qa-market.key"
           node "$qa/accept_installed.cjs" "$APP" "$RUNNER_TEMP/marketplace" "$OUT/marketplace.json"
       - name: Check out the qualified predecessor application
         if: github.event_name == 'workflow_dispatch' && inputs.verify_predecessor
@@ -219,7 +233,7 @@ jobs:
           apps=("$previous"/mac*/CandleScope.app)
           test "${#apps[@]}" -eq 1 && test -d "${apps[0]}"
           qa="$GITHUB_WORKSPACE/docs/qa/unified-marketplace-migration-351-20261118"
-          node "$qa/accept_installed.cjs" "${apps[0]}" "$RUNNER_TEMP/marketplace" "$OUT/previous-app.json" --verify-restored-predecessor
+          node "$qa/accept_installed.cjs" "${apps[0]}" "$RUNNER_TEMP/single-signature" "$OUT/previous-app.json" --verify-retained-legacy
       - name: Record what this run did not verify
         if: always()
         env:

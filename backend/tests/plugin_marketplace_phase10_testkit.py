@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping, Sequence
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, canonical_sha256
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from app.plugins.signatures import ALGORITHM
+from scripts.plugin_signing import SigningKey
 
 from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
 from app.plugins.marketplace import MarketplaceRoot, encode_base64url, key_id
@@ -29,15 +29,12 @@ def _digest_bytes(value: bytes) -> str:
     return f"sha256:{hashlib.sha256(value).hexdigest()}"
 
 
-def _public_bytes(private_key: Ed25519PrivateKey) -> bytes:
-    return private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+def _public_bytes(private_key: SigningKey) -> bytes:
+    return private_key.public
 
 
-def _sign(private_key: Ed25519PrivateKey, value: Mapping[str, Any]) -> str:
-    return encode_base64url(private_key.sign(canonical_dumps(value).encode("utf-8")))
+def _sign(private_key: SigningKey, purpose: str, value: Mapping[str, Any]) -> str:
+    return private_key.sign(purpose, canonical_dumps(value).encode("utf-8"))["value"]
 
 
 def _default_runtime_binding(bundle: VerifiedPlatformBundle) -> dict[str, Any]:
@@ -60,13 +57,13 @@ def _default_runtime_binding(bundle: VerifiedPlatformBundle) -> dict[str, Any]:
 
 @dataclass(slots=True)
 class SignedMarketplaceV2Builder:
-    root_private_key: Ed25519PrivateKey
-    publisher_private_key: Ed25519PrivateKey
+    root_private_key: SigningKey
+    publisher_private_key: SigningKey
     releases: list[dict[str, Any]]
 
     @classmethod
     def create(cls) -> "SignedMarketplaceV2Builder":
-        return cls(Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate(), [])
+        return cls(SigningKey.generate(), SigningKey.generate(), [])
 
     @property
     def root(self) -> MarketplaceRoot:
@@ -107,9 +104,9 @@ class SignedMarketplaceV2Builder:
         return {
             **dict(artifact),
             "signature": {
-                "algorithm": "ed25519",
+                "algorithm": ALGORITHM,
                 "keyId": self.publisher["keyId"],
-                "value": _sign(self.publisher_private_key, statement),
+                "value": _sign(self.publisher_private_key, "artifact", statement),
             },
         }
 
@@ -120,9 +117,9 @@ class SignedMarketplaceV2Builder:
             if key not in {"signature", "transparency"}
         }
         release["signature"] = {
-            "algorithm": "ed25519",
+            "algorithm": ALGORITHM,
             "keyId": self.publisher["keyId"],
-            "value": _sign(self.publisher_private_key, statement),
+            "value": _sign(self.publisher_private_key, "release", statement),
         }
         leaf = canonical_sha256(
             {"statement": statement, "signature": release["signature"]}
@@ -269,9 +266,9 @@ class SignedMarketplaceV2Builder:
             statement["sha256Sums"].encode("utf-8")
         )
         signature = {
-            "algorithm": "ed25519",
+            "algorithm": ALGORITHM,
             "keyId": self.publisher["keyId"],
-            "value": _sign(self.publisher_private_key, statement),
+            "value": _sign(self.publisher_private_key, "release", statement),
         }
         leaf = canonical_sha256({"statement": statement, "signature": signature})
         log_index = len(self.releases) + 1
@@ -342,9 +339,9 @@ class SignedMarketplaceV2Builder:
         return {
             **body,
             "signature": {
-                "algorithm": "ed25519",
+                "algorithm": ALGORITHM,
                 "keyId": self.root.key_id,
-                "value": _sign(self.root_private_key, body),
+                "value": _sign(self.root_private_key, "index", body),
             },
         }
 
@@ -354,8 +351,8 @@ class SignedMarketplaceV2Builder:
     def resign_index(self, document: dict[str, Any]) -> bytes:
         body = {key: value for key, value in document.items() if key != "signature"}
         document["signature"] = {
-            "algorithm": "ed25519",
+            "algorithm": ALGORITHM,
             "keyId": self.root.key_id,
-            "value": _sign(self.root_private_key, body),
+            "value": _sign(self.root_private_key, "index", body),
         }
         return canonical_dumps(document).encode("utf-8")

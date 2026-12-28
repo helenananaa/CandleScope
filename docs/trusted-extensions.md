@@ -1,8 +1,8 @@
 # Trusted extensions
 
-CandleScope loads trusted extensions from unified `.cspkg` packages. Install packages from the desktop plugin center and approve the exact archive digest and trust setting. The Trusted extensions panel selects a theme and workspace layout from the enabled packages.
+CandleScope requires both Ed25519 and ML-DSA-65 signatures from a publisher authorized for the plugin ID and trust level. See the [signing and migration guide](plugin-signing_zh.md). Install packages from the desktop plugin center and approve the exact archive digest and trust setting. The Trusted extensions panel selects a theme and workspace layout from the enabled packages.
 
-Two examples are available in [examples/unified-plugins](../examples/unified-plugins/). Build them from the repository root.
+Two examples are available in [examples/unified-plugins](../examples/unified-plugins/). Build unsigned inspection candidates from the repository root. Add the publisher’s signing key and publisher ID with `--key` and `--publisher` before distribution.
 
 ```sh
 python backend/scripts/unified_plugin.py build examples/unified-plugins/paper /tmp/paper.cspkg
@@ -21,7 +21,7 @@ A `data` entry with ID `layout` references a JSON object of schema `candlescope.
 
 Original `.csext` archives and `trusted-extensions-v1/state.json` remain in the profile. The Trusted extensions panel lists those records for review.
 
-- For a package containing only appearance data, choose **Review appearance migration**. CandleScope verifies the original archive digest and prepares a new data-only package. Approve it and select its theme or layout.
+- For an appearance package, install the publisher’s dual-signed release, approve it, then select its theme or layout. The legacy conversion endpoint is retired.
 - For a package containing code, install its updated unified release. Authors should declare each execution entry and every startup factory it replaces. Use `ctx.track` to release owned resources. Current hooks and context contracts are described in the [unified host guide](../backend/app/plugins/lifecycle/README_zh.md).
 
 For recovery, launch the desktop app with `--extensions-safe-mode` or use `--disable-unified-plugin=<package-id>` to persistently disable a specific package and its dependents. Start normally to apply the remaining selections.

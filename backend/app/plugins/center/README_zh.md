@@ -24,7 +24,7 @@ v2 监督器（`plugin_host/supervisor.py`）和贡献管理器（`app/plugin_pl
 - `CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT`：数据目录，默认 `%LOCALAPPDATA%\CandleScope\plugin-platform-v2`。
 - `CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED` 和 `..._MARKETPLACE_ROOTS`：签名
   Marketplace，默认关；默认 `official-marketplace-roots.json` 不含 root，开启但没有 build-pinned
-  root 会失败。Marketplace 只接受统一包，旧格式候选得到 `PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED`（410）。
+  root 会失败。[双签名](../../../../docs/plugin-signing_zh.md)要求市场公钥已随宿主发布且未被撤销。Marketplace 只接受统一包，旧格式候选得到 `PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED`（410）。
 - v2 的 trust、startup allowlist、Runtime Registry 和 trust UX 开关只对运行中的 v2 包有意义，已忽略。
 - Paper 和 Live Broker 已退役（Q2）：开过任一开关、或 Broker 写过 `live-broker-v1/broker-state-v1.json`
   的安装，启动日志写一条 `PLUGIN_TRADING_FOUNDATION_RETIRED`，目录里的 `platform.notices` 给出相对目录名。

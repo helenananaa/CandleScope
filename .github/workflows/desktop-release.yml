@@ -56,12 +56,18 @@ jobs:
   macos:
     needs: version
     uses: ./.github/workflows/macos-desktop.yml
+    secrets:
+      CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY || '' }}
+      CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY || '' }}
     permissions:
       contents: read
 
   windows:
     needs: version
     uses: ./.github/workflows/windows-desktop.yml
+    secrets:
+      CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY || '' }}
+      CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY || '' }}
     permissions:
       contents: read
 

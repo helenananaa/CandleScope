@@ -5,6 +5,14 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '.github/workflows/windows-unified-plugin.yml'
+      - '.github/scripts/plugin_qa_keys.py'
+      - 'backend/scripts/plugin_signing.py'
+      - 'backend/scripts/unified_plugin.py'
+      - 'backend/app/official-plugin-trust.json'
+      - 'backend/app/plugins/signatures.py'
+      - 'backend/app/plugins/trust.py'
+      - 'frontend/scripts/desktop_plugin_signatures.py'
+      - 'frontend/scripts/finalize-desktop.cjs'
       - 'backend/app/plugins/lifecycle/**'
       - 'backend/app/plugins/security/**'
       - 'backend/app/plugins/host/**'
@@ -62,7 +70,11 @@ jobs:
         with:
           version: '0.12.23'
       - name: Install contract dependencies
-        run: python -m pip install fastapi==0.115.6 jsonschema==4.25.1
+        run: python -m pip install fastapi==0.115.6 jsonschema==4.25.1 cryptography==51.0.1
+      - name: Pin throwaway installed-test keys in this disposable checkout
+        run: |
+          python .github/scripts/plugin_qa_keys.py "$env:RUNNER_TEMP"
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/qa-policy.json" backend/app/official-plugin-trust.json
       - name: Build the pinned Rust packages
         shell: pwsh
         run: |
@@ -71,9 +83,10 @@ jobs:
           $legacy = "examples/plugins/aho-corasick-adapter/Cargo.toml"
           cargo fetch --locked --manifest-path $legacy
           cargo build --release --locked --offline --manifest-path $legacy --target-dir "$env:RUNNER_TEMP/legacy"
-          python examples/unified-plugins/aho-corasick/build_candidate.py "$env:RUNNER_TEMP/aho-corasick.cspkg"
+          python examples/unified-plugins/aho-corasick/build_candidate.py "$env:RUNNER_TEMP/aho-unsigned.cspkg"
+          python backend/scripts/unified_plugin.py sign "$env:RUNNER_TEMP/aho-unsigned.cspkg" "$env:RUNNER_TEMP/aho-corasick.cspkg" --key "$env:RUNNER_TEMP/qa-publisher.key" --publisher candlescope.official
       - name: Build the self-contained Hello Command candidate
-        run: python backend/scripts/unified_plugin.py build examples/unified-plugins/hello-command "$env:RUNNER_TEMP/hello-command.cspkg"
+        run: python backend/scripts/unified_plugin.py build examples/unified-plugins/hello-command "$env:RUNNER_TEMP/hello-command.cspkg" --key "$env:RUNNER_TEMP/qa-publisher.key" --publisher candlescope.official
       - name: Verify the restricted package and legacy search output
         shell: pwsh
         run: |
@@ -117,7 +130,8 @@ jobs:
           $output = "$env:RUNNER_TEMP/windows-unified-plugin"
           $qa = "docs/qa/unified-pine-351-20261118"
           $env:CANDLESCOPE_QA_PLAYWRIGHT = "$env:RUNNER_TEMP/driver/node_modules/playwright-core"
-          python "$qa/build_upgrade.py" "$package/resources/python-runtime/plugins/unified-pine.json" "$env:RUNNER_TEMP/pine-upgrade.cspkg"
+          python "$qa/build_upgrade.py" "$package/resources/python-runtime/plugins/unified-pine.json" "$env:RUNNER_TEMP/pine-unsigned.cspkg"
+          python backend/scripts/unified_plugin.py sign "$env:RUNNER_TEMP/pine-unsigned.cspkg" "$env:RUNNER_TEMP/pine-upgrade.cspkg" --key "$env:RUNNER_TEMP/qa-publisher.key" --publisher candlescope.official
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node "$qa/accept_installed.cjs" "$package/CandleScope.exe" "$output/pine.json" "$env:RUNNER_TEMP/pine-upgrade.cspkg"
       - name: Check out the Platform v2 predecessor that seeds the migration profile
@@ -146,9 +160,14 @@ jobs:
           # The predecessor's own SDK comes before the packaged site-packages: the packaged
           # SDK is the one under test and need not keep what the predecessor imports.
           $env:PYTHONPATH = "$seed/backend;$seed/packages/candlescope-plugin-sdk/src;$package/resources/python-runtime/site-packages"
-          & "$package/resources/python-runtime/python/python.exe" "$seed/$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace"
+          & "$package/resources/python-runtime/python/python.exe" "$seed/$qa/seed_marketplace.py" "$env:RUNNER_TEMP/single-signature"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CANDLESCOPE_QA_PLAYWRIGHT = "$env:RUNNER_TEMP/driver/node_modules/playwright-core"
+          node "$qa/accept_installed.cjs" "$package/CandleScope.exe" "$env:RUNNER_TEMP/single-signature" "$output/legacy-blocked.json" --verify-legacy-blocked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE/backend;$env:GITHUB_WORKSPACE/packages/candlescope-plugin-sdk/src;$package/resources/python-runtime/site-packages"
+          & "$package/resources/python-runtime/python/python.exe" "$qa/seed_marketplace.py" "$env:RUNNER_TEMP/marketplace" --market-key "$env:RUNNER_TEMP/qa-market.key"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node "$qa/accept_installed.cjs" "$package/CandleScope.exe" "$env:RUNNER_TEMP/marketplace" "$output/marketplace.json"
       - name: Check out the qualified predecessor application
         if: github.event_name == 'workflow_dispatch' && inputs.verify_predecessor
@@ -173,7 +192,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $qa = "$env:GITHUB_WORKSPACE/docs/qa/unified-marketplace-migration-351-20261118"
           $env:CANDLESCOPE_QA_PLAYWRIGHT = "$env:RUNNER_TEMP/driver/node_modules/playwright-core"
-          node "$qa/accept_installed.cjs" "$previous/win-unpacked/CandleScope.exe" "$env:RUNNER_TEMP/marketplace" "$env:RUNNER_TEMP/windows-unified-plugin/previous-app.json" --verify-restored-predecessor
+          node "$qa/accept_installed.cjs" "$previous/win-unpacked/CandleScope.exe" "$env:RUNNER_TEMP/single-signature" "$env:RUNNER_TEMP/windows-unified-plugin/previous-app.json" --verify-retained-legacy
       - uses: actions/upload-artifact@v4
         if: always()
         with:

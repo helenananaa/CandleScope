@@ -1044,6 +1044,15 @@ class PluginMarketplaceService:
             self._assert_sbom_metadata(raw_sbom, release)
             if self.unified is None:
                 raise LifecycleError("unified lifecycle is unavailable")
+            try:
+                self.unified.store.trust.admit(
+                    package, marketplace={
+                        "publisherId": release.publisher_id,
+                        "publisherKeyId": release.signature["keyId"],
+                    },
+                )
+            except ValueError as exc:
+                raise LifecycleError(str(exc)) from exc
             self.unified.validate_marketplace(manifest)
             return manifest
         except (
@@ -1657,7 +1666,21 @@ class PluginMarketplaceService:
         with security_lock(self.lock_path):
             self.reload_cache()
             current = self._known_indexes.get(marketplace_id)
-            self._assert_index_update(current, verified)
+            # A missing or rejected cache is not a fresh installation. Only
+            # restore its exact authenticated bytes before extending the chain.
+            if current is None:
+                saved = next((item for item in self._state()["indexes"]
+                              if item["marketplaceId"] == marketplace_id), None)
+                if saved is not None:
+                    if (verified.sequence, verified.index_sha256) != (saved["sequence"], saved["indexSha256"]):
+                        raise MarketplaceError(
+                            "PLUGIN_MARKETPLACE_INDEX_CHAIN_INVALID",
+                            "restore the pinned marketplace index before updating",
+                        )
+                else:
+                    self._assert_index_update(None, verified)
+            else:
+                self._assert_index_update(current, verified)
             if current is not None and current.index_sha256 == verified.index_sha256:
                 return {
                     "changed": False,
@@ -2031,7 +2054,7 @@ class PluginMarketplaceService:
 
     def apply(self, plugin_id: str) -> dict[str, Any]:
         with security_lock(self.lock_path):
-            candidate, _release, _publisher, path = self._verified_candidate(plugin_id)
+            candidate, _release, publisher, path = self._verified_candidate(plugin_id)
             if candidate["phase"] not in {"verified-staged", "activation-staged"}:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_ACTIVATION_STATE_INVALID",
@@ -2039,7 +2062,12 @@ class PluginMarketplaceService:
                 )
             try:
                 package = self.unified.store.stage(
-                    path, marketplace_digest=candidate["bundleSha256"]
+                    path,
+                    marketplace_digest=candidate["bundleSha256"],
+                    marketplace_publisher={
+                        "publisherId": publisher.publisher_id,
+                        "publisherKeyId": publisher.key_id,
+                    },
                 )
             except (PackageError, LifecycleError) as exc:
                 raise MarketplaceError(

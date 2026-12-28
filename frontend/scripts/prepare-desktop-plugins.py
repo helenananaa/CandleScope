@@ -101,8 +101,12 @@ def export_engine_tests(name, engine, archive, output, cache):
             members = [m for m in tar.getmembers() if m.name.startswith(prefixes)]
             if not any(m.name.startswith(prefixes[0]) for m in members):
                 raise ValueError(f"engine source archive has no python/tests: {archive.name}")
-            tar.extractall(temporary, members=members, filter="data")
-        shutil.copytree(Path(temporary) / root, output / "engine-source", dirs_exist_ok=True)
+            # Strip the common archive prefix before extraction. Keeping its
+            # commit hash in a second temporary directory exceeds MAX_PATH
+            # on Windows with the upstream's long fixture file names.
+            relative = [m.replace(name=m.name.removeprefix(root)) for m in members]
+            tar.extractall(temporary, members=relative, filter="data")
+        shutil.copytree(temporary, output / "engine-source", dirs_exist_ok=True)
 
 
 def source_digest(directory):
@@ -147,6 +151,11 @@ def main():
 
     sys.path[:0] = [str(REPO / "backend"), str(REPO / "packages" / "candlescope-plugin-sdk" / "src")]
     from app.plugins.lifecycle.script_bundle import PYTHON_ID, build_pine_package, build_script_package
+    from desktop_plugin_signatures import preview_signer
+
+    # No release credentials are made available to wheel builds. Official
+    # release jobs re-sign these exact file tables in a separate step.
+    signer = preview_signer(args.output)
 
     # Current SDK/bridge source is always built, so source edits cannot be
     # hidden by a same-version cached wheel from an earlier package.
@@ -200,7 +209,7 @@ def main():
             locked_paths = [records[p].path for p in lock["wheels"]]
             locked = builder.collect_locked_wheels(locked_paths, lock)
             unified_bundle = args.output / f"candlescope-pine-unified-{lock['plugin']['version']}-{target}.cspkg"
-            unified = build_pine_package([wheel.path for wheel in locked], lock["plugin"]["version"], unified_bundle)
+            unified = build_pine_package([wheel.path for wheel in locked], lock["plugin"]["version"], unified_bundle, signer=signer)
             (args.output / "unified-pine.json").write_text(json.dumps({
                 "schema": "candlescope.bundled-unified-pine/1", "filename": unified_bundle.name,
                 "sha256": unified.sha256, "size": unified.size,
@@ -215,7 +224,7 @@ def main():
             raise ValueError(f"the Python indicator archive needs {PYTHON_INDICATOR_WHEELS}, built {found}")
         indicator_version = PYTHON_INDICATOR_WHEELS["candlescope-plugin-python-indicator"]
         python_bundle = args.output / f"candlescope-plugin-python-indicator-{indicator_version}-{target}.cspkg"
-        python_result = build_script_package(PYTHON_ID, python_wheels, indicator_version, python_bundle)
+        python_result = build_script_package(PYTHON_ID, python_wheels, indicator_version, python_bundle, signer=signer)
         (args.output / "unified-python.json").write_text(json.dumps({
             "schema": "candlescope.bundled-unified-python/1", "filename": python_bundle.name,
             "sha256": python_result.sha256, "size": python_result.size,

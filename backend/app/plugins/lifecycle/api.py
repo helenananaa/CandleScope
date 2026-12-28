@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from app.plugins.security.management import LocalManagementGuard
 
 from .bundle import MAX_PACKAGE_BYTES
-from .legacy_extensions import legacy_extensions, stage_legacy_appearance
+from .legacy_extensions import legacy_extensions
 from .runtime import CommandInputError
 from .store import LifecycleError
 
@@ -69,7 +69,7 @@ async def _review(runtime, review: dict) -> JSONResponse:
             runtime.validate_activation, Manifest.from_wire(review["manifest"])
         )
     except LifecycleError as exc:
-        review["activationBlocked"] = str(exc)
+        review.setdefault("activationBlocked", str(exc))
     return JSONResponse(review)
 
 
@@ -105,16 +105,10 @@ def create_unified_router():
 
     @router.post("/manage/unified/stage-appearance")
     async def migrate_appearance(request: Request):
-        runtime = await _runtime(request)
-        body = await _body(request)
-        if set(body) != {"digest"}:
-            raise HTTPException(400, "A reviewed legacy digest is required")
-        try:
-            return await asyncio.to_thread(
-                stage_legacy_appearance, runtime.store, body["digest"]
-            )
-        except (ValueError, OSError) as exc:
-            raise HTTPException(400, str(exc)) from exc
+        await _runtime(request)
+        raise HTTPException(
+            410, "PLUGIN_SIGNATURE_UPDATE_REQUIRED: install the publisher's dual-signed appearance package"
+        )
 
     @router.api_route(
         "/manage/extensions", methods=["GET", "POST"], include_in_schema=False

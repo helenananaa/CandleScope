@@ -16,6 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 from candlescope_plugin_sdk import Bar, ExecuteBatchRequest, MarketContext
 
 from app.api.v1 import stream_indicator_payloads as payloads
@@ -317,7 +318,7 @@ def released_archive(tmp_path):
     assert entry.is_file()
     shutil.copyfile(RELEASED_ENTRY, entry)
     path = tmp_path / 'released.cspkg'
-    return path, build_package(source, path).sha256
+    return path, build_package(source, path, signer=sign_fixture).sha256
 
 
 def live(rows, stream='chart-a'):

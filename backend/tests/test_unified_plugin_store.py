@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.plugin_signing_testkit import KEY, PUBLISHER, sign_fixture
 from candlescope_plugin_sdk.unified import PlanError
 
 from app.plugins.lifecycle import (
@@ -28,6 +29,8 @@ from app.plugins.lifecycle import (
 from app.plugins.lifecycle import bundle as bundle_module
 from app.plugins.lifecycle import store as store_module
 from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA
+
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 
 
 def raw_package(
@@ -69,6 +72,9 @@ def raw_package(
     }
     if mutate:
         mutate(files, descriptor)
+    # Malformed file tables must still fail structural validation even when
+    # a publisher has signed them.
+    descriptor["signature"] = sign_fixture(descriptor["files"])
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
         for name, data in files.items():
@@ -106,7 +112,7 @@ def test_stage_review_and_desired_activation_never_import_code(tmp_path):
     store = PackageStore(root)
     staged = store.stage(source)
     assert store.snapshot()["plugins"] == {}
-    assert store.review(staged.sha256)["publisherVerified"] is False
+    assert store.review(staged.sha256)["publisherVerified"] is True
     assert store.review(staged.sha256)["registryRevision"] == 0
     with pytest.raises(LifecycleError, match="approval"):
         store.activate(
@@ -580,6 +586,8 @@ import os, sys
 from pathlib import Path
 from app.plugins.lifecycle import PackageStore
 from app.plugins.lifecycle import store as module
+from app.plugins import trust
+trust.HOST_POLICY = Path(sys.argv[4])
 owner = PackageStore(Path(sys.argv[1]))
 original = module.atomic_write_json
 def crash(path, value):
@@ -599,6 +607,7 @@ owner.activate(sys.argv[2], expected_revision=1, acknowledgement='full-trust:' +
             str(store.root),
             newer.sha256,
             "after" if commit_completed else "before",
+            str(tmp_path / "test-plugin-trust.json"),
         ],
         env=environment,
         capture_output=True,
@@ -624,7 +633,7 @@ def test_cli_build_stage_review_and_desired_activation_are_explicit_and_inert(tm
 
     def run(*arguments, expected=0):
         result = subprocess.run(
-            [sys.executable, str(script), *map(str, arguments)],
+            [sys.executable, str(script), "--trust-policy", str(tmp_path / "test-plugin-trust.json"), *map(str, arguments)],
             capture_output=True,
             text=True,
             cwd=tmp_path,
@@ -633,7 +642,12 @@ def test_cli_build_stage_review_and_desired_activation_are_explicit_and_inert(tm
         assert result.returncode == expected, result.stderr
         return json.loads(result.stdout if expected == 0 else result.stderr)
 
-    built = run("build", repo / "examples/unified-plugins/workbench", output)
+    key_file = tmp_path / "owner.json"
+    ed, ml = KEY.private_parts()
+    from app.plugins.signatures import ALGORITHM
+    key_file.write_text(json.dumps({"algorithm": ALGORITHM, "ed25519": ed, "mlDsa65": ml}))
+    built = run("build", repo / "examples/unified-plugins/workbench", output,
+                "--key", key_file, "--publisher", PUBLISHER)
     digest = built["result"]["packageSha256"]
     run("stage", "--root", root, output)
     review = run("review", "--root", root, digest)

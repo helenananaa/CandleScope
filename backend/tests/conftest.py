@@ -91,6 +91,7 @@ def anyio_backend() -> str:
 
 @pytest.fixture(scope="session")
 def _qualified_pine_runtime(tmp_path_factory):
+    from tests.plugin_signing_testkit import qualified_trust
     descriptor = os.environ.get("CANDLESCOPE_TEST_QUALIFIED_PINE_DESCRIPTOR")
     if not descriptor:
         pytest.fail("native Pine qualification requires the built unified package descriptor")
@@ -107,7 +108,7 @@ def _qualified_pine_runtime(tmp_path_factory):
 
     runtime = UnifiedRuntime(
         SimpleNamespace(state=SimpleNamespace()),
-        PackageStore(tmp_path_factory.mktemp("qualified-pine")),
+        PackageStore(tmp_path_factory.mktemp("qualified-pine"), trust=qualified_trust(Path(descriptor))),
     )
     ready = Future()
     stopped = Event()
@@ -160,3 +161,16 @@ def _isolate_process_proxy_http_admission(monkeypatch):
     from app.core import proxy_pool
     monkeypatch.setattr(proxy_pool, "_SHARED_HTTP", proxy_pool._HttpState())
     monkeypatch.setattr(proxy_pool, "_POOLS", weakref.WeakKeyDictionary())
+
+
+@pytest.fixture
+def signed_plugin_host(monkeypatch, tmp_path):
+    """Install a public-only build policy for tests that sign fixture packages."""
+    import json
+    from app.plugins import trust
+    from tests.plugin_signing_testkit import policy
+
+    path = tmp_path / "test-plugin-trust.json"
+    path.write_text(json.dumps(policy()), encoding="utf-8")
+    monkeypatch.setattr(trust, "HOST_POLICY", path)
+    return path

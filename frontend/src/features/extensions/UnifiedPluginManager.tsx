@@ -8,12 +8,29 @@ import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 
+const PLUGIN_SIGNATURE_ALGORITHMS = "Ed25519 + ML-DSA-65";
+
 /** The first 8 hex digits of a package digest, without its algorithm prefix. */
 function shortDigest(digest: string): string {
   return digest.replace(/^sha256:/, "").slice(0, 8);
 }
 
-interface Review extends UnifiedReview { manifest: UnifiedManifest; registryRevision: number; publisherVerified: false }
+interface Review extends UnifiedReview {
+  manifest: UnifiedManifest;
+  registryRevision: number;
+  publisherVerified: boolean;
+  publisherId?: string;
+  publisherKeyId?: string;
+  development?: boolean;
+}
+
+function needsSignature(message?: string) {
+  return message?.startsWith("PLUGIN_SIGNATURE_");
+}
+
+function problem(message: string) {
+  return needsSignature(message) ? t("unified.signatureHelp") : message;
+}
 
 /** A reviewed value as people read it and, when that differs, every character
  * outside ASCII spelled out, so values that only look alike can be told apart. */
@@ -30,7 +47,7 @@ interface LegacyExtension { id: string; name: string; version: string | null; di
 interface Catalog {
   revision: number; safeMode: boolean; errors: Record<string,string>; appearance?: Partial<Record<AppearanceKind, string | null>>;
   orphaned?: {pluginId:string;entryId:string;state:string}[];
-  plugins: { id: string; manifest?: UnifiedManifest; error?: string; desired: {enabled:boolean;packageSha256:string;history:string[]};
+  plugins: { id: string; manifest?: UnifiedManifest; error?: string; desired: {enabled:boolean;packageSha256:string;history:string[];development?:boolean};
     entries: {id:string;kind:string; observed:{state:string;identity:UnifiedIdentity;instanceId:string}[]}[] }[];
 }
 
@@ -100,13 +117,15 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   return <section className="extension-manager" aria-label={t("unified.title")} aria-busy={busy}>
     <header className="extension-manager-head"><h3>{t(installOnly ? "pc.install" : "unified.title")}</h3>
       {!installOnly && <Button size="sm" disabled={!available || busy} onClick={() => void run(reload)}>{t("extensions.refresh")}</Button>}</header>
-    {error && <InlineAlert tone="danger">{error}</InlineAlert>}
-    {Object.values(catalog?.errors ?? {}).map((message, i) => <InlineAlert key={i} tone="danger">{message}</InlineAlert>)}
+    {error && <InlineAlert tone="danger">{problem(error)}</InlineAlert>}
+    {Object.entries(catalog?.errors ?? {}).filter(([id, message]) =>
+      !catalog?.plugins.some(plugin => plugin.id === id && plugin.error === message)
+    ).map(([id, message]) => <InlineAlert key={id} tone="danger">{problem(message)}</InlineAlert>)}
     {state.restartRequired && <InlineAlert action={<Button size="sm" onClick={() => location.reload()}>{t("extensions.reload")}</Button>}>{t("unified.restart")}</InlineAlert>}
     {catalog?.safeMode && <InlineAlert>{t("extensions.safeMode")}</InlineAlert>}
     {!!catalog?.orphaned?.length && <InlineAlert>{t("extensions.orphanRunning")}</InlineAlert>}
     <FileDrop compact label={t("pc.install")} accept=".cspkg" disabled={!available || busy}
-      onFiles={([file]) => { if (file) void run(async () => { setAccepted(false); setReview(await stageUnifiedPackage(file) as Review); }); }} />
+      onFiles={([file]) => { if (file) void run(async () => { setAccepted(false); setReview(null); setReview(await stageUnifiedPackage(file) as Review); }); }} />
     {showAppearance && catalog && <div className="extension-toolbar">
       {appearanceKinds.map((kind) => <Field label={t(`extensions.${kind}`)} key={kind}>
         <Select aria-label={t(`extensions.${kind}`)} value={catalog.appearance?.[kind] ?? ""} disabled={!available || busy}
@@ -125,18 +144,16 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     {showAppearance && legacy.filter((item) => !catalog?.plugins.some((plugin) => plugin.id === item.id)).map((item) => <article className="extension-item" key={item.id}>
       <header><strong>{item.name} {item.version}</strong></header>
       {item.error && <InlineAlert tone="warning">{item.error}</InlineAlert>}
-      {item.appearanceOnly
-        ? <Button size="sm" disabled={!available || busy} onClick={() => void run(async () => {
-          setAccepted(false);
-          setReview(await unifiedManagementRequest("/stage-appearance", { digest: item.digest }) as Review);
-        })}>{t("unified.migrateAppearance")}</Button>
-        : <p>{t("unified.legacyUpgrade")}</p>}
+      <p>{t("unified.signatureHelp")}</p>
     </article>)}
     {review && <div className="extension-review">
       <strong>{review.manifest.name} · {review.manifest.version}</strong>
       <InlineAlert tone={review.manifest.trust === "full-trust" ? "warning" : "info"}>{review.manifest.trust === "full-trust" ? t("extensions.fullTrust") : t("unified.restricted")}</InlineAlert>
-      <p>{t("extensions.localImport")}</p>
+      {review.publisherVerified
+        ? <p><Badge tone="success">{t("plugin.market.publisher", { state: t("plugin.market.verified") })}</Badge> {review.publisherId} · {PLUGIN_SIGNATURE_ALGORITHMS}</p>
+        : review.development && <InlineAlert tone="warning">{t("unified.development")} · {t("extensions.localImport")}</InlineAlert>}
       <details><summary>{t("plugin.techDetails")}</summary><code className="extension-detail">{review.packageSha256}</code>
+        {review.publisherKeyId && <code className="extension-detail">{review.publisherKeyId}</code>}
         <ul>{review.manifest.entries.map((entry) => <li key={entry.id}>{entry.id} · {entry.kind}</li>)}</ul></details>
       {!!review.capabilities?.permissions.length && <div><strong>{t("unified.requests")}</strong>
         <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
@@ -145,7 +162,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>
           <ReviewedValue readable={describeContribution(item, review.manifest)}
             exact={describeContribution(item, review.manifest, true)} /></li>)}</ul></div>}
-      {review.activationBlocked ? <InlineAlert tone="danger">{review.activationBlocked}</InlineAlert> : <>
+      {review.activationBlocked ? <InlineAlert tone="danger">{problem(review.activationBlocked)}</InlineAlert> : <>
         <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
         <Button size="sm" variant="primary" disabled={!accepted || busy} onClick={() => void run(async () => {
           await unifiedManagementRequest("/change", { action: "activate", digest: review.packageSha256,
@@ -159,15 +176,18 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     {!!catalog?.plugins.length && !visible.length && <p role="status">{t("pc.noResults")}</p>}
     {visible.map((plugin) => <article className="extension-item" key={plugin.id}>
       <header><strong>{plugin.manifest?.name ?? plugin.id} · {plugin.manifest?.version}</strong>
-        <Badge tone={plugin.desired.enabled ? "success" : "neutral"}>{t(plugin.desired.enabled ? "extensions.enabled" : "extensions.disabled")}</Badge></header>
-      {plugin.error && <InlineAlert tone="danger">{plugin.error}</InlineAlert>}
+        {needsSignature(plugin.error)
+          ? <Badge tone="warning">{t("unified.signatureUpdate")}</Badge>
+          : <Badge tone={plugin.desired.enabled ? "success" : "neutral"}>{t(plugin.desired.enabled ? "extensions.enabled" : "extensions.disabled")}</Badge>}
+        {plugin.desired.development && <Badge tone="warning">{t("unified.development")}</Badge>}</header>
+      {plugin.error && <InlineAlert tone="danger">{problem(plugin.error)}</InlineAlert>}
       <dl className="extension-realms">{plugin.entries.map((entry) => <div key={entry.id}>
         <dt>{realmNames[entry.kind] ?? (entry.kind === "sandbox-view" ? t("plugin.host.sandboxOpaque") : t("plugin.runtime"))}</dt>
         <dd>{entry.observed.length ? entry.observed.map((item) => `${statuses[item.state] ?? item.state} · ${item.identity.version}`).join(" / ")
           : t(plugin.desired.enabled ? "extensions.status.pendingStart" : "extensions.status.stopped")}</dd>
       </div>)}</dl>
       <div className="extension-actions">
-        <Button size="sm" disabled={busy} onClick={() => void run(() => plugin.desired.enabled
+        <Button size="sm" disabled={busy || (!plugin.desired.enabled && needsSignature(plugin.error))} onClick={() => void run(() => plugin.desired.enabled
           ? unifiedManagementRequest("/change", { action: "disable", id: plugin.id, revision: catalog!.revision })
           : openReview(plugin.desired.packageSha256))}>{t(plugin.desired.enabled ? "extensions.disable" : "extensions.enable")}</Button>
         <Button size="sm" disabled={busy} onClick={() => void run(() => unifiedManagementRequest("/change", { action: "uninstall", id: plugin.id, revision: catalog!.revision }))}>{t("extensions.uninstall")}</Button>

@@ -9,7 +9,8 @@ import struct
 import tempfile
 import zipfile
 import zlib
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from candlescope_plugin_sdk.platform_v2 import (
@@ -19,12 +20,16 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 from candlescope_plugin_sdk.unified import Manifest, ManifestError
-from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES, package_path
+from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES, identifier, package_path
+
+from .. import signatures
 
 from .appearance import MAX_APPEARANCE_BYTES, appearance_kind, parse_appearance
 from .paths import is_link
 
-BUNDLE_SCHEMA = "candlescope.unified-bundle/1"
+UNSIGNED_SCHEMA = "candlescope.unified-bundle/1"
+BUNDLE_SCHEMA = "candlescope.unified-bundle/2"
+BundleSigner = Callable[[dict], dict]
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -43,14 +48,63 @@ class VerifiedPackage:
     manifest: Manifest
     sha256: str
     size: int
+    files: dict = field(repr=False)
+    publisher_id: str | None = None
+    signer_id: str | None = None
+
+    @property
+    def content_sha256(self) -> str | None:
+        if self.publisher_id is None:
+            return None
+        # Stable across ZIP metadata changes and randomized re-signatures.
+        statement = bundle_statement(self.files, self.publisher_id)
+        return "sha256:" + hashlib.sha256(statement).hexdigest()
 
     def review(self) -> dict:
         return {
             "packageSha256": self.sha256,
             "size": self.size,
             "manifest": self.manifest.to_wire(),
+            # An archive proves possession, never its own authority.
             "publisherVerified": False,
+            **({"publisherId": self.publisher_id, "publisherKeyId": self.signer_id, "contentSha256": self.content_sha256}
+               if self.signer_id else {}),
         }
+
+
+def bundle_statement(files: dict, publisher_id: str) -> bytes:
+    return canonical_dumps({
+        "schema": BUNDLE_SCHEMA,
+        "publisherId": identifier(publisher_id, "signature.publisherId"),
+        "files": files,
+    }).encode("utf-8")
+
+
+def bundle_envelope(files: dict, signer: BundleSigner | None) -> str:
+    if signer is None:
+        return canonical_dumps({"schema": UNSIGNED_SCHEMA, "files": files})
+    return canonical_dumps({"schema": BUNDLE_SCHEMA, "files": files, "signature": signer(files)})
+
+
+def _signature(envelope: dict) -> tuple[str | None, str | None]:
+    if set(envelope) == {"schema", "files"} and envelope["schema"] == UNSIGNED_SCHEMA:
+        # Keep the old format inspectable. PackageStore decides admission.
+        return None, None
+    sig = envelope.get("signature")
+    if (
+        set(envelope) != {"schema", "files", "signature"}
+        or envelope["schema"] != BUNDLE_SCHEMA
+        or not isinstance(sig, dict)
+        or set(sig) != {"algorithm", "keyId", "publicKey", "publisherId", "value"}
+        or sig["algorithm"] != signatures.ALGORITHM
+    ):
+        raise PackageError("PLUGIN_SIGNATURE_UPDATE_REQUIRED: unsupported unified bundle envelope")
+    signatures.verify(
+        signatures.decode(sig["publicKey"], signatures.PUBLIC_BYTES),
+        sig["keyId"], sig["value"], purpose="bundle",
+        message=bundle_statement(envelope["files"], sig["publisherId"]),
+    )
+    return sig["publisherId"], sig["keyId"]
 
 
 def _digest(stream, limit: int) -> tuple[str, int]:
@@ -210,16 +264,15 @@ def verify_package(path: Path | str) -> VerifiedPackage:
                         max_message_bytes=MAX_DESCRIPTOR_BYTES,
                         max_depth=8,
                         max_container_items=MAX_FILES,
-                        max_string_bytes=4096,
+                        max_string_bytes=signatures.SIGNATURE_CHARS,
                     ),
                 )
                 if (
                     not isinstance(envelope, dict)
-                    or set(envelope) != {"schema", "files"}
-                    or envelope["schema"] != BUNDLE_SCHEMA
-                    or not isinstance(envelope["files"], dict)
+                    or not isinstance(envelope.get("files"), dict)
                 ):
                     raise PackageError("unsupported unified bundle envelope")
+                publisher_id, signer_id = _signature(envelope)
                 declared = envelope["files"]
                 if set(declared) != set(files) - {"bundle.json"}:
                     raise PackageError(
@@ -252,9 +305,11 @@ def verify_package(path: Path | str) -> VerifiedPackage:
                                 source.read(MAX_APPEARANCE_BYTES + 1),
                                 manifest.trust,
                             )
-            return VerifiedPackage(manifest, sha256, size)
+            return VerifiedPackage(manifest, sha256, size, declared, publisher_id, signer_id)
     except PackageError:
         raise
+    except signatures.SignatureError as exc:
+        raise PackageError(f"PLUGIN_SIGNATURE_INVALID: {exc}") from exc
     except (
         OSError,
         ValueError,
@@ -271,8 +326,10 @@ def verify_package(path: Path | str) -> VerifiedPackage:
         raise PackageError(f"invalid unified package: {exc}") from exc
 
 
-def build_package(source: Path | str, destination: Path | str) -> VerifiedPackage:
-    """Build deterministic candidate bytes outside the source tree, without executing.
+def build_package(
+    source: Path | str, destination: Path | str, *, signer: BundleSigner | None = None
+) -> VerifiedPackage:
+    """Build candidate bytes outside the source tree, without executing.
 
     The envelope is generated from bytes actually written. Existing destinations
     are never replaced; source symlinks and pre-existing envelopes are rejected.
@@ -333,9 +390,7 @@ def build_package(source: Path | str, destination: Path | str) -> VerifiedPackag
             info = zipfile.ZipInfo("bundle.json", date_time=(2020, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | 0o644) << 16
-            archive.writestr(
-                info, canonical_dumps({"schema": BUNDLE_SCHEMA, "files": declared})
-            )
+            archive.writestr(info, bundle_envelope(declared, signer))
         verified = verify_package(temporary)
         # Windows requires a writable handle to flush file contents.
         with temporary.open("r+b") as stream:

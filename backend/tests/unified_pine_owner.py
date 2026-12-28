@@ -107,7 +107,8 @@ class UnifiedPine:
         self.descriptor = descriptor or qualified_descriptor()
         self.app = app if app is not None else SimpleNamespace(state=SimpleNamespace())
         self.profile = Path(profile)
-        self.store = PackageStore(self.profile)
+        from tests.plugin_signing_testkit import qualified_trust
+        self.store = PackageStore(self.profile, trust=qualified_trust(self.descriptor))
         self.isolated = False
         self.runtime = UnifiedRuntime(self.app, self.store)
         self.host = CountingScriptHost(self.runtime)

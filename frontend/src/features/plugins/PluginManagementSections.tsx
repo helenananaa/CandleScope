@@ -92,7 +92,7 @@ export function MarketplacePanel({
           const selectedArtifact = entry.latest.artifacts?.find(
             (artifact) => artifact.artifactId === entry.assurances?.platform.artifactId,
           ) ?? entry.latest.artifact;
-          const unifiedRelease = selectedArtifact.packageFormat === "candlescope.unified-bundle/1";
+          const unifiedRelease = selectedArtifact.packageFormat === "candlescope.unified-bundle/2";
           return (
             <article key={entry.pluginId} data-marketplace-plugin={entry.pluginId}>
               <div className="plugin-marketplace-title">

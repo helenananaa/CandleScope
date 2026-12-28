@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 from app.backtest.errors import BacktestError
 from app.backtest.native import PROTOCOL, invoke, pin_native_launch, resolve_plugin
 from app.indicator.runtime_routes import IndicatorRuntimeRoutes
@@ -39,6 +40,8 @@ from tests.test_native_backtests import runtime_at, terminal
 from tests.test_native_replay import settle
 from tests.test_native_strategy_plugins import BARS, PINE
 
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
+
 
 @pytest.mark.anyio
 async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
@@ -50,7 +53,7 @@ async def test_bundled_pine_chart_strategy_and_restart(tmp_path):
     wheels = sorted(Path(wheel_dir).glob("*.whl"))
     assert len(wheels) == 3
     archive = tmp_path / "pine.cspkg"
-    package = build_pine_package(wheels, "0.4.0", archive)
+    package = build_pine_package(wheels, "0.4.0", archive, signer=sign_fixture)
     descriptor = tmp_path / "bundled-pine.json"
     descriptor.write_text(
         json.dumps(

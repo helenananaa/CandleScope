@@ -1,5 +1,7 @@
 # Mock FX Provider 统一包
 
+下方命令只生成供检查的候选包。安装前请按[双签名指南](../../../docs/plugin-signing_zh.md)完成签名和宿主公钥登记。
+
 Platform v2 的 `candlescope.mock-fx-provider` 示例作为 `hostApiVersion` 2 统一包
 （ADR-PLUGIN-001 P3）。`provider.py` 用 SDK 的 `serve_unified_platform_plugin` 运行 v2 的
 `MockFxProviderPlugin`；贡献配置与 v2 清单相同：两个场所的外汇品种，24x5 日历，只有历史。

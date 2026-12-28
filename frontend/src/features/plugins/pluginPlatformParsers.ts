@@ -57,7 +57,7 @@ const MARKETPLACE_MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 const MARKETPLACE_MAX_REMOTE_ARTIFACT_BYTES = 128 * 1024 * 1024;
 const FIELD = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const BUNDLE_DIGEST = /^sha256:[0-9a-f]{64}$/;
-const ED25519_KEY_ID = /^ed25519:[0-9a-f]{64}$/;
+const HYBRID_KEY_ID = /^hybrid1:[0-9a-f]{64}$/;
 const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const SANDBOX_ENTRY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}\.html$/;
 const COLOR = /^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$/;
@@ -148,7 +148,7 @@ function digest(value: unknown, path: string): string {
 
 function keyId(value: unknown, path: string): string {
   const result = string(value, path, 72);
-  if (!ED25519_KEY_ID.test(result)) fail(path);
+  if (!HYBRID_KEY_ID.test(result)) fail(path);
   return result;
 }
 
@@ -1770,7 +1770,7 @@ function marketplaceReleaseV1(value: unknown, path: string): PluginMarketplaceRe
     "sbomSha256",
   ], ["packageFormat"], `${path}.artifact`);
   const packageFormat = artifact.packageFormat;
-  if (packageFormat !== undefined && packageFormat !== "candlescope.unified-bundle/1") {
+  if (packageFormat !== undefined && packageFormat !== "candlescope.unified-bundle/2") {
     fail(`${path}.artifact.packageFormat`);
   }
   const fileName = string(artifact.fileName, `${path}.artifact.fileName`, 207);
@@ -1956,7 +1956,7 @@ function marketplaceSignedArtifact(value: unknown, path: string): PluginMarketpl
     "signature",
   ], ["packageFormat"], path);
   const packageFormat = data.packageFormat;
-  if (packageFormat !== undefined && packageFormat !== "candlescope.unified-bundle/1") fail(`${path}.packageFormat`);
+  if (packageFormat !== undefined && packageFormat !== "candlescope.unified-bundle/2") fail(`${path}.packageFormat`);
   const artifactId = string(data.artifactId, `${path}.artifactId`, 128);
   if (!MARKETPLACE_LOCAL_ID.test(artifactId)) fail(`${path}.artifactId`);
   const fileName = string(data.fileName, `${path}.fileName`, 207);
@@ -2048,7 +2048,10 @@ function marketplaceSignedArtifact(value: unknown, path: string): PluginMarketpl
   ) fail(`${path}.reviewPolicy`);
   const signature = record(data.signature, `${path}.signature`);
   exact(signature, ["algorithm", "keyId", "value"], [], `${path}.signature`);
-  if (signature.algorithm !== "ed25519") fail(`${path}.signature.algorithm`);
+  if (signature.algorithm !== "ed25519+ml-dsa-65/v1") fail(`${path}.signature.algorithm`);
+  if (typeof signature.value !== "string" || !/^[A-Za-z0-9_-]{4497}[AQgw]$/.test(signature.value)) {
+    fail(`${path}.signature.value`);
+  }
   return {
     ...(packageFormat === undefined ? {} : { packageFormat }),
     artifactId,
@@ -2078,9 +2081,9 @@ function marketplaceSignedArtifact(value: unknown, path: string): PluginMarketpl
       undeclaredDownloads: false as const,
     },
     signature: {
-      algorithm: "ed25519" as const,
+      algorithm: "ed25519+ml-dsa-65/v1" as const,
       keyId: keyId(signature.keyId, `${path}.signature.keyId`),
-      value: string(signature.value, `${path}.signature.value`, 128),
+      value: signature.value,
     },
   };
 }
@@ -2491,7 +2494,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       const sandboxAvailable = boolean(assurance.sandbox && sandbox.available, `${path}.assurances.sandbox.available`);
       const platformArtifact = latest.artifacts?.find((artifact) => artifact.artifactId === record(assurance.platform, `${path}.assurances.platform`).artifactId);
       if (sandboxAvailable !== (
-        (profiles.length > 0 || platformArtifact?.packageFormat === "candlescope.unified-bundle/1")
+        (profiles.length > 0 || platformArtifact?.packageFormat === "candlescope.unified-bundle/2")
         && profiles.every((profile) => profile.sandboxSupported)
       )) fail(`${path}.assurances.sandbox.available`);
       const permissions = marketplacePermissionScopes(assurance.permissions, `${path}.assurances.permissions`);

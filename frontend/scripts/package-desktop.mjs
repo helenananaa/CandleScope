@@ -17,9 +17,10 @@ const packageVersion = JSON.parse(readFileSync(path.join(frontend, "package.json
 if (!backendVersion || packageVersion !== backendVersion) {
   throw new Error(`Desktop package version ${packageVersion} must match backend APP_VERSION ${backendVersion}`);
 }
-run("scripts/prepare-desktop-runtime.mjs");
+const args = process.argv.slice(2);
+if (!args.includes("--prepared-runtime")) run("scripts/prepare-desktop-runtime.mjs");
 run("scripts/prepare-control-adapter.mjs");
 run("node_modules/vite/bin/vite.js", ["build"], { ...process.env, VITE_DESKTOP_BUILD: "1" });
 // npm installations with lifecycle scripts disabled need builder's verified download.
 const localElectron = path.join(frontend, "node_modules", "electron", "dist");
-run("node_modules/electron-builder/cli.js", desktopBuilderArguments(process.argv.slice(2), existsSync(localElectron)));
+run("node_modules/electron-builder/cli.js", desktopBuilderArguments(args.filter(arg => arg !== "--prepared-runtime"), existsSync(localElectron)));

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 from app.plugins.center.api import create_core_plugin_router
 from app.plugins.center.center import PluginCenter
 from app.plugins.center.private_storage import StorageNamespace
@@ -326,7 +327,7 @@ async def test_republished_platform_package_preserves_data_and_rolls_back(
                     {
                         "marketplaceId": MARKETPLACE_ID,
                         "publisherId": "different-publisher",
-                        "publisherKeyId": "ed25519:" + "0" * 64,
+                        "publisherKeyId": "hybrid1:" + "0" * 64,
                         "permissions": [],
                     },
                     previous_generation=None,
@@ -383,6 +384,7 @@ def test_legacy_marketplace_candidate_cannot_install_after_unified_cutover(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("signed_plugin_host")
 async def test_local_successor_takes_over_an_enabled_v2_install_and_keeps_its_data(
     tmp_path,
 ):
@@ -419,7 +421,7 @@ async def test_local_successor_takes_over_an_enabled_v2_install_and_keeps_its_da
         / "hello-command"
     )
     candidate_path = tmp_path / "hello.cspkg"
-    package = build_package(source, candidate_path)
+    package = build_package(source, candidate_path, signer=sign_fixture)
     store.stage(candidate_path)
     review = {
         "action": "activate",
@@ -480,6 +482,7 @@ def test_index_v2_appends_a_unified_successor_without_rewriting_the_old_release(
     service.bind_unified(runtime)
     first = service.import_index(builder.index_bytes(), marketplace_id=MARKETPLACE_ID)
     fixture = SignedMarketplaceBuilder.create()
+    fixture.publisher_private_key = builder.publisher_private_key
     package, raw = signed_package(tmp_path, fixture, "0.2.0", plugin_id=plugin_id)
     statement = fixture.releases[0]
     artifact = {

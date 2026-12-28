@@ -83,7 +83,12 @@ async function main() {
     "CANDLESCOPE_DESKTOP_URL", "CANDLESCOPE_DESKTOP_SKIP_SIDECAR",
     "CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON", "CANDLESCOPE_PYTHON",
   ]) delete env[key];
-  const predecessor = mode === "--verify-restored-predecessor";
+  const legacyOnly = mode === "--verify-retained-legacy";
+  const predecessor = mode === "--verify-restored-predecessor" || legacyOnly;
+  if (mode === "--verify-legacy-blocked") {
+    env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED = "0";
+    delete env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS;
+  }
   let userData = profile;
   if (predecessor) {
     // The previous application reopens only the migrated plugin data (#914): the retained
@@ -381,10 +386,29 @@ async function main() {
     }
   }
 
+  if (mode === "--verify-legacy-blocked") {
+    await inSession("preserve single-signed predecessor without executing", async q => {
+      const record = plugin(await q.oldCatalog(), fixtures.legacy.id);
+      assert.equal(record.version, fixtures.legacy.version);
+      assert.equal(record.available, false);
+      assert.equal(record.unavailableReason, "PLUGIN_PLATFORM_PACKAGE_UPDATE_REQUIRED");
+      assert.equal((await q.invokeLegacy(410)).detail.code, record.unavailableReason);
+      assert.ok(!(await q.catalog()).plugins.some(p => p.id === fixtures.legacy.id));
+      await preserved();
+      q.result.legacyFilesByteIdentical = true;
+      q.result.legacyExecutionBlocked = true;
+    });
+    receipt.ok = true;
+    record();
+    progress("passed");
+    return;
+  }
   if (predecessor) {
     await inSession("reuse retained plugin data in the previous application", async q => {
-      q.check("retained appearance");
-      q.result.retainedAppearance = await q.color(fixtures.upgrade.color);
+      if (!legacyOnly) {
+        q.check("retained appearance");
+        q.result.retainedAppearance = await q.color(fixtures.upgrade.color);
+      }
       q.check("previous catalog");
       const original = plugin(await q.oldCatalog(), fixtures.legacy.id);
       assert.equal(original.version, fixtures.legacy.version);

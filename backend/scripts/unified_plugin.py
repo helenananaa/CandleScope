@@ -1,4 +1,4 @@
-"""Build/inspect/stage candidate packages in an explicit isolated store; no execution."""
+"""Sign and verify plugin releases or review candidates in an isolated store, without execution."""
 
 from __future__ import annotations
 
@@ -13,24 +13,38 @@ pin_in_repo_plugin_sdk(Path(__file__).resolve().parents[1])
 
 from app.plugins.lifecycle import (
     LifecycleError,
-    PackageError,
     PackageStore,
     build_package,
     verify_package,
 )
 from app.plugins.lifecycle import grants
+from app.plugins.trust import PluginTrust
+from scripts import plugin_signing
 from app.plugins.lifecycle.store import ACTIVATED_API_VERSIONS
 from app.plugins.security.errors import PlatformSecurityError
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
-from candlescope_plugin_sdk.unified import Manifest, ManifestError, PlanError
+from candlescope_plugin_sdk.unified import Manifest, PlanError
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--trust-policy",
+        type=Path,
+        help="explicit host policy for this isolated CLI invocation",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
+    plugin_signing.register_commands(commands)
+    verify = commands.add_parser(
+        "verify",
+        help="require a trusted offline package, never accept development mode",
+    )
+    verify.add_argument("package", type=Path)
     build = commands.add_parser("build")
     build.add_argument("source", type=Path)
     build.add_argument("output", type=Path)
+    build.add_argument("--key", type=Path)
+    build.add_argument("--publisher")
     inspect = commands.add_parser("inspect")
     inspect.add_argument("package", type=Path)
     for name in ("stage", "review", "list", "activate", "disable", "uninstall"):
@@ -52,8 +66,27 @@ def main(argv=None) -> int:
             )
     args = parser.parse_args(argv)
     try:
-        if args.command == "build":
-            result = build_package(args.source, args.output).review()
+        if args.command in {
+            "keygen",
+            "sign",
+            "sign-statement",
+            "verify-statement",
+            "policy",
+        }:
+            result = plugin_signing.run_command(args)
+        elif args.command == "build":
+            if bool(args.key) != bool(args.publisher):
+                raise ValueError("--key and --publisher must be supplied together")
+            signer = (
+                plugin_signing.read_key(args.key).bundle_signer(args.publisher)
+                if args.key
+                else None
+            )
+            result = build_package(args.source, args.output, signer=signer).review()
+        elif args.command == "verify":
+            package = verify_package(args.package)
+            PluginTrust.load(args.trust_policy).admit(package)
+            result = {**package.review(), "publisherVerified": True}
         elif args.command == "inspect":
             package = verify_package(args.package)
             capabilities = grants.review(package.manifest)
@@ -62,7 +95,7 @@ def main(argv=None) -> int:
                 **({"capabilities": capabilities} if capabilities is not None else {}),
             }
         else:
-            store = PackageStore(args.root)
+            store = PackageStore(args.root, trust=PluginTrust.load(args.trust_policy))
             if args.command == "stage":
                 # A package this build cannot activate is not kept: no record
                 # could free its space. inspect reviews it without a store.
@@ -73,7 +106,7 @@ def main(argv=None) -> int:
                         f"{package.manifest.host_api_version} plugin packages yet; "
                         "inspect reviews it without staging"
                     )
-                result = package.review()
+                result = store.review_package(package)
             elif args.command == "review":
                 result = store.review(args.digest)
             elif args.command == "list":
@@ -99,9 +132,7 @@ def main(argv=None) -> int:
                 )
     except (
         OSError,
-        LifecycleError,
-        PackageError,
-        ManifestError,
+        ValueError,
         PlanError,
         PlatformContractError,
         PlatformSecurityError,

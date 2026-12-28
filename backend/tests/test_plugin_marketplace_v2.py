@@ -56,7 +56,7 @@ def test_index_verifies_root_publisher_release_and_transparency(tmp_path) -> Non
     )
     assert verified.marketplace_id == MARKETPLACE_ID
     assert verified.releases[0].artifact.sha256 == fixture.bundle.sha256
-    assert verified.publisher_by_id()[PUBLISHER_ID].key_id.startswith("ed25519:")
+    assert verified.publisher_by_id()[PUBLISHER_ID].key_id.startswith("hybrid1:")
     assert not verified.is_revoked(verified.releases[0], now=NOW)
 
 
@@ -141,3 +141,22 @@ def test_index_chain_is_append_only_and_rejects_in_place_replacement(tmp_path) -
     )
     assert second_result["sequence"] == 2
     assert second_result["releaseCount"] == 2
+
+
+def test_index_loss_cannot_rewind_a_trusted_sequence(tmp_path):
+    builder = SignedMarketplaceBuilder.create()
+    builder.add_release(build_marketplace_bundle(tmp_path / "one", version="0.1.0").bundle)
+    service = _service(tmp_path, builder)
+    first = builder.index_bytes()
+    first_hash = service.import_index(first, marketplace_id=MARKETPLACE_ID)["indexSha256"]
+    builder.add_release(build_marketplace_bundle(tmp_path / "two", version="0.2.0").bundle)
+    second = builder.index_bytes(sequence=2, previous_index_sha256=first_hash)
+    second_hash = service.import_index(second, marketplace_id=MARKETPLACE_ID)["indexSha256"]
+    cached = service.index_directory / MARKETPLACE_ID / (second_hash[7:] + ".json")
+    cached.unlink()
+    service.reload_cache()
+    with pytest.raises(MarketplaceError) as error:
+        service.import_index(first, marketplace_id=MARKETPLACE_ID)
+    assert error.value.code == "PLUGIN_MARKETPLACE_INDEX_CHAIN_INVALID"
+    assert service.import_index(second, marketplace_id=MARKETPLACE_ID)["sequence"] == 2
+    assert cached.read_bytes() == second
