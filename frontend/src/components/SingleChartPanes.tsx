@@ -30,6 +30,7 @@ import {
   trimPanePlaceholderSeries,
   type PanePlaceholderState,
 } from "./singleChartPaneLayout.js";
+import { installPaneResize, manualPaneMinimum } from "./paneResize.js";
 import { readablePaneMinimums, constrainReadablePaneHeights } from "./paneReadableHeight.js";
 /**
  * SingleChartPanes — lightweight-charts v5 native panes path.
@@ -1879,12 +1880,52 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       notifyDrawingFrameInvalidation();
     }
   }, [activePaneIds.length, activePaneIdsKey, desiredMainPaneIndex, notifyDrawingFrameInvalidation, seriesReady]);
-  const readableMinimums = useMemo(() => readablePaneMinimums(activePaneIds, collapsedPaneIds, maximizedPaneId), [activePaneIds, collapsedPaneIds, maximizedPaneId]);
+  const defaultMinimums = useMemo(() => readablePaneMinimums(activePaneIds, collapsedPaneIds, maximizedPaneId), [activePaneIds, collapsedPaneIds, maximizedPaneId]);
   const paneHeightStorageKey = useMemo(
     () => `${paneLayoutScope ? `${paneLayoutScope}:` : ""}${SINGLE_PANE_HEIGHT_KEY_PREFIX}${buildPaneConfigKey(activeSubPanes.map((pane) => pane.id))}`,
     [activeSubPanes, paneLayoutScope],
   );
   paneHeightStorageKeyRef.current = paneHeightStorageKey;
+  const storedMinimum = useMemo(() => loadPaneHeights()[`manual-min:${paneHeightStorageKey}`]?.[0] ?? null, [paneHeightStorageKey]);
+  const [manualLayout, setManualLayout] = useState({ key: paneHeightStorageKey, height: storedMinimum });
+  if (manualLayout.key !== paneHeightStorageKey) {
+    setManualLayout({ key: paneHeightStorageKey, height: storedMinimum });
+  }
+  const controlledLayout = collapsedPaneIds.length > 0 || maximizedPaneId !== null;
+  const manualHeight = controlledLayout ? null : manualLayout.height;
+  const readableMinimums = useMemo(() => manualHeight === null ? defaultMinimums
+    : activePaneIds.map(manualPaneMinimum), [activePaneIds, defaultMinimums, manualHeight]);
+  const defaultHeight = defaultMinimums.reduce((sum, height) => sum + height, 0) + 32 + activePaneIds.length;
+  const minimumHeight = manualHeight === null ? defaultHeight : Math.min(defaultHeight,
+    Math.max(manualHeight, readableMinimums.reduce((sum, height) => sum + height, 0) + 32 + activePaneIds.length));
+  const saveCurrentPaneHeights = useCallback((
+    chart = chartRef.current,
+    storageKey = paneHeightStorageKeyRef.current,
+    heights = readPaneHeights(chart),
+    manualHeight?: number | null,
+  ) => {
+    if (paneLayoutControlledRef.current) return false;
+    if (!storageKey || heights.length <= 1) return false;
+    const paneIds = activePaneIdsRef.current;
+    if (paneIds.length === heights.length) {
+      expandedPaneHeightsRef.current = new Map(
+        paneIds.map((paneId, index) => [paneId, heights[index] || 0]),
+      );
+    }
+    try {
+      const saved = loadPaneHeights();
+      const canonical = orderedPaneHeights(heights, paneIds, [...paneIds].sort());
+      if (!canonical) return false;
+      saved[`by-id:${storageKey}`] = canonical;
+      if (manualHeight === null) delete saved[`manual-min:${storageKey}`];
+      else if (manualHeight !== undefined) saved[`manual-min:${storageKey}`] = [manualHeight];
+      savePaneHeights(saved);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   useLayoutEffect(() => {
     const wrapper = wrapperRef.current;
     const chart = chartRef.current;
@@ -1901,7 +1942,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         panePointerLayoutRef.current = null;
         return;
       }
-      const readableHeights = constrainReadablePaneHeights(heights, readableMinimums);
+      const readableHeights = resize.active() ? null : constrainReadablePaneHeights(heights, readableMinimums);
       if (readableHeights) {
         setPaneHeights(chart, readableHeights);
         frameLifecycle.schedule(syncOverlays);
@@ -1918,6 +1959,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         elements.push(element);
         overlaysById.set(paneId, elements);
       }
+      const handles = wrapper.querySelectorAll<HTMLElement>(".chart-pane-separator");
       let paneTop = 0;
       for (const [index, paneId] of activePaneIds.entries()) {
         for (const element of overlaysById.get(paneId) || []) {
@@ -1927,12 +1969,27 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
           element.dataset.paneWidth = wrapper.clientWidth < 600 ? "narrow" : wrapper.clientWidth < 900 ? "medium" : "wide";
         }
         paneTop += heights[index] || 0;
+        const handle = handles[index];
+        if (handle) {
+          handle.style.top = `${paneTop + index}px`;
+          handle.setAttribute("aria-valuenow", String(Math.round(heights[index]!)));
+          handle.setAttribute("aria-valuemin", String(controlledLayout ? defaultMinimums[index] : manualPaneMinimum(paneId)));
+          const lowerLimit = controlledLayout ? defaultMinimums[index + 1]! : manualPaneMinimum(activePaneIds[index + 1]!);
+          handle.setAttribute("aria-valuemax", String(Math.round(heights[index]! + heights[index + 1]! - lowerLimit)));
+        }
       }
     };
 
-    let trackingFrame: number | null = null;
-    let initialHeights: number[] = [];
-    let settleFrame: number | null = null;
+    const resize = installPaneResize({
+      wrapper, chart, ids: activePaneIds, defaultMinimums, defaultHeight, controlled: controlledLayout,
+      commit(heights, height) {
+        if (controlledLayout) return;
+        setManualLayout({ key: paneHeightStorageKey, height });
+        saveCurrentPaneHeights(chart, paneHeightStorageKey, heights, height);
+        layoutChangeRef.current?.({ kind: "layout", layout: { order: [...activePaneIds], heights } });
+        frameLifecycle.schedule(syncSize);
+      },
+    });
     let followLatestResizeFrame: number | null = null;
     let observedWidth = wrapper.getBoundingClientRect().width;
     // The bar at a view's center, by source time. Ticks append bars without
@@ -2024,37 +2081,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       };
       followLatestResizeFrame = frameLifecycle.schedule(resizeFrame);
     };
-    const trackPaneResize = () => {
-      syncOverlays();
-      trackingFrame = frameLifecycle.schedule(trackPaneResize);
-    };
-    const startPaneResizeTracking = (event: PointerEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)
-        || window.getComputedStyle(target).cursor !== "row-resize"
-        || trackingFrame !== null) {
-        return;
-      }
-      initialHeights = readPaneHeights(chart);
-      trackPaneResize();
-    };
-    const stopPaneResizeTracking = () => {
-      if (trackingFrame !== null) {
-        frameLifecycle.cancel(trackingFrame);
-        trackingFrame = null;
-        if (!paneLayoutControlledRef.current && layoutChangeRef.current) {
-          const heights = readPaneHeights(chart);
-          if (heights.length === activePaneIds.length && heights.every((h) => h > 0)
-            && heights.some((h, i) => h !== initialHeights[i])) {
-            layoutChangeRef.current({ kind: "layout", layout: { order: [...activePaneIds], heights } });
-          }
-        }
-      }
-      syncOverlays();
-      frameLifecycle.cancel(settleFrame);
-      settleFrame = frameLifecycle.schedule(syncOverlays);
-    };
-
     syncOverlays();
     frameLifecycle.schedule(syncOverlays);
     const resizeObserver = typeof ResizeObserver === "function"
@@ -2067,10 +2093,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     }
     const scrollViewport = wrapper.parentElement;
     scrollViewport?.addEventListener("scroll", syncOverlays);
-    wrapper.addEventListener("pointerdown", startPaneResizeTracking, true);
-    window.addEventListener("pointerup", stopPaneResizeTracking, true);
-    window.addEventListener("pointercancel", stopPaneResizeTracking, true);
-    window.addEventListener("blur", stopPaneResizeTracking);
     window.addEventListener("resize", syncSize);
     return () => {
       panePointerLayoutRef.current = null;
@@ -2078,44 +2100,15 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       // already queued may still run, but it can no longer submit a frame that
       // captures this chart surface.
       frameLifecycle.dispose();
-      trackingFrame = null;
-      settleFrame = null;
+      resize.dispose();
       followLatestResizeFrame = null;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(rememberResizeView);
       resizeObserver?.disconnect();
       scrollViewport?.removeEventListener("scroll", syncOverlays);
-      wrapper.removeEventListener("pointerdown", startPaneResizeTracking, true);
-      window.removeEventListener("pointerup", stopPaneResizeTracking, true);
-      window.removeEventListener("pointercancel", stopPaneResizeTracking, true);
-      window.removeEventListener("blur", stopPaneResizeTracking);
       window.removeEventListener("resize", syncSize);
     };
-  }, [activePaneIds, notifyDrawingFrameInvalidation, readableMinimums, seriesReady]);
-
-  const saveCurrentPaneHeights = useCallback((
-    chart = chartRef.current,
-    storageKey = paneHeightStorageKeyRef.current,
-  ) => {
-    if (paneLayoutControlledRef.current) return false;
-    const heights = readPaneHeights(chart);
-    if (!storageKey || heights.length <= 1) return false;
-    const paneIds = activePaneIdsRef.current;
-    if (paneIds.length === heights.length) {
-      expandedPaneHeightsRef.current = new Map(
-        paneIds.map((paneId, index) => [paneId, heights[index] || 0]),
-      );
-    }
-    try {
-      const saved = loadPaneHeights();
-      const canonical = orderedPaneHeights(heights, paneIds, [...paneIds].sort());
-      if (!canonical) return false;
-      saved[`by-id:${storageKey}`] = canonical;
-      savePaneHeights(saved);
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
+  }, [activePaneIds, controlledLayout, defaultHeight, defaultMinimums, notifyDrawingFrameInvalidation, paneHeightStorageKey,
+    readableMinimums, saveCurrentPaneHeights, seriesReady]);
 
   const materializeRuntimePaneLayout = useCallback((
     chart: AdapterChart | null,
@@ -2926,7 +2919,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     });
     options.layout = {
       ...options.layout,
-      ...buildPaneLayoutOptions(),
+      ...buildPaneLayoutOptions({ enableResize: false }),
     };
 
     const initialChartType = requestedChartTypeRef.current;
@@ -3313,7 +3306,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     // wrapper. Check ownership before interpreting coordinates over the axis.
     const isControlGesture = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null;
-      return !!target?.closest(".pane-control-bar, .chart-axis-price") || isDrawingEditorPointerBoundary(wrapper, target);
+      return !!target?.closest(".pane-control-bar, .chart-axis-price, .chart-pane-separator") || isDrawingEditorPointerBoundary(wrapper, target);
     };
     const isTimeAxisPoint = (clientX: number, clientY: number) => {
       const chart = chartRef.current;
@@ -3565,7 +3558,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
           ? { tickMarkMaxCharacterLength }
           : {}),
       });
-      chart.applyOptions({ layout: buildPaneLayoutOptions() });
+      chart.applyOptions({ layout: buildPaneLayoutOptions({ enableResize: false }) });
       appliedAppearanceIntervalRef.current = interval;
       notifyDrawingFrameInvalidation();
     };
@@ -5907,7 +5900,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     <div
       style={{
         ...chartPaneCssVariables({ theme, customBg, inheritApplicationTheme, upColor, downColor }),
-        minHeight: readableMinimums.reduce((sum, height) => sum + height, 0) + 32 + activePaneIds.length,
+        minHeight: minimumHeight,
       }}
       className="chart-area multi-pane-chart"
       data-rendering-suspended={suspended ? "true" : "false"}
@@ -5924,6 +5917,18 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         onContextMenu={priceScaleMenu.handleContextMenu}
         style={{ cursor: cursorStyleForDrawingTool(effectiveDrawingTool) }}
       />
+
+      {activePaneIds.slice(0, -1).map((id, index) => (
+        <div
+          key={id}
+          className="chart-pane-separator"
+          hidden={maximizedPaneId !== null || collapsedPaneIds.includes(id) || collapsedPaneIds.includes(activePaneIds[index + 1]!)}
+          data-index={index}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label={t("rail.resizeHeight", { title: activeSubPanes.find(pane => pane.id === id)?.label ?? symbol })}
+        />
+      ))}
 
       {customPriceTag && !suspended && (
         <AxisPriceTag
