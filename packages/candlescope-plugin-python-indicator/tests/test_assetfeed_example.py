@@ -107,7 +107,7 @@ def test_a_bar_shows_the_previous_utc_day(api, tmp_path):
     assert values == [value for value in expected for _ in range(2)]
 
 
-def test_replay_prefix_gives_the_same_values_and_no_running_day(api, tmp_path):
+def test_a_shorter_prefix_gives_the_same_values_and_no_running_day(api, tmp_path):
     example.main(["bitcoin", "--out", str(tmp_path)])
     source = generate(tmp_path, "mentions")
     times = [STARTS[0] + hour * 3600 for hour in range(8 * 24)]
@@ -117,6 +117,26 @@ def test_replay_prefix_gives_the_same_values_and_no_running_day(api, tmp_path):
     for opened, value in zip(times, full):
         day = opened - opened % DAY - DAY
         assert value == (MENTIONS[STARTS.index(day)] if day in STARTS else None)
+
+
+def test_old_days_stay_filled_on_a_chart_longer_than_3000_bars(api, tmp_path):
+    example.main(["bitcoin", "--out", str(tmp_path)])
+    # 1m candles from the first bar that shows a number: 7200 bars in five days.
+    times = [STARTS[0] + DAY + minute * 60 for minute in range(5 * 24 * 60)]
+    values = run(generate(tmp_path, "mentions"), times)
+    assert values[0] == MENTIONS[0]
+    assert None not in values
+
+
+@pytest.mark.parametrize("status, code", [(429, "credits_exhausted"), (500, "server_error")])
+def test_refusal_on_the_second_request_leaves_both_files_as_they_were(api, tmp_path, status, code):
+    _, replies = api
+    assert example.main(["bitcoin", "--out", str(tmp_path)]) == 0
+    before = {kind: generate(tmp_path, kind) for kind in example.KINDS}
+    replies["mentions"] = [1] * 7
+    replies["index"] = refusal(status, "Request refused", code)
+    assert example.main(["bitcoin", "--out", str(tmp_path)]) == 1
+    assert {kind: generate(tmp_path, kind) for kind in example.KINDS} == before
 
 
 def test_null_sentiment_is_a_gap_and_real_zero_stays_zero(api, tmp_path):

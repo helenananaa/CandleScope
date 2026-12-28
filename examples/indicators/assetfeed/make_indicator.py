@@ -37,8 +37,8 @@ KINDS = {
 
 TEMPLATE = '''# Written by make_indicator.py. Run it again to refresh the numbers.
 # Data: AssetFeed, https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=CandleScope
-# A bar shows the UTC day before the day it opens on, so replay never sees a day
-# that is still running. Days without a number stay empty.
+# A bar shows the UTC day before the day it opens on, so it never carries a day
+# that was still running. Days without a number stay empty.
 
 INDICATOR = {indicator}
 
@@ -132,7 +132,7 @@ def indicator_source(coin, kind, daily):
     indicator = {
         "name": f"AssetFeed {title}: {coin}",
         "overlay": False,
-        "window": 3000,
+        "window": 10000,  # the most the Python runtime computes
         "outputs": [
             {"id": output, "title": f"{coin} {title}", "type": series_type, "color": colour}
         ],
@@ -170,7 +170,8 @@ def main(argv=None):
         print("Set ASSETFEED_API_KEY first.", file=sys.stderr)
         return 1
 
-    written = 0
+    # Fetch both before writing, so a refusal leaves the folder as it was.
+    ready = []
     for kind, (suffix, *_) in KINDS.items():
         try:
             daily = fetch_daily(coin, kind, key, days)
@@ -183,13 +184,15 @@ def main(argv=None):
         if not daily:
             print(f"{suffix}: no numbers for {coin} in the last {days} days", file=sys.stderr)
             continue
+        ready.append((kind, suffix, daily))
+
+    for kind, suffix, daily in ready:
         path = args.out / f"assetfeed_{coin.replace('-', '_')}_{suffix}.py"
         args.out.mkdir(parents=True, exist_ok=True)
         path.write_text(indicator_source(coin, kind, daily), encoding="utf-8")
         newest = time.strftime("%Y-%m-%d", time.gmtime(max(daily)))
         print(f"{path}: {len(daily)} days, newest {newest}")
-        written += 1
-    return 0 if written else 1
+    return 0 if ready else 1
 
 
 if __name__ == "__main__":

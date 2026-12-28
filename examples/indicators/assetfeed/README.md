@@ -22,8 +22,12 @@ into the files and the key is not. Run the script again to refresh them.
 
 ## What the pane shows
 
-- A bar shows the UTC day **before** the day it opens on. In bar replay this means
-  a number appears only after its day has ended.
+- A bar shows the UTC day **before** the day it opens on, so it never carries a
+  number for a day that was still running.
+- Bar replay does not run Python indicators at the moment, so these two panes
+  work on the live chart only.
+- The indicator computes the last 10,000 candles, the most CandleScope's Python
+  runtime takes. Candles before those stay empty.
 - The script asks for the last 7 days. `--days` or `ASSETFEED_DAYS` can ask for
   3, 14, 30, 90, 180 or 365 if your key includes it. Older bars, and days the reply does not
   include or marks `null`, stay empty rather than showing zero.
