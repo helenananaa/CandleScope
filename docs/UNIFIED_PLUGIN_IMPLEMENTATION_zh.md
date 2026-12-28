@@ -232,7 +232,7 @@ generation 由唯一 owner 持久分配；重启中断恢复、重新启用、�
 ### 统一市场包
 
 市场分发统一 `.cspkg` 时，在签名制品中设置
-`packageFormat = "candlescope.unified-bundle/1"`。市场索引 v1 和 v2 均可追加新版；
+`packageFormat = "candlescope.unified-bundle/2"`。市场索引 v1 和 v2 均可追加新版；
 v2 还验证宿主目标、独立制品签名、运行绑定和许可清单。归档包含
 `manifest.json` 和 `sbom/cyclonedx.json`。市场沿用固定信任根、发布者签名、
 透明日志、撤销和防回放规则，并校验归档、清单和 SBOM 的签名摘要。
@@ -251,7 +251,7 @@ v2 还验证宿主目标、独立制品签名、运行绑定和许可清单。�
 为恢复的版本分配新代次。首次安装失败会移除激活记录。撤销或索引过期会阻止相应
 版本继续运行，归档和用户数据仍可保留。
 
-本地 [API 回归](../backend/tests/test_unified_marketplace.py) 使用实际 Ed25519 签名、
+本地 [API 回归](../backend/tests/test_unified_marketplace.py) 使用实际 Ed25519 与 ML-DSA-65 双签名、
 统一执行器和临时注册表，覆盖篡改拒绝、审批、失败升级、重启恢复和撤销。
 ### 从 Platform v2 市场包迁移
 
@@ -306,9 +306,9 @@ python3 -m pytest -q tests/test_unified_manifest.py tests/test_package_architect
 
 ## 7. 第 2 批候选存储与事务
 
-`bundle.json` 的 schema 为 `candlescope.unified-bundle/1`，`files` 必须逐一列出
+`bundle.json` 的 schema 为 `candlescope.unified-bundle/2`，`files` 必须逐一列出
 归档中除自身以外全部文件（含 `manifest.json`）的 `sha256` 和整数 `size`。
-摘要标识确切字节，不证明发布者身份。未知 envelope、漏列/多列、大小/摘要差异、
+发布者对文件表及发布者 ID 进行双签名。宿主还核对签名密钥、授权范围及撤销状态。未知 envelope、漏列/多列、大小/摘要差异、
 入口文件缺失、旧包一律拒绝，不自动分流到旧 installer。
 
 验证先有界解析 ZIP central directory，避免 `ZipFile` 在文件数检查之前分配大量
@@ -333,19 +333,9 @@ ZIP64：归档最多 512MiB、1024 项；单文件 256MiB、总展开 1GiB、压
 
 更新/停用/卸载会检查启用中的反向依赖；旧制品继续留存。缓存初期上限 2GiB /
 1024 个文件，崩溃留下的 stage 临时文件也计入预算；容量不足时拒绝新 stage，
-不自动删除旧包或用户数据。该候选工具无自动 GC/下载/插件执行，也不假称有签名认证。
+不自动删除旧包或用户数据。CLI 可独立签名、验签和生成宿主公钥策略，不会下载或执行插件。
 
-示例只在显式隔离目录操作：
-
-```sh
-python3 backend/scripts/unified_plugin.py build \
-  examples/unified-plugins/workbench /tmp/workbench-unified.cspkg
-python3 backend/scripts/unified_plugin.py stage \
-  --root /tmp/candlescope-unified-demo /tmp/workbench-unified.cspkg
-python3 backend/scripts/unified_plugin.py list --root /tmp/candlescope-unified-demo
-# review 返回 registryRevision；activate 需显式提供该 revision 和 trust:sha256:<digest>。
-# 此处仅修改期望配置，不启动任何入口。
-```
+请参照[双签名工具使用说明](plugin-signing_zh.md)在隔离目录构建并检查包。未签名候选只供检查或受限开发预览。
 
 构建输出必须位于源目录之外，不覆盖已有文件。根路径、内部目录/registry/journal/
 lock 和包文件拒绝符号链接或 Windows reparse point。CLI 的批准字串只是对审阅字节和信任模式的绑定，不是
@@ -391,7 +381,7 @@ Pine、Python 指标、可信扩展的外观和市场包都经它安装和启停
 | `app/plugin_market_v2/`（含 `chart_contexts.py`） | #892 删除。统一图表 scope 在 `app/plugins/lifecycle/executors.py`，测试为 `backend/tests/test_unified_chart_context.py` |
 | `app/plugin_runtime_registry_v3/` 和运行时供应缓存 | #894 删除 |
 | `app/plugin_paper_v2`、`app/plugin_live_v2` | #874 退役（Q2）；开过的安装启动时得到明确提示，Broker 状态和审计文件留在磁盘上 |
-| `app/trusted_extensions/store.py` | 产品只读：`app/plugins/lifecycle/legacy_extensions.py` 列出旧记录，用户审核后把外观重新打包成统一包。现为 `app/plugins/trusted_extensions` |
+| `app/trusted_extensions/store.py` | 产品只读：`app/plugins/lifecycle/legacy_extensions.py` 列出旧记录，用户可安装发布者提供的双签名外观包。现为 `app/plugins/trusted_extensions` |
 | `app/trusted_extensions/runtime.py`、`frontend/desktop/trusted-extension-host.mjs` | #799 删除；构建前接管走统一生命周期（第 4 批） |
 | `packages/candlescope-plugin-pine-compat/` | 保留，随包的统一 Pine 归档 |
 | Pyne 拒绝规则和 `test_pyne_removal.py` | 保留；#803 把旧运行时自启动用例改为当前应用启动时不启动已退役的 Pyne 运行时 |

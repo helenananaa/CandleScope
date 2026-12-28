@@ -7,6 +7,12 @@ on:
       - 'packages/candlescope-plugin-sdk/**'
       - 'backend/scripts/inspect_unified_plugin.py'
       - 'backend/scripts/plugin_sdk_isolation.py'
+      - 'backend/scripts/plugin_signing.py'
+      - 'backend/app/official-plugin-trust.json'
+      - 'backend/app/plugins/signatures.py'
+      - 'backend/app/plugins/trust.py'
+      - 'backend/tests/plugin_signing_testkit.py'
+      - 'backend/tests/test_plugin_hybrid_signatures.py'
       - 'backend/app/plugins/lifecycle/**'
       - 'backend/app/local_data/runtime.py'
       - 'backend/app/plugins/security/**'
@@ -27,6 +33,12 @@ on:
       - 'packages/candlescope-plugin-sdk/**'
       - 'backend/scripts/inspect_unified_plugin.py'
       - 'backend/scripts/plugin_sdk_isolation.py'
+      - 'backend/scripts/plugin_signing.py'
+      - 'backend/app/official-plugin-trust.json'
+      - 'backend/app/plugins/signatures.py'
+      - 'backend/app/plugins/trust.py'
+      - 'backend/tests/plugin_signing_testkit.py'
+      - 'backend/tests/test_plugin_hybrid_signatures.py'
       - 'backend/app/plugins/lifecycle/**'
       - 'backend/app/local_data/runtime.py'
       - 'backend/app/plugins/security/**'
@@ -74,7 +86,7 @@ jobs:
         # gateway, which import the network stack (pins from backend/requirements.txt).
         # Providers in real sidecars need the market data stack: backend-tests
         # runs test_unified_providers.py in its plugins stage.
-        run: python -m pip install pytest==7.4.4 jsonschema==4.25.1 fastapi==0.115.6 httpx==0.28.1 anyio==4.15.1 python-dotenv==1.0.1 uvicorn==0.34.0 orjson==3.11.3 "websockets>=15.0.1" aiohttp==3.13.3 aiohttp-socks==0.12.0 python-socks==3.1.1 cryptography==46.0.1
+        run: python -m pip install pytest==7.4.4 pytest-asyncio==0.23.8 jsonschema==4.25.1 fastapi==0.115.6 httpx==0.28.1 anyio==4.15.1 python-dotenv==1.0.1 uvicorn==0.34.0 orjson==3.11.3 "websockets>=15.0.1" aiohttp==3.13.3 aiohttp-socks==0.12.0 python-socks==3.1.1 cryptography==51.0.1
       - name: Run SDK contracts and architecture tests
         working-directory: packages/candlescope-plugin-sdk
         run: python -m pytest -q

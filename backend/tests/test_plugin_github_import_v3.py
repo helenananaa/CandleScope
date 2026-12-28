@@ -823,12 +823,19 @@ def test_build_output_is_created_once_unless_forced(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_built_python_adapter_answers_the_unified_entry_protocol(
-    tmp_path: Path,
+    tmp_path: Path, signed_plugin_host,
 ) -> None:
     # Restricted sidecars need an isolated runtime (Windows AppContainer);
     # the reviewer-chosen full-trust variant runs the same generated entry here.
     root = _complete_python_source(tmp_path, trust="full-trust")
-    _, package = build_reviewed_adapter_package(root, tmp_path / "run.cspkg")
+    from scripts.plugin_signing import sign_archive
+    from tests.plugin_signing_testkit import KEY, PUBLISHER
+
+    unsigned = tmp_path / "candidate.cspkg"
+    build_reviewed_adapter_package(root, unsigned)
+    with pytest.raises(ValueError, match="PLUGIN_SIGNATURE_UPDATE_REQUIRED"):
+        PackageStore(tmp_path / "store").stage(unsigned)
+    package = sign_archive(unsigned, tmp_path / "run.cspkg", KEY, PUBLISHER)
     app = SimpleNamespace(state=SimpleNamespace())
     runtime = UnifiedRuntime(app, PackageStore(tmp_path / "store"))
     await runtime.start()

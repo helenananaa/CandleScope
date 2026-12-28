@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from tests.plugin_signing_testkit import KEY, PUBLISHER
 from candlescope_plugin_sdk.unified import PlanError
 from fastapi import FastAPI
 
@@ -30,6 +31,8 @@ from app.plugins.lifecycle.runtime import RESTORED, UnifiedRuntime
 from app.plugins.lifecycle.script_bundle import PYTHON_ID, SCRIPT_BUNDLES
 from app.plugins.security.management import LocalManagementGuard
 from tests.test_unified_plugin_runtime import WORKER, bundle, install
+
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 
 GOOD, BAD, CHILD = "example.good", "example.bad", "example.child"
 LOGGING = """def activate(ctx):
@@ -522,8 +525,8 @@ def test_restore_is_checked_against_a_pending_marketplace_rollback(
     store = PackageStore(tmp_path / "store")
     grant = {
         "marketplaceId": "market",
-        "publisherId": "publisher",
-        "publisherKeyId": "key",
+        "publisherId": PUBLISHER,
+        "publisherKeyId": KEY.pin()["keyId"],
         "permissions": [],
     }
 
@@ -542,7 +545,7 @@ def test_restore_is_checked_against_a_pending_marketplace_rollback(
             assets=assets,
         )
         digest = verify_package(source).sha256
-        store.stage(source, marketplace_digest=digest)
+        store.stage(source, marketplace_digest=digest, marketplace_publisher=grant)
         return source, digest
 
     install(store, bundle(tmp_path, plugin_id="example.zz"))

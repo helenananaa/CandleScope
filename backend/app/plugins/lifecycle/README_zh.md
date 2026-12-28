@@ -9,14 +9,16 @@
 
 ## 构建与使用
 
-从仓库根目录运行：
+安装和运行要求 Ed25519 与 ML-DSA-65 双签名，离线发布者还须由宿主按插件 ID 和信任级别授权。
+参阅[签名工具、密钥轮换和迁移步骤](../../../../docs/plugin-signing_zh.md)。下方命令构建和检查
+候选包。要生成可安装包，使用文档中的签名和公钥登记流程。
 
 ```sh
 python backend/scripts/unified_plugin.py build examples/unified-plugins/workbench /tmp/workbench.cspkg
 python backend/scripts/unified_plugin.py inspect /tmp/workbench.cspkg
 ```
 
-在有可信本地管理会话的应用插件中心导入，核对完整摘要、版本和信任模式，
+在有可信本地管理会话的应用插件中心导入已签名并通过宿主验证的包，核对完整摘要、版本和信任模式，
 勾选批准后启用。支持停用、卸载、选择保留历史摘要进行升级或回滚；每次激活使用新 generation。
 回滚不回滚用户数据。`private/<plugin-id>/` 与插件产生或修改的运行文件均予保留，
 清理只移除仍与校验清单一致的执行文件。
@@ -141,9 +143,8 @@ Pine 观察日志保存在 `private/candlescope.pine-compat/observations-v1.sqli
 `candlescope.layout/1` 和完整的宿主槽位顺序，需要完全信任。选择与启用记录同事务保存。
 停用、卸载或换成无该贡献的版本会清除对应选择。恢复模式使用默认外观。
 
-可信扩展页列出历史安装供核对。纯外观包可以从原摘要生成待审核的统一数据包，
-确认后重新选择外观。含代码的扩展需要更新版统一归档。旧制品、记录及被扩展写入的
-文件保留。旧加载 API 返回更新提示。
+可信扩展页列出历史安装供核对。纯外观包和含代码的扩展均需使用发布者提供的双签名新版，审核后重新选择外观。
+旧制品、记录及被扩展写入的文件保留。旧加载 API 返回更新提示。
 
 ## 管理、状态与恢复
 

@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, canonical_sha256
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from app.plugins.signatures import ALGORITHM
+from scripts.plugin_signing import SigningKey
 
 from app.plugins.legacy_v2.bundle import VerifiedPlatformBundle
 from tests.v2_bundle_builder import build_platform_bundle
@@ -42,20 +42,18 @@ def _digest_bytes(value: bytes) -> str:
     return f"sha256:{hashlib.sha256(value).hexdigest()}"
 
 
-def _public_bytes(private_key: Ed25519PrivateKey) -> bytes:
-    return private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    )
+def _public_bytes(private_key: SigningKey) -> bytes:
+    return private_key.public
 
 
-def _sign(private_key: Ed25519PrivateKey, value: dict[str, Any]) -> str:
-    return encode_base64url(private_key.sign(canonical_dumps(value).encode("utf-8")))
+def _sign(private_key: SigningKey, purpose: str, value: dict[str, Any]) -> str:
+    return private_key.sign(purpose, canonical_dumps(value).encode("utf-8"))["value"]
 
 
 def build_marketplace_bundle(
     directory: Path,
     *,
+    plugin_id: str | None = None,
     version: str = "0.1.0",
     dependency_license: str = "Apache-2.0",
     required_permission: bool = False,
@@ -63,6 +61,7 @@ def build_marketplace_bundle(
 ) -> PlatformBundleFixture:
     fixture = build_hello_platform_bundle(
         directory / "base",
+        plugin_id=plugin_id,
         version=version,
         required_permission=required_permission,
         required_symbols=required_symbols,
@@ -96,15 +95,15 @@ def build_marketplace_bundle(
 
 @dataclass(slots=True)
 class SignedMarketplaceBuilder:
-    root_private_key: Ed25519PrivateKey
-    publisher_private_key: Ed25519PrivateKey
+    root_private_key: SigningKey
+    publisher_private_key: SigningKey
     releases: list[dict[str, Any]]
 
     @classmethod
     def create(cls) -> "SignedMarketplaceBuilder":
         return cls(
-            Ed25519PrivateKey.generate(),
-            Ed25519PrivateKey.generate(),
+            SigningKey.generate(),
+            SigningKey.generate(),
             [],
         )
 
@@ -183,9 +182,9 @@ class SignedMarketplaceBuilder:
             statement["sha256Sums"].encode("utf-8")
         )
         signature = {
-            "algorithm": "ed25519",
+            "algorithm": ALGORITHM,
             "keyId": self.publisher["keyId"],
-            "value": _sign(self.publisher_private_key, statement),
+            "value": _sign(self.publisher_private_key, "release", statement),
         }
         leaf = canonical_sha256({"statement": statement, "signature": signature})
         log_index = len(self.releases) + 1
@@ -256,9 +255,9 @@ class SignedMarketplaceBuilder:
         return {
             **body,
             "signature": {
-                "algorithm": "ed25519",
+                "algorithm": ALGORITHM,
                 "keyId": self.root.key_id,
-                "value": _sign(self.root_private_key, body),
+                "value": _sign(self.root_private_key, "index", body),
             },
         }
 
@@ -268,8 +267,8 @@ class SignedMarketplaceBuilder:
     def resign_index(self, document: dict[str, Any]) -> bytes:
         body = {key: value for key, value in document.items() if key != "signature"}
         document["signature"] = {
-            "algorithm": "ed25519",
+            "algorithm": ALGORITHM,
             "keyId": self.root.key_id,
-            "value": _sign(self.root_private_key, body),
+            "value": _sign(self.root_private_key, "index", body),
         }
         return canonical_dumps(document).encode("utf-8")

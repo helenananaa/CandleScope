@@ -612,7 +612,7 @@ export interface PluginCatalog {
 }
 
 export interface PluginMarketplaceArtifact {
-  packageFormat?: "candlescope.unified-bundle/1";
+  packageFormat?: "candlescope.unified-bundle/2";
   fileName: string;
   url: string;
   sha256: string;
@@ -659,7 +659,7 @@ export interface PluginMarketplaceSignedArtifact extends PluginMarketplaceArtifa
     undeclaredDownloads: false;
   };
   signature: {
-    algorithm: "ed25519";
+    algorithm: "ed25519+ml-dsa-65/v1";
     keyId: string;
     value: string;
   };

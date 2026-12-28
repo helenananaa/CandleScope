@@ -49,11 +49,11 @@ SCRIPT_BUNDLES = {
 }
 
 
-def build_pine_package(wheels, version, output):
-    return build_script_package(PINE_ID, wheels, version, output)
+def build_pine_package(wheels, version, output, *, signer=None):
+    return build_script_package(PINE_ID, wheels, version, output, signer=signer)
 
 
-def build_script_package(plugin_id, wheels, version, output):
+def build_script_package(plugin_id, wheels, version, output, *, signer=None):
     spec = SCRIPT_BUNDLES[plugin_id]
     with tempfile.TemporaryDirectory(prefix="candlescope-script-unified-") as temporary:
         source = Path(temporary)
@@ -113,4 +113,4 @@ def build_script_package(plugin_id, wheels, version, output):
             ),
             encoding="utf-8",
         )
-        return build_package(source, output)
+        return build_package(source, output, signer=signer)

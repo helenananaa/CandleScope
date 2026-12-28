@@ -133,7 +133,7 @@ function marketplaceRelease() {
     dependencies: [{ name: "demo-wheel", version: "1.0.0", licenseExpression: "MIT" }],
     sha256Sums: `${"a".repeat(64)}  ${fileName}\n`,
     sha256SumsSha256: `sha256:${"d".repeat(64)}`,
-    publisherKeyId: `ed25519:${"e".repeat(64)}`,
+    publisherKeyId: `hybrid1:${"e".repeat(64)}`,
     transparency: {
       logIndex: 1,
       leafSha256: `sha256:${"f".repeat(64)}`,
@@ -182,9 +182,9 @@ function marketplaceReleaseV2() {
       undeclaredDownloads: false,
     },
     signature: {
-      algorithm: "ed25519",
-      keyId: `ed25519:${"e".repeat(64)}`,
-      value: "signed-artifact",
+      algorithm: "ed25519+ml-dsa-65/v1",
+      keyId: `hybrid1:${"e".repeat(64)}`,
+      value: "A".repeat(4498),
     },
   };
   return {
@@ -201,7 +201,7 @@ function marketplaceReleaseV2() {
     permissions: { required: [], optional: [] },
     sha256Sums: `${"9".repeat(64)}  ${fileName}\n`,
     sha256SumsSha256: `sha256:${"1".repeat(64)}`,
-    publisherKeyId: `ed25519:${"e".repeat(64)}`,
+    publisherKeyId: `hybrid1:${"e".repeat(64)}`,
     runtimeKinds: ["native-executable"],
     transparency: {
       logIndex: 1,
@@ -760,7 +760,7 @@ test("marketplace catalog and status preserve only verified distribution metadat
     marketplaces: [{
       marketplaceId: "candlescope.community",
       indexUrl: "https://plugins.example.invalid/index.json",
-      keyId: `ed25519:${"2".repeat(64)}`,
+      keyId: `hybrid1:${"2".repeat(64)}`,
       enabled: true,
       cache: {
         status: "valid",
@@ -773,7 +773,7 @@ test("marketplace catalog and status preserve only verified distribution metadat
       publisher: {
         publisherId: "acme",
         displayName: "Acme",
-        keyId: `ed25519:${"e".repeat(64)}`,
+        keyId: `hybrid1:${"e".repeat(64)}`,
         status: "active",
       },
       latest: release,
@@ -837,7 +837,7 @@ test("marketplace catalog and status preserve only verified distribution metadat
   };
   assert.equal(parsePluginMarketplaceStatus(status).candidates[0]?.permissionDiff.requiresConfirmation, true);
 
-  const packageFormat = "candlescope.unified-bundle/1";
+  const packageFormat = "candlescope.unified-bundle/2";
   const unifiedCatalog = structuredClone(marketplaceCatalog);
   Object.assign(unifiedCatalog.plugins[0]!.latest.artifact, { packageFormat });
   assert.equal(parsePluginMarketplaceCatalog(unifiedCatalog).plugins[0]?.latest.artifact.packageFormat, packageFormat);
@@ -878,7 +878,7 @@ test("marketplace v2 preserves separate supply-chain assurances and local-only t
     marketplaces: [{
       marketplaceId: "candlescope.community",
       indexUrl: "https://plugins.example.invalid/index.json",
-      keyId: `ed25519:${"2".repeat(64)}`,
+      keyId: `hybrid1:${"2".repeat(64)}`,
       enabled: true,
       cache: {
         status: "valid",
@@ -891,7 +891,7 @@ test("marketplace v2 preserves separate supply-chain assurances and local-only t
       publisher: {
         publisherId: "candlescope",
         displayName: "CandleScope Official",
-        keyId: `ed25519:${"e".repeat(64)}`,
+        keyId: `hybrid1:${"e".repeat(64)}`,
         status: "active",
         verificationTier: "official",
       },
@@ -936,13 +936,13 @@ test("marketplace v2 preserves separate supply-chain assurances and local-only t
 
   const migrated = structuredClone(catalog);
   const migratedEntry = migrated.plugins[0]!;
-  Object.assign(migratedEntry.latest.artifacts[0]!, { packageFormat: "candlescope.unified-bundle/1", runtimeBindings: [] });
+  Object.assign(migratedEntry.latest.artifacts[0]!, { packageFormat: "candlescope.unified-bundle/2", runtimeBindings: [] });
   migratedEntry.latest.runtimeKinds = [];
   migratedEntry.assurances.sandbox.runtimeKinds = [];
   migratedEntry.assurances.sandbox.profiles = [];
   Object.assign(migratedEntry, { legacyRollback: { version: "0.1.0", migrationGeneration: 4, registryRevision: 8 } });
   const migratedResult = parsePluginMarketplaceCatalog(migrated).plugins[0]!;
-  assert.equal(migratedResult.latest.artifact.packageFormat, "candlescope.unified-bundle/1");
+  assert.equal(migratedResult.latest.artifact.packageFormat, "candlescope.unified-bundle/2");
   assert.equal(migratedResult.legacyRollback?.migrationGeneration, 4);
 
   const status = {
@@ -981,6 +981,18 @@ test("marketplace v2 preserves separate supply-chain assurances and local-only t
   const parsedStatus = parsePluginMarketplaceStatus(status);
   assert.equal(parsedStatus.telemetry?.uploadEnabled, false);
   assert.equal(parsedStatus.quarantine?.[0]?.reason, "MALICIOUS_RELEASE");
+
+  for (const invalid of [
+    { algorithm: "ed25519" },
+    { keyId: "ed25519:" + "e".repeat(64) },
+    { value: "A".repeat(86) },
+    { value: "A".repeat(4497) + "B" },
+    { value: "A".repeat(4498) + "=" },
+  ]) {
+    const downgraded = structuredClone(catalog);
+    Object.assign(downgraded.plugins[0]!.latest.artifacts[0]!.signature, invalid);
+    assert.throws(() => parsePluginMarketplaceCatalog(downgraded), /signature/);
+  }
 
   const unsafe = structuredClone(catalog);
   unsafe.plugins[0]!.latest.artifacts[0]!.reviewPolicy.sourceBuild = true;

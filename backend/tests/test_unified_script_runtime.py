@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
+from tests.plugin_signing_testkit import qualified_trust, sign_fixture
 from app.indicator.runtime_routes import IndicatorRuntimeRoutes
 from app.indicator.runtime_service import (
     IndicatorRuntimeRequest,
@@ -34,6 +35,8 @@ from candlescope_plugin_sdk import (
     MarketContext,
 )
 from fastapi import FastAPI
+
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 
 SOURCE = """INDICATOR = {
     "name": "Unified Python", "window": 2, "overlay": False,
@@ -56,7 +59,7 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
         wheels = sorted(Path(wheel_dir).glob("*.whl"))
         assert len(wheels) == 2
         archive = tmp_path / "python.cspkg"
-        package = build_script_package(PYTHON_ID, wheels, "0.1.0", archive)
+        package = build_script_package(PYTHON_ID, wheels, "0.1.0", archive, signer=sign_fixture)
         package_sha256 = package.sha256
         descriptor = tmp_path / "unified-python.json"
         descriptor.write_text(
@@ -79,7 +82,7 @@ async def test_python_indicator_runs_from_bundled_activation(tmp_path, monkeypat
     untouched.write_text("previous installation data")
     monkeypatch.setenv("CANDLESCOPE_RUNTIME_REGISTRY", str(untouched))
     app = SimpleNamespace(state=SimpleNamespace())
-    store = PackageStore(tmp_path / "plugins")
+    store = PackageStore(tmp_path / "plugins", trust=qualified_trust(descriptor))
     runtime = UnifiedRuntime(app, store)
     host = ScriptRuntimeHost(runtime)
     indicators = IndicatorRuntimeService(

@@ -660,7 +660,7 @@ class UnifiedRuntime:
             await asyncio.to_thread(
                 import_pine_observations, package["storage"], os.environ
             )
-        self.metadata[identity.package_sha256] = manifest.to_wire()
+        self.metadata[identity.package_sha256] = (manifest.to_wire(), None)
         return package
 
     def _entry(self, package, entry):
@@ -1242,8 +1242,8 @@ class UnifiedRuntime:
             try:
                 digest = desired["packageSha256"]
                 if digest not in self.metadata:
-                    self.metadata[digest] = self.store.review(digest)["manifest"]
-                manifest = self.metadata[digest]
+                    self.metadata[digest] = self.store.installed_metadata(desired)
+                manifest, blocked = self.metadata[digest]
             except Exception as exc:  # noqa: BLE001 -- a corrupt package stays individually inspectable
                 plugins.append(
                     {
@@ -1352,7 +1352,7 @@ class UnifiedRuntime:
                     "manifest": manifest,
                     "desired": desired,
                     "entries": entries,
-                    "error": (
+                    "error": blocked or (
                         "signed marketplace release is unavailable or revoked"
                         if desired["enabled"]
                         and not self._marketplace_allowed(plugin_id, desired)

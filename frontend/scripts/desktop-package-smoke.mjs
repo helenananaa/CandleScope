@@ -1,7 +1,7 @@
 /** Launch the shipped app from a relocated path, with no development Python. */
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const arg = (name) => process.argv[process.argv.indexOf(name) + 1];
@@ -69,7 +69,24 @@ try {
     assert.ok(bootstrap.sidecar.command.startsWith(path.join(identity.resources, "python-runtime")));
     const health = await fetch(bootstrap.sidecar.healthUrl, { signal: AbortSignal.timeout(10_000) });
     assert.equal(health.status, 200);
-    assert.ok((await health.json()).desktop_instance_id);
+    const status = await health.json();
+    assert.ok(status.desktop_instance_id);
+    assert.equal(status.unified_plugins?.executors_attached, true);
+    assert.equal(status.unified_plugins?.errors, 0);
+    const plugins = await phase("bundled-plugin-activations", async () => {
+      const registry = JSON.parse(await readFile(path.join(profile, "plugins", "unified", "registry.json"), "utf8"));
+      const active = {};
+      for (const [id, language] of [["candlescope.pine-compat", "pine"], ["candlescope.python-indicator", "python"]]) {
+        const descriptor = JSON.parse(await readFile(path.join(identity.resources, "python-runtime", "plugins", "unified-" + language + ".json"), "utf8"));
+        const installed = registry.plugins[id];
+        assert.equal(installed?.enabled, true, id);
+        assert.equal(installed.packageSha256, descriptor.sha256, id);
+        assert.equal(installed.development, undefined, id);
+        active[id] = { sha256: installed.packageSha256, generation: installed.generation };
+      }
+      if (attempt) assert.deepEqual(active, report.launches[0].plugins, "restart must reuse both approvals");
+      return active;
+    });
     const pages = [];
     const origin = new URL(page.url()).origin;
     for (const entry of ["index.html", "replay.html", "strategy.html"]) {
@@ -81,7 +98,7 @@ try {
       pages.push({ entry, title: await page.title() });
     }
     await page.screenshot({ path: path.join(output, `launch-${attempt + 1}.png`) });
-    report.launches.push({ identity, python: bootstrap.sidecar.command, health: "passed", pages });
+    report.launches.push({ identity, python: bootstrap.sidecar.command, health: "passed", plugins, pages });
     await phase("graceful-close", () => app.close(), 45_000);
     app = null;
   }

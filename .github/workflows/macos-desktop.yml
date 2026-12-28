@@ -30,6 +30,11 @@ on:
   workflow_dispatch:
   # The desktop release workflow builds its macOS packages with this same job.
   workflow_call:
+    secrets:
+      CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY:
+        required: false
+      CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -103,14 +108,22 @@ jobs:
           python-version: "3.12"
       - name: Build and verify immutable fork wheel
         run: python ../backend/scripts/install_ccxt_fork.py --build-only
+      - name: Prepare the standalone runtime and bundled plugins
+        run: |
+          wheels=(../backend/.cache/ccxt-fork/*/ccxt-*.whl)
+          test "${#wheels[@]}" -eq 1
+          CANDLESCOPE_CCXT_WHEEL="${wheels[0]}" npm run desktop:runtime:prepare
+      - name: Sign first-party plugins for a release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY: ${{ secrets.CANDLESCOPE_PLUGIN_PUBLISHER_ED25519_KEY }}
+          CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY: ${{ secrets.CANDLESCOPE_PLUGIN_PUBLISHER_MLDSA65_KEY }}
+        run: .desktop-runtime/runtime/python/bin/python3 -I -S -B scripts/desktop_plugin_signatures.py .desktop-runtime/runtime --sign-release
       - name: Package native macOS app, DMG and ZIP
         env:
           # Only the explicit ad-hoc identity is used; no certificate secrets.
           CSC_FOR_PULL_REQUEST: "true"
-        run: |
-          wheels=(../backend/.cache/ccxt-fork/*/ccxt-*.whl)
-          test "${#wheels[@]}" -eq 1
-          CANDLESCOPE_CCXT_WHEEL="${wheels[0]}" npm run desktop:package:mac -- --${{ matrix.arch }}
+        run: npm run desktop:package:mac -- --prepared-runtime --${{ matrix.arch }}
       - name: Regress replay inputs, indicators and financial boundaries with bundled Python
         working-directory: backend
         env:

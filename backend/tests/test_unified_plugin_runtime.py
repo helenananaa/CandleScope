@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 from app.local_data.runtime import LocalOfflineProfileMiddleware
 from app.plugins.lifecycle import LifecycleError, PackageStore, build_package
 from app.plugins.lifecycle import store as store_module
@@ -27,6 +28,8 @@ from app.plugins.lifecycle.runtime import UnifiedRuntime
 from app.plugins.security.management import LocalManagementGuard
 from app.plugins.security.sandbox import restricted_runtime_profile
 from fastapi import FastAPI
+
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 
 WORKER = """import json,sys,os
 for line in sys.stdin:
@@ -80,7 +83,7 @@ def bundle(
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
     output = tmp_path / (uuid.uuid4().hex + ".cspkg")
-    build_package(folder, output)
+    build_package(folder, output, signer=sign_fixture)
     return output
 
 
@@ -639,7 +642,7 @@ async def test_hello_command_sample_uses_unified_activation(tmp_path):
         Path(__file__).resolve().parents[2] / "examples/unified-plugins/hello-command"
     )
     candidate = tmp_path / "hello-command.cspkg"
-    build_package(source, candidate)
+    build_package(source, candidate, signer=sign_fixture)
     async with owner(tmp_path) as (runtime, _):
         package = install(runtime.store, candidate)
         await runtime.reconcile()

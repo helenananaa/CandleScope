@@ -15,6 +15,7 @@ import sys
 import zipfile
 
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 
 from app.plugins.trusted_extensions.store import ExtensionStore
 
@@ -117,7 +118,7 @@ def test_dependencies_block_disable_and_incompatible_upgrade(tmp_path):
     assert store.plan()["active"] == []
 
 
-def test_local_offline_boot_keeps_network_guard_and_protects_extension_management(tmp_path):
+def test_local_offline_boot_keeps_network_guard_and_protects_extension_management(tmp_path, signed_plugin_host):
     from app.plugins.lifecycle import PackageStore, build_package
     from tests.source_checkout_testkit import BACKEND_ROOT, source_checkout_environment
     store = ExtensionStore(tmp_path / "plugins")
@@ -126,10 +127,10 @@ def test_local_offline_boot_keeps_network_guard_and_protects_extension_managemen
     unified = PackageStore(tmp_path / "plugins" / "unified")
     example = BACKEND_ROOT.parent / "examples" / "unified-plugins" / "startup-takeover"
     source = tmp_path / "startup.cspkg"
-    build_package(example, source)
+    build_package(example, source, signer=sign_fixture)
     approved = unified.stage(source)
     unified.activate(approved.sha256, expected_revision=0, acknowledgement=f"full-trust:{approved.sha256}")
-    script = """
+    script = f"from app.plugins import trust\nfrom pathlib import Path\ntrust.HOST_POLICY = Path({str(signed_plugin_host)!r})\n" + """
 from fastapi.testclient import TestClient
 from app.main import app
 class Peer:

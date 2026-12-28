@@ -7,12 +7,15 @@ import hashlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from app.plugin_core_v2.private_storage import StorageNamespace
-from app.plugin_core_v2.runtime import CorePluginPlatform
-from app.plugin_installer_v2.errors import PlatformInstallerBaseError
-from app.plugin_lifecycle.bundle import BUNDLE_SCHEMA, build_package
-from app.plugin_marketplace_v2 import encode_base64url
-from app.plugin_security_v2.storage import atomic_write_json
+from app.plugins.center.private_storage import StorageNamespace
+from app.plugins.center.center import PluginCenter
+from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA, build_package
+from app.plugins.marketplace import encode_base64url
+from app.plugins.security.storage import atomic_write_json
+from scripts.plugin_signing import read_key
+from tests.plugin_predecessor_testkit import (
+    SETTINGS_FILE, V2_HOST_VERSION, grants_path, install_v2, private_storage, registry_path, sandbox_directory,
+)
 from tests.plugin_marketplace_testkit import (
     PUBLISHER_ID,
     SOURCE_ORIGIN,
@@ -69,7 +72,7 @@ def add_theme(root, builder, plugin_id, version, color, published, *, broken=Fal
         },
     )
     output = root / "artifacts" / f"{plugin_id}-{version}.cspkg"
-    package = build_package(source, output)
+    package = build_package(source, output, signer=builder.publisher_private_key.bundle_signer(PUBLISHER_ID))
     builder.add_release_statement(
         {
             "pluginId": plugin_id,
@@ -99,15 +102,18 @@ def add_theme(root, builder, plugin_id, version, color, published, *, broken=Fal
     }
 
 
-def main(root: Path) -> None:
+def main(root: Path, market_key: Path) -> None:
     root = root.resolve()
     (root / "artifacts").mkdir(parents=True)
     # Fresh application storage and ephemeral signing keys for this QA session.
     profile = root / "profile"
     profile.mkdir()
     builder = SignedMarketplaceBuilder.create()
+    builder.root_private_key = read_key(market_key)
     current = datetime.now(UTC).replace(microsecond=0)
-    old = build_marketplace_bundle(root / "legacy").bundle
+    # The QA host separately pins candlescope.hello-command to its offline
+    # author. The marketplace cannot take over that publisher's name.
+    old = build_marketplace_bundle(root / "legacy", plugin_id="qa.marketplace-legacy").bundle
     builder.add_release(old)
     legacy_id = old.manifest.plugin.id
     initial = add_theme(root, builder, THEME_ID, "1.0.0", "#ece5d2", current)
@@ -119,7 +125,7 @@ def main(root: Path) -> None:
     atomic_write_json(
         root / "roots.json",
         {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "marketplaces": [
                 {
                     **builder.root.to_public_wire(),
@@ -139,38 +145,27 @@ def main(root: Path) -> None:
         )
         (root / f"index-{sequence}.json").write_bytes(index)
         previous = digest(index)
-    platform = CorePluginPlatform(
-        root=profile / "plugins",
-        host_name="CandleScope",
-        host_version="0.4.0",
-        marketplace_enabled=True,
-        marketplace_roots=(builder.root,),
-    )
-    # This seeds the disk installation and its signed authorization evidence.
-    # The macOS product applies its normal sandbox execution gate on launch.
-    try:
-        platform.installer.install(old.path, expected_sha256=old.sha256, enabled=True)
-    except PlatformInstallerBaseError as exc:
-        raise RuntimeError(
-            f"unable to seed the tested predecessor: {exc.to_dict()}"
-        ) from exc
+    # Exercise the new dual-signed chain with an independently seeded
+    # predecessor. The genuine single-signature checkout has its own profile
+    # and must never be silently promoted or have its grants rewritten.
+    plugin_root = profile / "plugins"
     publisher_identity = f"publisher-key:{builder.publisher['keyId']}"
-    platform.grant_store.reconcile(
-        old.manifest,
-        bundle_sha256=old.sha256,
-        manifest_sha256=old.manifest_sha256,
-        publisher_identity=publisher_identity,
+    install_v2(plugin_root, old, publisher_identity=publisher_identity)
+    platform = PluginCenter(
+        root=plugin_root, host_version=V2_HOST_VERSION,
+        marketplace_enabled=True, marketplace_roots=(builder.root,),
     )
+    storage = private_storage(plugin_root)
     platform.marketplace.import_index(
         (root / "index-1.json").read_bytes(), marketplace_id=builder.root.marketplace_id
     )
     namespace = StorageNamespace(legacy_id, publisher_identity)
-    platform.private_storage.kv_put(namespace, "bookmark", {"row": 7})
-    platform.private_storage.kv_put(
+    storage.kv_put(namespace, "bookmark", {"row": 7})
+    storage.kv_put(
         StorageNamespace(legacy_id, "qa.other"), "unshared", True
     )
     atomic_write_json(
-        platform.settings.path,
+        plugin_root / SETTINGS_FILE,
         {
             "schemaVersion": 1,
             "revision": 1,
@@ -186,19 +181,14 @@ def main(root: Path) -> None:
             ],
         },
     )
-    sandbox = (
-        platform.root
-        / "sandbox-v2"
-        / "private"
-        / platform._sandbox_key(old, publisher_identity)
-    )
+    sandbox = sandbox_directory(plugin_root, old, publisher_identity)
     sandbox.mkdir(parents=True)
     (sandbox / "state.bin").write_bytes(b"original sandbox data\n")
     relative_sources = [
-        platform.installer.registry_path,
-        platform.grant_store.path,
-        platform.settings.path,
-        platform.private_storage.root
+        registry_path(plugin_root),
+        grants_path(plugin_root),
+        plugin_root / SETTINGS_FILE,
+        storage.root
         / namespace.publisher_key
         / legacy_id
         / "storage-v1.sqlite",
@@ -228,4 +218,6 @@ def main(root: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    main(parser.parse_args().directory)
+    parser.add_argument("--market-key", type=Path, required=True)
+    args = parser.parse_args()
+    main(args.directory, args.market_key)

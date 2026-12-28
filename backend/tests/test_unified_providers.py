@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 from candlescope_plugin_sdk.platform_v2 import HostCallRequest, HostHttpRequest
 from app.data_engine.ingestion.models import StreamDescriptor, StreamType, TransportRequest
 from app.exchanges import get_exchange_registry
@@ -47,6 +48,8 @@ from tests.test_plugin_provider_credentials import (
 )
 from tests.test_plugin_provider_v2 import EURUSD_SERIES
 
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
+
 REPO = Path(__file__).resolve().parents[2]
 SDK = REPO / "packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk"
 EXAMPLES = REPO / "examples/unified-plugins"
@@ -71,7 +74,7 @@ def provider_package(
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     output = tmp_path / f"{name}-{version or 'example'}.cspkg"
-    build_package(source, output)
+    build_package(source, output, signer=sign_fixture)
     return output
 
 
@@ -712,7 +715,7 @@ def test_review_reports_a_provider_manifest_it_cannot_run(tmp_path, change, erro
     change(manifest)
     (source / "manifest.json").write_text(json.dumps(manifest))
     output = tmp_path / "keyed-changed.cspkg"
-    build_package(source, output)
+    build_package(source, output, signer=sign_fixture)
     staged = PackageStore(tmp_path / "unified").stage(output)
     with pytest.raises(LifecycleError, match=error):
         providers_module.provider_contributions(staged.manifest)
@@ -896,7 +899,7 @@ async def test_review_refuses_an_upgrade_that_takes_another_providers_exchange(t
                 item["configuration"]["exchange"] = exchange
             (source / "manifest.json").write_text(json.dumps(manifest))
             output = tmp_path / f"taken-{exchange}.cspkg"
-            build_package(source, output)
+            build_package(source, output, signer=sign_fixture)
             taken = runtime.store.stage(output)
             with pytest.raises(LifecycleError, match="already registered: " + exchange):
                 runtime.validate(taken.manifest)
@@ -954,7 +957,7 @@ def test_the_cli_leaves_provider_activation_to_the_app(tmp_path):
     manifest["contributions"][0]["configuration"]["marketTypes"][0]["calendarId"] = "keyed.none"
     (source / "manifest.json").write_text(json.dumps(manifest))
     output = tmp_path / "keyed-calendar.cspkg"
-    build_package(source, output)
+    build_package(source, output, signer=sign_fixture)
     root = tmp_path / "store"
     staged = PackageStore(root).stage(output)
     script = Path(__file__).resolve().parents[1] / "scripts" / "unified_plugin.py"

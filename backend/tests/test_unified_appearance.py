@@ -16,6 +16,7 @@ from app.plugins.lifecycle.store import PackageStore
 from app.plugins.security.management import LocalManagementGuard
 from app.plugins.trusted_extensions.store import ExtensionStore
 from fastapi import FastAPI
+from tests.plugin_signing_testkit import sign_fixture
 
 THEME = {"base": "light", "tokens": {"bg-primary": "#faf8f2"}}
 LAYOUT = {
@@ -47,7 +48,7 @@ def old_package(plugin_id, *, executable=False):
 
 
 @pytest.mark.anyio
-async def test_migration_is_reviewed_and_appearance_is_owned_across_restart(tmp_path):
+async def test_signed_replacement_keeps_legacy_data_and_appearance_across_restart(tmp_path, signed_plugin_host):
     previous = ExtensionStore(tmp_path)
     source = old_package("example.appearance")
     review = previous.stage(source)
@@ -100,14 +101,34 @@ async def test_migration_is_reviewed_and_appearance_is_owned_across_restart(tmp_
                 headers=headers,
                 json={"digest": executable["digest"]},
             )
-            assert rejected.status_code == 400
-            assert "updated unified package" in rejected.json()["detail"]
+            assert rejected.status_code == 410
+            assert "PLUGIN_SIGNATURE_UPDATE_REQUIRED" in rejected.json()["detail"]
             candidate = await client.post(
                 base + "/stage-appearance",
                 headers=headers,
                 json={"digest": review["digest"]},
             )
+            assert candidate.status_code == 410
+            assert "PLUGIN_SIGNATURE_UPDATE_REQUIRED" in candidate.json()["detail"]
+            assert store.snapshot()["plugins"] == {}
+
+            replacement = tmp_path / "publisher"
+            replacement.mkdir()
+            entries = []
+            for kind, value in (("theme", THEME), ("layout", LAYOUT)):
+                path = f"{kind}.json"
+                entries.append({"id": kind, "kind": "data", "path": path})
+                (replacement / path).write_text(json.dumps({"schema": f"candlescope.{kind}/1", **value}))
+            (replacement / "manifest.json").write_text(json.dumps({
+                "schema": "candlescope.unified-plugin/1", "id": "example.appearance",
+                "name": "Appearance", "version": "2.0.0", "hostApiVersion": 1,
+                "trust": "full-trust", "entries": entries,
+            }))
+            signed = tmp_path / "replacement.cspkg"
+            build_package(replacement, signed, signer=sign_fixture)
+            candidate = await client.post(base + "/stage", headers=headers, content=signed.read_bytes())
             assert candidate.status_code == 200, candidate.text
+            assert candidate.json()["publisherVerified"] is True
             manifest = candidate.json()["manifest"]
             assert [entry["kind"] for entry in manifest["entries"]] == ["data", "data"]
             assert store.snapshot()["plugins"] == {}

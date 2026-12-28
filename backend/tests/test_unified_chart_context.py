@@ -8,12 +8,15 @@ from pathlib import Path
 
 import httpx
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 from fastapi import FastAPI
 
 from app.plugins.lifecycle import PackageStore, build_package
 from app.plugins.lifecycle.api import create_unified_router
 from app.plugins.lifecycle.bootstrap import prepare_unified
 from app.plugins.security.management import LocalManagementGuard
+
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 
 PREFIX = "/api/v2/plugins/manage/unified"
 DOCUMENT = "chart-window-a"
@@ -51,7 +54,7 @@ def chart_host(tmp_path):
     store = PackageStore(tmp_path / "store")
     candidate = tmp_path / "workbench.cspkg"
     sample = Path(__file__).resolve().parents[2] / "examples/unified-plugins/workbench"
-    build_package(sample, candidate)
+    build_package(sample, candidate, signer=sign_fixture)
     review = store.stage(candidate)
     store.activate(
         review.sha256,

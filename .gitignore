@@ -292,3 +292,8 @@ __marimo__/
 /backend/data/replay-agg-trade-origin/
 /backend/data/replay-agg-trades/
 /frontend/.desktop-runtime/
+
+# Private key files used by the offline plugin signing examples and QA.
+*.plugin-signing.key
+qa-publisher.key
+qa-market.key

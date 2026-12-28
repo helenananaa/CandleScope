@@ -17,17 +17,19 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 
+from ..signatures import PUBLIC_BYTES, SIGNATURE_CHARS
+from ..trust import PluginTrust
 from .crypto import (
-    ED25519_ALGORITHM,
+    SIGNATURE_ALGORITHM,
     decode_base64url,
     key_id,
     validate_key_id,
-    verify_ed25519,
+    verify_signature,
 )
 from .errors import MarketplaceError
 
 
-ROOTS_SCHEMA_VERSION = 1
+ROOTS_SCHEMA_VERSION = 2
 INDEX_SCHEMA_VERSION = "candlescope.marketplace-index/1"
 INDEX_SCHEMA_VERSION_V2 = "candlescope.marketplace-index/2"
 MAX_ROOTS_BYTES = 256 * 1024
@@ -281,7 +283,7 @@ def load_marketplace_roots_bytes(data: bytes) -> tuple[MarketplaceRoot, ...]:
         public_key = decode_base64url(
             item["publicKey"],
             label=f"{label}.publicKey",
-            expected_size=32,
+            expected_size=PUBLIC_BYTES,
         )
         expected_key_id = validate_key_id(item["keyId"], label=f"{label}.keyId")
         if key_id(public_key) != expected_key_id:
@@ -331,7 +333,7 @@ class PublisherRecord:
         }
 
 
-UNIFIED_PACKAGE_FORMAT = "candlescope.unified-bundle/1"
+UNIFIED_PACKAGE_FORMAT = "candlescope.unified-bundle/2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -464,6 +466,7 @@ class VerifiedMarketplaceIndex:
     index_sha256: str
     canonical_bytes: bytes
     schema_version: str = INDEX_SCHEMA_VERSION
+    host_revocations: frozenset[str] = frozenset()
 
     def release_by_identity(self) -> dict[tuple[str, str], ReleaseRecord]:
         return {item.identity: item for item in self.releases}
@@ -484,6 +487,8 @@ class VerifiedMarketplaceIndex:
         *,
         now: datetime | None = None,
     ) -> bool:
+        if release.leaf_sha256 in self.host_revocations:
+            return True
         current = now or datetime.now(UTC)
         subjects = {
             ("publisher", release.publisher_id),
@@ -521,7 +526,7 @@ def _publisher(
     public_key = decode_base64url(
         item["publicKey"],
         label=f"{label}.publicKey",
-        expected_size=32,
+        expected_size=PUBLIC_BYTES,
     )
     expected_key_id = validate_key_id(item["keyId"], label=f"{label}.keyId")
     if key_id(public_key) != expected_key_id:
@@ -740,7 +745,7 @@ def _release(
         {"algorithm", "keyId", "value"},
         f"{label}.signature",
     )
-    if signature["algorithm"] != ED25519_ALGORITHM:
+    if signature["algorithm"] != SIGNATURE_ALGORITHM:
         raise MarketplaceError(
             "PLUGIN_MARKETPLACE_SIGNATURE_INVALID",
             f"{label}.signature algorithm is unsupported",
@@ -766,15 +771,16 @@ def _release(
         "sha256SumsSha256": sha256_sums_sha256,
     }
     signature_wire = {
-        "algorithm": ED25519_ALGORITHM,
+        "algorithm": SIGNATURE_ALGORITHM,
         "keyId": signature_key_id,
         "value": _string(
             signature["value"],
             f"{label}.signature.value",
-            maximum=128,
+            maximum=SIGNATURE_CHARS,
         ),
     }
-    verify_ed25519(
+    verify_signature(
+        purpose="release",
         public_key=publisher.public_key,
         expected_key_id=publisher.key_id,
         signature=signature_wire["value"],
@@ -1034,23 +1040,30 @@ def verify_marketplace_index(
         {"algorithm", "keyId", "value"},
         "marketplace index.signature",
     )
-    if signature["algorithm"] != ED25519_ALGORITHM or signature["keyId"] != root.key_id:
+    if signature["algorithm"] != SIGNATURE_ALGORITHM or signature["keyId"] != root.key_id:
         raise MarketplaceError(
             "PLUGIN_MARKETPLACE_KEY_MISMATCH",
             "marketplace index signature key is not build-pinned",
         )
     body = {key: document[key] for key in document if key != "signature"}
-    verify_ed25519(
+    verify_signature(
+        purpose="index",
         public_key=root.public_key,
         expected_key_id=root.key_id,
         signature=_string(
             signature["value"],
             "marketplace index.signature.value",
-            maximum=128,
+            maximum=SIGNATURE_CHARS,
         ),
         message=_canonical_bytes(body),
         label="marketplace index.signature",
     )
+    try:
+        policy = PluginTrust.load()
+    except ValueError as exc:
+        raise MarketplaceError("PLUGIN_MARKETPLACE_ROOTS_INVALID", str(exc)) from exc
+    if root.key_id in policy.revoked_keys or root.key_id in policy.publishers:
+        raise MarketplaceError("PLUGIN_MARKETPLACE_ROOTS_INVALID", "invalid or revoked marketplace root")
     publishers = tuple(
         _publisher(raw, index, schema_version=schema_version)
         for index, raw in enumerate(
@@ -1061,6 +1074,16 @@ def verify_marketplace_index(
             )
         )
     )
+    if any(
+        publisher.public_key[:32] == root.public_key[:32]
+        or publisher.public_key[32:] == root.public_key[32:]
+        or publisher.key_id in policy.market_keys
+        for publisher in publishers
+    ):
+        raise MarketplaceError(
+            "PLUGIN_MARKETPLACE_PUBLISHER_INVALID",
+            "marketplace and publisher keys must be independent",
+        )
     publisher_ids = [item.publisher_id for item in publishers]
     if publisher_ids != sorted(publisher_ids) or len(set(publisher_ids)) != len(
         publisher_ids
@@ -1141,6 +1164,16 @@ def verify_marketplace_index(
             "PLUGIN_MARKETPLACE_REVOCATION_INVALID",
             "marketplace revocations must be sorted and unique",
         )
+    blocked = set()
+    for release in releases:
+        if release.signature["keyId"] in policy.revoked_keys or any(
+            artifact.sha256 in policy.revoked_packages for artifact in release.artifacts
+        ):
+            blocked.add(release.leaf_sha256)
+        try:
+            policy.check_version(release.plugin_id, release.version)
+        except ValueError:
+            blocked.add(release.leaf_sha256)
     return VerifiedMarketplaceIndex(
         marketplace_id,
         sequence,
@@ -1157,4 +1190,5 @@ def verify_marketplace_index(
         _digest(canonical),
         canonical,
         schema_version,
+        frozenset(blocked),
     )

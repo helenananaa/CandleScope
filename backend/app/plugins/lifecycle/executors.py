@@ -498,8 +498,13 @@ def restricted_policy(context, executable, launch_directory):
 
 
 def default_executables():
+    # Windows venv python.exe is a redirector: it would consume the only
+    # allowed job slot before the verified plugin interpreter can start.
+    python = sys.executable
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+        python = sys._base_executable
     return {
-        "python-module": sys.executable,
+        "python-module": python,
         "node-module": shutil.which("node"),
         "java-jar": shutil.which("java"),
         "wasm-component": shutil.which("wasmtime"),

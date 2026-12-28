@@ -6,11 +6,14 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from tests.plugin_signing_testkit import sign_fixture
 
 from app.plugins.lifecycle import LifecycleError, PackageStore, build_package
 from app.plugins.lifecycle import script_runtime
 from app.plugins.lifecycle.script_bundle import PINE_ID, PYTHON_ID, SCRIPT_BUNDLES
 from app.plugins.lifecycle.script_runtime import SEED_RECEIPT_SCHEMA, stage_bundled_script
+
+pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 
 
 class Killed(BaseException):
@@ -53,7 +56,7 @@ class App:
         (source / "manifest.json").write_text(json.dumps(manifest))
         (source / "entry.py").write_text(f"# {version}\n")
         resources = self.tmp_path / f"app-{version}"
-        package = build_package(source, resources / f"{exchange}.cspkg")
+        package = build_package(source, resources / f"{exchange}.cspkg", signer=sign_fixture)
         descriptor = resources / f"unified-{exchange}.json"
         descriptor.write_text(
             json.dumps(

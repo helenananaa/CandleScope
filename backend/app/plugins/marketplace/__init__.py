@@ -11,7 +11,7 @@ from importlib import import_module
 from typing import Any
 
 __all__ = [
-    "ED25519_ALGORITHM",
+    "SIGNATURE_ALGORITHM",
     "INDEX_SCHEMA_VERSION",
     "INDEX_SCHEMA_VERSION_V2",
     "MarketplaceError",
@@ -32,7 +32,7 @@ __all__ = [
 ]
 
 _EXPORTS = {
-    "ED25519_ALGORITHM": ".crypto",
+    "SIGNATURE_ALGORITHM": ".crypto",
     "encode_base64url": ".crypto",
     "key_id": ".crypto",
     "MarketplaceError": ".errors",

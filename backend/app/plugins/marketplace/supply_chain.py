@@ -16,7 +16,8 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
-from .crypto import ED25519_ALGORITHM, validate_key_id, verify_ed25519
+from ..signatures import SIGNATURE_CHARS
+from .crypto import SIGNATURE_ALGORITHM, validate_key_id, verify_signature
 from .errors import MarketplaceError
 from .models import (
     MAX_ARTIFACT_BYTES,
@@ -381,13 +382,14 @@ class MultiRuntimeReleaseRecord:
 def _signature(
     value: Any,
     *,
+    purpose: str,
     label: str,
     publisher: PublisherRecord,
     statement: Mapping[str, Any],
 ) -> dict[str, str]:
     item = _mapping(value, label)
     _only_keys(item, {"algorithm", "keyId", "value"}, label)
-    if item["algorithm"] != ED25519_ALGORITHM:
+    if item["algorithm"] != SIGNATURE_ALGORITHM:
         raise MarketplaceError(
             "PLUGIN_MARKETPLACE_SIGNATURE_INVALID",
             f"{label} algorithm is unsupported",
@@ -399,11 +401,12 @@ def _signature(
             f"{label} key does not match the publisher",
         )
     result = {
-        "algorithm": ED25519_ALGORITHM,
+        "algorithm": SIGNATURE_ALGORITHM,
         "keyId": signature_key_id,
-        "value": _string(item["value"], f"{label}.value", maximum=128),
+        "value": _string(item["value"], f"{label}.value", maximum=SIGNATURE_CHARS),
     }
-    verify_ed25519(
+    verify_signature(
+        purpose=purpose,
         public_key=publisher.public_key,
         expected_key_id=publisher.key_id,
         signature=result["value"],
@@ -665,6 +668,7 @@ def _artifact(
         item["signature"],
         label=f"{label}.signature",
         publisher=publisher,
+        purpose="artifact",
         statement=signature_statement,
     )
     return SignedArtifactRecord(
@@ -892,6 +896,7 @@ def parse_multi_runtime_release(
         item["signature"],
         label=f"{label}.signature",
         publisher=publisher,
+        purpose="release",
         statement=statement,
     )
     transparency = _mapping(item["transparency"], f"{label}.transparency")

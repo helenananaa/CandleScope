@@ -7,7 +7,7 @@
 ## 1. 阶段结论
 
 Phase 12 已交付默认关闭、fail-closed 的签名 Marketplace 生命周期。CandleScope 现在可以从
-Host 配置的 Marketplace root 验证 Ed25519 签名索引、publisher key、不可变 release、
+Host 配置的 Marketplace root 验证 Ed25519 与 ML-DSA-65 双签名索引、publisher key、不可变 release、
 SHA256SUMS、CycloneDX SBOM、依赖许可证和 transparency hash chain；通过验证的 artifact 只能按
 “下载并校验 → verified staged → inactive install → 用户显式激活 → 真实运行时健康观察”的顺序进入产品。
 
@@ -24,7 +24,7 @@ build-pinned first-party release evidence；Phase 12 的 `verified-publisher` �
 
 生产信任从 Host 随构建固定的 `official-marketplace-roots.json` 开始。仓库默认文件故意是空 roots，
 Marketplace feature flag 也默认关闭；启用但没有至少一个 `enabled` root 会在组合根构造时失败。
-每个 root 固定 marketplace ID、HTTPS index URL、Ed25519 key ID 与公钥。测试/打包流程可通过
+每个 root 固定 marketplace ID、HTTPS index URL、组合密钥 ID 与双公钥。测试/打包流程可通过
 `CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS` 注入另一份严格 roots 文件，但管理 API 和插件
 都不能修改 root。
 
@@ -32,7 +32,7 @@ Marketplace feature flag 也默认关闭；启用但没有至少一个 `enabled`
 
 1. root key 签名 canonical Marketplace index；
 2. index 固定 sequence、生成/过期时间、前一 index SHA-256、source origin 与 transparency head；
-3. index 声明 publisher ID、状态、Ed25519 key ID 和公钥；
+3. index 声明 publisher ID、状态、组合密钥 ID 和双公钥；
 4. publisher key 签名每个 release statement；
 5. release statement 固定 plugin/version/publisher、artifact URL/size/SHA-256、manifest SHA-256、
    SBOM SHA-256、SHA256SUMS、顶层许可证和每项 wheel 依赖许可证；
@@ -158,13 +158,16 @@ stderr、capability handle、credential 或 secret。
 
 ## 8. Feature flags 与启动行为
 
+当前分发协议见[插件双签名与迁移](plugin-signing_zh.md)。地址文件采用 schemaVersion 2，
+其中的组合公钥必须在宿主的市场公钥列表中且未被撤销。下面的配置仅用于受控测试。
+
 ```powershell
 $env:CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED='1'
 $env:CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED='1'
 $env:CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS='C:\build\official-marketplace-roots.json'
 ```
 
-推荐生产包不设置 roots override，而由构建产物携带已审核 root。两个平台开关默认均为 `0`。默认
+推荐生产包不设置 roots override，而由构建产物携带已审核 root。插件平台默认开启，市场默认关闭。默认
 `official-marketplace-roots.json` 是空列表，因此当前仓库构建不会在误设单个 Marketplace flag 后开始
 访问远端；显式启用但没有 enabled root 会直接报错。
 
