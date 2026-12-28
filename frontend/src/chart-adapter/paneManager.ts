@@ -6,7 +6,7 @@ import type {
 
 type AdapterChart = IChartApiBase<ChartTime>;
 
-function restoreAutoSizeSizing(chart: AdapterChart): void {
+export function restoreAutoSizeSizing(chart: AdapterChart): void {
   chart.applyOptions({ autoSize: true });
   try {
     // Disabling autoSize writes fixed pixel dimensions to the generated chart
