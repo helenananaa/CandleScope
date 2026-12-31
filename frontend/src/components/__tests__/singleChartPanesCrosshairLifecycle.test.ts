@@ -2,7 +2,6 @@ import type { AxisTime } from "../../features/chart-representation/chartRepresen
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  createMainLegendCrosshairPublisher,
   createPaneCrosshairStore,
   createPaneCrosshairStoreLifecycle,
   type PaneCrosshairFrameScheduler,
@@ -43,34 +42,35 @@ interface StoreGeneration {
 test("legend teardown cannot enqueue another frame for a detached chart", () => {
   const frames = controlledScheduler();
   const closes: Array<number | null> = [];
-  const legend = createMainLegendCrosshairPublisher((value) => closes.push(value?.close ?? null), frames.scheduler);
+  const legend = createPaneCrosshairStoreLifecycle(() => createPaneCrosshairStore(frames.scheduler));
+  legend.store.subscribe(() => closes.push(legend.store.getLegendSnapshot()?.value?.close ?? null));
   const position = { time: 1, open: 1, high: 3, low: 1, close: 2, volume: null };
   const stopRehearsal = legend.activate();
-  legend.publish(position);
+  legend.store.publish(1, position);
   assert.equal(frames.pendingCount(), 1);
   stopRehearsal();
-  legend.publish(null);
+  legend.store.publish(null);
   assert.equal(frames.pendingCount(), 0);
 
   const stop = legend.activate();
-  legend.publish(position);
-  legend.publish({ ...position, close: 3 });
+  legend.store.publish(1, position);
+  legend.store.publish(1, { ...position, close: 3 });
   assert.equal(frames.pendingCount(), 1);
   frames.flush();
   assert.deepEqual(closes, [3]);
-  legend.publish({ ...position, close: 3 });
+  legend.store.publish(1, { ...position, close: 3 });
   frames.flush();
   assert.deepEqual(closes, [3]);
-  legend.publish(null);
+  legend.store.publish(null);
   frames.flush();
   assert.deepEqual(closes, [3, null]);
-  legend.publish(position);
+  legend.store.publish(1, position);
   frames.flush();
-  // The main legend effect has cleaned up. Disposing the old chart then
+  // The store effect has cleaned up. Disposing the old chart then
   // resets the crosshair a second time, with no frame pending to cancel.
   stop();
-  legend.publish(null);
-  legend.publish(position);
+  legend.store.publish(null);
+  legend.store.publish(1, position);
   assert.equal(frames.pendingCount(), 0);
   frames.flush();
   assert.deepEqual(closes, [3, null, 2]);
@@ -78,14 +78,15 @@ test("legend teardown cannot enqueue another frame for a detached chart", () => 
 
 test("legend changes remain synchronous without an animation scheduler", () => {
   const closes: Array<number | null> = [];
-  const legend = createMainLegendCrosshairPublisher((value) => closes.push(value?.close ?? null), null);
+  const legend = createPaneCrosshairStoreLifecycle(() => createPaneCrosshairStore(null));
+  legend.store.subscribe(() => closes.push(legend.store.getLegendSnapshot()?.value?.close ?? null));
   const stop = legend.activate();
   const position = { time: 1, open: 1, high: 3, low: 1, close: 2, volume: null };
-  legend.publish(position);
-  legend.publish({ ...position });
-  legend.publish(null);
+  legend.store.publish(1, position);
+  legend.store.publish(1, { ...position });
+  legend.store.publish(null);
   stop();
-  legend.publish(position);
+  legend.store.publish(1, position);
   assert.deepEqual(closes, [2, null]);
 });
 
@@ -102,6 +103,7 @@ test("SingleChartPanes crosshair lifecycle replaces the StrictMode rehearsal gen
     generations.push(generation);
     return {
       getSnapshot: store.getSnapshot,
+      getLegendSnapshot: store.getLegendSnapshot,
       publish: store.publish,
       clear: store.clear,
       subscribe: (listener) => {

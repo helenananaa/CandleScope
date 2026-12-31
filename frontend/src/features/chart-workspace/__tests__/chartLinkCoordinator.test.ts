@@ -8,6 +8,7 @@ import {
 import { chartWorkspaceCell } from "../chartWorkspaceDocument.js";
 import { cloneChartLinkSettings } from "../chartWorkspaceLinkModel.js";
 import { createDefaultChartWorkspace } from "../chartWorkspaceStorage.js";
+import { WorkspaceBusClient, type WorkspaceBusLinkEvent } from "../workspaceBus.js";
 import {
   DEFAULT_CHART_LINK_GROUP_ID,
   DEFAULT_CHART_LINK_GROUP_SETTINGS,
@@ -160,4 +161,122 @@ test("readiness generations reapply the retained viewport after a surface reset"
     { from: 100, to: 200 },
     { from: 100, to: 200 },
   ]);
+});
+
+function withFrames(check: (tick: () => void, pending: () => number) => void) {
+  const frames = new Map<number, FrameRequestCallback>();
+  const request = globalThis.requestAnimationFrame;
+  const cancel = globalThis.cancelAnimationFrame;
+  let id = 0;
+  globalThis.requestAnimationFrame = callback => { frames.set(++id, callback); return id; };
+  globalThis.cancelAnimationFrame = handle => { frames.delete(handle); };
+  try {
+    check(() => {
+      const queued = [...frames.values()];
+      frames.clear();
+      queued.forEach(callback => callback(0));
+    }, () => frames.size);
+  } finally {
+    if (request) globalThis.requestAnimationFrame = request;
+    else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+    if (cancel) globalThis.cancelAnimationFrame = cancel;
+    else Reflect.deleteProperty(globalThis, "cancelAnimationFrame");
+  }
+}
+
+test("same-frame crosshair chatter delivers only the last position, never revives a cleared position", () => {
+  withFrames((tick, pending) => {
+    const links = new ChartLinkCoordinator(hierarchicalDocument());
+    const peer = recordingSurface();
+    links.register("cell-2", peer.surface);
+    for (let i = 0; i < 100; i++) links.scheduleCrosshair("cell-1", 100 + i);
+    assert.equal(pending(), 1);
+    tick();
+    assert.deepEqual(peer.crosshair, [199]);
+    links.scheduleCrosshair("cell-1", 200);
+    links.scheduleCrosshair("cell-1", null);
+    assert.equal(pending(), 0);
+    tick();
+    assert.deepEqual(peer.crosshair, [199, null]);
+    links.scheduleCrosshair("cell-1", 201);
+    links.publishCrosshair("cell-1", 202);
+    tick();
+    assert.deepEqual(peer.crosshair, [199, null, 202]);
+    assert.equal(links.snapshot().counts.crosshairTargetDeliveries, 3);
+  });
+});
+
+test("pending crosshairs cannot cross workspace or surface ownership, or echo from followers", () => {
+  withFrames((tick, pending) => {
+    const document = hierarchicalDocument();
+    const links = new ChartLinkCoordinator(document, "original");
+    const first = recordingSurface(), peer = recordingSurface();
+    const release = links.register("cell-1", first.surface);
+    links.register("cell-2", peer.surface);
+    links.scheduleCrosshair("cell-1", 101);
+    release();
+    links.register("cell-1", first.surface);
+    tick();
+    assert.deepEqual(peer.crosshair, []);
+    links.scheduleCrosshair("cell-1", 102);
+    links.updateDocument(document, "next");
+    links.register("cell-2", { ...peer.surface, setLinkedCrosshairTime(time) {
+      links.scheduleCrosshair("cell-2", time);
+      return peer.surface.setLinkedCrosshairTime(time);
+    } });
+    tick();
+    assert.deepEqual(peer.crosshair, []);
+    links.register("cell-1", first.surface);
+    links.scheduleCrosshair("cell-1", 103);
+    tick();
+    assert.deepEqual(peer.crosshair, [103]);
+    assert.equal(pending(), 0);
+  });
+});
+
+test("a pending cursor cannot overwrite the next pointer owner or enter a different group", () => {
+  withFrames((tick) => {
+    const document = hierarchicalDocument();
+    const links = new ChartLinkCoordinator(document);
+    const first = recordingSurface(), second = recordingSurface(), child = recordingSurface();
+    links.register("cell-1", first.surface);
+    links.register("cell-2", second.surface);
+    links.register("cell-3", child.surface);
+    links.scheduleCrosshair("cell-1", 123);
+    links.scheduleCrosshair("cell-2", 456);
+    tick();
+    assert.deepEqual(first.crosshair, [456]);
+    assert.deepEqual(second.crosshair, []);
+    assert.deepEqual(child.crosshair, [123, 456]);
+    links.scheduleCrosshair("cell-1", 789);
+    chartWorkspaceCell(document, "cell-1").linkGroupId = "group-child";
+    links.updateDocument(document);
+    tick();
+    assert.deepEqual(child.crosshair, [123, 456]);
+  });
+});
+
+test("remote crosshairs stay synchronous and cannot echo a pending local sample", () => {
+  withFrames((tick) => {
+    const links = new ChartLinkCoordinator(hierarchicalDocument(), "scope");
+    const bus = new WorkspaceBusClient("local");
+    const sent: unknown[] = [];
+    const receivers = new Set<(event: WorkspaceBusLinkEvent) => void>();
+    bus.subscribeLink = listener => { receivers.add(listener); return () => { receivers.delete(listener); }; };
+    bus.publishLink = event => { sent.push(event.payload); };
+    const release = links.connectWorkspaceBus(bus);
+    const peer = recordingSurface();
+    links.register("cell-2", peer.surface);
+    links.scheduleCrosshair("cell-1", 1);
+    links.scheduleCrosshair("cell-1", 2);
+    for (const receive of receivers) receive({
+      sourceWindowId: "remote", workspaceId: "scope", sourceCellId: "cell-1", kind: "crosshair", payload: { time: 3 },
+    });
+    assert.deepEqual(peer.crosshair, [2, 3]);
+    tick();
+    assert.deepEqual(sent, [{ time: 2 }]);
+    assert.deepEqual(peer.crosshair, [2, 3]);
+    release();
+    bus.dispose();
+  });
 });

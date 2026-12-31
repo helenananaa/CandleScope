@@ -153,6 +153,46 @@ test("crosshair storms coalesce without changing persistent sequence", () => {
   assert.equal(hub.diagnostics().counts.commits, 0);
 });
 
+test("cross-window cursor drops overdue samples, clears immediately and resets on reconnect", () => {
+  let now = 100;
+  const timers = new Map();
+  const received = [];
+  let next = 0;
+  const hub = new WorkspaceBusHub({
+    now: () => now,
+    setTimer: (callback, delay) => { timers.set(++next, { callback, delay }); return next; },
+    clearTimer: id => timers.delete(id),
+  });
+  hub.register("main-window", () => {});
+  hub.register("window-2", message => { if (message.type === "link") received.push(message.event.payload.time); });
+  const publish = time => hub.publishLink("main-window", {
+    workspaceId: "workspace-default", sourceWindowId: "main-window", sourceCellId: "cell-1",
+    kind: "crosshair", payload: { time },
+  });
+  publish(1);
+  now++;
+  publish(2);
+  const overdue = timers.get(1);
+  assert.equal(overdue.delay, 15);
+  now += 18;
+  publish(3);
+  assert.equal(timers.size, 0);
+  publish(4);
+  overdue.callback();
+  assert.deepEqual(received, [1, 3]);
+  publish(null);
+  assert.equal(timers.size, 0);
+  publish(5);
+  publish(6);
+  assert.equal(timers.size, 1);
+  hub.disconnect("main-window");
+  assert.equal(timers.size, 0);
+  hub.register("main-window", () => {});
+  publish(7);
+  assert.deepEqual(received, [1, 3, null, 5, 7]);
+  assert.equal(hub.diagnostics().pendingCrosshair, 0);
+});
+
 test("date seeks reach a second window immediately without changing workspace persistence", () => {
   const received = [];
   const hub = new WorkspaceBusHub();

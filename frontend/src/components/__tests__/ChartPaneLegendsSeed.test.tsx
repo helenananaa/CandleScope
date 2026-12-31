@@ -23,7 +23,7 @@ function renderMain(lines: IndicatorLine[]): string {
   const crosshairStore = createPaneCrosshairStore(null);
   try {
     return renderToStaticMarkup(<MainChartLegend seriesStore={null} lines={lines} allowSourceCrosshairFallback={false}
-      crosshairStore={crosshairStore} crosshair={null} />);
+      crosshairStore={crosshairStore} />);
   } finally { crosshairStore.dispose(); }
 }
 

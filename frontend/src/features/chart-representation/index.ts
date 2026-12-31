@@ -64,4 +64,4 @@ export { PointFigureProjector } from "./projectors/pointFigureProjector.js";
 export { RenkoProjector } from "./projectors/renkoProjector.js";
 export { PROJECTION_METADATA_KEY } from "./projectors/projectorData.js";
 
-export { createViewportTimeScale } from "./viewportTimeScale.js";
+export { createViewportTimeScale, linkedTimeAnchorIndex, linkedTimeRangeOverlap } from "./viewportTimeScale.js";

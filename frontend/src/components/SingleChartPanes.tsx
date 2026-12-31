@@ -137,7 +137,7 @@ import { IndicatorPaneLabels, MainChartLegend } from "./ChartPaneLegends";
 import { shouldUseLatestChartPaneLegend, resolveChartCrosshairSourceTime as resolveSourceTime } from "./chartPaneLegendModel";
 import MarketPaneLabels from "./MarketPaneLabels";
 import PaneControlBar from "./PaneControlBar";
-import { createMainLegendCrosshairPublisher, createPaneCrosshairStoreLifecycle } from "./paneCrosshairStore";
+import { createPaneCrosshairStoreLifecycle } from "./paneCrosshairStore";
 import {
   buildPanePointerLayout,
   paneIdAtClientY,
@@ -227,7 +227,8 @@ import {
   getChartTypeDescriptor,
   isOrdinalAxisTime,
   isLastDisplayTargetForSourceTime,
-  mapSourceTimeRangeToDisplayLogicalRange,
+  linkedTimeAnchorIndex,
+  linkedTimeRangeOverlap,
   planSurfaceViewportRestore,
   preserveBoundSurfaceViewportSourceAnchor,
   ProjectionStore,
@@ -1122,8 +1123,8 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   // The latest bar is loaded but scrolled out of view: offer a jump back to it.
   const scrolledAwayFromLatestRef = useRef(false);
   const [scrolledAwayFromLatest, setScrolledAwayFromLatest] = useState(false);
-  const refreshScrolledAwayFromLatest = useCallback(() => {
-    const away = viewportControllerRef.current?.isScrolledAwayFromLatest() ?? false;
+  const refreshScrolledAwayFromLatest = useCallback((range?: VisibleLogicalRange) => {
+    const away = viewportControllerRef.current?.isScrolledAwayFromLatest(range) ?? false;
     if (away !== scrolledAwayFromLatestRef.current) {
       scrolledAwayFromLatestRef.current = away;
       setScrolledAwayFromLatest(away);
@@ -1174,10 +1175,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     [],
   );
   const paneCrosshairStore = paneCrosshairStoreLifecycle.store;
-  const [mainLegendCrosshair, setMainLegendCrosshair] = useState<MainSeriesCrosshairValue | null>(null);
-  const [mainLegendPublisher] = useState(() => createMainLegendCrosshairPublisher(setMainLegendCrosshair));
-  const publishMainLegendCrosshair = mainLegendPublisher.publish;
-  useEffect(() => mainLegendPublisher.activate(), [mainLegendPublisher]);
   const [drawingSeriesGeneration, setDrawingSeriesGeneration] = useState(0);
   const [drawingCoordinateGeneration, setDrawingCoordinateGeneration] = useState(0);
   const drawingCoordinateGenerationRef = useRef(0);
@@ -1776,8 +1773,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   useEffect(() => {
     reportCrosshairMove(null);
     paneCrosshairStore.clear();
-    publishMainLegendCrosshair(null);
-  }, [datasetKey, interval, paneCrosshairStore, publishMainLegendCrosshair, symbol]);
+  }, [datasetKey, interval, paneCrosshairStore, symbol]);
 
   const dataTimeSet = resolveDataTimeSet(indicatorReconcileReady ? seriesStore : null);
   const derivedAuxiliaryIndex = useMemo(() => {
@@ -2218,21 +2214,30 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     scheduleTransferredHistoryFill();
   }, [scheduleTransferredHistoryFill]);
 
-  const ensureLinkedHistoryFill = useCallback((range: ChartSurfaceLinkedTimeRange) => {
+  const ensureLinkedHistoryFill = useCallback((
+    range: ChartSurfaceLinkedTimeRange,
+    viewport: ChartSurfaceVisibleRange | null,
+  ) => {
     // Linked ranges use elapsed axis time, including synthetic charts.
     if (!Number.isFinite(range.from)
       || !Number.isFinite(range.to) || range.to <= range.from) return;
-    const captured = captureSurfaceViewport(chartRef.current, {
+    const captured = buildSurfaceViewportSnapshot({
       axisMode: surfaceAxisModeRef.current,
       datasetKey: datasetKeyRef.current,
       displayRows: displayRowsRef.current,
       surfaceConfigKey: surfaceConfigKeyRef.current,
-      sourceInterval: intervalRef.current,
-      axisCarrierRows: futureTimeAxisDataRef.current,
+      logicalRange: viewport?.logical,
+      barSpacing: viewport?.barSpacing,
+      sourceRange: range,
     });
-    if (captured) boundSurfaceViewportAnchorRef.current = {
-      ...captured, sourceRange: { from: range.from, to: range.to }, preserveSourceRange: true,
-    };
+    if (captured) boundSurfaceViewportAnchorRef.current = { ...captured, preserveSourceRange: true };
+    // Keep the bound dates through later projection changes, but don't start a
+    // paging lifecycle on every drag frame when the source is already loaded.
+    const store = seriesStoreRef.current;
+    if (store?.seriesKey === datasetKeyRef.current) {
+      const first = store.first()?.time;
+      if (first !== undefined && first <= range.from) return;
+    }
     transferredHistoryRef.current = new TransferredViewportHistory(datasetKeyRef.current, range.from);
     recordPerfEvent("chart.viewport.historyFill", { transferred: false });
     scheduleTransferredHistoryFill();
@@ -2509,7 +2514,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     const snapshot = buildVisibleRangeSnapshot({
       barSpacing: visibleRange.barSpacing,
       logicalRange: visibleRange.logical,
-      rightOffset: viewportControllerRef.current?.captureRightOffset() ?? visibleRange.scrollPosition,
+      rightOffset: viewportControllerRef.current?.captureRightOffset(visibleRange.logical) ?? visibleRange.scrollPosition,
       timeRange: sourceTimeRange,
     });
     const provisional = provisionalFitRef.current;
@@ -2622,11 +2627,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     onViewportRangeChangeRef.current?.(range);
   }, [captureVisibleRange]);
 
-  const scheduleVisibleRangeSave = useCallback((visibleRange: ChartSurfaceVisibleRange | null = null) => {
-    const range = visibleRange || captureVisibleRange();
-    if (!range) return;
-    if (visibleRangeSaveTimerRef.current) clearTimeout(visibleRangeSaveTimerRef.current);
+  const scheduleVisibleRangeSave = useCallback(() => {
     const chart = chartRef.current;
+    if (!chart) return;
+    if (visibleRangeSaveTimerRef.current !== null) clearTimeout(visibleRangeSaveTimerRef.current);
     const key = datasetKeyRef.current;
     visibleRangeSaveTimerRef.current = setTimeout(() => {
       visibleRangeSaveTimerRef.current = null;
@@ -2655,7 +2659,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       if (previous?.chart !== chart || previous.axisKey !== null) {
         chart.clearCrosshairPosition();
         paneCrosshairStore.publish(null);
-        publishMainLegendCrosshair(null);
       }
       linkedCrosshairRenderStateRef.current = {
         axisKey: null,
@@ -2700,11 +2703,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       if (samePosition && !refresh) return true;
       if (!samePosition) {
         chart.setCrosshairPosition(price, displayRow.time, series);
-        paneCrosshairStore.publish(displayRow.time);
       }
       const includeVolume = !isOrdinalAxisTime(displayRow.time)
         || isLastDisplayTargetForSourceTime(displayRowsRef.current, displayIndex);
-      publishMainLegendCrosshair(buildMainSeriesCrosshairValue(
+      paneCrosshairStore.publish(displayRow.time, buildMainSeriesCrosshairValue(
         sourceTime,
         displayRow || sourceRow,
         { includeVolume, volumeRow: sourceRow },
@@ -2724,7 +2726,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     } finally {
       isSyncingRef.current = previousSyncing;
     }
-  }, [paneCrosshairStore, publishMainLegendCrosshair]);
+  }, [paneCrosshairStore]);
 
   // Projection commits suppress native crosshair events. Re-resolve the
   // linked bar even when its close is unchanged (e.g. a volume correction).
@@ -2751,7 +2753,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       return false;
     }
     const span = logical.to - logical.from;
-    const targetIndex = findDisplayIndexForAxisAnchor(displayRowsRef.current, time);
+    const targetIndex = linkedTimeAnchorIndex(displayRowsRef.current, time);
     if (!Number.isFinite(span) || span <= 0 || targetIndex < 0) return false;
     const targetLogical = {
       from: targetIndex - (center ? span / 2 : span),
@@ -2767,7 +2769,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     isSyncingRef.current = true;
     try {
       if (!viewportControllerRef.current?.restoreProjectionRange(targetLogical, {
-        ...(currentRange?.barSpacing === undefined
+        // An anchor drag keeps the target's current logical span. Reapplying
+        // its own spacing would invalidate tick labels and formatters on each
+        // frame. A date seek can still carry an explicit saved zoom.
+        ...(!center || currentRange?.barSpacing === undefined
           ? {}
           : { barSpacing: currentRange.barSpacing }),
         immediate: true,
@@ -2785,9 +2790,9 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       logicalRange: targetLogical,
       timeRange: targetSourceRange,
     });
-    if (visibleRange?.time) ensureLinkedHistoryFill(visibleRange.time);
+    if (visibleRange?.time) ensureLinkedHistoryFill(visibleRange.time, visibleRange);
     publishViewportRangeChange(visibleRange);
-    scheduleVisibleRangeSave(visibleRange);
+    scheduleVisibleRangeSave();
     return true;
   }, [captureVisibleRange, ensureLinkedHistoryFill, markLinkedViewportApplied, publishViewportRangeChange, scheduleVisibleRangeSave, seriesStore]);
 
@@ -2812,7 +2817,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
     // Once covered, keep partial bars on the first linked paint just as the
     // subsequent live-data restore does.
     const timeAxis = surfaceAxisModeRef.current !== "derived-ordinal";
-    const overlap = timeAxis ? mapSourceTimeRangeToDisplayLogicalRange(rows, range, carriers) : null;
+    const overlap = timeAxis ? linkedTimeRangeOverlap(rows, range, carriers) : null;
     if (timeAxis && !overlap) return false;
     const first = rows[0]?.time;
     const logicalRange = timeAxis && typeof first === "number" && range.from < first
@@ -2832,12 +2837,12 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       isSyncingRef.current = previousSyncing;
     }
     markLinkedViewportApplied();
-    ensureLinkedHistoryFill(range);
+    const visibleRange = captureVisibleRange();
+    ensureLinkedHistoryFill(range, visibleRange);
     hasRestoredRangeRef.current = true;
     lastViewportRestoreSourceRef.current = "linked-date-range";
-    const visibleRange = captureVisibleRange();
     publishViewportRangeChange(visibleRange);
-    scheduleVisibleRangeSave(visibleRange);
+    scheduleVisibleRangeSave();
     return true;
   }, [captureVisibleRange, ensureLinkedHistoryFill, markLinkedViewportApplied, publishViewportRangeChange, scheduleVisibleRangeSave]);
 
@@ -3082,7 +3087,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       linkedCrosshairRenderStateRef.current = null;
       if (param.time == null) {
         paneCrosshairStore.publish(null);
-        publishMainLegendCrosshair(null);
         reportCrosshairMove(null);
         return;
       }
@@ -3091,7 +3095,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         : null;
       if (axisTime == null) {
         paneCrosshairStore.publish(null);
-        publishMainLegendCrosshair(null);
         reportCrosshairMove(null);
         return;
       }
@@ -3101,11 +3104,9 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       const sourceRow = sourceTime == null ? null : sourceRowMapRef.current.get(sourceTime);
       if (shouldUseLatestChartPaneLegend(sourceTime, displayRow, sourceRow)) {
         paneCrosshairStore.publish(null);
-        publishMainLegendCrosshair(null);
         reportCrosshairMove(null);
         return;
       }
-      paneCrosshairStore.publish(axisTime);
       const includeVolume = initialDescriptor.axisMode === "time"
         || isLastDisplayTargetForSourceTime(displayRowsRef.current, displayIndex);
       const crosshairValue = buildMainSeriesCrosshairValue(
@@ -3113,12 +3114,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         displayRow || sourceRow,
         { includeVolume, volumeRow: sourceRow },
       );
-      if (!crosshairValue) {
-        publishMainLegendCrosshair(null);
-        reportCrosshairMove(null);
-        return;
-      }
-      publishMainLegendCrosshair(crosshairValue);
+      paneCrosshairStore.publish(axisTime, crosshairValue);
       reportCrosshairMove(crosshairValue);
     };
 
@@ -3126,7 +3122,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       scheduleFutureTimeAxisCoverage();
       // Prepend changes the chart's logical indices synchronously, before
       // displayRowsRef is committed. Reconcile that state after the commit.
-      if (!isSyncingRef.current) refreshScrolledAwayFromLatest();
+      if (!isSyncingRef.current) refreshScrolledAwayFromLatest(range);
       if (isChartPointerActiveRef.current && range) {
         chartPointerLogicalRangeChangedRef.current = true;
         markViewportRangeInteracted();
@@ -3147,7 +3143,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       const visibleRange = captureVisibleRange();
       publishViewportRangeChange(visibleRange);
       if (visibleRange) onUserViewportRangeChangeRef.current?.(visibleRange);
-      scheduleVisibleRangeSave(visibleRange);
       if (!isChartPointerActiveRef.current && historyWheelGestureActiveRef.current) {
         evaluateHistoryEdgeGesture(range, { retireIfIdle: false });
       }
@@ -3180,7 +3175,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       }
       pendingSurfaceViewportRef.current = outgoingViewport;
       saveCurrentPaneHeights(chart, owner.paneHeightStorageKey);
-      if (visibleRangeSaveTimerRef.current) {
+      if (visibleRangeSaveTimerRef.current !== null) {
         clearTimeout(visibleRangeSaveTimerRef.current);
         visibleRangeSaveTimerRef.current = null;
       }
@@ -3252,7 +3247,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       if (linkedCrosshairRenderStateRef.current?.chart === chart) {
         linkedCrosshairRenderStateRef.current = null;
       }
-      publishMainLegendCrosshair(null);
       reportCrosshairMove(null);
       const drawingBoundary = resolveDrawingSurfaceChartTypeBoundary(
         initialChartType,
@@ -3287,7 +3281,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   // Appearance has its own in-place update effects below. Replacing the surface
   // for a color edit also resets viewport/series ownership and can supersede an
   // appearance update made immediately before that edit.
-  }, [captureVisibleRange, evaluateHistoryEdgeGesture, markViewportRangeInteracted, paneCrosshairStore, publishDrawingProjectionStore, publishMainLegendCrosshair, publishViewportRangeChange, refreshScrolledAwayFromLatest, saveCurrentPaneHeights, scheduleFutureTimeAxisCoverage, scheduleVisibleRangeSave, surfaceConfigKey]);
+  }, [captureVisibleRange, evaluateHistoryEdgeGesture, markViewportRangeInteracted, paneCrosshairStore, publishDrawingProjectionStore, publishViewportRangeChange, refreshScrolledAwayFromLatest, saveCurrentPaneHeights, scheduleFutureTimeAxisCoverage, scheduleVisibleRangeSave, surfaceConfigKey]);
 
   useEffect(() => {
     const wrapper = wrapperRef.current;
@@ -5949,7 +5943,6 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
 
       <MainChartLegend
         allowSourceCrosshairFallback={!usesDerivedAxis}
-        crosshair={mainLegendCrosshair}
         crosshairStore={paneCrosshairStore}
         lines={mainLegendLines}
         seriesStore={seriesStore}

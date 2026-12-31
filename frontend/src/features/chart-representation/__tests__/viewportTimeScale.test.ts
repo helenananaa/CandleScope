@@ -1,9 +1,58 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createViewportTimeScale } from "../viewportTimeScale.js";
+import { createViewportTimeScale, linkedTimeAnchorIndex, linkedTimeRangeOverlap } from "../viewportTimeScale.js";
+import { findDisplayIndexForAxisAnchor, mapSourceTimeRangeToDisplayLogicalRange } from "../axisTime.js";
+import type { DisplayRow } from "../chartRepresentationTypes.js";
 import { mustBeDefined } from "../../../test/testHelpers.js";
 
 const ordinal = (times: number[]) => times.map((sourceTime, order) => ({ time: { order, sourceTime, sourceOrdinal: order } }));
+
+test("linked lookups match inclusive lineage and predecessor rules across gaps, reloads and carriers", () => {
+  const points = (times: number[]) => times.map(time => ({ time }));
+  const initial = points([60, 120, 300, 360]);
+  const future = points([420, 480, 540]);
+  const cases: [DisplayRow[], DisplayRow[]][] = [
+    [[], []], [initial, []], [initial, future],
+    [[...initial, { time: 420 }], future],
+    [initial, points([180, 360, 420])],
+    [initial, points([60, 120, 300, 360])],
+    [initial.map(row => ({ ...row, sourceFromTime: row.time - 120, sourceToTime: row.time })), future],
+    [initial.map(row => ({ ...row, customValues: { chartProjection: {
+      projectorId: "bucket", synthetic: false, sourceFromTime: row.time - 50, sourceToTime: row.time, sourceOrdinal: 0,
+    } } })), []],
+    [ordinal([120, 120, 300, 300, 360]), []],
+    [ordinal([360, 60, 120]), []],
+  ];
+  for (const [rows, carriers] of cases) {
+    for (const from of [-30, 0, 60, 60.001, 119.999, 120, 121, 180, 300, 359, 360, 390, 420, 510, 540, 600]) {
+      assert.equal(linkedTimeAnchorIndex(rows, from), findDisplayIndexForAxisAnchor(rows, from));
+      for (const width of [-1, 0, 0.5, 30, 59, 60, 100, 180, 360]) {
+        const range = { from, to: from + width };
+        assert.deepEqual(linkedTimeRangeOverlap(rows, range, carriers),
+          mapSourceTimeRangeToDisplayLogicalRange(rows, range, carriers));
+      }
+    }
+  }
+});
+
+test("warm linked gestures do not rescan an immutable display window", () => {
+  let reads = 0;
+  const rows = new Proxy(Array.from({ length: 10_000 }, (_, index) => ({ time: index * 60 })), {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target, key, receiver) as unknown;
+    },
+  });
+  const carriers = [{ time: 599_940 }, { time: 600_000 }];
+  assert.deepEqual(linkedTimeRangeOverlap(rows, { from: 599_940, to: 600_000 }, carriers), { from: 9999, to: 10000 });
+  reads = 0;
+  for (let i = 0; i < 120; i++) {
+    const from = i * 60 + 0.5;
+    assert.deepEqual(linkedTimeRangeOverlap(rows, { from, to: from + 600 }, carriers), { from: i + 1, to: i + 10 });
+    assert.equal(linkedTimeAnchorIndex(rows, from), i);
+  }
+  assert.ok(reads <= 120 * 15, `expected logarithmic reads per gesture, got ${reads}`);
+});
 
 test("ordinal visible time uses axis identity rather than a long leg lineage", () => {
   const rows = ordinal([600, 1200, 1800]).map(row => ({ ...row, sourceFromTime: 0, sourceToTime: row.time.sourceTime + 360 }));

@@ -35,6 +35,15 @@ export async function checkChartReopenLiveTail() {
   const store = new SeriesWindowStore({ seriesKey: "reopen-cell", rightTruncatedFuturePolicy: "reject", intervalSeconds: 60 });
   store.replace(windowEnding(storedLast, 489), { source: "initial-history" });
   let surface: ChartSurfaceActions | null = null;
+  const historyRequests: number[] = [];
+  const persisted: ChartSurfaceVisibleRange[] = [];
+  let userGestures = 0;
+  let testPaging = false;
+  const loadPage = async (before?: number | null) => {
+    if (!testPaging || !before) return;
+    historyRequests.push(before);
+    store.applyRange(windowEnding(before - 60, 40));
+  };
   function ReopenCell() {
     const chart = useChartSurfaceRuntime();
     const version = useSyncExternalStore((listener) => store.subscribe(() => listener()), () => store.version);
@@ -43,6 +52,8 @@ export async function checkChartReopenLiveTail() {
       dataMeta={{ seriesKey: store.seriesKey, version, status: "ready", source: "initial-history", committedAt: null }}
       symbol="BTCUSDT" interval="1m" chartType="candlestick" theme="dark" customBg=""
       upColor="#00aa00" downColor="#aa0000" drawingReadOnly followLatest={false}
+      onVisibleRangeChange={view => persisted.push(view)} onUserViewportRangeChange={() => userGestures++}
+      canLoadMoreLeft onNeedMoreLeft={loadPage}
       savedVisibleRange={{ barSpacing: 1.5, rightOffset: 5 }} rightWindowTruncated={store.rightTruncated} /></section>;
   }
   const range = (label: string): ChartSurfaceVisibleRange & { logical: { from: number; to: number }; time: { from: number; to: number } } => {
@@ -121,7 +132,35 @@ export async function checkChartReopenLiveTail() {
     const paged = range("jumped window after a right page");
     assert(Math.abs(paged.time.to - jumped.time.to) < 61 && Math.abs(paged.time.from - jumped.time.from) < 61,
       `jumped window followed its new right rows ${JSON.stringify({ jumped, paged })}`);
-    return { passed: true, scope: "Actual SingleChartPanes, chart canvas and live window store with synthetic commits; not full live runtime or native qualification",
-      stored, filled, history, historyAfter, jumped, paged };
+    // A linked anchor preserves the target zoom and selects the preceding bar
+    // for a time between candles. Covered gestures must not start paging.
+    testPaging = true;
+    for (let i = 0; i < 8; i++) {
+      const anchor = jumpLast - (100 + i) * 60;
+      assert(surface!.setLinkedVisibleTimeAnchor(anchor + 25), "anchor rejected");
+      await settle();
+      const anchored = range("linked anchor");
+      assert(Math.abs(anchored.time.to - anchor) < 0.001 && Math.abs(span(anchored) - span(paged)) < 1e-5,
+        `linked zoom or right edge changed: ${JSON.stringify(anchored)}`);
+    }
+    assert(!historyRequests.length, "covered linked gestures fetched history");
+    // The final range supersedes an older pending fill before the next frame.
+    const first = store.first()!.time;
+    const requested = { from: first - 60 * 55.25, to: first + 60 * 90.5 };
+    persisted.length = 0;
+    assert(surface!.setLinkedVisibleTimeRange({ from: first - 60 * 150, to: requested.to }), "initial fill rejected");
+    assert(surface!.setLinkedVisibleTimeRange(requested), "final fill rejected");
+    for (let i = 0; i < 4; i++) await settle();
+    await new Promise(resolve => setTimeout(resolve, 600));
+    const hydrated = range("linked history hydrated");
+    assert(historyRequests.length === 2 && historyRequests[0] === first && historyRequests[1] === first - 40 * 60,
+      `unexpected history requests: ${JSON.stringify(historyRequests)}`);
+    for (const value of [hydrated, persisted.at(-1)]) {
+      assert(value?.time && Math.abs(value.time.from - requested.from) < 0.001 && Math.abs(value.time.to - requested.to) < 0.001,
+        `lost linked dates after prepend: ${JSON.stringify({ value, requested })}`);
+    }
+    assert(userGestures === 0 && persisted.length === 1, "linked navigation echoed or persisted an intermediate range");
+    return { passed: true, scope: "SingleChartPanes, chart canvas and live window store with synthetic commits",
+      stored, filled, history, historyAfter, jumped, paged, historyRequests, hydrated };
   } finally { flushSync(() => root.unmount()); host.remove(); style.remove(); }
 }
