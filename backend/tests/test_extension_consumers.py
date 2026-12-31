@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from app.alerts.facade import AlertFacade
 from app.alerts.runtime import AlertRuntimeEngine
 from app.backtest.errors import BacktestError
+from app.backtest.reports import verify_report_hash
 from app.backtest.runtime import BacktestRuntime
 from app.backtest.strategy.builtin import BUILTIN_RELEASE_REVISION
 from app.core.config import load_backtest_settings
@@ -315,9 +316,11 @@ async def _repeat_backtest(root, extension, indicator):
             with pytest.raises(BacktestError):
                 service.create_run({**payload, **change}, idempotency_key="bad")
         runs = []
+        run_ids = set()
         for idx in range(2):
             created = service.create_run(runtime.bind_run_snapshot(payload), idempotency_key=f"run-{idx}")
             run_id = created["run_id"]
+            run_ids.add(run_id)
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
                 row = service.get_run(run_id)
@@ -328,13 +331,15 @@ async def _repeat_backtest(root, extension, indicator):
             receipt = json.loads(row["config_json"])["release_input"]
             assert receipt["snapshotId"] == params["extension_snapshot"]
             report = service.get_report(run_id)
-            assert report["metrics"]["fill_count"] >= 2
+            assert verify_report_hash(report)
+            assert report["metrics"]["fill_count"] == 2
+            assert report["metrics"]["trade_count"] == 1
             trace = service.get_signal_trace(run_id, limit=500)["items"]
             assert [(s["payload"]["barOpenMs"], s["payload"]["signal"]) for s in trace] == [
                 (stamp(3, 5), None), (stamp(3, 9), 60), (stamp(10, 9), 54),
             ]
-            runs.append((row["config_hash"], receipt, [s["payload"] for s in trace], report["hashes"]["decision"],
-                         report["hashes"]["fill"], report["hashes"]["ledger"]))
+            runs.append((row["config_hash"], receipt, [s["payload"] for s in trace], report["hashes"]))
+        assert len(run_ids) == 2
         assert runs[0] == runs[1]
     finally:
         runtime.shutdown()

@@ -162,8 +162,48 @@ function pythonCheck(code, ...args) {
   assert.equal(result.status, 0, result.stderr);
 }
 
+async function exerciseAlertDraft() {
+  step("edit a bar-close alert, switch to an unmapped symbol and recover the draft");
+  await page.keyboard.press("Escape");
+  await page.locator(".alert-toggle-btn:visible").first().click();
+  const form = page.locator(".alert-form");
+  const products = form.locator(".alert-step").first().locator("select").first();
+  await products.selectOption("binance:spot:BTCUSDT");
+  const condition = form.locator(".alert-condition").first();
+  const left = condition.locator("select").first();
+  const option = left.locator('option[value^="ext:"]').first();
+  await option.waitFor({ state: "attached" });
+  const value = await option.getAttribute("value");
+  assert.match(value, /^ext:[a-f0-9]{64}$/);
+  assert.ok((await option.textContent()).includes(id));
+  await left.selectOption(value);
+  const trigger = form.locator('select:has(option[value="bar_close"])');
+  assert.equal(await trigger.inputValue(), "bar_close");
+  assert.ok(await trigger.isDisabled());
+  await condition.locator('select:has(option[value="indicator"])').selectOption("indicator");
+  const right = condition.locator('select:has(option[value^="ext:"])').nth(1);
+  await right.selectOption(value);
+  await left.selectOption("close");
+  assert.equal(await right.inputValue(), value);
+  assert.ok(await trigger.isDisabled());
+  const webhook = form.locator(".alert-channels").getByRole("checkbox", { name: /webhook/i });
+  assert.ok(await webhook.isDisabled());
+  assert.ok(!(await webhook.isChecked()));
+  await form.locator(".ui-alert-body").filter({ hasText: id }).first().waitFor();
+  const saveRule = page.locator(".alert-panel-footer button").last();
+  assert.ok(await saveRule.isEnabled());
+  await condition.screenshot({ path: path.join(output, "alert.png") });
+  await products.selectOption("binance:spot:ADAUSDT");
+  await form.getByText(/当前品种不支持|Not supported for this symbol/i).first().waitFor();
+  assert.ok(await saveRule.isDisabled());
+  await products.selectOption("binance:spot:ETHUSDT");
+  assert.equal(await right.inputValue(), value);
+  assert.ok(await saveRule.isEnabled());
+  pass();
+}
+
 async function exerciseHistory() {
-  step("independent release author and isolated candle import");
+  step("independent release author");
   const scaffold = cli("scaffold", source, "--template", "public-releases", "--name", "Release history",
     "--plugin-id", id);
   const author = generate("release");
@@ -173,16 +213,6 @@ async function exerciseHistory() {
   await unlink(author.key);
   const pkg = { version: "0.1.0", file, fingerprint: author.fingerprint, packageSha256 };
   report.packages.push({ version: pkg.version, packageSha256, contentSha256, archive: scaffold.archiveSha256 });
-  cli("preview-init", profile);
-  pythonCheck(`
-from pathlib import Path
-import sys
-from app.local_data.service import LocalDatasetService, LocalImportOptions
-db = LocalDatasetService(Path(sys.argv[1]))
-m = db.import_csv(Path(sys.argv[2]), LocalImportOptions(
-    name="P4-BTC-176", symbol="BTCUSDT", interval="1h", timestamp_unit="ms"))
-assert m["rows"] == 176
-`, path.join(profile, "data", "local-data"), path.join(repo, "examples", "Release-demo-BTCUSDT-1h.csv"));
   pass();
 
   step("verify installation and historical evidence separately");
@@ -198,6 +228,7 @@ assert m["rows"] == 176
   await archive.locator("input").fill(scaffold.archiveSha256);
   await archive.locator("button").click();
   await archive.locator("input").waitFor({ state: "detached" });
+  await archive.getByRole("button", { name: /撤销档案信任|Revoke archive approval/i }).waitFor();
   await capture("history-authorized");
   pass();
 
@@ -210,13 +241,24 @@ assert m["rows"] == 176
   await item.getByText(/44 index/).waitFor();
   pass();
 
-  step("run the approved indicator over the imported bars from the research page");
+  await exerciseAlertDraft();
+
+  step("import the sample via the desktop research library");
   await page.goto(new URL("/strategy.html?source=imported", page.url()).href, { waitUntil: "load" });
+  const form = page.getByTestId("research-data-import-form");
+  await form.locator('input[type="file"]').setInputFiles(path.join(repo, "examples", "Release-demo-BTCUSDT-1h.csv"));
+  await form.locator(".research-csv-preview").waitFor();
+  await form.locator("input[required]").first().fill("BTCUSDT");
+  await form.locator('input[placeholder="1m"]').fill("1h");
+  await form.locator('select:has(option[value="ms"])').selectOption("ms");
+  assert.equal(await form.locator('input[placeholder="UTC"]').inputValue(), "UTC");
+  await form.locator(".research-import-submit").click();
+  await form.waitFor({ state: "hidden" });
+  pass();
+
+  step("run the approved indicator over the imported bars from the research page");
   const tool = page.locator(".strategy-research-external").first();
   await tool.waitFor();
-  const drawer = page.getByTestId("research-data-import-form");
-  if (await drawer.isVisible()) await page.keyboard.press("Escape");
-  await drawer.waitFor({ state: "hidden" });
   const saved = page.getByTestId("strategy-research-saved-strategy");
   if (!(await saved.isVisible())) await tool.locator("summary").click();
   await saved.locator("select").first().selectOption("release");
@@ -231,15 +273,16 @@ assert m["rows"] == 176
   ]);
   assert.ok(created.ok());
   const runUrl = created.url() + "/" + encodeURIComponent((await created.json()).run_id);
-  for (let i = 0; i < 120; i++) {
-    const status = await (await page.request.get(runUrl)).json();
-    if (status.state === "COMPLETED") break;
-    assert.notEqual(status.state, "FAILED", status.error_code);
-    await page.waitForTimeout(350);
-  }
-  const trace = await (await page.request.get(runUrl + "/signal-trace")).json();
+  const panel = page.getByTestId("strategy-research-result-panel");
+  await panel.locator('[data-testid="strategy-research-no-precise"]').waitFor();
+  assert.equal(await panel.getAttribute("data-fidelity"), "BAR_APPROX");
+  assert.equal((await (await page.request.get(runUrl)).json()).state, "COMPLETED");
+  await page.screenshot({ path: path.join(output, "backtest.png") });
+  await panel.getByRole("tab", { name: /详情|Details/i }).click();
+  await panel.getByRole("button", { name: /载入信号记录|Load signal log/i }).click();
+  const trace = JSON.parse(await panel.getByTestId("strategy-research-signal-trace").innerText());
   const result = await (await page.request.get(runUrl + "/report")).json();
-  report.decisions = trace.items.map(({ payload: p }) => [p.barOpenMs, p.signal, p.targetAfter]);
+  report.decisions = trace.map(({ payload: p }) => [p.barOpenMs, p.signal, p.targetAfter]);
   report.hashes = result.hashes;
   report.fills = result.metrics.fill_count;
   assert.deepEqual(report.decisions, [
@@ -247,8 +290,8 @@ assert m["rows"] == 176
     [Date.UTC(2025, 0, 3, 9), 60, "1"],
     [Date.UTC(2025, 0, 10, 9), 54, "0"],
   ]);
-  assert.ok(report.fills >= 2);
-  await page.screenshot({ path: path.join(output, "backtest.png") });
+  assert.equal(report.fills, 2);
+  assert.equal(result.metrics.trade_count, 1);
   await close();
   pass();
 

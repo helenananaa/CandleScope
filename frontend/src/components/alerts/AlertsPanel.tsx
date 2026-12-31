@@ -52,7 +52,7 @@ import {
   labelForSource,
   referencedAlertIndicatorFields,
 } from "../../features/alerts/alertRuleModel";
-import type { AlertRuleProduct } from "../../features/alerts/alertRuleModel";
+import type { AlertRuleProduct, AlertSourceLabels } from "../../features/alerts/alertRuleModel";
 import { marketSignals, useExtensionCatalog } from "../../features/plugins/extensionCatalog.js";
 import { klineSeriesIdentityField } from "../../features/market-data/klineSeriesIdentity.js";
 import {
@@ -637,13 +637,14 @@ function NotifyStep({ draft, onDraftChange, availableChannels }: NotifyStepProps
 }
 
 interface RulePreviewProps {
+  labels: AlertSourceLabels;
   draft: AlertDraft;
   product: WatchlistAlertProduct | null;
   fallbackSymbol?: string;
   interval: string;
 }
 
-function RulePreview({ draft, product, fallbackSymbol, interval }: RulePreviewProps) {
+function RulePreview({ draft, product, fallbackSymbol, interval, labels }: RulePreviewProps) {
   const symbol = product?.symbol || fallbackSymbol || "BTCUSDT";
   const maxTriggers = draft.maxTriggerMode === "unlimited"
     ? t("alert.unlimitedTriggers")
@@ -653,7 +654,7 @@ function RulePreview({ draft, product, fallbackSymbol, interval }: RulePreviewPr
       {t("alert.previewBody", {
         symbol,
         interval,
-        expression: describeAlertDraftExpression(draft.expression),
+        expression: describeAlertDraftExpression(draft.expression, labels),
         maxTriggers,
         cooldown: draft.cooldownMode,
       })}
@@ -712,6 +713,8 @@ function AlertTraceNode({ node, depth = 0 }: AlertTraceNodeProps) {
 }
 
 interface RuleTestPanelProps {
+  labels: AlertSourceLabels;
+  disabled: boolean;
   testContext: AlertTestContext;
   testResult: AlertEvaluateResult | null;
   testLoading: boolean;
@@ -723,6 +726,8 @@ interface RuleTestPanelProps {
 
 /** A dry run against sample values, folded away: most alerts are saved without it. */
 function RuleTestPanel({
+  labels,
+  disabled,
   testContext,
   testResult,
   testLoading,
@@ -734,7 +739,7 @@ function RuleTestPanel({
   const fixed = new Set<string>(TEST_VALUE_FIELDS.map((field) => field.key));
   const fields = [
     ...TEST_VALUE_FIELDS.map((field) => ({ key: field.key as string, label: field.labelKey ? t(field.labelKey) : field.label })),
-    ...indicatorFields.filter((key) => !fixed.has(key)).map((key) => ({ key, label: labelForSource(key) })),
+    ...indicatorFields.filter((key) => !fixed.has(key)).map((key) => ({ key, label: labelForSource(key, labels) })),
   ];
   const status = testResult ? (testResult.result ? t("alert.testHit") : t("alert.testMiss")) : t("alert.untested");
   return (
@@ -758,7 +763,7 @@ function RuleTestPanel({
       </div>
       <div className="alert-test-actions">
         <Button size="sm" variant="ghost" onClick={onResetContext} disabled={testLoading}>{t("alert.resetChart")}</Button>
-        <Button size="sm" onClick={onRunTest} disabled={testLoading}>
+        <Button size="sm" onClick={onRunTest} disabled={testLoading || disabled}>
           {testLoading ? t("alert.testing") : t("alert.testRule")}
         </Button>
       </div>
@@ -996,7 +1001,35 @@ export default function AlertsPanel({
   const testResult = currentTest?.result ?? null;
   const alertError = operationError || currentTest?.error || "";
   useLayoutEffect(() => () => testRequest.current?.abort(), [testInput]);
-  const canCreateAlert = Boolean(selectedProduct?.symbol || currentSymbol) && !alertSaving;
+  const extensionCatalog = useExtensionCatalog(isOpen);
+  // Keep names for the entire rule list, but offer and accept only fields bound
+  // to the current product. A restored option is not proof of availability.
+  const extensionLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const entry of extensionCatalog.items) {
+      if (entry.kind === "indicator/1" && entry.signalId) {
+        labels.set("ext:" + entry.signalId, entry.configuration.title + " · " + entry.pluginId);
+      }
+    }
+    return labels;
+  }, [extensionCatalog.items]);
+  const extensionOptions = useMemo(() => {
+    const market = {
+      exchange: selectedProduct?.exchange || normalizedExchange,
+      marketType: selectedProduct?.marketType || currentMarketType || "spot",
+      symbol: selectedProduct?.symbol || currentSymbol || "",
+    };
+    if (selectedProduct?.unreadableIdentity !== undefined
+        || klineSeriesIdentityField(market.exchange, selectedProduct ?? currentIdentity).identity) return [];
+    return marketSignals(extensionCatalog.items, market).map(entry => {
+      const value = "ext:" + entry.signalId;
+      return { value, label: labelForSource(value, extensionLabels) };
+    });
+  }, [selectedProduct, normalizedExchange, currentMarketType, currentSymbol, currentIdentity, extensionCatalog.items, extensionLabels]);
+  const indicatorFields = referencedAlertIndicatorFields(draft.expression);
+  const missingField = indicatorFields.find(key =>
+    isExtensionAlertField(key) && !extensionOptions.some(option => option.value === key));
+  const canCreateAlert = Boolean(selectedProduct?.symbol || currentSymbol) && !alertSaving && !missingField;
   const editorModeLabel = editingRuleId ? t("alert.update") : t("alert.create");
   const runtimeRuleStates = useMemo(() => systemStatus?.runtime.rules || [], [systemStatus]);
   const runtimeRuleStateById = useMemo(
@@ -1078,11 +1111,11 @@ export default function AlertsPanel({
         alertTargetLabel(target),
         target.exchange,
         target.marketType,
-        describeAlertRule(rule),
+        describeAlertRule(rule, extensionLabels),
         describeAlertChannels(rule),
       ].some((value) => String(value || "").toLowerCase().includes(needle));
     });
-  }, [rules, searchTerm, statusFilter]);
+  }, [rules, searchTerm, statusFilter, extensionLabels]);
 
   const ruleById = useMemo(() => new Map(rules.map((rule) => [rule.id, rule])), [rules]);
 
@@ -1350,22 +1383,9 @@ export default function AlertsPanel({
     loadAlertIndicatorSpecs().then((specs) => { if (active) setIndicatorSpecs(specs); }, () => undefined);
     return () => { active = false; };
   }, [isOpen, indicatorSpecs.length]);
-  const extensionCatalog = useExtensionCatalog(isOpen);
-  const indicatorCatalog = useMemo(() => {
-    const market = {
-      exchange: selectedProduct?.exchange || normalizedExchange,
-      marketType: selectedProduct?.marketType || currentMarketType || "spot",
-      symbol: selectedProduct?.symbol || currentSymbol || "",
-    };
-    const options = alertIndicatorOptions(indicatorSpecs);
-    if (selectedProduct?.unreadableIdentity === undefined
-        && !klineSeriesIdentityField(market.exchange, selectedProduct ?? currentIdentity).identity) {
-      for (const entry of marketSignals(extensionCatalog.items, market)) {
-        options.push({ value: "ext:" + entry.signalId, label: entry.configuration.title + " · " + entry.pluginId });
-      }
-    }
-    return { specs: indicatorSpecs, options };
-  }, [indicatorSpecs, selectedProduct, normalizedExchange, currentMarketType, currentSymbol, currentIdentity, extensionCatalog.items]);
+  const indicatorCatalog = useMemo(() => ({
+    specs: indicatorSpecs, extensionLabels, options: [...alertIndicatorOptions(indicatorSpecs), ...extensionOptions],
+  }), [indicatorSpecs, extensionOptions, extensionLabels]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -1486,7 +1506,11 @@ export default function AlertsPanel({
                 <AlertIndicatorCatalogContext.Provider value={indicatorCatalog}>
                   <NestedLogicBuilder expression={draft.expression} onAction={applyExpressionAction} />
                 </AlertIndicatorCatalogContext.Provider>
-                {referencedAlertIndicatorFields(draft.expression).some(isExtensionAlertField)
+                {missingField ? <InlineAlert tone="danger">
+                  {labelForSource(missingField, extensionLabels)} · {extensionLabels.has(missingField)
+                    ? t("indicator.unsupported")
+                    : extensionCatalog.state === "loading" ? t("indicator.loading") : t("unified.series.inactive")}
+                </InlineAlert> : indicatorFields.some(isExtensionAlertField)
                   && <InlineAlert>{t("unified.history.rule")}</InlineAlert>}
               </Step>
 
@@ -1499,6 +1523,7 @@ export default function AlertsPanel({
               />
 
               <RulePreview
+                labels={extensionLabels}
                 draft={draft}
                 product={selectedProduct}
                 fallbackSymbol={symbolLabel}
@@ -1506,13 +1531,15 @@ export default function AlertsPanel({
               />
 
               <RuleTestPanel
+                labels={extensionLabels}
+                disabled={!canCreateAlert}
                 testContext={testContext}
                 testResult={testResult}
                 testLoading={testLoading}
                 onContextChange={updateTestContext}
                 onResetContext={resetTestContext}
                 onRunTest={runRuleTest}
-                indicatorFields={referencedAlertIndicatorFields(draft.expression)}
+                indicatorFields={indicatorFields}
               />
             </div>
           )}
@@ -1545,7 +1572,7 @@ export default function AlertsPanel({
                       key={rule.id}
                       title={rule.name}
                       symbol={alertTargetLabel(rule.target || {})}
-                      summary={describeAlertRule(rule)}
+                      summary={describeAlertRule(rule, extensionLabels)}
                       status={`${alertRuntimeRuleStateLabel(runtimeRuleStateById.get(rule.id)?.state, rule.enabled)} · ${t("alert.triggeredTimes", { count: rule.triggerCount || 0 })}`}
                       expiry={rule.maxTriggers ? t("alert.maxN", { count: rule.maxTriggers }) : t("alert.noLimit")}
                       channels={describeAlertChannels(rule)}

@@ -5,6 +5,7 @@ import {
   alertIndicatorFieldKey,
   alertIndicatorFieldLabel,
   canonicalAlertField,
+  describeAlertDraftExpression,
   isAlertIndicatorField,
   labelForSource,
   parseAlertIndicatorField,
@@ -28,6 +29,21 @@ test("an extension field stays opaque in alert drafts and never becomes a builti
   assert.deepEqual(referencedAlertIndicatorFields(createConditionNode({
     left: "close", comparator: "crossesBelow", rightType: "indicator", rightValue: key,
   })), [key]);
+});
+
+test("alert summaries name current plugin fields on either side without relabeling builtins or old pins", () => {
+  const field = "ext:" + "e".repeat(64);
+  const old = "ext:" + "d".repeat(64);
+  const labels = new Map([[field, "Released activity · example.data"], ["close", "Untrusted alias"]]);
+  const draft = createGroupNode({ children: [
+    createConditionNode({ left: field, comparator: ">", rightType: "number", rightValue: "55" }),
+    createConditionNode({ left: "close", comparator: "crossesBelow", rightType: "indicator", rightValue: field }),
+  ] });
+  const summary = describeAlertDraftExpression(draft, labels);
+  assert.equal(summary.split("Released activity · example.data").length, 3);
+  assert.ok(!summary.includes("Untrusted alias"));
+  assert.match(labelForSource(old, labels), /dddddddddddd/);
+  assert.deepEqual(referencedAlertIndicatorFields(draft), [field]);
 });
 
 // Mirrors /api/v1/indicators/registry for the builtins the alert editor offers.
