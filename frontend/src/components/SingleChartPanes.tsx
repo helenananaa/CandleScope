@@ -1956,13 +1956,15 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         overlaysById.set(paneId, elements);
       }
       const handles = wrapper.querySelectorAll<HTMLElement>(".chart-pane-separator");
+      const width = wrapper.clientWidth;
+      const paneWidth = width < 600 ? "narrow" : width < 900 ? "medium" : "wide";
       let paneTop = 0;
       for (const [index, paneId] of activePaneIds.entries()) {
         for (const element of overlaysById.get(paneId) || []) {
           element.style.top = `${paneTop + 6}px`;
           element.style.setProperty("--pane-label-max-height", `${Math.max(0, (heights[index] || 0) - 12)}px`);
           element.dataset.paneCompact = (heights[index] || 0) < 100 ? "true" : "false";
-          element.dataset.paneWidth = wrapper.clientWidth < 600 ? "narrow" : wrapper.clientWidth < 900 ? "medium" : "wide";
+          element.dataset.paneWidth = paneWidth;
         }
         paneTop += heights[index] || 0;
         const handle = handles[index];
@@ -2008,10 +2010,14 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
       datasetKey: datasetKeyRef.current,
     };
     const rememberResizeView = (logical: VisibleLogicalRange | null) => {
-      // LWC emits the resized range before our observer runs. Keep the last
-      // view at the old width so a split cannot retain only future padding.
-      if (Math.abs(wrapper.getBoundingClientRect().width - observedWidth) >= 0.5) return;
-      stableResizeView = { logical, anchor: resizeViewAnchor(logical), scaleWidth: chart.timeScale().width(),
+      // LWC updates the time axis width before emitting a resized range.
+      // At the same plot width a pan/zoom is still a valid pre-resize view.
+      // Only consult DOM layout to distinguish a split from a price-axis
+      // width change. A split must preserve the old view until our observer.
+      const scaleWidth = chart.timeScale().width();
+      if (!(scaleWidth > 0 && scaleWidth === stableResizeView.scaleWidth)
+        && Math.abs(wrapper.getBoundingClientRect().width - observedWidth) >= 0.5) return;
+      stableResizeView = { logical, anchor: resizeViewAnchor(logical), scaleWidth,
         store: seriesStoreRef.current, datasetKey: datasetKeyRef.current };
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(rememberResizeView);
@@ -5162,17 +5168,17 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
   }, []);
 
   const handleChartPanePointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const paneId = event.pointerType === "touch" ? null
+      : paneIdAtClientY(panePointerLayoutRef.current, event.clientY);
+    // Only a pane transition needs to query the DOM for editor ownership.
+    if (paneId === hoveredPaneIdRef.current) return;
     // Modal backdrops and editor popovers can cover other panes. Their pointer
     // coordinates must not transfer the active tool and clear its selection.
     if (isDrawingEditorPointerBoundary(
       event.currentTarget,
       event.target instanceof Element ? event.target : null,
     )) return;
-    if (event.pointerType === "touch") {
-      publishHoveredPaneId(null);
-      return;
-    }
-    publishHoveredPaneId(paneIdAtClientY(panePointerLayoutRef.current, event.clientY));
+    publishHoveredPaneId(paneId);
   }, [publishHoveredPaneId]);
 
   const handleChartPanePointerLeave = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {

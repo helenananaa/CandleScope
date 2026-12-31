@@ -1,4 +1,4 @@
-import { chartTimeKey, chartTimesEqual, compareChartTimes } from "./chartTime.js";
+import { chartTimeKey, chartTimesEqual, compareChartTimes, sourceTimeFromChartTime } from "./chartTime.js";
 import type {
   ChartSeriesInputRow,
   ChartTime,
@@ -44,6 +44,7 @@ interface AlignedGroupCacheEntry<TResult> {
 const allowedTimeKeyCache = new WeakMap<object, AllowedTimeKeyCacheEntry>();
 const filteredEntriesCache = new WeakMap<object, FilteredEntriesCacheEntry>();
 const normalizedLineCache = new WeakMap<object, NormalizedLineCacheEntry>();
+const orderedNumericLines = new WeakSet<readonly IndicatorDataEntry[]>();
 const histogramColorMapCache = new WeakMap<object, ReadonlyMap<string, string>>();
 const histogramPointCache = new WeakMap<object, Map<string, NormalizedIndicatorDataEntry>>();
 const alignedMarkerCache = new WeakMap<object, AlignedGroupCacheEntry<IndicatorMarkerGroup[]>>();
@@ -199,34 +200,38 @@ export function normalizeLineSeriesData(
     return cached.result;
   }
   const sourceData = filterEntriesByTime(source, allowedTimeSet, allowedKeys);
+  // Certify the normalized snapshot while filtering it. A cursor move should
+  // not have to visit the whole line, even the first time it enters a pane.
+  let previousTime = -Infinity;
+  let ordered = true;
+  const validData = sourceData.filter((point): point is NormalizedIndicatorDataEntry => {
+    if (point?.time == null || point.value == null || !isFinite(point.value)) return false;
+    if (typeof point.time !== "number" || !Number.isFinite(point.time) || point.time < previousTime) ordered = false;
+    else previousTime = point.time;
+    return true;
+  });
   let result: NormalizedIndicatorSeriesEntry[];
   if (isHistogram && line.colorData && Array.isArray(line.colorData)) {
     const colorMap = histogramColorMap(
       filterEntriesByTime(line.colorData, allowedTimeSet, allowedKeys),
     );
-    result = sourceData
-      .filter((d): d is NormalizedIndicatorDataEntry => (
-        d?.time != null && d?.value != null && isFinite(d.value)
-      ))
-      .map((d) => {
-        const key = chartTimeKey(d.time);
-        // Realtime histogram updates carry their color on the value point,
-        // while historical snapshots carry a parallel colorData series.  A
-        // snapshot can therefore have colorData without yet containing the
-        // newest realtime timestamp.  Keep the point color authoritative and
-        // use colorData only as the historical fallback; otherwise the newest
-        // volume/MACD bars silently fall back to the series default color.
-        const color = d.color || (key === null ? undefined : colorMap.get(key));
-        return normalizedHistogramPoint(d, color);
-      });
+    result = validData.map((d) => {
+      const key = chartTimeKey(d.time);
+      // Realtime histogram updates carry their color on the value point,
+      // while historical snapshots carry a parallel colorData series.  A
+      // snapshot can therefore have colorData without yet containing the
+      // newest realtime timestamp.  Keep the point color authoritative and
+      // use colorData only as the historical fallback; otherwise the newest
+      // volume/MACD bars silently fall back to the series default color.
+      const color = d.color || (key === null ? undefined : colorMap.get(key));
+      return normalizedHistogramPoint(d, color);
+    });
   } else {
-    const validData = sourceData.filter((d): d is NormalizedIndicatorDataEntry => (
-      d?.time != null && d?.value != null && isFinite(d.value)
-    ));
     result = isHistogram
       ? validData
       : insertLineGapBreaks(validData, expectedIntervalSeconds);
   }
+  if (ordered) orderedNumericLines.add(result);
   normalizedLineCache.set(source, {
     allowedTimeSet: allowedTimeSetKey,
     allowedTimeSetSize: allowedTimeSet?.size ?? -1,
@@ -236,6 +241,24 @@ export function normalizeLineSeriesData(
     result,
   });
   return result;
+}
+
+/** Preserve the first exact match, including whitespace. Ordinal source times
+ * can repeat or run backwards, and unnormalized inputs have no ordering contract. */
+export function indicatorPointAtTime(
+  points: readonly IndicatorDataEntry[], time: number,
+): IndicatorDataEntry | undefined {
+  if (!Number.isFinite(time)) return undefined;
+  if (!orderedNumericLines.has(points)) {
+    return points.find(point => sourceTimeFromChartTime(point.time) === time);
+  }
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (Number(points[mid]!.time) < time) lo = mid + 1;
+    else hi = mid;
+  }
+  return points[lo]?.time === time ? points[lo] : undefined;
 }
 
 export function alignIndicatorLinesToTimes(

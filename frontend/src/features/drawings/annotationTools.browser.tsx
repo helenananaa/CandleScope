@@ -168,6 +168,23 @@ export async function checkAnnotationTools() {
     await act(async () => { assert(api()!.control!.history("undo"), "Fixture cleanup failed"); });
     await settle();
 
+    // Repeated chart paints of an already empty document can be ignored.
+    // An export after moving the viewport still needs a fresh exact receipt,
+    // and the path gestures below must accept their first click.
+    const emptyView = chart.current!.getVisibleRange()?.time;
+    assert(emptyView && !layerDoc().entities.size, "Expected an empty chart before panning");
+    for (const offset of [-180, -60, -120]) {
+      await act(async () => {
+        assert(chart.current!.setLinkedVisibleTimeRange({
+          from: emptyView.from + offset, to: emptyView.to + offset,
+        }), "Empty viewport could not move");
+      });
+      await settle();
+    }
+    assert(api()?.control?.isReady(), "An empty pan disabled drawing interaction");
+    assert(await sampleLine() === 0, "Export replayed the removed drawing after a pan");
+    assert(api()?.control?.isReady(), "Drawing interaction did not recover after empty export");
+
     const press = async (key: string) => {
       await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
       await settle();
@@ -179,6 +196,13 @@ export async function checkAnnotationTools() {
     assert(saved().length === 0, "Esc committed a path draft");
     for (const variant of ["path-line", "path-arrow"] as const) {
       await selectTool(variant);
+      if (variant === "path-line") {
+        // No export barrier or tool change between this pan and the first vertex.
+        await act(async () => {
+          assert(chart.current!.setLinkedVisibleTimeRange(emptyView), "Could not restore the empty view");
+        });
+        await settle();
+      }
       await click(460, 130); await click(525, 180); await click(580, 150);
       await pointer("pointermove", 700, 255);
       await pointer("contextmenu", 700, 255);

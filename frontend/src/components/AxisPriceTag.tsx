@@ -54,6 +54,10 @@ export function AxisPriceTag({
   const title = [status, action].filter(Boolean).join(" · ");
 
   useLayoutEffect(() => {
+    // The chart can invalidate views multiple times for a single scroll.
+    // Always check the current price and geometry, but write only changed CSS.
+    let previousLeft: number | undefined, previousTop: number | undefined;
+    let previousWidth: number | undefined, previousOffset: number | undefined;
     refresh.current = () => {
       const layer = layerRef.current;
       const value = valueRef.current;
@@ -80,10 +84,18 @@ export function AxisPriceTag({
         layer.style.setProperty("--axis-price-chars", String(text.length));
       }
       if (layer.dataset.edge !== edge) layer.dataset.edge = edge;
-      layer.style.left = `${plot.x + plot.width}px`;
-      layer.style.top = `${tagTop}px`;
-      layer.style.setProperty("--axis-plot-width", `${plot.width}px`);
-      layer.style.setProperty("--axis-line-offset", `${(lineY ?? tagTop) - tagTop}px`);
+      const left = plot.x + plot.width;
+      const offset = (lineY ?? tagTop) - tagTop;
+      if (previousLeft !== left) layer.style.left = `${left}px`;
+      // The label and dotted line move together. Changing top here would
+      // require layout again when the next linked chart reads its bounds.
+      if (previousTop !== tagTop) layer.style.transform = `translateY(${tagTop}px)`;
+      if (previousWidth !== plot.width) layer.style.setProperty("--axis-plot-width", `${plot.width}px`);
+      if (previousOffset !== offset) layer.style.setProperty("--axis-line-offset", `${offset}px`);
+      previousLeft = left;
+      previousTop = tagTop;
+      previousWidth = plot.width;
+      previousOffset = offset;
       if (layer.style.getPropertyValue("--axis-price-color") !== color) {
         layer.style.setProperty("--axis-price-color", color);
         layer.style.color = stale || price === null ? "var(--surface-0)" : legibleOn("#ffffff", color);

@@ -440,6 +440,40 @@ test("dynamic angle rendering fails closed for incomplete structured geometry", 
   assert.deepEqual(texts, []);
 });
 
+test("empty viewport invalidations do not clear the same bitmap again or retain a pending draft", () => {
+  const { canvas, clears, boxes } = fixture();
+  let rect = { x: 0, y: 0, width: 200, height: 100, dpr: 1 };
+  const controller = createDynamicOverlayController({
+    canvas, getPlotRect: () => rect,
+    requestFrame: () => 1, cancelFrame() {},
+  });
+  const box = { type: "box" as const, box: { x: 10, y: 10, width: 20, height: 20 } };
+  controller.refreshLayout();
+  const initial = clears.length;
+  for (let i = 0; i < 100; i++) {
+    controller.refreshLayout();
+    controller.clear();
+    controller.flush();
+  }
+  assert.equal(clears.length, initial);
+  controller.render({ decorations: [box] });
+  controller.clear();
+  controller.flush();
+  assert.equal(boxes.length, 0);
+  controller.render({ decorations: [box] });
+  controller.flush();
+  assert.equal(boxes.length, 1);
+  const painted = clears.length;
+  controller.clear();
+  controller.clear();
+  assert.equal(clears.length, painted + 1);
+  assert.equal(controller.snapshot().decorationCount, 0);
+  rect = { ...rect, dpr: 2 };
+  controller.refreshLayout();
+  assert.equal(canvas.width, 400);
+  controller.dispose();
+});
+
 test("unchanged layout refresh preserves the committed handoff frame", () => {
   const { canvas, clears } = fixture();
   const frames: Array<() => void> = [];

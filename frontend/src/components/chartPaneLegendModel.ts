@@ -1,5 +1,6 @@
 import type { AxisTime, DisplayRow } from "../features/chart-representation/chartRepresentationTypes.js";
 import { sourceTimeFromChartTime } from "../chart-adapter/chartTime.js";
+import { indicatorPointAtTime } from "../chart-adapter/chartSeriesData.js";
 import { t } from "../i18n/index.js";
 import type { IndicatorDataEntry, IndicatorLine } from "../chart-adapter/chartAdapterTypes.js";
 import { partialSeedRangeAt } from "../features/indicators/indicatorSeedState.js";
@@ -67,12 +68,7 @@ function exactFinitePoint(
   points: readonly IndicatorDataEntry[] | null | undefined,
   time: number,
 ): IndicatorDataEntry | null {
-  if (!points) return null;
-  for (const point of points) {
-    if (sourceTimeFromChartTime(point.time) !== time) continue;
-    return finitePoint(point);
-  }
-  return null;
+  return points ? finitePoint(indicatorPointAtTime(points, time)) : null;
 }
 
 function legendLineLabel(line: IndicatorLine, index: number): string {

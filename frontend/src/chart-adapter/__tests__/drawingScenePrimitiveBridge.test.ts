@@ -232,6 +232,58 @@ test("scene bridge rejects paint acknowledgements from every stale render-frame 
   assert.strictEqual(bridge.snapshot().lastPaintedStamp, currentPlan.stamp);
 });
 
+test("only an accepted empty repaint with all observers opted in can skip frame recovery", () => {
+  const frame = captureFrame(createDrawingFrameSnapshotFactory(), {});
+  let current = frame, captures = 0, recoveries = 0;
+  type Ack = { plan: Plan; stamp: Plan["stamp"]; paintSequence: number; attachmentRevision: number };
+  let paint: (ack: Ack) => void = () => assert.fail("missing paint listener");
+  const primitive = {
+    publishPlan: () => true, clearPlan() {}, releaseSurfaceCredentials() {},
+    subscribePainted(listener: (ack: Ack) => void) { paint = listener; return () => {}; },
+  };
+  const bridge = createDrawingScenePrimitiveBridge<typeof primitive, Plan>({
+    primitive, attachPrimitive: () => true, detachPrimitive: () => true,
+    captureDrawingFrame: () => { captures++; return current; },
+    isDrawingFrameCurrent: candidate => candidate === current,
+    onCurrentPaintRejected: () => { recoveries++; },
+  });
+  const emit = (plan: Plan, paintSequence: number) => paint({ plan, stamp: plan.stamp, paintSequence, attachmentRevision: 1 });
+  const seen: number[] = [];
+  assert.ok(bridge.attach());
+  let empty = true;
+  bridge.subscribePainted(ack => seen.push(ack.paintSequence), () => empty);
+  const plan = planForFrame(frame, 1);
+  assert.ok(bridge.publish(plan));
+  emit(plan, 1);
+  const initial = captures;
+  current = { ...frame, viewportRevision: frame.viewportRevision + 1 };
+  for (let i = 2; i < 102; i++) emit(plan, i);
+  assert.equal(captures, initial, "empty repaints should not query chart state");
+  assert.equal(recoveries, 0);
+  assert.deepEqual(seen, [1], "no fabricated stamp for a different viewport");
+  let overlayPaints = 0;
+  const release = bridge.subscribePainted(() => { overlayPaints++; });
+  emit(plan, 102);
+  assert.equal(recoveries, 1, "an overlay needs a fresh receipt");
+  assert.equal(overlayPaints, 0, "stale paint must not be forwarded");
+  release();
+  const next = planForFrame(current, 2);
+  assert.ok(bridge.publish(next));
+  emit(next, 103);
+  empty = false;
+  current = { ...current, viewportRevision: current.viewportRevision + 1 };
+  emit(next, 104);
+  assert.equal(recoveries, 2, "a newly nonempty document must not be skipped");
+  empty = true;
+  const fresh = planForFrame(current, 2);
+  assert.ok(bridge.publish(fresh));
+  current = { ...current, viewportRevision: current.viewportRevision + 1 };
+  emit(fresh, 105);
+  assert.equal(recoveries, 3, "even a fresh empty publication needs its first verified paint");
+  assert.deepEqual(seen, [1, 103]);
+  assert.equal(bridge.snapshot().lastPaintedStamp, null);
+});
+
 test("scene bridge forwards only the exact plan painted on its current attached generation", () => {
   const factory = createDrawingFrameSnapshotFactory();
   const firstFrame = captureFrame(factory, {});

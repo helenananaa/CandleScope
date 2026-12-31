@@ -127,6 +127,7 @@
 /* The tag occupies the price axis without participating in chart sizing. */
 .chart-axis-price {
   position: absolute;
+  top: 0;
   right: 0;
   height: 20px;
   z-index: 5;

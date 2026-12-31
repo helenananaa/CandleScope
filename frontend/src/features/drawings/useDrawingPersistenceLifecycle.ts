@@ -1353,7 +1353,15 @@ export function useDrawingPersistenceLifecycle({
         subscribeScenePainted: (listener) => sceneBridge.subscribePainted(
           (ack) => listener(ack.stamp),
         ),
-        subscribeSceneExactPainted: (listener) => sceneBridge.subscribePainted(listener),
+        subscribeSceneExactPainted: (listener) => sceneBridge.subscribePainted(listener, (plan) => {
+          // A culled, hidden or editor-owned drawing can re-enter the view.
+          // Only a genuinely empty current document has no geometry to move.
+          const document = store.getSnapshot();
+          return plan.entities.length === 0 && document.entities.size === 0
+            && document.zOrder.length === 0 && renderer.documentSnapshot() === document
+            && plan.stamp.scopeKey === document.scopeKey
+            && plan.stamp.documentRevision === document.documentRevision;
+        }),
         clearScene: () => sceneBridge.clearPlan(),
       } : {}),
       ...(engineMode.effective === "shadow" ? { compareParity: (plan, document, sceneCanonicalIds, frame) => {
