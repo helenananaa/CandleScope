@@ -68,7 +68,43 @@ async def test_browser_signed_studies(tmp_path, record_property):
             credentials.activate(None)
 
 
-async def _run_browser(output, runtime):
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.usefixtures("signed_plugin_host")
+@pytest.mark.anyio
+async def test_browser_release_history(tmp_path, monkeypatch, record_property):
+    import hashlib
+    from tests.test_extension_consumers import training_service
+    from tests.test_unified_providers import provider_package
+
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, provider_package(tmp_path, "public-releases"))
+        await runtime.reconcile()
+        assert not runtime.errors
+        service = await training_service(tmp_path / "replay.db", monkeypatch)
+        try:
+            from tests import test_replay_v2_training_phase3 as training_fixture
+            run = (await service.training.create_run(await training_fixture._request(
+                service, display_interval="1m"
+            )))["run"]
+            session = run["adapter_session_id"]
+            b = await service.training.store.history_binding(session_id=session, track_id="track-1")
+            digest = hashlib.sha256((EXAMPLES / "public-releases" / "releases.json").read_bytes()).hexdigest()
+            result = await _run_browser(tmp_path / "browser", runtime, replay=service, release={
+                "digest": digest, "clock": {"runId": b["run_id"], "sessionId": session,
+                    "trackId": b["track_id"], "dataEpoch": b["session_data_epoch"],
+                    "cursorMs": b["virtual_time_ms"], "sourceSequence": b["source_sequence"]},
+            })
+            assert result["live"] == 0 and result["writes"] == 2
+            record_property("releaseReads", result["reads"])
+            record_property("releaseFirstMs", result["firstMs"])
+        finally:
+            await service.shutdown(step_timeout=2)
+
+
+async def _run_browser(output, runtime, *, replay=None, release=None):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -77,10 +113,12 @@ async def _run_browser(output, runtime):
         guard = LocalManagementGuard([origin])
         app = FastAPI(docs_url=None, openapi_url=None)
         app.state.unified_plugin_runtime = runtime
+        app.state.replay_service = replay
         app.state.unified_management_guard = guard
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
-            if route.path in {base + "/extensions", base + "/extensions/read", base + "/change"}:
+            if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
+                              base + "/extensions/history", base + "/extensions/replay"}:
                 app.router.routes.append(route)
         app.mount("/", StaticFiles(directory=dist))
         headers = guard.trusted_headers()
@@ -90,6 +128,7 @@ async def _run_browser(output, runtime):
                 "sessionToken": headers["X-CandleScope-Plugin-Session"],
                 "csrfToken": headers["X-CandleScope-CSRF"],
                 "revision": runtime.store.snapshot()["revision"],
+                **({"release": release} if release else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

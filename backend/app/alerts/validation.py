@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
 from app.alerts.indicator_requests import (
     INDICATOR_FIELD_PREFIX,
+    MAX_RULE_INDICATOR_OUTPUTS,
     is_indicator_field,
     parse_indicator_field,
     rule_outputs,
@@ -55,7 +57,17 @@ def normalize_after_trigger(value: Any) -> str:
     return normalized
 
 
+def is_extension_field(field: str) -> bool:
+    return re.fullmatch(r"ext:[0-9a-f]{64}", field) is not None
+
+
+def extension_fields(expression) -> list[str]:
+    return sorted(field for field in referenced_alert_fields(expression) if is_extension_field(field))
+
+
 def _validate_value_field(field: str, path: str, *, allow_pine_alert: bool) -> None:
+    if is_extension_field(field):
+        return
     if field in VALID_VALUE_FIELDS and (field != "pineAlert" or allow_pine_alert):
         return
     if field.startswith(INDICATOR_FIELD_PREFIX):
@@ -137,7 +149,12 @@ def validate_alert_expression(expression: Any, *, allow_pine_alert: bool = True)
         raise ValueError(f"Unsupported alert right-hand type at {path}.right: {right_type or '<empty>'}")
 
     visit(expression, path="expression", depth=0)
-    rule_outputs(referenced_alert_fields(expression))
+    fields = referenced_alert_fields(expression)
+    extras = extension_fields(expression)
+    if len(rule_outputs(fields)) + len(extras) > MAX_RULE_INDICATOR_OUTPUTS:
+        raise ValueError(f"An alert can reference at most {MAX_RULE_INDICATOR_OUTPUTS} indicator outputs")
+    if extras and "pineAlert" in fields:
+        raise ValueError("Pine alert events cannot supply extension fields")
 
 
 def referenced_alert_fields(expression: Any) -> set[str]:
@@ -152,12 +169,12 @@ def referenced_alert_fields(expression: Any) -> set[str]:
                 visit(child)
             return
         left = str(node.get("left") or "").strip()
-        if left in VALID_VALUE_FIELDS or left.startswith(INDICATOR_FIELD_PREFIX):
+        if left in VALID_VALUE_FIELDS or left.startswith(INDICATOR_FIELD_PREFIX) or is_extension_field(left):
             fields.add(left)
         right = node.get("right")
         if isinstance(right, dict) and right.get("type") in {"field", "indicator"}:
             field = str(right.get("value") or right.get("field") or "").strip()
-            if field in VALID_VALUE_FIELDS or field.startswith(INDICATOR_FIELD_PREFIX):
+            if field in VALID_VALUE_FIELDS or field.startswith(INDICATOR_FIELD_PREFIX) or is_extension_field(field):
                 fields.add(field)
 
     visit(expression)
@@ -221,7 +238,8 @@ def validate_alert_target_series(target: Mapping[str, Any], expression: Any) -> 
             f"Alert target series ({_series_label(identity)}) has no history {where}. "
             "Choose an interval the chart opens this series at."
         )
-    indicators = sorted(field for field in referenced_alert_fields(expression) if is_indicator_field(field))
+    indicators = sorted(field for field in referenced_alert_fields(expression)
+                        if is_indicator_field(field) or is_extension_field(field))
     if indicators:
         raise ValueError(
             f"Alert indicator conditions are not available for this series yet ({_series_label(identity)}): "

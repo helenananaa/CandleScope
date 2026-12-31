@@ -341,6 +341,28 @@ def create_unified_router():
             raise HTTPException(400, "Unexpected extension filter")
         return {"contributions": await runtime.providers.extensions.catalog()}
 
+    @router.post("/manage/unified/extensions/history")
+    async def review_history(request: Request):
+        from app.plugins.capabilities.series.contract import ExtensionError
+
+        runtime = await _runtime(request)
+        try:
+            return await runtime.providers.extensions.review_history(await _body(request))
+        except ExtensionError as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+
+    @router.post("/manage/unified/extensions/replay")
+    async def replay_extension(request: Request):
+        from app.plugins.capabilities.series.contract import ExtensionError
+
+        runtime = await _runtime(request, background=True)
+        body = await _body(request, max_bytes=96 * 1024)
+        training = getattr(getattr(request.app.state, "replay_service", None), "training", None)
+        try:
+            return await while_connected(request, runtime.providers.extensions.replay(training, body))
+        except ExtensionError as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+
     @router.post("/manage/unified/extensions/read")
     async def read_extension(request: Request):
         from app.plugins.capabilities.series.contract import ExtensionError

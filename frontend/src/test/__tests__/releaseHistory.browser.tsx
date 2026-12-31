@@ -1,0 +1,118 @@
+/** A real signed package, management guard and training cursor supplied by the Windows host test. */
+import { useLayoutEffect, useMemo } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import IndicatorPanel from "../../features/indicators/IndicatorPanel.js";
+import { replayIndicatorSupport, useProvidedBarsIndicatorRuntime } from "../../features/indicators/useProvidedBarsIndicatorRuntime.js";
+import type { ReplayStudyClock } from "../../features/indicators/replayExtensionStudies.js";
+import type { IndicatorRuntime } from "../../features/indicators/indicatorRuntimeContract.js";
+import { useExtensionCatalog } from "../../features/plugins/extensionCatalog.js";
+import { ExtensionPreview } from "../../features/plugins/ExtensionPreview.js";
+import { ResearchReleaseInput } from "../../features/strategy-research/ResearchReleaseInput.js";
+import { epochSeconds } from "../testHelpers.js";
+
+export type ReleaseFixture = { clock: ReplayStudyClock; digest: string };
+const market = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" };
+const first = Date.UTC(2025, 0, 3, 8, 29);
+
+async function until(check: () => boolean, message: string) {
+  const deadline = performance.now() + 12000;
+  while (!check()) {
+    if (performance.now() > deadline) throw new Error(message + " · " + document.body.innerText.slice(0, 380));
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+}
+
+function fill(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export async function checkReleaseHistory(host: { sessionToken: string; csrfToken: string }, fixture: ReleaseFixture) {
+  const root = createRoot(document.getElementById("checks")!);
+  window.__CANDLESCOPE_PLUGIN_MANAGEMENT_V1__ = {
+    apiBase: location.origin + "/api/v2/plugins", sessionToken: host.sessionToken, csrfToken: host.csrfToken,
+  };
+  const original = window.fetch;
+  let reads = 0, live = 0, writes = 0;
+  window.fetch = async (url, init) => {
+    const path = new URL(String(url), location.href).pathname;
+    if (path.endsWith("/presets") || path.endsWith("/custom")) return Response.json([]);
+    if (path.endsWith("/extensions/replay")) reads++;
+    if (path.endsWith("/extensions/history")) writes++;
+    if (path.endsWith("/extensions/read")) live++;
+    return original(url, init);
+  };
+  let runtime: IndicatorRuntime;
+  let selected = "";
+  const line = () => runtime.view.subPanes[0]?.lines[0]?.data;
+  function Cell({ end, picker }: { end: number; picker: boolean }) {
+    const catalog = useExtensionCatalog(true);
+    const bars = useMemo(() => [first, first + 60000].filter(t => t <= end).map(ms => ({
+      time: epochSeconds(ms / 1000), open: 100, close: 100, high: 101, low: 99, volume: 1,
+    })), [end]);
+    const current = useProvidedBarsIndicatorRuntime({
+      ...market, interval: "1m", bars, sourceOrdinal: end, sourceScopeKey: "training", datasetKey: String(end),
+      replayClock: { ...fixture.clock, cursorMs: end }, seriesReady: 1, visibleThroughSeconds: end / 1000,
+    });
+    useLayoutEffect(() => { runtime = current; });
+    const { view, actions } = current;
+    return <>
+      <div id="preview" className="extension-manager"><ExtensionPreview pluginId="example.public-releases" /></div>
+      <section id="research">
+        <ResearchReleaseInput symbol="BTCUSDT" busy={false} source={{
+          kind: "IMPORTED_DATASET", datasetId: "sample", dataEpoch: "test", symbol: "BTCUSDT",
+          interval: "1m", startTimeMs: first, endTimeMs: first + 120000,
+          quality: { status: "ok", rows: 2, excludedRangeCount: 0, volumeAvailable: true },
+        }} onRun={(pin, expression) => { selected = pin + "/" + expression; }} />
+      </section>
+      <IndicatorPanel isOpen={picker} onClose={() => {}} activeIndicators={view.activeIndicators}
+        onAddIndicator={actions.addIndicator} onRemoveIndicator={actions.removeIndicator}
+        onToggleVisibility={actions.toggleVisibility} onUpdateParams={actions.updateIndicatorParams}
+        onUpdateScript={actions.updateIndicatorScript} computing={false}
+        resolveIndicatorSupport={item => replayIndicatorSupport(item, catalog.items, market, "NONE")} />
+    </>;
+  }
+  const show = (end: number, picker = false) => flushSync(() => root.render(<Cell end={end} picker={picker} />));
+  const review = () => document.querySelector<HTMLButtonElement>(".extension-history button")!;
+  const add = () => document.querySelector<HTMLButtonElement>('[data-indicator-id$=":activity"] .indicator-add-btn');
+  try {
+    const end = fixture.clock.cursorMs;
+    show(end);
+    await until(() => !!review(), "Archive review unavailable");
+    document.querySelector("summary")!.click();
+    if (!review().disabled) throw new Error("Archive trusted without evidence");
+    fill(document.querySelector(".extension-history input")!, fixture.digest);
+    await until(() => !review().disabled, "Matching archive digest rejected");
+    review().click();
+    await until(() => !!document.querySelector("#research select"), "Approval did not enable research");
+    const selector = document.querySelector<HTMLSelectElement>("#research select")!;
+    selector.selectedIndex = 1;
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+    fill(document.querySelector("#research textarea")!, "signal - 55");
+    const runButton = document.querySelector<HTMLButtonElement>("#research button")!;
+    await until(() => !runButton.disabled, "Research run still disabled");
+    runButton.click();
+    if (selected !== selector.value + "/signal - 55" || !selected.startsWith("sha256:")) throw new Error("Lost snapshot");
+    show(end, true);
+    await until(() => !!add() && !add()!.disabled, "Missing replay preset");
+    const start = performance.now();
+    add()!.click();
+    await until(() => !!line()?.length, "No replay output");
+    const firstMs = Math.round(performance.now() - start);
+    if (line()!.length !== 1 || line()![0]!.time !== (first + 60000) / 1000 || line()![0]!.value !== 60)
+      throw new Error("Unexpected publication time");
+    show(first);
+    if (line()?.length) throw new Error("Future point survived rewind");
+    await until(() => reads >= 2, "No rewind read");
+    show(end);
+    await until(() => line()?.[0]?.value === 60, "Could not restore released prefix");
+    review().click();
+    await until(() => !line()?.length && !!document.querySelector(".extension-history input"), "Revoked plot retained");
+    if (live || writes !== 2 || reads > 5) throw new Error("Unexpected extension traffic " + JSON.stringify({ live, reads, writes }));
+    return { live, reads, writes, firstMs, checked: ["digest", "research", "picker", "release", "rewind", "revocation"] };
+  } finally {
+    root.unmount();
+    window.fetch = original;
+  }
+}

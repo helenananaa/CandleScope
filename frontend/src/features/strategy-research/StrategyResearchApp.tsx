@@ -730,7 +730,7 @@ export default function StrategyResearchApp({
         languageFixed={strategyList}
       />}
       {hostReady && importedManifest && !importedManifest.market_trade_input && selectedInterval && (
-        <Disclosure className="strategy-research-external" summary={t("researchSaved.title")} open={savedOpen} onToggle={(open) => {
+        <Disclosure className="strategy-research-external" summary={t("researchSaved.title") + " · " + t("unified.history.strategy")} open={savedOpen} onToggle={(open) => {
           setSavedOpen(open);
           if (open) setNativeMode(false);
         }}>

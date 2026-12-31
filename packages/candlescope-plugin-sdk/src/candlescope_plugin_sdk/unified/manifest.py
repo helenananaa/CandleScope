@@ -358,7 +358,7 @@ class Manifest:
         ):
             from .series import validate_extensions
 
-            validate_extensions(contributions, permissions, self.permission_scope)
+            validate_extensions(contributions, permissions, self.permission_scope, entries)
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))

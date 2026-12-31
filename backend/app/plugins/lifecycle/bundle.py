@@ -20,6 +20,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 from candlescope_plugin_sdk.unified import Manifest, ManifestError
+from candlescope_plugin_sdk.unified.history import HISTORY_MAX_BYTES, validate_history
 from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES, identifier, package_path
 
 from .. import signatures
@@ -306,6 +307,16 @@ def verify_package(path: Path | str) -> VerifiedPackage:
                                 source.read(MAX_APPEARANCE_BYTES + 1),
                                 manifest.trust,
                             )
+                for item in manifest.contributions:
+                    config = item.configuration
+                    if item.kind == "series-provider/1" and "historyEntry" in config:
+                        entry = next(e for e in manifest.entries if e.id == config["historyEntry"])
+                        with archive.open(files[entry.path]) as source:
+                            history = loads_strict(
+                                source.read(HISTORY_MAX_BYTES + 1),
+                                limits=JsonLimits(max_message_bytes=HISTORY_MAX_BYTES),
+                            )
+                        validate_history(history, item.id, config)
             signer_key = (
                 signatures.decode(envelope["signature"]["publicKey"], signatures.PUBLIC_BYTES)
                 if signer_id else None

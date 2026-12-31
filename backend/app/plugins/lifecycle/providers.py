@@ -176,7 +176,9 @@ class UnifiedProviders:
         self.providers = PluginProviderRuntime(
             invoke=self._invoke, instance=self._instance, registry_source="unified"
         )
-        self.extensions = ExtensionRuntime(self._invoke, self._current_extension, runtime.store.snapshot)
+        self.extensions = ExtensionRuntime(
+            self._invoke, self._current_extension, runtime.store.snapshot, self._dependency_current
+        )
         self.registered: set[str] = set()
         # Removals that outlived the grace; they end once the entries stop.
         self.overdue: set[str] = set()
@@ -210,6 +212,17 @@ class UnifiedProviders:
                 and run and self.runtime._current(run, snapshot=snapshot)):
             return run.identity.to_wire()
         return None
+
+    def _dependency_current(self, identity, snapshot):
+        plugin = identity.plugin_id
+        package = self.runtime.packages.get(plugin)
+        record = snapshot["plugins"].get(plugin)
+        return bool(package and package["coreReady"] and package["identity"] == identity
+                    and plugin not in self.runtime.errors and record and record["enabled"]
+                    and record["generation"] == identity.generation
+                    and record["packageSha256"] == identity.package_sha256
+                    and self.runtime._marketplace_allowed(plugin, record)
+                    and self.runtime._local_allowed(plugin, record))
 
     async def _invoke(self, contribution, payload: dict[str, Any]) -> dict[str, Any]:
         run = self._run(contribution)
@@ -252,7 +265,8 @@ class UnifiedProviders:
             return
         self.providers.register_plugin(contributions)
         self.registered.add(manifest.id)
-        self.extensions.register(contributions)
+        self.extensions.register(contributions, package=self.runtime.packages[manifest.id],
+                                 packages=self.runtime.packages)
         if not self.providers.has_providers(manifest.id):
             return
         task = asyncio.create_task(self._refresh(manifest.id))

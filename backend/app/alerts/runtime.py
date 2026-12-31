@@ -12,7 +12,7 @@ from app.core.executors import run_storage
 from app.alerts.facade import AlertFacade
 from app.alerts.indicator_context import indicator_readiness
 from app.alerts.indicator_requests import empty_values, is_indicator_field, request_for, values_from
-from app.alerts.validation import alert_target_series_identity, referenced_alert_fields
+from app.alerts.validation import alert_target_series_identity, extension_fields, referenced_alert_fields
 from app.data_engine.data_manager.models import BarData, DataEvent, DataEventType, SubscriptionHandle
 from app.data_engine.series_identity import KlineSeriesIdentity
 
@@ -64,10 +64,14 @@ class AlertRuntimeEngine:
         backfill_coordinator: Any | None = None,
         reconcile_interval_seconds: float = 5.0,
         warmup_timeout_seconds: float = 3.0,
+        signal_reader=None,
     ) -> None:
         self.facade = facade
         self.data_manager = data_manager
         self.backfill_coordinator = backfill_coordinator
+        self._signal_reader = signal_reader
+        self._signal_scopes: dict[str, tuple] = {}
+        self._signal_locks: dict[str, asyncio.Lock] = {}
         self.reconcile_interval_seconds = max(0.1, float(reconcile_interval_seconds))
         self.warmup_timeout_seconds = max(0.1, float(warmup_timeout_seconds))
         self._started = False
@@ -312,6 +316,8 @@ class AlertRuntimeEngine:
             await self._remove_rule(rule_id)
 
     async def _remove_rule(self, rule_id: str) -> None:
+        self._signal_scopes.pop(rule_id, None)
+        self._signal_locks.pop(rule_id, None)
         self._recovery_required.pop(rule_id, None)
         self._seed_frontiers.pop(rule_id, None)
         sub = self._subscriptions.pop(rule_id, None)
@@ -350,6 +356,21 @@ class AlertRuntimeEngine:
 
     async def evaluate_event(self, rule_id: str, event: DataEvent, *, snapshot=None, baseline=False,
                              expected_definition=None) -> dict[str, Any] | None:
+        # Independent source requests may finish out of order. Serialize only
+        # the affected rule, not other alerts or the shared market service.
+        rule = self.facade.get_rule(rule_id)
+        if rule and extension_fields(rule.get("expression")):
+            lock = self._signal_locks.setdefault(rule_id, asyncio.Lock())
+            async with lock:
+                if self._signal_locks.get(rule_id) is not lock:
+                    return None
+                return await self._evaluate_event(rule_id, event, snapshot=snapshot, baseline=baseline,
+                    expected_definition=expected_definition or rule["definitionRevision"])
+        return await self._evaluate_event(rule_id, event, snapshot=snapshot, baseline=baseline,
+                                          expected_definition=expected_definition)
+
+    async def _evaluate_event(self, rule_id: str, event: DataEvent, *, snapshot=None, baseline=False,
+                              expected_definition=None) -> dict[str, Any] | None:
         """Evaluate one DataEvent for a rule and emit history when matched."""
         if rule_id in self._recovery_required:
             return None
@@ -404,10 +425,49 @@ class AlertRuntimeEngine:
                 self._previous_values[rule_id] = self._bar_values(event.bar)
             return None
 
-        current = {**self._bar_values(event.bar), **indicator_values}
         previous = dict(self._previous_values.get(rule_id, {}))
         if event.previous_bar is not None:
             previous.update(self._bar_values(event.previous_bar))
+        signals = extension_fields(rule.get("expression"))
+        if signals:
+            if event.event_type != DataEventType.BAR_CLOSED or not event.bar.is_closed:
+                return None
+            from app.plugins.capabilities.series.contract import ExtensionError
+
+            market = {key: target[key] for key in ("exchange", "marketType", "symbol")}
+            lock = self._signal_locks.get(rule_id)
+            # A canonical seed contains a bar but no plugin data. Resolve both
+            # opens in one acquisition. Never fill through a missing sample.
+            seed = previous.get("time") if not any(k in previous for k in signals) else None
+            prior_ms = int(seed) * 1000 if isinstance(seed, (int, float)) else None
+            keys = [field[4:] for field in signals]
+            try:
+                if self._signal_reader is None:
+                    raise ExtensionError("SERVICE_UNAVAILABLE")
+                values, prior, scope = await self._signal_reader(keys, market, event.bar.time_ms, prior_ms)
+                failure = None
+            except Exception as exc:
+                failure = str(exc) if isinstance(exc, ExtensionError) else "SERVICE_UNAVAILABLE"
+            latest = self.facade.get_rule(rule_id)
+            if (not latest or latest["definitionRevision"] != definition or not self._is_rule_active(latest)
+                    or self._signal_locks.get(rule_id) is not lock or rule_id in self._recovery_required):
+                return None
+            if failure:
+                self._previous_values.pop(rule_id, None)
+                self._signal_scopes[rule_id] = ()
+                self._rule_errors[rule_id] = failure
+                self._update_diagnostics(rule_id, rule, indicator_values={**indicator_values, **dict.fromkeys(signals)},
+                    timestamp_ms=event.timestamp_ms, event_type=event.event_type,
+                    history_bars=history_bars, state="degraded")
+                return None
+            self._clear_rule_error(rule_id)
+            if self._signal_scopes.get(rule_id, scope) != scope:
+                previous = {}
+            elif prior_ms is not None:
+                previous.update({"ext:" + key: value for key, value in prior.items()})
+            self._signal_scopes[rule_id] = scope
+            indicator_values.update({"ext:" + key: value for key, value in values.items()})
+        current = {**self._bar_values(event.bar), **indicator_values}
         self._previous_values[rule_id] = current
 
         readiness = indicator_readiness(indicator_values)
@@ -420,7 +480,8 @@ class AlertRuntimeEngine:
             history_bars=history_bars,
         )
 
-        if not self._required_indicators_ready(rule, readiness):
+        if (not self._required_indicators_ready(rule, readiness)
+                or any(not readiness.get(k, False) for k in signals)):
             self._rule_diagnostics[rule_id]["lastResult"] = None
             self._rule_diagnostics[rule_id]["state"] = "warming"
             return None
@@ -827,7 +888,8 @@ class AlertRuntimeEngine:
                 state = "degraded"
             elif not subscribed:
                 state = "recovering"
-            elif self._rule_needs_warmup(rule_id, rule):
+            elif (self._rule_needs_warmup(rule_id, rule)
+                  or any(not diagnostics.get("indicatorReady", {}).get(k) for k in extension_fields(rule.get("expression")))):
                 state = "warming"
             else:
                 state = "ready"

@@ -134,6 +134,13 @@ async def test_real_series_sidecar_uses_host_secret_shares_reads_and_invalidates
             assert one["result"]["observations"][0]["values"]["mentions"] == 0
             assert one["result"]["observations"][1]["values"]["sentiment"] is None
             assert KEY not in json.dumps(one)
+            ids = [mentions["signalId"], sentiment["signalId"]]
+            current, previous, _ = await ext.alert_read(ids, MARKET, 30, 20)
+            assert current == {ids[0]: 100, ids[1]: None}
+            assert previous == {ids[0]: 0, ids[1]: 55}
+            assert "history" not in mentions and "history" not in sentiment
+            with pytest.raises(ExtensionError, match="EVIDENCE_REQUIRED"):
+                ext.prepare(ids[0], MARKET, 20, 30)
             assert len(transport.requests) == 1
             assert dict(transport.requests[0].headers)["authorization"] == f"Bearer {KEY}"
             # A key change for an unrelated source must not spend our credits.

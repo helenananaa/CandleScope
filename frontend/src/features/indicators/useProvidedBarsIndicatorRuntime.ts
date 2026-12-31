@@ -8,6 +8,8 @@ import {
 } from "react";
 import type { MutableRefObject } from "react";
 import { t } from "../../i18n/index.js";
+import { releaseForMarket, type Extension, type Market } from "../plugins/extensionCatalog.js";
+import { resolveExtension } from "./extensionIndicators.js";
 
 import {
   stripIndicatorRuntimeFields,
@@ -53,6 +55,7 @@ export interface ProvidedBarsIndicatorSupport {
 }
 
 export interface UseProvidedBarsIndicatorRuntimeOptions {
+  replayClock?: import("./replayExtensionStudies.js").ReplayStudyClock | "hidden" | null;
   chart?: ChartIndicatorSelection;
   executeBatch?: IndicatorComputeBatchExecutor;
   chartDerived?: boolean;
@@ -88,6 +91,17 @@ function normalizedScriptLanguage(indicator: IndicatorDefinition): string {
   // No default: resolveLocalIndicatorExecution already rejected scripts that
   // name no language or name the retired Pyne language.
   return explicitScriptLanguage(indicator) ?? "";
+}
+
+export function replayIndicatorSupport(item: IndicatorDefinition, catalog: Extension[], market: Market | null,
+  policy?: string | null): ProvidedBarsIndicatorSupport {
+  if (item.kind !== "plugin") return providedBarsIndicatorSupport(item);
+  if (policy && policy !== "NONE") return { supported: false, reason: t("unified.history.hidden") };
+  const binding = resolveExtension(item, catalog);
+  if (!binding?.source?.archive) return { supported: false, reason: t("unified.series.liveOnly") };
+  if (!binding.indicator.history) return { supported: false, reason: t("unified.history.required") };
+  const supported = !!market && !!releaseForMarket(binding.indicator, binding.source, market);
+  return { supported, reason: supported ? null : t("indicator.unsupported") };
 }
 
 export function providedBarsIndicatorSupport(
@@ -154,6 +168,13 @@ export function prepareProvidedBarsIndicator(
       };
 }
 
+function prepareReplayIndicator(item: IndicatorDefinition) {
+  // Preserve only the declarative reference. Re-resolve approval on every activation.
+  if (item.kind === "plugin" && item.extension?.contract === "indicator/1"
+      && !item.engineName && !item.language && !item.script) return stripIndicatorRuntimeFields(item);
+  return prepareProvidedBarsIndicator(item);
+}
+
 export function clearProvidedBarsIndicatorRuntimeFields(
   indicator: IndicatorDefinition,
 ): IndicatorDefinition {
@@ -174,6 +195,7 @@ export function clearProvidedBarsIndicatorRuntimeFields(
  */
 function useProvidedBarsIndicatorCore({
   bars,
+  replayClock,
   outputBarTimes,
   candleDownColor = "#ef4444",
   candleUpColor = "#22c55e",
@@ -210,7 +232,8 @@ function useProvidedBarsIndicatorCore({
     updateIndicatorScript,
   } = useActiveIndicatorStore({
     autoAddVolume: false,
-    normalizeIndicator: chartDerived ? prepareChartIndicator : prepareProvidedBarsIndicator,
+    normalizeIndicator: chartDerived ? prepareChartIndicator
+      : replayClock !== undefined ? prepareReplayIndicator : prepareProvidedBarsIndicator,
     onRequireCompute: requireIndicatorCompute,
     persistence,
   });
@@ -382,7 +405,7 @@ function useProvidedBarsIndicatorCore({
 
   const extended = useChartStudies(view, definitions, {
     bars, scope:sourceScopeKey, interval, exchange, marketType, symbol, provided:true, visibleThroughSeconds,
-    revision: sourceOrdinal, chartDerived,
+    revision: sourceOrdinal, chartDerived, replayClock: chartDerived ? undefined : replayClock,
   });
   return {
     view: extended.view,

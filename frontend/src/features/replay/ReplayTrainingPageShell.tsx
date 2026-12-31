@@ -29,11 +29,12 @@ import DrawingToolbar from "../../components/DrawingToolbar.js";
 import IntervalSelector from "../../components/IntervalSelector.js";
 import SingleChartPanes from "../../components/SingleChartPanes.js";
 import IndicatorPanel from "../indicators/IndicatorPanel.js";
+import { useExtensionCatalog } from "../plugins/extensionCatalog.js";
 import { useReplayTradeFlow } from "./useReplayTradeFlow.js";
 import type { IndicatorHLine, IndicatorMarker } from "../indicators/indicatorTypes.js";
 import type { IndicatorSubPane } from "../indicators/indicatorPaneProjection.js";
 import {
-  providedBarsIndicatorSupport,
+  replayIndicatorSupport,
 } from "../indicators/useProvidedBarsIndicatorRuntime.js";
 import { useCustomIntervals } from "../chart-session/customIntervalStore.js";
 import { useIntervalNoticeRuntime } from "../chart-session/intervalNoticeRuntime.js";
@@ -188,6 +189,7 @@ export default function ReplayTrainingPageShell({
   const [integrityOpen, setIntegrityOpen] = useState(false);
   const [trainingResultsOpen, setTrainingResultsOpen] = useState(false);
   const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false);
+  const extensionCatalog = useExtensionCatalog(indicatorPanelOpen);
   const [intervalViewportTransfer, setIntervalViewportTransfer] = useState<ReplayIntervalViewportTransfer | null>(null);
   const subscribeIntervalChange = cell?.subscribeIntervalChange;
   useEffect(() => subscribeIntervalChange?.((targetInterval) => {
@@ -321,6 +323,8 @@ export default function ReplayTrainingPageShell({
   const [reviewLoadedPrefixKey, setReviewLoadedPrefixKey] = useState<string | null>(null);
   const [reviewIndicatorBinding, setReviewIndicatorBinding] = useState<ReplayCanonicalBinding | null>(null);
   const reviewIndicators = useReplayReviewIndicators({ seriesStore: reviewSeriesStore,
+    runId: viewer.viewerState?.run_id ?? null,
+    hidden: !!runtime.store.sessionConfig?.blind_mode && !integrityRuntime.integrity?.revealed,
     sourceBinding: reviewIndicatorBinding, appearance: settings,
     requestedKey: reviewPrefixKey, loadedKey: reviewLoadedPrefixKey, cursorMs: reviewCursorVirtualTimeMs,
     definitions: indicators.view.activeIndicators,
@@ -1471,7 +1475,10 @@ export default function ReplayTrainingPageShell({
                 label: t("replay.indicators.revealedPrefix"),
                 description: t("replay.indicators.revealedPrefixHint"),
               }}
-              resolveIndicatorSupport={providedBarsIndicatorSupport}
+              resolveIndicatorSupport={item => replayIndicatorSupport(item, extensionCatalog.items,
+                activeSelectedTrack ? { exchange: activeSelectedTrack.exchange,
+                  marketType: activeSelectedTrack.market_type, symbol: activeSelectedTrack.symbol } : null,
+                integrityRuntime.integrity?.effective_time_disclosure_policy)}
             />
           </div>
         )}

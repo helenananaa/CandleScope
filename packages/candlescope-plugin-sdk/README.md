@@ -3,6 +3,8 @@
 [简体中文](README_zh.md)
 
 **Live chart extensions** · [Build a scalar series provider or a native indicator](docs/live-studies.md)
+
+**Historical decisions** · [Declare release times, corrections and independently verifiable evidence](docs/release-history.md)
 with the unified SDK, including a keyed HTTP example and an offline moving average.
 Use the matching host and SDK from this branch. The guide distinguishes runtime support
 from the [long-term architecture](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md).

@@ -1,6 +1,7 @@
 /** Opt-in test against a relocated desktop build. Creates a new profile and
  * independent author, and drives only the shipped plugin center for approvals.
- * Use the same playwright-core installation as desktop-package-smoke.mjs. */
+ * Use the same playwright-core installation as desktop-package-smoke.mjs.
+ * Pass --release-history to check P4 approval and an offline strategy. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -21,7 +22,9 @@ const output = arg("--out");
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const profile = path.join(output, "preview");
 const source = path.join(output, "author");
-const id = "independent.close-average", publisher = "independent.studies";
+const historyMode = process.argv.includes("--release-history");
+const id = historyMode ? "independent.public-releases" : "independent.close-average";
+const publisher = "independent.studies";
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -97,7 +100,7 @@ async function launch(preview = true) {
   center = page.getByTestId("plugin-manager");
   await center.waitFor();
   review = center.locator(".extension-review");
-  item = center.locator(".extension-item").filter({ hasText: "Independent average" });
+  item = center.locator(".extension-item").filter({ hasText: historyMode ? "Release history" : "Independent average" });
   const badge = center.getByText(/独立发布者预览|Independent publisher preview/).first();
   if (preview) await badge.waitFor();
   else assert.equal(await badge.count(), 0);
@@ -154,13 +157,114 @@ async function capture(name) {
 function pythonCheck(code, ...args) {
   const result = spawnSync(python, ["-B", "-c", code, ...args], {
     encoding: "utf8", cwd: path.join(repo, "backend"), windowsHide: true, timeout: 30_000,
+    env: { ...process.env, PYTHONPATH: path.join(repo, "packages", "candlescope-plugin-sdk", "src") },
   });
   assert.equal(result.status, 0, result.stderr);
 }
 
-// The fresh directory belongs only to this test. Never adopt an existing profile.
-await mkdir(output);
-try {
+async function exerciseHistory() {
+  step("independent release author and isolated candle import");
+  const scaffold = cli("scaffold", source, "--template", "public-releases", "--name", "Release history",
+    "--plugin-id", id);
+  const author = generate("release");
+  const file = path.join(output, "release.cspkg");
+  const { packageSha256, contentSha256 } = cli("build", source, file, "--key", author.key,
+    "--publisher", publisher, "--include-python-sdk");
+  await unlink(author.key);
+  const pkg = { version: "0.1.0", file, fingerprint: author.fingerprint, packageSha256 };
+  report.packages.push({ version: pkg.version, packageSha256, contentSha256, archive: scaffold.archiveSha256 });
+  cli("preview-init", profile);
+  pythonCheck(`
+from pathlib import Path
+import sys
+from app.local_data.service import LocalDatasetService, LocalImportOptions
+db = LocalDatasetService(Path(sys.argv[1]))
+m = db.import_csv(Path(sys.argv[2]), LocalImportOptions(
+    name="P4-BTC-176", symbol="BTCUSDT", interval="1h", timestamp_unit="ms"))
+assert m["rows"] == 176
+`, path.join(profile, "data", "local-data"), path.join(repo, "examples", "Release-demo-BTCUSDT-1h.csv"));
+  pass();
+
+  step("verify installation and historical evidence separately");
+  await launch();
+  await stage(pkg);
+  await authorize(pkg.fingerprint);
+  const active = await running(pkg);
+  const archive = item.locator(".extension-history");
+  await archive.locator("summary").click();
+  assert.ok((await archive.innerText()).includes("ethereum"));
+  await archive.locator("input").fill("f".repeat(64));
+  assert.ok(await archive.locator("button").isDisabled());
+  await archive.locator("input").fill(scaffold.archiveSha256);
+  await archive.locator("button").click();
+  await archive.locator("input").waitFor({ state: "detached" });
+  await capture("history-authorized");
+  pass();
+
+  step("preview both assets without a live vendor");
+  const preview = item.getByRole("button", { name: /预览最新值|Preview latest/i });
+  await preview.click();
+  await item.getByText(/59 index/).waitFor();
+  await item.locator(".extension-series select").first().selectOption("2");
+  await preview.click();
+  await item.getByText(/44 index/).waitFor();
+  pass();
+
+  step("run the approved indicator over the imported bars from the research page");
+  await page.goto(new URL("/strategy.html?source=imported", page.url()).href, { waitUntil: "load" });
+  const tool = page.locator(".strategy-research-external").first();
+  await tool.waitFor();
+  const drawer = page.getByTestId("research-data-import-form");
+  if (await drawer.isVisible()) await page.keyboard.press("Escape");
+  await drawer.waitFor({ state: "hidden" });
+  const saved = page.getByTestId("strategy-research-saved-strategy");
+  if (!(await saved.isVisible())) await tool.locator("summary").click();
+  await saved.locator("select").first().selectOption("release");
+  const signals = saved.locator("select").nth(1);
+  await signals.selectOption({ index: 1 });
+  assert.ok((await signals.inputValue()).startsWith("sha256:"));
+  await saved.locator("textarea").fill("signal - 55");
+  await saved.screenshot({ path: path.join(output, "research.png") });
+  const [created] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === "POST" && /\/backtests\/runs$/.test(new URL(r.url()).pathname)),
+    saved.locator("button").last().click(),
+  ]);
+  assert.ok(created.ok());
+  const runUrl = created.url() + "/" + encodeURIComponent((await created.json()).run_id);
+  for (let i = 0; i < 120; i++) {
+    const status = await (await page.request.get(runUrl)).json();
+    if (status.state === "COMPLETED") break;
+    assert.notEqual(status.state, "FAILED", status.error_code);
+    await page.waitForTimeout(350);
+  }
+  const trace = await (await page.request.get(runUrl + "/signal-trace")).json();
+  const result = await (await page.request.get(runUrl + "/report")).json();
+  report.decisions = trace.items.map(({ payload: p }) => [p.barOpenMs, p.signal, p.targetAfter]);
+  report.hashes = result.hashes;
+  report.fills = result.metrics.fill_count;
+  assert.deepEqual(report.decisions, [
+    [Date.UTC(2025, 0, 3, 5), null, null],
+    [Date.UTC(2025, 0, 3, 9), 60, "1"],
+    [Date.UTC(2025, 0, 10, 9), 54, "0"],
+  ]);
+  assert.ok(report.fills >= 2);
+  await page.screenshot({ path: path.join(output, "backtest.png") });
+  await close();
+  pass();
+
+  step("restart retains publisher approval but expires the archive review");
+  await launch();
+  assert.equal(active.generation, (await running(pkg)).generation);
+  await item.locator(".extension-history summary").click();
+  assert.equal(await item.locator(".extension-history input").inputValue(), "");
+  await item.getByRole("button", { name: /^(卸载|Uninstall)$/ }).click();
+  await item.waitFor({ state: "hidden" });
+  assert.equal(await installed(), undefined);
+  await close();
+  pass();
+}
+
+async function exerciseAverage() {
   step("independent author and empty profile");
   cli("scaffold", source, "--name", "Independent average", "--plugin-id", id);
   const author = generate("first"), rotated = generate("second");
@@ -271,8 +375,15 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
   assert.equal(await installed(), undefined);
   await close();
   pass();
+}
+
+// The fresh directory belongs only to this test. Never adopt an existing profile.
+await mkdir(output);
+try {
+  if (historyMode) await exerciseHistory();
+  else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, 6);
+  assert.equal(receipts.size, historyMode ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path

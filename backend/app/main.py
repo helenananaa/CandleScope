@@ -277,8 +277,10 @@ async def _init_data_manager() -> None:
             alert_facade = getattr(app.state, "alert_facade", None)
             if not isinstance(alert_facade, AlertFacade):
                 raise RuntimeError("Alert delivery facade is unavailable")
+            plugin_owner = getattr(app.state, "unified_plugin_runtime", None)
             alert_runtime = AlertRuntimeEngine(
                 facade=alert_facade,
+                signal_reader=plugin_owner.providers.extensions.alert_read if plugin_owner else None,
                 data_manager=runtime.data_manager,
                 backfill_coordinator=runtime.backfill_coordinator,
             )
@@ -698,6 +700,7 @@ async def _startup_event_impl() -> None:
                 backtest_runtime = start_runtime(
                     BACKTEST_SETTINGS,
                     EXTERNAL_MODEL_SETTING,
+                    extension_prepare=app.state.unified_plugin_runtime.providers.extensions.prepare,
                     local_data_service=local_runtime.service,
                     trade_archive_dir=REPLAY_AGG_TRADE_ARCHIVE_DIR,
                 )
@@ -786,6 +789,7 @@ async def _startup_event_impl() -> None:
             backtest_runtime = start_runtime(
                 BACKTEST_SETTINGS,
                 EXTERNAL_MODEL_SETTING,
+                extension_prepare=app.state.unified_plugin_runtime.providers.extensions.prepare,
                 start_worker=sys.platform != "emscripten",
                 local_data_service=data_runtime.service,
                 trade_archive_dir=REPLAY_AGG_TRADE_ARCHIVE_DIR,

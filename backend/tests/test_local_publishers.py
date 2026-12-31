@@ -299,7 +299,7 @@ def test_desktop_profile_is_explicit_separate_and_never_created_over_existing_da
         preview_authority(env, root / "platform")
 
 
-@pytest.mark.parametrize("template", ["close-average", "social-data"])
+@pytest.mark.parametrize("template", ["close-average", "social-data", "public-releases"])
 def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_path, template):
     def cli(*args, valid=True):
         proc = subprocess.run([sys.executable, "-B", CLI, *args], cwd=tmp_path,
@@ -311,7 +311,11 @@ def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_pat
         return json.loads(proc.stdout)["result"]
 
     author = tmp_path / "my-plugin"
-    cli("scaffold", author, "--template", template, "--plugin-id", ID, "--name", "Independent")
+    scaffold = cli("scaffold", author, "--template", template, "--plugin-id", ID, "--name", "Independent")
+    if template == "public-releases":
+        import hashlib
+        data = (author / "releases.json").read_bytes()
+        assert scaffold["archiveSha256"] == hashlib.sha256(data).hexdigest()
     cli("scaffold", author, "--plugin-id", ID, "--name", "Cannot overwrite", valid=False)
     fingerprint = cli("keygen", "--key", "signing.key", "--public", "publisher.pub")["keyId"]
     cli("build", author, "release.cspkg", "--key", "signing.key", "--publisher", PUBLISHER, "--include-python-sdk")

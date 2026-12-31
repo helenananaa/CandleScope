@@ -133,9 +133,14 @@ const INDICATOR_LABEL_PARAM_ORDER: Record<string, string[]> = {
   BOLL: ["period", "mult"],
 };
 
+export function isExtensionAlertField(value: unknown): boolean {
+  return typeof value === "string" && /^ext:[a-f0-9]{64}$/.test(value);
+}
+
 export function isAlertIndicatorField(value: unknown): value is string {
   return typeof value === "string"
-    && (Object.hasOwn(ALERT_INDICATOR_ALIASES, value) || value.startsWith(ALERT_INDICATOR_FIELD_PREFIX));
+    && (Object.hasOwn(ALERT_INDICATOR_ALIASES, value) || value.startsWith(ALERT_INDICATOR_FIELD_PREFIX)
+        || isExtensionAlertField(value));
 }
 
 export function parseAlertIndicatorField(value: unknown): AlertIndicatorField | null {
@@ -182,6 +187,7 @@ export function alertIndicatorFieldLabel(field: AlertIndicatorField): string {
 
 export function labelForSource(value: unknown): string {
   const key = typeof value === "string" ? value : "";
+  if (isExtensionAlertField(key)) return t("settings.category.plugins") + " · " + key.slice(4, 16);
   const messageKey = SOURCE_LABEL_KEYS[key];
   if (messageKey) return t(messageKey);
   if (SOURCE_FIXED_LABELS[key]) return SOURCE_FIXED_LABELS[key]!;

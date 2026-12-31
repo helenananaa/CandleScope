@@ -193,7 +193,7 @@ export async function unifiedManagementRequest(path: string, body?: unknown): Pr
   const result = await managementRequest(`/manage/unified${path}`, body === undefined ? {} : {
     method: "POST", body, action: "unified-plugin-ui",
   });
-  if (path === "/change") {
+  if (path === "/change" || path === "/extensions/history") {
     globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
   }
   return result;

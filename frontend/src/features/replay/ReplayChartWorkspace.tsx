@@ -188,7 +188,7 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
   }, [cell.marketStudies, marketControl]);
   const indicators = useReplaySharedIndicatorRuntime(runtime, viewer, scope, persistence, {
     ...globalSettings.settings, ...cell.chartSettings,
-  }, marketControl);
+  }, marketControl, runRevealed);
   const resolvedTheme = useCellChartTheme(cell.chartSettings.theme, globalSettings.resolvedTheme);
   const settings = useMemo<ChartSettingsRuntime>(() => ({
     ...globalSettings,

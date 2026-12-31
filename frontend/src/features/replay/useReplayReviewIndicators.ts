@@ -31,9 +31,11 @@ export function reviewIndicatorBars(rows: readonly KlineBar[], requestedKey: str
   return selectRevealedIndicatorBars(completeHistory, cursorMs);
 }
 
-export function useReplayReviewIndicators({ seriesStore, requestedKey, loadedKey, cursorMs,
+export function useReplayReviewIndicators({ seriesStore, requestedKey, loadedKey, cursorMs, runId, hidden,
   definitions, exchange, marketType, symbol, interval, sourceBinding, appearance }: {
   seriesStore: SeriesWindowStore;
+  runId?: string | null;
+  hidden?: boolean;
   requestedKey: string | null;
   loadedKey: string | null;
   cursorMs: number | null;
@@ -62,6 +64,11 @@ export function useReplayReviewIndicators({ seriesStore, requestedKey, loadedKey
     source: "replay-indicator-revealed-prefix" }), [revision]);
   const outputBarTimes = useMemo(() => bars.map(bar => bar.time), [bars]);
   const runtime = useProvidedBarsIndicatorRuntime({
+    replayClock: hidden ? "hidden" : ready && sourceBinding && runId && cursorMs !== null ? {
+      runId, sessionId: sourceBinding.sessionId, trackId: sourceBinding.trackId,
+      dataEpoch: sourceBinding.dataEpoch, cursorMs: Math.min(cursorMs, sourceBinding.revealedBoundaryMs),
+      sourceSequence: sourceBinding.sourceSequence ?? 0,
+    } : null,
     chart: chartIndicatorSelection(replaySyntheticSource({
       market: { exchange, marketType, symbol, interval }, seriesKey: ready ? seriesStore.seriesKey : null,
       sessionId: sourceBinding?.sessionId ?? null, trackId: sourceBinding?.trackId ?? null,

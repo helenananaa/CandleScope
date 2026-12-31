@@ -157,6 +157,7 @@ class BacktestRuntime:
         cls,
         settings: BacktestSettings,
         *,
+        extension_prepare=None,
         local_data_dir: Path | None = None,
         local_data_service: LocalDatasetService | None = None,
         trade_archive_dir: Path | None = None,
@@ -174,6 +175,12 @@ class BacktestRuntime:
             service=service,
             trade_archive_dir=trade_archive_dir,
         )
+        if extension_prepare is not None:
+            from .release_input import ReleaseInputs
+
+            service.release_inputs = runtime.worker.release_inputs = ReleaseInputs(
+                runtime.local_data.get_manifest, extension_prepare
+            )
         try:
             if settings.external_provider_enabled:
                 service.external.start()
@@ -832,6 +839,8 @@ class BacktestRuntime:
 
 
 class BacktestWorker:
+    release_inputs = None
+
     def __init__(
         self,
         *,
@@ -912,6 +921,7 @@ class BacktestWorker:
         # Runs started here use the shared standby process and return only an
         # acknowledgement; the record is already stored.
         service._worker_standby = self._standby
+        service.release_inputs = self.release_inputs
         # Runs queued by this process wake an idle slot at once. The timed wait
         # stays for runs queued elsewhere and for lease recovery.
         release_wake = service.repository.run_updates.listen_queue(wake.set)

@@ -8,11 +8,13 @@ from typing import Callable
 from app.backtest.strategy.builtin import (
     BUILTIN_EXPRESSION_REVISION,
     BUILTIN_ORDER_COMMAND_REVISION,
+    BUILTIN_RELEASE_REVISION,
     BUILTIN_RSI_REVISION,
     BUILTIN_RSI_WILDER_LONG_SHORT_REVISION,
     BUILTIN_SMA_REVISION,
     BuiltinExpressionModelProvider,
     BuiltinOrderCommandProvider,
+    BuiltinReleaseModelProvider,
     BuiltinRsiReversionProvider,
     BuiltinRsiWilderLongShortProvider,
     BuiltinSmaCrossProvider,
@@ -140,6 +142,22 @@ def build_default_strategy_registry() -> StrategyRevisionRegistry:
                 {"name": "short_target", "label": "空头目标", "type": "number", "default": -1},
             ),
             accepts_source=True,
+        )
+    )
+    registry.register(
+        StrategyRevisionDescriptor(
+            revision_id=BUILTIN_RELEASE_REVISION,
+            provider_kind="MODEL",
+            factory=BuiltinReleaseModelProvider,
+            label="按发布时间计算的插件指标",
+            description="使用经核对的 signal 和 OHLCV 计算评分，缺失值跳过决策。",
+            parameter_schema=(
+                {"name": "extension_snapshot", "type": "string"},
+                {"name": "expression", "type": "string", "default": "signal"},
+                {"name": "threshold", "type": "number", "default": 0},
+                {"name": "long_target", "type": "number", "default": 1},
+                {"name": "short_target", "type": "number", "default": 0},
+            ),
         )
     )
     registry.register(

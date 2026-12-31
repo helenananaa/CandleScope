@@ -126,7 +126,7 @@ from .strategy.host_policy import (
 from .strategy.protocol import StrategyProviderSession
 from .strategy.host_planner import HostOrderPlanner
 from .strategy.registry import StrategyRevisionRegistry, build_default_strategy_registry
-from .strategy.builtin import build_builtin_provider
+from .strategy.builtin import BUILTIN_RELEASE_REVISION, build_builtin_provider
 from .strategy.pine_adapter import PineStrategyProvider
 from .strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
 from .strategy.workspace import compile_revision
@@ -180,6 +180,7 @@ class BacktestService:
         self.repository = repository
         self.strategy_registry = strategy_registry or build_default_strategy_registry()
         self.enforce_registered_revisions = enforce_registered_revisions
+        self.release_inputs = None
         # Test-only seam. Production construction never supplies an injector.
         self._fault_injector = fault_injector
         self.external = ExternalProviderControl(settings, repository)
@@ -1265,6 +1266,10 @@ class BacktestService:
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
         stored_payload["strategy_source"] = normalized_execution.get("strategy_source")
+        stored_payload.pop("release_input", None)
+        if "release_input" in normalized_execution:
+            stored_payload["release_input"] = normalized_execution["release_input"]
+            stored_payload["parameters"] = json.loads(identity.parameters_json)
         if normalized_execution.get("strategy_execution_revision"):
             stored_payload["strategy_execution_revision"] = normalized_execution[
                 "strategy_execution_revision"
@@ -2849,6 +2854,7 @@ class BacktestService:
         warmup_events: int | None = None,
         snapshot_evidence: Mapping[str, object] | None = None,
         observation_market: Mapping[str, object] | None = None,
+        _release_signal=None,
     ) -> dict[str, object]:
         """Run a queued BAR backtest through the reference kernel. No live I/O."""
         if not self.settings.bar_effective:
@@ -2859,6 +2865,16 @@ class BacktestService:
             raise BacktestError(
                 "FIDELITY_UNSUPPORTED", "execute_bar_run only supports BAR_APPROX"
             )
+        if record["strategy_revision_id"] == BUILTIN_RELEASE_REVISION:
+            from . import release_input
+            saved = json.loads(str(record["config_json"]))
+            if not getattr(self, "_colocated_worker", False):
+                _release_signal = release_input.resolve(self.release_inputs, saved, saved["parameters"])
+            if (_release_signal is None or saved.get("release_input") != release_input.receipt(_release_signal)
+                    or saved["parameters"].get("extension_snapshot") != _release_signal.snapshot_id):
+                raise BacktestError("IDENTITY_MUTATION", "release signal or execution environment changed")
+        elif _release_signal is not None:
+            raise BacktestError("IDENTITY_MUTATION", "unexpected release signal")
         if not getattr(self, "_colocated_worker", False) and self._fault_injector is None and isinstance(events, tuple):
             from .colocated import provider_spec, execute
             spec = provider_spec(provider)
@@ -2866,6 +2882,7 @@ class BacktestService:
                 return execute(self, run_id, spec, events, {
                     "now_ms": now_ms, "warmup_events": warmup_events,
                     "snapshot_evidence": snapshot_evidence, "observation_market": observation_market,
+                    **({"_release_signal": _release_signal} if _release_signal is not None else {}),
                 })
         if (not getattr(self, "_colocated_worker", False)
                 and json.loads(str(record["config_json"])).get("python_execution_protocol") == "MARKET_BATCH_V1"):
@@ -3100,6 +3117,11 @@ class BacktestService:
                     return _host_plan(planner, kernel, wire, event)
                 bar = dict(event.payload)
                 self._assert_frame_inputs(provider, bar=bar, trade=None, _modes=input_modes)
+                features = self._observation_features(provider, bar=bar, trade=None, _names=feature_names)
+                if _release_signal is not None:
+                    features = {**features, "signal": release_input.value_for_bar(
+                        _release_signal.timeline, bar, event.event_time_ms,
+                    )}
                 wire = adapter.observe(
                     sequence=event.sequence,
                     event_time_ms=event.event_time_ms,
@@ -3107,7 +3129,7 @@ class BacktestService:
                     phase=phase,
                     market=dict(observation_market or {"venue": "local", "symbol": str(record["dataset_id"])}),
                     bar=bar,
-                    features=self._observation_features(provider, bar=bar, trade=None, _names=feature_names),
+                    features=features,
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
                 return _host_plan(planner, kernel, wire, event)
@@ -4721,7 +4743,8 @@ class BacktestService:
                 "BUDGET_EXCEEDED", "strategy_source exceeds 2000 characters"
             )
         persisted_revision = self.repository.get_strategy_revision(str(payload["strategy_revision_id"]))
-        if self.enforce_registered_revisions or (persisted_revision is not None and persisted_revision["base_revision_id"] == EXTERNAL_REVISION):
+        uses_release = payload["strategy_revision_id"] == BUILTIN_RELEASE_REVISION
+        if uses_release or self.enforce_registered_revisions or (persisted_revision is not None and persisted_revision["base_revision_id"] == EXTERNAL_REVISION):
             try:
                 if persisted_revision is not None:
                     if persisted_revision["base_revision_id"] == EXTERNAL_REVISION:
@@ -4917,6 +4940,10 @@ class BacktestService:
             "exchange": str(payload.get("exchange") or "binance"),
             "market_type": str(payload.get("market_type") or "usdm"),
         }
+        if uses_release:
+            from . import release_input
+            frozen = release_input.resolve(self.release_inputs, payload, json.loads(parameters_json))
+            execution_config["release_input"] = release_input.receipt(frozen)
         if book_data_hash is not None:
             execution_config['chart_book_data_hash']=book_data_hash
         if payload.get("checkpoint_policy") is not None or payload.get("checkpoint_interval") is not None:

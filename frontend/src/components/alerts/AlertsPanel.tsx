@@ -46,12 +46,15 @@ import {
   formatAlertTime,
   canonicalAlertField,
   isAlertIndicatorField,
+  isExtensionAlertField,
   labelForComparator,
   labelForRightType,
   labelForSource,
   referencedAlertIndicatorFields,
 } from "../../features/alerts/alertRuleModel";
 import type { AlertRuleProduct } from "../../features/alerts/alertRuleModel";
+import { marketSignals, useExtensionCatalog } from "../../features/plugins/extensionCatalog.js";
+import { klineSeriesIdentityField } from "../../features/market-data/klineSeriesIdentity.js";
 import {
   alertIndicatorOptions,
   loadAlertIndicatorSpecs,
@@ -505,7 +508,8 @@ function ExpiryStep({ draft, onDraftChange }: ExpiryStepProps) {
     <Step n={3} title={t("alert.stepExpiry")}>
       <div className="alert-field-grid">
         <Field label={t("alert.when")}>
-          <Select value={draft.triggerOn} onChange={(event) => update({ triggerOn: event.target.value as AlertTriggerOn })}>
+          <Select disabled={referencedAlertIndicatorFields(draft.expression).some(isExtensionAlertField)}
+            value={draft.triggerOn} onChange={(event) => update({ triggerOn: event.target.value as AlertTriggerOn })}>
             {TRIGGER_OPTIONS.map((item) => <option key={item.value} value={item.value}>{t(item.labelKey)}</option>)}
           </Select>
         </Field>
@@ -560,7 +564,8 @@ interface NotifyStepProps {
 
 function NotifyStep({ draft, onDraftChange, availableChannels }: NotifyStepProps) {
   const [channelSetupMessage, setChannelSetupMessage] = useState("");
-  const webhookAvailable = availableChannels.includes("webhook");
+  const webhookAvailable = availableChannels.includes("webhook")
+    && !referencedAlertIndicatorFields(draft.expression).some(isExtensionAlertField);
   const update = (patch: Partial<AlertDraft>) => onDraftChange((prev) => ({ ...prev, ...patch }));
   const updateChannel = (key: keyof AlertChannelState, checked: boolean) => {
     void (async () => {
@@ -1132,10 +1137,13 @@ export default function AlertsPanel({
   }, []);
 
   const applyExpressionAction = useCallback((action: AlertExpressionDraftAction) => {
-    setDraft((prev) => ({
-      ...prev,
-      expression: expressionDraftReducer(prev.expression, action),
-    }));
+    setDraft((prev) => {
+      const expression = expressionDraftReducer(prev.expression, action);
+      if (referencedAlertIndicatorFields(expression).some(isExtensionAlertField)) {
+        return { ...prev, expression, triggerOn: "bar_close", channels: { ...prev.channels, webhook: false } };
+      }
+      return { ...prev, expression };
+    });
   }, []);
 
   const updateTestContext = useCallback((bucket: TestContextBucket, key: string, value: string) => {
@@ -1342,10 +1350,22 @@ export default function AlertsPanel({
     loadAlertIndicatorSpecs().then((specs) => { if (active) setIndicatorSpecs(specs); }, () => undefined);
     return () => { active = false; };
   }, [isOpen, indicatorSpecs.length]);
-  const indicatorCatalog = useMemo(
-    () => ({ specs: indicatorSpecs, options: alertIndicatorOptions(indicatorSpecs) }),
-    [indicatorSpecs],
-  );
+  const extensionCatalog = useExtensionCatalog(isOpen);
+  const indicatorCatalog = useMemo(() => {
+    const market = {
+      exchange: selectedProduct?.exchange || normalizedExchange,
+      marketType: selectedProduct?.marketType || currentMarketType || "spot",
+      symbol: selectedProduct?.symbol || currentSymbol || "",
+    };
+    const options = alertIndicatorOptions(indicatorSpecs);
+    if (selectedProduct?.unreadableIdentity === undefined
+        && !klineSeriesIdentityField(market.exchange, selectedProduct ?? currentIdentity).identity) {
+      for (const entry of marketSignals(extensionCatalog.items, market)) {
+        options.push({ value: "ext:" + entry.signalId, label: entry.configuration.title + " · " + entry.pluginId });
+      }
+    }
+    return { specs: indicatorSpecs, options };
+  }, [indicatorSpecs, selectedProduct, normalizedExchange, currentMarketType, currentSymbol, currentIdentity, extensionCatalog.items]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -1466,6 +1486,8 @@ export default function AlertsPanel({
                 <AlertIndicatorCatalogContext.Provider value={indicatorCatalog}>
                   <NestedLogicBuilder expression={draft.expression} onAction={applyExpressionAction} />
                 </AlertIndicatorCatalogContext.Provider>
+                {referencedAlertIndicatorFields(draft.expression).some(isExtensionAlertField)
+                  && <InlineAlert>{t("unified.history.rule")}</InlineAlert>}
               </Step>
 
               <ExpiryStep draft={draft} onDraftChange={setDraft} />

@@ -35,9 +35,9 @@ def _label(value: Any, label: str) -> str:
     return value
 
 
-def _source(config: dict) -> set[str]:
+def _source(config: dict, data_entries: set[str]) -> set[str]:
     _object(config, {"title", "fields", "bindings", "timing", "cacheTtlSeconds"},
-            {"credentials"}, SERIES_PROVIDER)
+            {"credentials", "historyEntry"}, SERIES_PROVIDER)
     _label(config["title"], "series title")
     _integer(config["cacheTtlSeconds"], "cacheTtlSeconds", 5, 86_400)
     if config["timing"] not in ("published", "period-end"):
@@ -59,6 +59,11 @@ def _source(config: dict) -> set[str]:
         if market in markets:
             raise ManifestError("ambiguous series binding")
         markets.add(market)
+    if "historyEntry" in config:
+        if identifier(config["historyEntry"], "historyEntry") not in data_entries:
+            raise ManifestError("historyEntry must reference a JSON data entry in this package")
+        if config["timing"] != "published":
+            raise ManifestError("history requires published series")
     return fields
 
 
@@ -104,9 +109,10 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
     return True
 
 
-def validate_extensions(contributions, permissions, permission_scope) -> None:
+def validate_extensions(contributions, permissions, permission_scope, entries) -> None:
+    data_entries = {entry.id for entry in entries if entry.kind == "data"}
     sources = {
-        item.id: (item.entry_id, _source(item.configuration))
+        item.id: (item.entry_id, _source(item.configuration, data_entries))
         for item in contributions if item.kind == SERIES_PROVIDER
     }
     calculations = set()

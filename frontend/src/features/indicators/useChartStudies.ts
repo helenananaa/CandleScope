@@ -18,6 +18,7 @@ import { contractStudyDormancy, type StudyMarketSupport } from "./marketStudySet
 type View = IndicatorRuntime["view"];
 export interface StudyContext {
   liveExtensions?: boolean;
+  replayClock?: import("./replayExtensionStudies.js").ReplayStudyClock | "hidden" | null | undefined;
   marketSupport?: StudyMarketSupport | undefined;
   market?: MarketReader;
   getRange?: (() => unknown) | undefined;
@@ -193,7 +194,7 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
     [items, studyDormancy],
   );
   const enabled = availableItems.some((item) => item.visible !== false)
-    || (context.liveExtensions === true && plugins.some(item => item.visible !== false));
+    || ((context.liveExtensions === true || !!context.replayClock) && plugins.some(item => item.visible !== false));
   const signature = JSON.stringify(
     items.flatMap((item) => {
       const spec = studySpec(item)!;

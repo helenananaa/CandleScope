@@ -210,6 +210,27 @@ export class StrategyDataManager {
     });
   }
 
+  startReleaseExpression(input: Pick<Parameters<typeof buildImportedSavedRunBody>[0], "source" | "settings"> & {
+    snapshotId: string; expression: string;
+  }, signal?: AbortSignal): Promise<BacktestRunRecord> {
+    return this.operation(signal, async owned => {
+      const catalog = await this.api.capabilities?.(owned);
+      const revision = catalog?.strategies.find(item => item.revision_id === "builtin-release-expression-v1");
+      if (!revision) unavailable();
+      const { body } = await buildImportedSavedRunBody({
+        api: this.api, signal: owned, settings: input.settings, revision,
+        // The research editor owns [start, end). BAR snapshot endpoints are inclusive.
+        source: { ...input.source, endTimeMs: input.source.endTimeMs - 1 },
+        outputMode: "TARGET_POSITION",
+        parameters: { extension_snapshot: input.snapshotId, expression: input.expression,
+          threshold: 0, long_target: 1, short_target: 0 },
+      });
+      await this.api.validate(body, owned);
+      owned.throwIfAborted();
+      return this.api.createRun(body, crypto.randomUUID(), owned);
+    });
+  }
+
   prepareExternalModel(input: ExternalInput, signal?: AbortSignal): Promise<ExternalRunDraft> {
     return this.operation(signal, async (owned) => ({
       revision: input.revision,

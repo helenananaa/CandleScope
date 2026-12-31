@@ -143,8 +143,10 @@ The calculation entry may not be a data acquisition entry. Chart input and netwo
 permissions cannot coexist in the same package. Commands cannot address contribution entries.
 Use `restricted` for the isolation demonstrated here. Full-trust processes retain OS access
 independently of the capabilities they request from the host.
-The current contract advertises only `live`. No replay, strict backtest, alerts, strategies
-or synthetic-axis support is implied. The host rejects unsupported modes and stale instances.
+Direct reads accept `live` only. Published field projections can also supply bar-close
+alerts. To support replay and deterministic BAR strategies, see [release history](release-history.md).
+The host rejects unsupported modes and stale instances. Live close code and synthesized
+chart axes remain outside this historical contract.
 
 ## Verify
 

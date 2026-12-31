@@ -1,6 +1,7 @@
 """Independent author commands. Never write a grant or start a plugin."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -12,7 +13,11 @@ from app.plugins.lifecycle.publisher_preview import create_preview
 from app.plugins.trust import PluginTrust
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "unified-plugins"
-TEMPLATES = {"close-average": "average.py", "social-data": "source.py"}
+TEMPLATES = {
+    "close-average": ("average.py",),
+    "social-data": ("source.py",),
+    "public-releases": ("source.py", "releases.json"),
+}
 COMMANDS = {"scaffold", "preview-init", "verify-local"}
 
 
@@ -46,14 +51,17 @@ def run_command(args):
     if pid == "candlescope" or pid.startswith("candlescope."):
         raise ValueError("Choose an independent plugin ID")
     source = EXAMPLES / args.template
-    entry = TEMPLATES[args.template]
-    program = (source / entry).read_bytes()
+    files = {entry: (source / entry).read_bytes() for entry in TEMPLATES[args.template]}
     manifest = json.loads((source / "manifest.json").read_bytes())
     manifest.update(id=pid, name=args.name, version="0.1.0")
     Manifest.from_wire(manifest)
     args.destination.mkdir(parents=True, exist_ok=False)
     with (args.destination / "manifest.json").open("x", encoding="utf8") as output:
         output.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-    with (args.destination / entry).open("xb") as output:
-        output.write(program)
-    return {"id": pid, "template": args.template, "executorsAttached": False}
+    for entry, contents in files.items():
+        with (args.destination / entry).open("xb") as output:
+            output.write(contents)
+    result = {"id": pid, "template": args.template, "executorsAttached": False}
+    if "releases.json" in files:
+        result["archiveSha256"] = hashlib.sha256(files["releases.json"]).hexdigest()
+    return result

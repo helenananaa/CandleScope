@@ -19,6 +19,17 @@ import {
 } from "../alertIndicatorCatalog.js";
 import type { IndicatorRegistrySpec } from "../../indicators/indicatorTypes.js";
 
+test("an extension field stays opaque in alert drafts and never becomes a builtin expression", () => {
+  const key = "ext:" + "f".repeat(64);
+  assert.ok(isAlertIndicatorField(key));
+  assert.ok(!isAlertIndicatorField("ext:daily"));
+  assert.equal(canonicalAlertField(key), key);
+  assert.equal(parseAlertIndicatorField(key), null);
+  assert.deepEqual(referencedAlertIndicatorFields(createConditionNode({
+    left: "close", comparator: "crossesBelow", rightType: "indicator", rightValue: key,
+  })), [key]);
+});
+
 // Mirrors /api/v1/indicators/registry for the builtins the alert editor offers.
 const REGISTRY: IndicatorRegistrySpec[] = [
   {

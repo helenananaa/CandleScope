@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from candlescope_plugin_sdk.unified import Manifest, ManifestError
+from candlescope_plugin_sdk.unified.history import validate_history
 
 EXAMPLES = Path(__file__).resolve().parents[3] / "examples" / "unified-plugins"
 
@@ -13,13 +14,27 @@ def example(name):
     return json.loads((EXAMPLES / name / "manifest.json").read_bytes())
 
 
-@pytest.mark.parametrize("name", ["social-data", "close-average"])
+@pytest.mark.parametrize("name", ["social-data", "close-average", "public-releases"])
 def test_public_study_metadata_roundtrips(name):
     raw = example(name)
     parsed = Manifest.from_wire(raw)
     assert Manifest.from_wire(parsed.to_wire()) == parsed
     assert parsed.host_api_version == 2
     assert parsed.trust == "restricted"
+
+
+def test_public_history_is_data_only_and_cannot_be_inferred_from_a_period_end():
+    raw = example("public-releases")
+    source = raw["contributions"][0]
+    config = source["configuration"]
+    data = json.loads((EXAMPLES / "public-releases" / "releases.json").read_bytes())
+    assert set(validate_history(data, source["id"], config)) == {"bitcoin", "ethereum"}
+    config["timing"] = "period-end"
+    with pytest.raises(ManifestError):
+        Manifest.from_wire(raw)
+    config.update(timing="published", historyEntry="source")
+    with pytest.raises(ManifestError):
+        Manifest.from_wire(raw)
 
 
 @pytest.mark.parametrize("change", [

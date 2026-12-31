@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { t, type LocaleId } from "../../i18n/index.js";
 import {
-  computeClose, extensionError, extensionMessage, fetchSeries, useExtensionCatalog,
+  computeClose, extensionError, extensionMessage, fetchSeries, releaseForMarket, useExtensionCatalog,
   type Market, type SeriesRead,
 } from "../plugins/extensionCatalog.js";
 import { alignObservations, projectExtension, resolveExtension } from "./extensionIndicators.js";
 import type { IndicatorDefinition, IndicatorValuePoint } from "./indicatorTypes.js";
 import type { StudyBar } from "./studyCalculation.js";
 import type { StudyContext } from "./useChartStudies.js";
+import { useReleasePages } from "./replayExtensionStudies.js";
 
 type Binding = NonNullable<ReturnType<typeof resolveExtension>>;
 type Slot = { item: IndicatorDefinition; binding: Binding | null };
@@ -148,7 +149,8 @@ export function useExtensionStudies(
 ) {
   const { exchange, marketType, symbol, interval, scope } = context;
   const enabled = context.liveExtensions === true && !context.provided && items.length > 0;
-  const catalog = useExtensionCatalog(enabled);
+  const replay = context.provided && context.replayClock !== undefined && items.length > 0;
+  const catalog = useExtensionCatalog(enabled || replay);
   const ready = enabled && rows.length > 0;
   const slots = useMemo(() => items.map(item =>
     ({ item, binding: resolveExtension(item, catalog.items) })), [items, catalog.items]);
@@ -157,6 +159,15 @@ export function useExtensionStudies(
     [scope, interval, ready, exchange, marketType, symbol]);
   const owner = useMemo(() => watchStudies(contextKey.market), [contextKey]);
   const values = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
+  const pins = useMemo(() => !replay ? [] : slots.flatMap(({ item, binding }) => {
+    const approved = item.visible !== false && binding?.source
+      ? releaseForMarket(binding.indicator, binding.source, contextKey.market) : null;
+    return approved ? [approved.pin] : [];
+  }), [slots, replay, contextKey]);
+  const clock = context.replayClock;
+  const hidden = clock === "hidden";
+  const historical = useReleasePages(contextKey.market, pins, replay && !hidden ? clock ?? null : null,
+    rows, JSON.stringify([scope, interval]));
   useEffect(() => () => owner.dispose(), [owner]);
   useEffect(() => {
     if (ready) owner.update(slots, rows);
@@ -170,12 +181,27 @@ export function useExtensionStudies(
       const key = requestKey(slot);
       const result = key ? values.get(key) : undefined;
       if (!binding) {
-        const reason = t(!enabled ? "unified.series.liveOnly"
+        const reason = t(!enabled && !replay ? "unified.series.liveOnly"
           : catalog.state === "loading" ? "indicator.loading"
           : catalog.state === "unavailable" ? "plugin.unavailable" : "unified.series.inactive", {}, locale);
         return projectExtension(item, undefined, [], reason, rows);
       }
       const { indicator, input, source } = binding;
+      if (replay) {
+        if (hidden) return projectExtension(item, undefined, [], t("unified.history.hidden", {}, locale), rows);
+        if (!source?.archive) return projectExtension(item, undefined, [], t("unified.series.liveOnly", {}, locale), rows);
+        const pin = releaseForMarket(indicator, source, contextKey.market)?.pin;
+        if (!pin) {
+          return projectExtension(item, undefined, [], t(!indicator.history ? "unified.history.required" : "indicator.unsupported", {}, locale), rows);
+        }
+        const page = historical(pin);
+        const points = page?.values.flatMap((value, i) =>
+          value === null ? [] : [{ time: rows[i]!.time, value }]) ?? [];
+        const error = page?.error ? extensionMessage(page.error, source.configuration.title, locale) : null;
+        if (!error && (!page || page.values.length < rows.length)) statuses.set(item.id, t("indicator.computing", {}, locale));
+        else if (!error && !points.length) statuses.set(item.id, t("unified.series.empty", {}, locale));
+        return projectExtension(item, indicator, points, error, rows);
+      }
       const error = result?.error
         ? extensionMessage(result.error, (source ?? indicator).configuration.title, locale) : null;
       const points = input.type === "series" && result?.series
@@ -188,5 +214,5 @@ export function useExtensionStudies(
       return projectExtension(item, indicator, points, error, rows);
     });
     return { projected, statuses };
-  }, [catalog, enabled, items, slots, values, rows, locale]);
+  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, contextKey]);
 }

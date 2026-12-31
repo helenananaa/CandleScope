@@ -64,6 +64,7 @@ profile，目前仅其支持的平台可准入；不支持时拒绝，绝不回�
 除交易所品种和行情外，统一宿主支持 [`series-provider/1` 和 `indicator/1`](../../../../docs/PLUGIN_LIVE_STUDIES_zh.md)。
 前者在受控网关下获取外部数值，后者把字段投影为实时副图或使用明确授权的收盘价窗口。
 只有计算入口能接收该窗口，`indicator.input/1` 不生成可转借的网络或密钥句柄。
+已公布的外部数值可以用于本地收盘警报。回放和离线策略另需核对公开发布档案，见 [P4 时间与权限契约](../../../../docs/PLUGIN_RELEASE_HISTORY_zh.md)。
 
 `capabilities.py`：版本 2 sidecar 入口的能力句柄（`network.connect`、`secrets.use`），
 只在它的贡献调用期间、只在铸造它的激活仍运行时有效，运行期间续期；HTTPS 和 key

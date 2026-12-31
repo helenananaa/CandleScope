@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -12,6 +13,8 @@ from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
 
 from .contract import ExtensionError, calculation, market_asset, observations, values
+from .projection import Timeline
+from .signals import FrozenSignal, Signal, compile_signals
 
 MAX_CONCURRENT = 4
 MAX_PENDING = 64
@@ -26,16 +29,32 @@ class _Read:
 
 
 class ExtensionRuntime:
-    def __init__(self, invoke, current, snapshot):
+    def __init__(self, invoke, current, snapshot, dependency_current=None):
         self._invoke = invoke
         self._current = current
         self._snapshot = snapshot
         self._items = {}
+        self._dependency_current = dependency_current
+        self._signals: dict[tuple[str, str], Signal] = {}
+        self._live: dict[str, Signal] = {}
+        self._pins: dict[str, Signal] = {}
+        self._archives: dict[tuple[str, str], dict] = {}
+        self._approved: dict[tuple[str, str], str] = {}
+        self._history_slots = asyncio.Semaphore(MAX_CONCURRENT)
+        self._history_pending = 0
         self._cache = OrderedDict()
         self._reads: dict[tuple, _Read] = {}
         self._running: dict[asyncio.Task, tuple[str, str]] = {}
 
-    def register(self, contributions):
+    def register(self, contributions, *, package=None, packages=None):
+        if package is not None:
+            signals, archives = compile_signals(contributions, package, packages)
+            self._archives.update(archives)
+            self._signals.update(signals)
+            for signal in signals.values():
+                self._live[signal.signal_id] = signal
+                for frozen in signal.frozen.values():
+                    self._pins[frozen.snapshot_id] = signal
         for item in contributions:
             if item.kind in (SERIES_PROVIDER, INDICATOR):
                 self._items[item.plugin_id, item.id] = item
@@ -43,7 +62,12 @@ class ExtensionRuntime:
     async def remove(self, plugin_id):
         # Stop accepting work before the first await. No obsolete task may
         # refill the cache after a new instance has taken over.
-        for table in (self._items, self._cache, self._reads):
+        for signal in tuple(self._signals.values()):
+            if signal.indicator.plugin_id == plugin_id:
+                self._live.pop(signal.signal_id, None)
+                for frozen in signal.frozen.values():
+                    self._pins.pop(frozen.snapshot_id, None)
+        for table in (self._items, self._cache, self._reads, self._signals, self._archives, self._approved):
             for key in list(table):
                 if key[0] == plugin_id:
                     del table[key]
@@ -69,13 +93,125 @@ class ExtensionRuntime:
             if identity is None:
                 continue
             config = {k: v for k, v in item.configuration.items() if k != "credentials"}
+            key = (item.plugin_id, item.id)
+            extra = {}
+            if archive := self._archives.get(key):
+                extra["archive"] = {**archive, "approved": key in self._approved}
+            signal = self._signals.get(key)
+            if signal and self._valid(signal, snapshot):
+                extra["signalId"] = signal.signal_id
+                approval = self._approved.get((signal.source.plugin_id, signal.source.id))
+                if approval and signal.frozen:
+                    extra["history"] = [
+                        {"asset": asset, "snapshotId": frozen.snapshot_id, "approvalId": approval}
+                        for asset, frozen in signal.frozen.items()
+                    ]
             result.append({
                 "pluginId": item.plugin_id, "id": item.id, "kind": item.kind,
                 "identity": identity, "entryId": item.entrypoint_id, "instanceId": item.instance,
                 "credentialRevision": self._epoch(item), "configuration": config,
-                "modes": ["live"],
+                "modes": ["live", *(["alert"] if "signalId" in extra else []),
+                          *(["replay", "backtest"] if "history" in extra else [])], **extra,
             })
         return result
+
+    def _valid(self, signal, snapshot):
+        return (self._live.get(signal.signal_id) is signal
+                and self._current(signal.source, snapshot) is not None
+                and self._current(signal.indicator, snapshot) is not None
+                and all(self._dependency_current(dep, snapshot) for dep in signal.dependencies))
+
+    async def review_history(self, body: dict) -> dict:
+        if (set(body) != {"pluginId", "id", "instanceId", "sha256", "approved"}
+                or type(body["approved"]) is not bool
+                or not all(isinstance(body[k], str) for k in ("pluginId", "id", "instanceId", "sha256"))):
+            raise ExtensionError("INVALID_TARGET")
+        key = body["pluginId"], body["id"]
+        archive = self._archives.get(key)
+        source = self._items.get(key)
+        if not archive or body["sha256"] != archive["sha256"]:
+            raise ExtensionError("EVIDENCE_REQUIRED")
+        if source is None or source.instance != body["instanceId"]:
+            raise ExtensionError("ACTIVATION_CHANGED")
+        await self._check(source, self._epoch(source))
+        if body["approved"]:
+            self._approved.setdefault(key, uuid.uuid4().hex)
+        else:
+            self._approved.pop(key, None)
+        return {"approved": key in self._approved}
+
+    async def replay(self, training, body: dict):
+        from .replay import replay_values
+
+        if self._history_pending >= MAX_PENDING:
+            raise ExtensionError("BUSY")
+        self._history_pending += 1
+        try:
+            async with asyncio.timeout(CALL_TIMEOUT_SECONDS), self._history_slots:
+                return await replay_values(self, training, body)
+        except TimeoutError as exc:
+            raise ExtensionError("TIMEOUT") from exc
+        finally:
+            self._history_pending -= 1
+
+    async def activation_snapshot(self):
+        return await asyncio.to_thread(self._snapshot)
+
+    def prepare(self, pin: str, market: dict, start: int, end: int, *,
+                approval: str | None = None, snapshot=None) -> FrozenSignal:
+        """Admission on a host worker, before execution. No store calls from the evaluator."""
+        signal = self._pins.get(pin) if isinstance(pin, str) else None
+        if signal is None or not signal.frozen:
+            raise ExtensionError("EVIDENCE_REQUIRED")
+        if snapshot is None:
+            snapshot = self._snapshot()
+        key = signal.source.plugin_id, signal.source.id
+        accepted = self._approved.get(key)
+        if not accepted or (approval is not None and accepted != approval):
+            raise ExtensionError("EVIDENCE_REQUIRED")
+        if not self._valid(signal, snapshot):
+            raise ExtensionError("ACTIVATION_CHANGED")
+        asset = market_asset(signal.source.configuration, market)
+        frozen = signal.frozen.get(asset)
+        if frozen is None or frozen.snapshot_id != pin:
+            raise ExtensionError("NO_COVERAGE")
+        frozen.timeline.require_coverage(start, end)
+        return frozen
+
+    async def alert_read(self, signal_ids, market: dict, at_ms: int, prior_ms: int | None):
+        """Resolve one rule against a consistent set of activations and credential epochs."""
+        if not 1 <= len(signal_ids) <= 3:
+            raise ExtensionError("INVALID_TARGET")
+        snapshot = await asyncio.to_thread(self._snapshot)
+        batch = []
+        for key in signal_ids:
+            signal = self._live.get(key)
+            if signal is None or not self._valid(signal, snapshot):
+                raise ExtensionError("ACTIVATION_CHANGED")
+            batch.append((signal, self._epoch(signal.source)))
+        try:
+            results = await asyncio.gather(*(
+                self._series(signal.source, market, epoch) for signal, epoch in batch
+            ), return_exceptions=True)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise ExtensionError("ACTIVATION_CHANGED") from None
+        snapshot = await asyncio.to_thread(self._snapshot)
+        current, previous, scope = {}, {}, []
+        for (signal, epoch), result in zip(batch, results):
+            if not self._valid(signal, snapshot) or epoch != self._epoch(signal.source):
+                raise ExtensionError("ACTIVATION_CHANGED")
+            if isinstance(result, ExtensionError):
+                raise result
+            if isinstance(result, BaseException):
+                raise ExtensionError("SERVICE_UNAVAILABLE")
+            index = Timeline.build(result["observations"], signal.indicator.configuration["input"])
+            current[signal.signal_id] = index.at(at_ms, at_ms).value
+            if prior_ms is not None and 0 <= prior_ms < at_ms:
+                previous[signal.signal_id] = index.at(prior_ms, at_ms).value
+            scope.append((signal.signal_id, signal.source.instance, epoch))
+        return current, previous, tuple(scope)
 
     async def _check(self, item, epoch):
         snapshot = await asyncio.to_thread(self._snapshot)
