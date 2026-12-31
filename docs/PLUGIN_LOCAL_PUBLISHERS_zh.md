@@ -86,3 +86,34 @@ python $tool verify-local $package --publisher example.research --plugin-id exam
 在干净的隔离配置中，用未加入宿主策略的新发布者完成打包、审批、受限进程调用、更新、权限变更、轮换、历史回退、重启、过期、撤销与恢复。验证错误指纹、篡改、保留 ID、跨渠道接管、缺少收据、过期会话和旧修订均被拒绝。分别列出源码、浏览器、受限进程和安装版证据。正式版默认配置不读取预览收据或预览包。
 
 信任边界覆盖不可信插件包、网络响应和陈旧审核。已取得操作系统用户权限、控制可信桌面会话或拥有完全信任执行权限的代码不在此隔离保证之内。宿主依赖本机时钟和系统凭据库。没有受信的外部时间服务时，无法在主机和系统快照均被回退之后证明实际离线时长。
+
+## Windows 验收记录
+
+2026-12-31 检查 `33864acbad3d73008266d12a7529b1715dc40a04`，Windows 11 x64、Python 3.12.16、Node 24.22.3、Electron 43.3.0。桌面构建使用该提交的文件和项目锁定的 Electron，独立构建采集的摘要见下表。使用本机生成的测试发布者和示例数据，全程未接入真实供应商。
+
+| 证据 | 输入和实际结果 |
+| --- | --- |
+| [授权契约与本机集成](../backend/tests/test_local_publishers.py) | 31 项通过，包括指纹、身份冲突、撤销、版本下限、作用域变更、凭据库不可用、过期、回拨和中断恢复。其他配置中相同的归档和注册表无法代替系统收据 |
+| 第三方数据源 | Windows AppContainer 中运行签名 Python 样例，使用模拟传输及测试凭据。更换目标域名后，原实例请求失效，原密钥和私有目录不能被新授权使用。未重新填写密钥时新域名没有收到请求。到达离线期限后停止服务并清空缓存 |
+| [桌面配置隔离](../frontend/desktop/publisher-preview.test.mjs)与[界面](../frontend/src/features/extensions/__tests__/localPublisher.test.tsx) | 首次创建和重开、已有目录保护、常规配置不变、独立指纹输入、收盘价上限与网络目标对照均通过 |
+| [桌面应用验收](../frontend/scripts/desktop-publisher-smoke.mjs) | 从新目录启动解包版，使用随应用提供的 Python、Windows 系统凭据库和实际插件中心。13 步通过。新预览配置自动分配独立的本地界面端口，重启后沿用原端口。普通配置拒绝独立发布者，预览拒绝篡改包和错误指纹 |
+| 版本与授权 | 同一发布者的均线插件从 0.1.0 升至 0.1.1 后截止时间不变，再回退。0.2.0 将读取窗口从 256 根扩大到 2,048 根，要求重新核验。1.0.0 更换密钥，原授权不沿用 |
+| 重启与清理 | 重启能复用未到期的收据。撤销并再次重启后没有执行。重新核验后使用新的私有目录。完成卸载后逐项检查，6 个测试收据均已从系统凭据库移除 |
+
+复测时在 `frontend` 目录使用本次构建的程序、可运行作者工具的 Python 和已安装的 `playwright-core` 模块目录。输出必须是尚不存在的独立目录。测试创建临时签名材料和新配置，保留验收报告即可，不要发布整个工作目录。
+
+```powershell
+node scripts/desktop-publisher-smoke.mjs --executable $application --python $python --playwright-module $playwright --out $newOutputDirectory
+```
+
+| 本次解包版文件 | SHA-256 |
+| --- | --- |
+| `CandleScope.exe` | `c3b1838bd54ca62bfbdec1f4ac951ca8bbc150a35c28f13a90007117a6459ab2` |
+| `resources/app.asar` | `b94099c5484e60fd1e7776cfef931c8502f67a0ef6cf4a9685ab198ec1540cf3` |
+| `resources/backend/app/official-plugin-trust.json` | `c41f2b9c920baf7b0f5c477eaa3308ccb29a94c534f6cb511d963a5de28bf64d` |
+| 验收样例 `independent.close-average` 0.1.0 | `82dc29bfba7e87d7f1e1ae55b6ee59b87b705cb0acad76ce42b95b7f3c5d184b` |
+| 验收样例 `independent.close-average` 0.1.1 | `80aad693c6b9cd954e9ea9786a4dc1ebbf2697778d92618a5590950f436d4843` |
+| 验收样例 `independent.close-average` 0.2.0 | `f2916304a09c3d5f1e97093d9e4f434f055e9afc19fdfeb1a0f2f94a6d8ac49f` |
+| 验收样例 `independent.close-average` 1.0.0 | `f7cf43dfa3c077e349da0d51a17e4f6cf6f4df8b67b783ebc769d16b0e6095fb` |
+
+每次验收生成临时发布者，摘要仅标识对应的测试文件。本机解包版没有 Windows 代码签名。插件自身的双签名检查保持启用。现有 [Windows 工作流](../.github/workflows/windows-desktop.yml)已接入 PR 和手动运行的安装版检查。本机未执行系统安装器，也未执行远端工作流或 macOS 验收。官方默认准入仍保持不变。
