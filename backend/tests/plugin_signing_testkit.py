@@ -60,6 +60,8 @@ def policy():
             "candlescope.mock-fx-provider",
             "candlescope.paper",
             "candlescope.terminal-workbench",
+            "example.social-data",
+            "example.close-average",
             "local.completed-adapter",
         ]
     )

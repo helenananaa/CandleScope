@@ -21,16 +21,19 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestContext
+from candlescope_plugin_sdk.unified.manifest import INDICATOR, SERIES_PROVIDER
 
 from app.plugins.center.contracts import validate_network_scope
 from app.plugins.center.errors import CorePluginError
 from app.plugins.capabilities.provider.contract import (
     SYMBOL_PROVIDER_KINDS,
     validate_provider_configuration,
+    validate_provider_credentials,
     validate_provider_credential_permissions,
     validate_provider_pairs,
 )
 from app.plugins.capabilities.provider.runtime import PluginProviderRuntime
+from app.plugins.capabilities.series.runtime import ExtensionRuntime, MAX_CONCURRENT
 
 from .host_capabilities import HOST_PERMISSIONS
 from .store import LifecycleError
@@ -53,20 +56,23 @@ MAX_ENTRY_CALLS = 512
 
 
 def entry_calls(contributions, entry_id: str) -> int:
-    """How many calls the providers on ``entry_id`` admit at once: each symbol
-    provider's page gate, and each market channel's gate per market type."""
+    """One shared scalar/indicator gate per entry, plus each symbol page
+    gate and each market channel's gate per market type."""
     total = 0
+    has_extensions = False
     for item in contributions:
         if item.entrypoint_id != entry_id:
             continue
-        if item.kind in SYMBOL_PROVIDER_KINDS:
+        if item.kind in (SERIES_PROVIDER, INDICATOR):
+            has_extensions = True
+        elif item.kind in SYMBOL_PROVIDER_KINDS:
             total += SYMBOL_PAGE_CALLS
         else:
             total += sum(
                 channel["maxConcurrent"] * len(channel["marketTypes"])
                 for channel in item.configuration["channels"]
             )
-    return max(total, 1)
+    return max(total + (MAX_CONCURRENT if has_extensions else 0), 1)
 
 
 @dataclass(frozen=True)
@@ -100,12 +106,18 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
                 raise LifecycleError(
                     f"contribution {item.id} cannot be invoked: {exc.message}"
                 ) from exc
-            configuration = validate_provider_configuration(
-                item.kind,
-                item.configuration,
-                plugin_id=manifest.id,
-                contribution_id=item.id,
-            )
+            if item.kind in (SERIES_PROVIDER, INDICATOR):
+                # The SDK checks the series contract and local dependencies
+                # before any entry starts. Credential policy stays host-owned.
+                configuration = item.configuration
+                if "credentials" in configuration:
+                    configuration["credentials"] = validate_provider_credentials(
+                        configuration["credentials"], plugin_id=manifest.id, contribution_id=item.id
+                    )
+            else:
+                configuration = validate_provider_configuration(
+                    item.kind, item.configuration, plugin_id=manifest.id, contribution_id=item.id,
+                )
             values.append(
                 ProviderContribution(
                     manifest.id,
@@ -118,7 +130,7 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
             )
         contributions = tuple(values)
         validate_provider_pairs(contributions, plugin_id=manifest.id)
-        if contributions:
+        if any(item.kind in SYMBOL_PROVIDER_KINDS for item in contributions):
             # Checked before an upgrade commits: registration would refuse it
             # only after the working version stopped.
             from app.plugins.capabilities.provider.runtime import unregistered_provider_calendars
@@ -163,6 +175,7 @@ class UnifiedProviders:
         self.providers = PluginProviderRuntime(
             invoke=self._invoke, instance=self._instance, registry_source="unified"
         )
+        self.extensions = ExtensionRuntime(self._invoke, self._current_extension, runtime.store.snapshot)
         self.registered: set[str] = set()
         # Removals that outlived the grace; they end once the entries stop.
         self.overdue: set[str] = set()
@@ -188,6 +201,14 @@ class UnifiedProviders:
         # The sidecar that holds the provider's streams, current or not.
         run = self._run(contribution)
         return run.instance if run is not None and self.runtime._alive(run) else None
+
+    def _current_extension(self, contribution, snapshot):
+        package = self.runtime.packages.get(contribution.plugin_id)
+        run = self._run(contribution)
+        if (not self.runtime.safe_mode and package and package["coreReady"]
+                and run and self.runtime._current(run, snapshot=snapshot)):
+            return run.identity.to_wire()
+        return None
 
     async def _invoke(self, contribution, payload: dict[str, Any]) -> dict[str, Any]:
         run = self._run(contribution)
@@ -228,6 +249,9 @@ class UnifiedProviders:
             return
         self.providers.register_plugin(contributions)
         self.registered.add(manifest.id)
+        self.extensions.register(contributions)
+        if not self.providers.has_providers(manifest.id):
+            return
         task = asyncio.create_task(self._refresh(manifest.id))
         self.refreshes.add(task)
         task.add_done_callback(self.refreshes.discard)
@@ -250,6 +274,7 @@ class UnifiedProviders:
         """Drain then unregister a package's providers; never longer than the grace."""
         loop = asyncio.get_running_loop()
         if plugin_id in self.registered:
+            await self.extensions.remove(plugin_id)
             # Overdue until the teardown finishes, also if this wait is cancelled.
             self.overdue.add(plugin_id)
             # Only stream closes still need the network: end every other call.

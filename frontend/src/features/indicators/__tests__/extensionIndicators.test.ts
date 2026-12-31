@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseExtensions, parseSeries, type FieldInput, type IndicatorEntry, type SeriesEntry } from "../../plugins/extensionCatalog.js";
+import { alignObservations, extensionPreset, projectExtension, resolveExtension } from "../extensionIndicators.js";
+import { watchStudies } from "../useExtensionStudies.js";
+
+const market = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" };
+const common = { pluginId: "sample.data", instanceId: "a".repeat(32), credentialRevision: "" };
+const input: FieldInput = { type: "series", source: "daily", field: "count", maxAgeMs: 10000 };
+const source: SeriesEntry = {
+  ...common, id: "daily", kind: "series-provider/1", modes: ["live"],
+  configuration: { title: "Data", fields: [{ id: "count", unit: "posts" }],
+    bindings: [{ ...market, asset: "bitcoin" }], timing: "published", cacheTtlSeconds: 30 },
+};
+const plot: IndicatorEntry = {
+  ...common, id: "mentions", kind: "indicator/1", modes: ["live"],
+  configuration: { title: "Mentions", color: "#336699", plot: "histogram", input },
+};
+
+test("stable references bind only within one active package and instance", () => {
+  const catalog = parseExtensions({ contributions: [source, plot] });
+  const preset = extensionPreset(plot);
+  assert.equal(resolveExtension(preset, catalog)?.source, source);
+  assert.equal(resolveExtension(preset, [plot, { ...source, instanceId: "other" }]), null);
+  assert.equal(resolveExtension(preset, [plot, { ...source, pluginId: "other" }]), null);
+  assert.equal(resolveExtension({ ...preset, language: "pyne", script: "original" }, catalog), null);
+  assert.equal(resolveExtension({ ...preset, kind: "script" }, catalog), null);
+  assert.throws(() => parseExtensions({ contributions: [plot, plot] }));
+  assert.throws(() => parseExtensions({ contributions: [{ ...plot, modes: ["backtest"] }] }));
+  assert.throws(() => parseExtensions({ contributions: [{ ...plot, kind: "indicator/2" }] }));
+  const titled = (title: string) => ({ ...plot, configuration: { ...plot.configuration, title } });
+  assert.equal(parseExtensions({ contributions: [source, titled("📈".repeat(80))] }).length, 2);
+  assert.throws(() => parseExtensions({ contributions: [titled("📈".repeat(81))] }));
+});
+
+test("as-of alignment respects bar open seconds, revision timestamps, zero, expiry and explicit nulls", () => {
+  const row = (event: number, release: number, count: number | null, revision = 1) =>
+    ({ eventTimeMs: event * 1000, availableAtMs: release * 1000, revision, values: { count } });
+  const observations = [
+    row(10, 11, 0), row(10, 12, 4, 2), row(12, 13.001, 9), row(10, 15, 100, 3), row(16, 16, null),
+    row(20, 21, 3),
+  ];
+  const bars = [10, 11, 12, 13, 14, 15, 16, 17, 21, 29, 30].map(time => ({ time }));
+  const actual = alignObservations(bars, observations, input);
+  assert.deepEqual(actual, [[11, 0], [12, 4], [13, 4], [14, 9], [15, 9], [21, 3], [29, 3]]
+    .map(([time, value]) => ({ time, value })));
+  assert.deepEqual(alignObservations(bars.slice(0, 4), observations, input), actual.slice(0, 3));
+  const line = { ...plot, configuration: { ...plot.configuration, plot: "line" as const } };
+  const points = projectExtension(extensionPreset(line), line, actual, null, bars).lines![0]!.data;
+  assert.equal(points.find(p => p.time === 15)?.color, "transparent");
+  assert.equal(points.find(p => p.time === 21)?.color, undefined);
+  assert.equal(projectExtension(extensionPreset(plot), plot, actual, null, bars).lines![0]!.data, actual);
+});
+
+test("a response cannot substitute an asset or publish an observation beyond its reading time", () => {
+  const row = { eventTimeMs: 0, availableAtMs: 1, values: { count: 0 }, revision: 0 };
+  const receipt = { asset: "bitcoin", observedAtMs: 1, observations: [row] };
+  assert.deepEqual(parseSeries(source, market, receipt), receipt);
+  assert.throws(() => parseSeries(source, { ...market, symbol: "ETHUSDT" }, receipt));
+  assert.throws(() => parseSeries(source, market, { ...receipt, asset: "ethereum" }));
+  assert.throws(() => parseSeries(source, market, { ...receipt, observedAtMs: 0 }));
+  assert.throws(() => parseSeries(source, market, { ...receipt, observations: [{ ...row, values: {} }] }));
+});
+
+test("two plots share a read, ticks do not spend vendor credits, disposal fences late results", async () => {
+  const slots = [plot, { ...plot, id: "other" }].map(entry => {
+    const item = extensionPreset(entry);
+    return { item, binding: resolveExtension(item, [source, entry]) };
+  });
+  let finish!: () => void;
+  let calls = 0;
+  let updates = 0;
+  let signal!: AbortSignal;
+  const watcher = watchStudies(market, async (_source, _market, s) => {
+    calls++;
+    signal = s;
+    await new Promise<void>(done => { finish = done; });
+    return { observations: [], asset: "bitcoin", observedAtMs: 1 };
+  });
+  watcher.subscribe(() => { updates++; });
+  for (let i = 0; i < 5; i++) watcher.update(slots, []);
+  assert.equal(calls, 1);
+  watcher.dispose();
+  assert.ok(signal.aborted);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(updates, 0);
+});
+
+test("slow calculation finishes while incoming ticks replace only the queued tail", async () => {
+  const math: IndicatorEntry = { ...plot, configuration: {
+    ...plot.configuration, input: { type: "close", window: 2 },
+  } };
+  const item = extensionPreset(math);
+  const calls: number[][] = [];
+  let finish!: () => void;
+  let updates = 0;
+  const slots = [{ item, binding: resolveExtension(item, [math]) }];
+  const watcher = watchStudies(market, undefined, async (_entry, close) => {
+      calls.push(close);
+      if (calls.length === 1) await new Promise<void>(done => { finish = done; });
+      return close;
+    });
+  watcher.subscribe(() => { updates++; });
+  for (let close = 1; close < 10; close++) {
+    watcher.update(slots, [0, 1, close].map((value, time) =>
+      ({ time, open: 0, high: 10, low: 0, close: value, volume: 1, closed: false })));
+  }
+  assert.deepEqual(calls, [[1, 1]]);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [[1, 1], [1, 9]]);
+  assert.equal(updates, 2);
+  watcher.dispose();
+});
+
+test("adding or editing sibling charts keeps publications and releases the last consumer", async () => {
+  const second = { ...plot, id: "other" };
+  const math: IndicatorEntry = { ...plot, id: "average", configuration: {
+    ...plot.configuration, input: { type: "close", window: 2 },
+  } };
+  const slot = (entry: IndicatorEntry) => {
+    const item = extensionPreset(entry);
+    return { item, binding: resolveExtension(item, [entry, source]) };
+  };
+  const rows = [{ time: 1, open: 1, high: 2, low: 1, close: 2, volume: 1, closed: false }];
+  const reads: AbortSignal[] = [];
+  const calls: AbortSignal[] = [];
+  const watcher = watchStudies(market, async (_entry, _market, signal) => {
+    reads.push(signal);
+    return { asset: "bitcoin", observations: [], observedAtMs: Date.now() };
+  }, async (_entry, close, _params, signal) => {
+    calls.push(signal);
+    return close;
+  });
+  try {
+    watcher.update([slot(plot)], rows);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const receipt = [...watcher.snapshot().values()][0]!;
+    assert.ok(receipt.series);
+    watcher.update([slot(plot), slot(second), slot(math)], rows);
+    assert.deepEqual([...watcher.snapshot().values()], [receipt]);
+    const changed = slot(math);
+    changed.item.params = { period: 3 };
+    watcher.update([slot(second), changed], rows);
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0]!.aborted, false);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]!.aborted, true);
+    assert.deepEqual([...watcher.snapshot().values()], [receipt]);
+    watcher.update([changed], rows);
+    assert.equal(reads[0]!.aborted, true);
+    assert.equal(watcher.snapshot().size, 0);
+    assert.equal(calls.length, 2);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual([...watcher.snapshot().values()][0]!.calculation?.values, [2]);
+  } finally {
+    watcher.dispose();
+  }
+  assert.equal(calls[1]!.aborted, true);
+  assert.equal(watcher.snapshot().size, 0);
+});

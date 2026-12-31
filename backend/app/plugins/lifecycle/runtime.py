@@ -134,7 +134,9 @@ class UnifiedRuntime:
         """The exchange ids a package declares must be free or its own already:
         registration refuses others only after an upgrade stopped the working
         version."""
-        if not contributions:
+        exchanges = {item.configuration["exchange"] for item in contributions
+                     if item.kind == "symbol-provider/2"}
+        if not exchanges:
             return
         from app.exchanges.registry import bootstrap_default_adapters
 
@@ -148,7 +150,7 @@ class UnifiedRuntime:
                 owned.add(provider.id)
         taken = sorted(
             exchange
-            for exchange in {item.configuration["exchange"] for item in contributions}
+            for exchange in exchanges
             if exchange not in owned and registry.has(exchange)
         )
         if taken:
@@ -265,9 +267,15 @@ class UnifiedRuntime:
             )
         host_grants = set()
         if manifest.host_api_version >= 2:
+            from candlescope_plugin_sdk.unified.series import CLOSE_PERMISSION
+
             # ADR-PLUGIN-001 P3: provider contributions and the capabilities
             # they spend through the host (network, keys).
             host_grants = set(manifest.permissions) & set(HOST_PERMISSIONS)
+            # This scope authorizes only input to the bounded indicator call.
+            # It is never minted as a general-purpose host.call handle.
+            if CLOSE_PERMISSION in manifest.permissions:
+                host_grants.add(CLOSE_PERMISSION)
             unsupported = set(manifest.permissions) - host_grants - {CHART_PERMISSION}
             if unsupported:
                 raise LifecycleError(

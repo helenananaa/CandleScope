@@ -66,6 +66,7 @@ export const RUN = [
   { flag: "--interval-admission", fixture: "interval-admission-browser.html" },
   { flag: "--market-health", fixture: "market-health-browser.html" },
   { flag: "--indicator-flow", fixture: "indicator-flow-browser.html" },
+  { flag: "--plugin-studies", fixture: "plugin-studies-browser.html" },
   { flag: "--annotation-tools", fixture: "annotation-tools-browser.html" },
   { flag: "--range-measure", fixture: "range-measure-browser.html" },
   { flag: null, fixture: "frontend-script-browser.html" },

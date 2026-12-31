@@ -167,6 +167,7 @@ import type {
 export { buildIndicatorRangeLifecycleKey } from "./indicatorRangeLifecycle.js";
 
 export interface UseIndicatorRuntimeOptions {
+  liveExtensions?: boolean;
   marketSupport?: import("./marketStudySettings.js").StudyMarketSupport;
   seriesIdentity?: KlineSeriesIdentityInput;
   autoAddVolume?: boolean;
@@ -3507,6 +3508,7 @@ export function useIndicatorRuntime(
   }), [colorPreview, displayIndicators, paneData, visibleOutputState]);
 
   const extended = useChartStudies(view, definitions, {
+    liveExtensions: options.liveExtensions === true,
     marketSupport:options.marketSupport,
     market:liveStudyMarket, getRange:getCurrentVisibleRange,
     bars: chartData, source: options.marketData?.view.seriesStore ?? null, scope:hydrationScope,

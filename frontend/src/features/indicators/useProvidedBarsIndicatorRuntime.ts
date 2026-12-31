@@ -93,6 +93,9 @@ function normalizedScriptLanguage(indicator: IndicatorDefinition): string {
 export function providedBarsIndicatorSupport(
   indicator: IndicatorDefinition,
 ): ProvidedBarsIndicatorSupport {
+  if (indicator.kind === "plugin") {
+    return { supported: false, reason: t("unified.series.liveOnly") };
+  }
   if (studySpec(indicator)) return { supported: true, reason: null };
   const local = {
     ...stripIndicatorRuntimeFields(indicator),

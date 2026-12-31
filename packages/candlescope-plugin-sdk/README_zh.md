@@ -2,6 +2,10 @@
 
 [English](README.md)
 
+**实时图表扩展**　参阅[数值序列与指标接入说明](../../docs/PLUGIN_LIVE_STUDIES_zh.md)和
+[完整字段与 Python 示例](docs/live-studies.md)。请搭配本分支的宿主与 SDK 使用，
+可用范围以接入说明为准。[公共扩展平台总设计](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md)还包含未交付能力。
+
 统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器；
 `candlescope_plugin_sdk.unified` 仍只提供不执行代码的元数据与依赖契约。
 使用方法和本批限制见 [运行指南](../../backend/app/plugins/lifecycle/README_zh.md)。

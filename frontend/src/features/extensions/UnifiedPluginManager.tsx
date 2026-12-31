@@ -5,6 +5,7 @@ import { Badge, Button, Checkbox, Field, FileDrop, InlineAlert, Select } from ".
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
+import { ExtensionPreview } from "../plugins/ExtensionPreview.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 
@@ -181,6 +182,9 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           : <Badge tone={plugin.desired.enabled ? "success" : "neutral"}>{t(plugin.desired.enabled ? "extensions.enabled" : "extensions.disabled")}</Badge>}
         {plugin.desired.development && <Badge tone="warning">{t("unified.development")}</Badge>}</header>
       {plugin.error && <InlineAlert tone="danger">{problem(plugin.error)}</InlineAlert>}
+      {plugin.desired.enabled && plugin.manifest?.contributions?.some(item =>
+        item.kind === "series-provider/1" || item.kind === "indicator/1"
+      ) && <ExtensionPreview pluginId={plugin.id} />}
       <dl className="extension-realms">{plugin.entries.map((entry) => <div key={entry.id}>
         <dt>{realmNames[entry.kind] ?? (entry.kind === "sandbox-view" ? t("plugin.host.sandboxOpaque") : t("plugin.runtime"))}</dt>
         <dd>{entry.observed.length ? entry.observed.map((item) => `${statuses[item.state] ?? item.state} · ${item.identity.version}`).join(" / ")

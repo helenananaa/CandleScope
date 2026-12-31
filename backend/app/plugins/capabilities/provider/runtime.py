@@ -1101,6 +1101,11 @@ class PluginProviderRuntime:
             if item.kind in MARKET_PROVIDER_KINDS
         }
         if not symbols and not markets:
+            # A scalar series can need credentials without owning an exchange.
+            # The same clear_plugin teardown releases them after the last call.
+            sources = provider_sources(plugin_id, values)
+            if sources:
+                register_plugin_sources(plugin_id, sources)
             return
         if plugin_id in self._plugins:
             raise ValueError(f"provider plugin is already registered: {plugin_id}")

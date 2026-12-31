@@ -234,6 +234,7 @@ STAGES = {
         "test_plugin_bundle_v2.py", "test_unified_damaged_packages.py",
         "test_bundled_script_seed.py", "test_script_runtime_bases.py",
         "test_unified_providers.py", "test_plugin_provider_credentials.py",
+        "test_unified_extensions.py",
         "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",
         "test_platform_marketplace_migration.py", "test_plugin_center.py",
         "test_plugin_github_import_v3.py", "test_plugin_integration_gateway_v2.py",

@@ -552,11 +552,11 @@ function LiveChartCell({
     ? livePluginChartSource(pluginStore, liveSourceSession.symbol, liveSourceSession.interval) : null,
     [pluginStore, liveSourceSession.symbol, liveSourceSession.interval]);
   const pluginChartId = `${workspaceId}:${cell.id}`;
-  usePluginChartSource(pluginChartId, livePluginContext && !sourceMarketData.view.loading && !sourceMarketData.view.error
+  const pluginInputReady = livePluginContext && !sourceMarketData.view.loading && !sourceMarketData.view.error
     && !sourceMarketData.view.meta.optimistic && sourceMarketData.view.meta.status === "ready"
     && sourceMarketData.view.meta.seriesKey === pluginStore?.seriesKey
-    && pluginStore?.seriesKey === buildSeriesWindowKey(liveSourceSession)
-    ? pluginChartSource : null);
+    && pluginStore?.seriesKey === buildSeriesWindowKey(liveSourceSession);
+  usePluginChartSource(pluginChartId, pluginInputReady ? pluginChartSource : null);
 
 
   const workTier = obscured ? "hidden" : active ? "focused" : "visible-secondary";
@@ -666,6 +666,7 @@ function LiveChartCell({
   );
 
   const indicators = useChartIndicatorRuntime({
+    liveExtensions: pluginInputReady,
     marketSupport: advancedMarketData.view.metricCapabilities,
     chart: chartIndicatorSelection(backendSyntheticSourceFor(liveReferenceSource), sourceMarketData.view.seriesStore, combinedSettings),
     // Workspace schema v8 persists an explicit indicator list for every cell.

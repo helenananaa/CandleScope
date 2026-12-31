@@ -53,7 +53,7 @@ v1 脚本运行时和 Platform v2 生命周期已删除，结果见 §8。
 | `entries` | 1–32 个入口，入口 ID 在包内唯一，共用包版本与安装状态 |
 | `dependencies` | 其他插件 ID → 精确版本；最多 32 个，不允许自依赖 |
 | `permissions` | 最多 64 个唯一的版本化 capability ID；仅为声明，不产生权限句柄。版本 2 里可写成 `{"id", "scope"}` 带范围 |
-| `contributions` | 仅版本 2：最多 16 个 `{id, kind, entryId, configuration}`，`kind` 为 `symbol-provider/2` 或 `market-data-provider/2`，目标必须是同包的 sidecar |
+| `contributions` | 仅版本 2，最多 16 个 `{id, kind, entryId, configuration}`，目标必须是同包的 sidecar。支持 `symbol-provider/2`、`market-data-provider/2` 和 [#1038 的实时序列与指标](PLUGIN_LIVE_STUDIES_zh.md) |
 
 版本 2 的包在审核里列出请求的权限和提供的贡献。激活确认要写出它们的摘要
 （`<trust>:<包摘要>:capabilities:<摘要>`），所以没有展示过它们的客户端无法授予。

@@ -1,0 +1,126 @@
+"""Opt-in Windows path: Chrome, guarded HTTP, two signed AppContainer sidecars.
+
+Only prices, vendor transport and credential vault are fixtures. Run with
+CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER=1 after installing frontend dependencies.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+import socket
+import sys
+from pathlib import Path
+
+import pytest
+import uvicorn
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from app.data_sources import credentials
+from app.plugins.capabilities.gateway.network import PinnedHttpResponse
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle import build_package
+from app.plugins.security.management import LocalManagementGuard
+from tests.test_plugin_provider_credentials import KEY, _key_store, _Transport
+from tests.plugin_signing_testkit import sign_fixture
+from tests.test_unified_providers import EXAMPLES, SDK, approve, owner
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.usefixtures("signed_plugin_host")
+@pytest.mark.anyio
+async def test_browser_signed_studies(tmp_path, record_property):
+    days = []
+    for i in range(96):
+        t = (1_704_067_200 + i * 86400) * 1000
+        index = {0: 0, 2: None, 95: 63}.get(i, round(55 + 22 * math.sin(i / 6) + 7 * math.sin(i)))
+        days.append({"periodEnd": t, "published": t + 1000, "index": index,
+                     "posts": 100 + (i * 17) % 91 + 400 * (i % 11 == 0), "revision": 1})
+    reply = PinnedHttpResponse(200, (("content-type", "application/json"),), json.dumps({"days": days}).encode())
+    vendor = _Transport(reply, reply)
+    async with owner(tmp_path, vendor) as runtime:
+        for name in ("social-data", "close-average"):
+            output = tmp_path / f"{name}.cspkg"
+            package = build_package(EXAMPLES / name, output, python_sdk=SDK, signer=sign_fixture)
+            record_property(f"{name}_content", package.content_sha256)
+            approve(runtime.store, output)
+        await runtime.reconcile()
+        assert not runtime.errors
+        try:
+            keys, _ = _key_store(tmp_path)
+            keys.save("example.social-data:series.social", "apiKey", KEY)
+            result = await _run_browser(tmp_path / "browser", runtime)
+            assert result["tickCalls"] == len(result["tickMs"]) == 3
+            for key in ("previewMs", "firstAverageMs", "tickMs", "tickCalls", "requests"):
+                record_property(key, result[key])
+            record_property("vendorRequests", len(vendor.requests))
+            ext = runtime.providers.extensions
+            assert not await ext.catalog()
+            assert not ext._running and not ext._reads and not ext._cache
+            assert len(vendor.requests) == 2
+            assert all(dict(req.headers)["authorization"] == f"Bearer {KEY}" for req in vendor.requests)
+        finally:
+            credentials.activate(None)
+
+
+async def _run_browser(output, runtime):
+    dist = output / "dist"
+    dist.mkdir(parents=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        guard = LocalManagementGuard([origin])
+        app = FastAPI(docs_url=None, openapi_url=None)
+        app.state.unified_plugin_runtime = runtime
+        app.state.unified_management_guard = guard
+        base = "/api/v2/plugins/manage/unified"
+        for route in create_unified_router().routes:
+            if route.path in {base + "/extensions", base + "/extensions/read", base + "/change"}:
+                app.router.routes.append(route)
+        app.mount("/", StaticFiles(directory=dist))
+        headers = guard.trusted_headers()
+        session = {
+            "origin": origin,
+            "session": {
+                "sessionToken": headers["X-CandleScope-Plugin-Session"],
+                "csrfToken": headers["X-CandleScope-CSRF"],
+                "revision": runtime.store.snapshot()["revision"],
+            },
+        }
+        server = uvicorn.Server(uvicorn.Config(
+            app, log_level="error", lifespan="off", access_log=False, ws="none",
+        ))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if task.done():
+                        await task
+                        pytest.fail("Test server stopped during startup")
+                    await asyncio.sleep(0.01)
+            process = await asyncio.create_subprocess_exec(
+                "node", "scripts/frontend-script-integration.mjs", "--plugin-studies", "--out", str(output),
+                cwd=Path(__file__).resolve().parents[2] / "frontend",
+                env={**os.environ, "CANDLESCOPE_STUDY_TEST_SESSION": json.dumps(session),
+                     "CANDLESCOPE_TEST_CHECK_TIMEOUT_MS": "120000"},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            )
+            try:
+                logs, _ = await asyncio.wait_for(process.communicate(), 240)
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+            assert process.returncode == 0, logs.decode(errors="replace")[-3000:]
+            receipt = json.loads((output / "result.json").read_bytes())
+            assert receipt["passed"] and not receipt["exceptions"]
+            assert not receipt["remainingWorkers"]
+            return receipt["result"]["result"]["value"]
+        finally:
+            server.should_exit = True
+            await task

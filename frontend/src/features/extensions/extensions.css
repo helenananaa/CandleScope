@@ -8,6 +8,11 @@
 .extension-manager-head p { max-width: 72ch; margin: 0; color: var(--text-secondary); font-size: var(--font-size-sm); }
 .extension-toolbar { display: grid; gap: var(--space-3); }
 .extension-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.extension-series { display: grid; gap: var(--space-2); min-width: 0; }
+.extension-series .extension-actions { align-items: flex-end; }
+.extension-series .extension-actions > :first-child { min-width: 0; flex: 1 1 230px; }
+.extension-series [role="status"] { display: grid; gap: var(--space-2); }
+.extension-series small { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .extension-review, .extension-item { display: grid; gap: var(--space-3); padding: 14px; border: 1px solid var(--border-subtle); border-radius: var(--radius-md); background: var(--surface-0); overflow-wrap: anywhere; }
 .extension-review { border-color: color-mix(in srgb, var(--accent-blue) 55%, var(--border-subtle)); }
 .extension-review > p { margin: 0; color: var(--text-secondary); font-size: var(--font-size-sm); }

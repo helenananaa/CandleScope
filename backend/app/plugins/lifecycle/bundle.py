@@ -327,7 +327,8 @@ def verify_package(path: Path | str) -> VerifiedPackage:
 
 
 def build_package(
-    source: Path | str, destination: Path | str, *, signer: BundleSigner | None = None
+    source: Path | str, destination: Path | str, *, signer: BundleSigner | None = None,
+    python_sdk: Path | None = None,
 ) -> VerifiedPackage:
     """Build candidate bytes outside the source tree, without executing.
 
@@ -343,20 +344,35 @@ def build_package(
         raise PackageError("package output must be outside its source directory")
     if destination.exists() or is_link(destination):
         raise PackageError("package output already exists")
+    roots = [(source, "")]
+    if python_sdk is not None:
+        if is_link(python_sdk) or not (python_sdk / "__init__.py").is_file():
+            raise PackageError("Python SDK source is unavailable")
+        if destination.resolve().is_relative_to(python_sdk.resolve()):
+            raise PackageError("package output must be outside its SDK directory")
+        roots.append((python_sdk, "candlescope_plugin_sdk/"))
     files = []
-    for scanned, path in enumerate(source.rglob("*"), 1):
-        if scanned > MAX_FILES * 2:
-            raise PackageError("source tree exceeds its path budget")
-        if is_link(path):
-            raise PackageError("package source must not contain symlinks")
-        if path.is_dir():
-            continue
-        name = package_path(path.relative_to(source).as_posix())
-        if name == "bundle.json" or not path.is_file():
-            raise PackageError("source contains a generated envelope or non-file asset")
-        files.append((name, path))
-        if len(files) >= MAX_FILES:
-            raise PackageError("too many source files")
+    for directory, prefix in roots:
+        for scanned, path in enumerate(directory.rglob("*"), 1):
+            if scanned > MAX_FILES * 2:
+                raise PackageError("source tree exceeds its path budget")
+            if is_link(path):
+                raise PackageError("package source must not contain symlinks")
+            relative = path.relative_to(directory)
+            if python_sdk is not None and not prefix and relative.parts[0].casefold() in (
+                "candlescope_plugin_sdk", "candlescope_plugin_sdk.py",
+            ):
+                raise PackageError("package already supplies candlescope_plugin_sdk")
+            if path.is_dir():
+                continue
+            if prefix and ("__pycache__" in relative.parts or path.suffix not in {".py", ".json"}):
+                continue
+            name = package_path(prefix + relative.as_posix())
+            if name == "bundle.json" or not path.is_file():
+                raise PackageError("source contains a generated envelope or non-file asset")
+            files.append((name, path))
+            if len(files) >= MAX_FILES:
+                raise PackageError("too many source files")
     files.sort(key=lambda item: item[0])
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(

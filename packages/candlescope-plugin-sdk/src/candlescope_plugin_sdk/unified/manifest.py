@@ -21,7 +21,11 @@ MAX_API_VERSION = 2
 SUPPORTED_API_VERSIONS = frozenset({1, 2})
 # Capabilities a contribution can offer the host. The host validates each
 # configuration against its own contract.
-CONTRIBUTION_KINDS = frozenset({"symbol-provider/2", "market-data-provider/2"})
+SERIES_PROVIDER = "series-provider/1"
+INDICATOR = "indicator/1"
+CONTRIBUTION_KINDS = frozenset({
+    "symbol-provider/2", "market-data-provider/2", SERIES_PROVIDER, INDICATOR,
+})
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
 )
@@ -349,6 +353,12 @@ class Manifest:
         sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
         if any(item.entry_id not in sidecars for item in contributions):
             raise ManifestError("contribution must target a sidecar entry in the same package")
+        if "indicator.input/1" in permissions or any(
+            item.kind in (SERIES_PROVIDER, INDICATOR) for item in contributions
+        ):
+            from .series import validate_extensions
+
+            validate_extensions(contributions, permissions, self.permission_scope)
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))

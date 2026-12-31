@@ -11,6 +11,8 @@ import ipaddress
 import re
 from typing import Any
 
+from candlescope_plugin_sdk.unified.manifest import SERIES_PROVIDER
+
 from app.plugins.center.contract_helpers import _bounded_int, _exact_keys, _fail
 
 _DOMAIN = re.compile(
@@ -610,7 +612,7 @@ def _validate_market_provider_configuration(
         "sourceQuality": normalized_quality,
     }
     if "credentials" in config:
-        result["credentials"] = _validate_provider_credentials(
+        result["credentials"] = validate_provider_credentials(
             config["credentials"], plugin_id=plugin_id, contribution_id=contribution_id
         )
     if "quotas" in config:
@@ -620,7 +622,7 @@ def _validate_market_provider_configuration(
     return result
 
 
-def _validate_provider_credentials(
+def validate_provider_credentials(
     value: Any, *, plugin_id: str, contribution_id: str
 ) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not 1 <= len(value) <= 4:
@@ -863,13 +865,13 @@ def validate_provider_credential_permissions(
     declared = [
         (contribution, credential)
         for contribution in contributions
-        if contribution.kind in MARKET_PROVIDER_KINDS
+        if contribution.kind in MARKET_PROVIDER_KINDS or contribution.kind == SERIES_PROVIDER
         for credential in contribution.configuration.get("credentials", ())
     ]
     if not declared:
         if "secrets.use" in requests:
             _fail(
-                "secrets.use is only for credentials a market-data-provider/2 declares",
+                "secrets.use is only for credentials a market-data-provider/2 or series-provider/1 declares",
                 plugin_id=plugin_id,
                 contribution_id=contributions[0].id if contributions else "permissions",
             )

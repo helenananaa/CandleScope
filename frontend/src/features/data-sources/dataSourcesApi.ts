@@ -161,6 +161,9 @@ async function request(path: string, method: "GET" | "POST", userAction?: string
     const retry = error && count(error.retryAfterSeconds) ? error.retryAfterSeconds : null;
     throw new DataSourceApiError(code, retry);
   }
+  if (userAction === "save" || userAction === "remove") {
+    globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
+  }
   return value;
 }
 

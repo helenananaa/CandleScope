@@ -1,0 +1,136 @@
+"""Public contracts for scalar sources and native chart indicators (ADR-PLUGIN-003).
+
+Only the unified manifest is needed for discovery. A field projection runs in
+the host and never forwards the chart to the sidecar that owns the data.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from .manifest import INDICATOR, SERIES_PROVIDER, ManifestError, _object, _text, identifier
+
+CLOSE_PERMISSION = "indicator.input/1"
+CLOSE_SCOPE = {"data": "live-close"}
+MAX_WINDOW = 2048
+MAX_OBSERVATIONS = 4096
+
+
+def _integer(value: Any, label: str, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ManifestError(f"{label} must be an integer in [{low}, {high}]")
+    return value
+
+
+def _list(value: Any, label: str, limit: int) -> list:
+    if not isinstance(value, list) or not 1 <= len(value) <= limit:
+        raise ManifestError(f"{label} must contain 1 to {limit} items")
+    return value
+
+
+def _label(value: Any, label: str) -> str:
+    value = _text(value, label, 80)
+    if not value.isprintable():
+        raise ManifestError(f"{label} must be printable")
+    return value
+
+
+def _source(config: dict) -> set[str]:
+    _object(config, {"title", "fields", "bindings", "timing", "cacheTtlSeconds"},
+            {"credentials"}, SERIES_PROVIDER)
+    _label(config["title"], "series title")
+    _integer(config["cacheTtlSeconds"], "cacheTtlSeconds", 5, 86_400)
+    if config["timing"] not in ("published", "period-end"):
+        raise ManifestError("series timing must be published or period-end")
+    fields: set[str] = set()
+    for field in _list(config["fields"], "fields", 16):
+        _object(field, {"id", "unit"}, set(), "field")
+        field_id = identifier(field["id"], "field id")
+        _label(field["unit"], "field unit")
+        if field_id in fields:
+            raise ManifestError("duplicate series field")
+        fields.add(field_id)
+    markets = set()
+    for binding in _list(config["bindings"], "bindings", 128):
+        _object(binding, {"exchange", "marketType", "symbol", "asset"}, set(), "binding")
+        for key, value in binding.items():
+            _label(value, key)
+        market = (binding["exchange"], binding["marketType"], binding["symbol"])
+        if market in markets:
+            raise ManifestError("ambiguous series binding")
+        markets.add(market)
+    return fields
+
+
+def _indicator(config: dict, entry: str, sources: dict) -> bool:
+    """Whether the calculation needs an explicit live close input grant."""
+    _object(config, {"title", "plot", "color", "input"}, {"parameters"}, INDICATOR)
+    _label(config["title"], "indicator title")
+    if config["plot"] not in ("line", "histogram"):
+        raise ManifestError("indicator plot must be line or histogram")
+    if not isinstance(config["color"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", config["color"]):
+        raise ManifestError("indicator color must be #rrggbb")
+    spec = config["input"]
+    if not isinstance(spec, dict):
+        raise ManifestError("indicator input must be an object")
+    if spec.get("type") == "series":
+        _object(spec, {"type", "source", "field", "maxAgeMs"}, set(), "series input")
+        _integer(spec["maxAgeMs"], "maxAgeMs", 1, 366 * 86_400_000)
+        source = sources.get(identifier(spec["source"], "source"))
+        field = identifier(spec["field"], "field")
+        if not source or source[0] != entry or field not in source[1]:
+            raise ManifestError("indicator needs a declared series field on the same entry")
+        if "parameters" in config:
+            raise ManifestError("field projections do not accept parameters")
+        return False
+    if spec.get("type") != "close":
+        raise ManifestError("unsupported indicator input")
+    _object(spec, {"type", "window"}, set(), "close input")
+    _integer(spec["window"], "indicator window", 1, MAX_WINDOW)
+    if "parameters" in config:
+        names = set()
+        for param in _list(config["parameters"], "parameters", 8):
+            _object(param, {"key", "label", "min", "max", "default"}, set(), "integer parameter")
+            key = identifier(param["key"], "parameter key")
+            if not re.fullmatch("[a-z][a-z0-9]{0,31}", key) or key in names or key in (
+                "constructor", "prototype",
+            ):
+                raise ManifestError("invalid or duplicate parameter key")
+            names.add(key)
+            _label(param["label"], "parameter label")
+            low = _integer(param["min"], "parameter minimum", -1_000_000, 1_000_000)
+            high = _integer(param["max"], "parameter maximum", low, 1_000_000)
+            _integer(param["default"], "parameter default", low, high)
+    return True
+
+
+def validate_extensions(contributions, permissions, permission_scope) -> None:
+    sources = {
+        item.id: (item.entry_id, _source(item.configuration))
+        for item in contributions if item.kind == SERIES_PROVIDER
+    }
+    calculations = set()
+    acquisition = set()
+    for item in contributions:
+        if item.kind != INDICATOR:
+            acquisition.add(item.entry_id)
+        elif _indicator(item.configuration, item.entry_id, sources):
+            calculations.add(item.entry_id)
+    if calculations & acquisition:
+        raise ManifestError("close calculations require a separate entry")
+    if calculations:
+        if CLOSE_PERMISSION not in permissions or permission_scope(CLOSE_PERMISSION) != CLOSE_SCOPE:
+            raise ManifestError("close indicators require indicator.input/1 scoped to live-close")
+        # Sidecars of one package share a private directory. Until the host
+        # can isolate that storage, do not mix chart inputs with network access.
+        if set(permissions) != {CLOSE_PERMISSION}:
+            raise ManifestError("live-close cannot be combined with other permissions")
+    elif CLOSE_PERMISSION in permissions:
+        raise ManifestError("indicator.input/1 requires a close calculation")
+    if sources and "network.connect/1" in permissions:
+        # The v2 gateway scopes credentials and destinations to a package.
+        # Never implicitly grant a second provider access to its sibling's key.
+        if len(sources) != 1 or len(acquisition) != 1 or any(
+            item.kind not in (SERIES_PROVIDER, INDICATOR) for item in contributions
+        ):
+            raise ManifestError("networked series require one dedicated provider per package")

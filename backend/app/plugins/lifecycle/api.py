@@ -334,24 +334,45 @@ def create_unified_router():
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @router.post("/manage/unified/extensions")
+    async def extensions(request: Request):
+        runtime = await _runtime(request, background=True)
+        if await _body(request):
+            raise HTTPException(400, "Unexpected extension filter")
+        return {"contributions": await runtime.providers.extensions.catalog()}
+
+    @router.post("/manage/unified/extensions/read")
+    async def read_extension(request: Request):
+        from app.plugins.capabilities.series.contract import ExtensionError
+
+        runtime = await _runtime(request, background=True)
+        body = await _body(request, max_bytes=128 * 1024)
+        try:
+            return await while_connected(request, runtime.providers.extensions.query(body))
+        except ExtensionError as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+
     @router.post("/manage/unified/invoke-chart")
     async def invoke_chart(request: Request):
         runtime = await _runtime(request, background=True)
         body = await _body(request)
         if set(body) != {"target", "scope", "bars", "input"}:
             raise HTTPException(400, "Invalid chart computation")
+        try:
+            return await while_connected(request, runtime.compute_chart(
+                body["target"], body["scope"], body["bars"], body["input"]
+            ))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(409, str(exc)) from exc
 
+    async def while_connected(request, operation):
         # A renderer losing the chart cancels the HTTP request. Stop awaiting
         # that entry when the connection closes, including on window teardown.
         async def disconnect():
             while (await request.receive())["type"] != "http.disconnect":
                 pass
 
-        job = asyncio.create_task(
-            runtime.compute_chart(
-                body["target"], body["scope"], body["bars"], body["input"]
-            )
-        )
+        job = asyncio.create_task(operation)
         gone = asyncio.create_task(disconnect())
         try:
             done, _ = await asyncio.wait(
@@ -360,10 +381,8 @@ def create_unified_router():
             if gone in done:
                 return Response(status_code=499)
             if job.cancelled():
-                raise LifecycleError("Chart computation was revoked")
+                raise HTTPException(409, "Chart computation was revoked")
             return job.result()
-        except (ValueError, TypeError) as exc:
-            raise HTTPException(409, str(exc)) from exc
         finally:
             for task in (job, gone):
                 if not task.done():

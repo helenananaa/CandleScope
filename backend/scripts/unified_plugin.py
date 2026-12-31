@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from plugin_sdk_isolation import pin_in_repo_plugin_sdk
+from plugin_sdk_isolation import SDK_SOURCE, pin_in_repo_plugin_sdk
 
 pin_in_repo_plugin_sdk(Path(__file__).resolve().parents[1])
 
@@ -45,6 +45,10 @@ def main(argv=None) -> int:
     build.add_argument("output", type=Path)
     build.add_argument("--key", type=Path)
     build.add_argument("--publisher")
+    build.add_argument(
+        "--include-python-sdk", action="store_true",
+        help="bundle the in-repository Python SDK beside the sidecar, without modifying its source tree",
+    )
     inspect = commands.add_parser("inspect")
     inspect.add_argument("package", type=Path)
     for name in ("stage", "review", "list", "activate", "disable", "uninstall"):
@@ -82,7 +86,10 @@ def main(argv=None) -> int:
                 if args.key
                 else None
             )
-            result = build_package(args.source, args.output, signer=signer).review()
+            result = build_package(
+                args.source, args.output, signer=signer,
+                python_sdk=SDK_SOURCE / "candlescope_plugin_sdk" if args.include_python_sdk else None,
+            ).review()
         elif args.command == "verify":
             package = verify_package(args.package)
             PluginTrust.load(args.trust_policy).admit(package)
