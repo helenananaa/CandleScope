@@ -140,6 +140,13 @@ export async function checkAnnotationTools() {
     });
     await settle();
     const inFront = await sampleLine();
+    const blur = async () => {
+      await act(async () => { window.dispatchEvent(new Event("blur")); });
+      await settle();
+    };
+    const beforeBlur = layerDoc();
+    await blur();
+    assert(layerDoc() === beforeBlur && await sampleLine() === inFront, "Idle blur changed the drawing");
     const layers = host.querySelector<HTMLButtonElement>(".drawing-object-trigger")!;
     const layerKey = async (element: HTMLElement, key: string, ctrlKey = false) => {
       await act(async () => { element.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true })); });
@@ -194,6 +201,10 @@ export async function checkAnnotationTools() {
     await click(650, 215);
     await press("Escape");
     assert(saved().length === 0, "Esc committed a path draft");
+    await selectTool("path-line");
+    await click(460, 130); await click(525, 180);
+    await blur();
+    assert(saved().length === 0, "Losing focus committed a path draft");
     for (const variant of ["path-line", "path-arrow"] as const) {
       await selectTool(variant);
       if (variant === "path-line") {

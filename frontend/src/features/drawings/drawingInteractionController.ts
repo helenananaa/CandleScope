@@ -4647,7 +4647,11 @@ export function useDrawing({
       && (overlayDragEntityDraftRef.current !== null
         || overlayDragPrimitiveRef.current !== null
         || dynamicOwnershipSessionRef.current !== null);
-    multiSelection.cancelDrag();
+    const cancelledGroupDrag = multiSelection.cancelDrag();
+    const needsStaticRestore = cancelledGroupDrag || draggingRef.current !== null
+      || overlayDragOriginalRef.current !== null || activeOverlayEntityIdRef.current !== null
+      || previewRef.current !== null || previewEntityRef.current !== null
+      || isDrawingFreehandRef.current || currentFreehandRef.current !== null || freehandDraftRef.current !== null;
     cancelActiveDrawingMove();
     cancelActiveFreehandStroke();
     removePreview();
@@ -4657,8 +4661,15 @@ export function useDrawing({
       releaseOverlayDrag(true, false);
       retainDynamicOverlayUntilPaint(null);
     } else {
-      cancelDynamicPaintHandoff();
-      releaseOverlayDrag(true);
+      const cancelledHandoff = cancelDynamicPaintHandoff();
+      if (needsStaticRestore || cancelledHandoff) {
+        releaseOverlayDrag(true);
+      } else {
+        // A window blur reaches every pane, even when no gesture owns a
+        // drawing. Hover cleanup above is already queued. Releasing an idle
+        // drag would apply series options and restyle every loaded point.
+        dynamicOverlayControllerRef.current?.flush();
+      }
     }
   }, [cancelActiveDrawingMove, cancelActiveFreehandStroke, cancelDynamicPaintHandoff, clearHoverFeedback, handleMouseUp, interactionSurfaceMode, multiSelection, releaseOverlayDrag, removePreview, retainDynamicOverlayUntilPaint]);
 
