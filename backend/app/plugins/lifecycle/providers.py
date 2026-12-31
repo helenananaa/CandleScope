@@ -89,6 +89,7 @@ class ProviderContribution:
     # sidecar, never to one that replaced it (an upgrade, or a restart after a
     # dependency changed with the same digest and generation).
     instance: str = ""
+    isolation_id: str | None = None
 
 
 def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
@@ -238,10 +239,12 @@ class UnifiedProviders:
         return result
 
     async def register(self, manifest) -> None:
+        local = self.runtime.packages.get(manifest.id, {}).get("localPublisher")
         contributions = tuple(
             replace(
                 item,
                 instance=self.runtime.running[(manifest.id, item.entrypoint_id)].instance,
+                isolation_id=local["isolationId"] if local else None,
             )
             for item in provider_contributions(manifest)
         )

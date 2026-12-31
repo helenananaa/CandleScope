@@ -14,6 +14,40 @@ The second example uses a **fictional service** on `signals.example.com`. Its te
 the HTTP transport. Do not send a real key there. For a real vendor, change the endpoint,
 bindings, field mapping, permission scopes and credential destinations together.
 
+## Independent publisher preview
+
+Launch the matching desktop application with `--publisher-preview` for a separate
+profile. It keeps its own application data, plugin store and system approval receipts.
+The ordinary desktop still requires build-pinned publishers. A preview installation
+does not enroll a key into the official policy or marketplace.
+
+Create your sources outside this checkout with the backend Python environment.
+Choose new paths in a private directory. Keep the unencrypted signing key outside
+the source tree and out of version control. Reuse it for subsequent releases.
+
+```sh
+tool=backend/scripts/unified_plugin.py
+python "$tool" scaffold ../my-study --plugin-id example.live-average --name "Live average"
+python "$tool" keygen --key ../publisher.plugin-signing.key --public ../publisher.pub
+python "$tool" build ../my-study ../average.cspkg --include-python-sdk \
+  --key ../publisher.plugin-signing.key --publisher example.research
+python "$tool" verify-local ../average.cspkg --publisher example.research \
+  --plugin-id example.live-average --fingerprint "$INDEPENDENT_FINGERPRINT"
+```
+
+Use `--template social-data` to start with the HTTP source. Share the publisher ID,
+plugin ID and full `hybrid1:` fingerprint from key generation over a separate trusted
+channel. Installers must check those values independently. The verifier compares
+the supplied values without installing the package. A key bundled with an archive
+cannot establish trust on its own.
+
+Review and explicitly approve each release in Settings → Plugins. An unchanged
+scope and key retain the original 30-day deadline. Rotation, scope changes, expiry
+or revocation require a new fingerprint check and fresh storage. A plugin cannot
+inherit the previous credentials when its destination changes. Review a previous
+release to roll back. See the [local approval design](../../../docs/PLUGIN_LOCAL_PUBLISHERS_zh.md)
+for the recovery rules and test coverage.
+
 ## Build and inspect
 
 Use the repository's backend Python environment. The example directory may be copied to a

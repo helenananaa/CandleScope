@@ -1,5 +1,7 @@
 # 统一插件体系实施与交付记录
 
+独立发布者的受限包安装、升级、撤销与恢复见 [P3 本机授权说明](PLUGIN_LOCAL_PUBLISHERS_zh.md)。该预览共用统一生命周期，与下文原有插件层合并计划的阶段编号分开。
+
 关联：[#182](https://github.com/helenananaa/CandleScope/issues/182)、
 [#349](https://github.com/helenananaa/CandleScope/issues/349)、
 [#350](https://github.com/helenananaa/CandleScope/issues/350)、

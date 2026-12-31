@@ -8,6 +8,15 @@
 .extension-manager-head p { max-width: 72ch; margin: 0; color: var(--text-secondary); font-size: var(--font-size-sm); }
 .extension-toolbar { display: grid; gap: var(--space-3); }
 .extension-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.extension-publisher { display: grid; min-width: 0; gap: var(--space-2); padding-block: var(--space-2); border-block: 1px solid var(--border-subtle); }
+.extension-publisher time { color: var(--text-secondary); font-size: var(--font-size-sm); }
+.extension-publisher code { display: block; }
+.extension-publisher input { font-family: var(--font-mono); }
+.extension-review ul { padding-inline-start: var(--space-4); }
+.extension-review details summary { cursor: pointer; }
+.extension-review .extension-access > div { grid-template-columns: minmax(90px, 35%) minmax(0, 1fr); }
+.extension-access dd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.extension-access dd > span:not([class]) { color: var(--text-secondary); }
 .extension-series { display: grid; gap: var(--space-2); min-width: 0; }
 .extension-series .extension-actions { align-items: flex-end; }
 .extension-series .extension-actions > :first-child { min-width: 0; flex: 1 1 230px; }

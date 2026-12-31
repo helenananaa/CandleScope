@@ -51,6 +51,7 @@ class VerifiedPackage:
     files: dict = field(repr=False)
     publisher_id: str | None = None
     signer_id: str | None = None
+    signer_key: bytes | None = field(default=None, repr=False)
 
     @property
     def content_sha256(self) -> str | None:
@@ -305,7 +306,11 @@ def verify_package(path: Path | str) -> VerifiedPackage:
                                 source.read(MAX_APPEARANCE_BYTES + 1),
                                 manifest.trust,
                             )
-            return VerifiedPackage(manifest, sha256, size, declared, publisher_id, signer_id)
+            signer_key = (
+                signatures.decode(envelope["signature"]["publicKey"], signatures.PUBLIC_BYTES)
+                if signer_id else None
+            )
+            return VerifiedPackage(manifest, sha256, size, declared, publisher_id, signer_id, signer_key)
     except PackageError:
         raise
     except signatures.SignatureError as exc:

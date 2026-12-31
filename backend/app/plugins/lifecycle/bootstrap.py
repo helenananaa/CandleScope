@@ -9,6 +9,7 @@ from app.plugins.security.management import LocalManagementGuard
 
 from .pine import bind_strategy_runtime
 from .runtime import UnifiedRuntime
+from .publisher_preview import preview_authority
 from .script_runtime import bundled_scripts
 from .store import PackageStore
 
@@ -21,7 +22,7 @@ def prepare_unified(app, *, store=None):
 
         configured = os.environ.get("CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT")
         root = Path(configured) if configured else default_platform_root(os.environ)
-        store = PackageStore(root / "unified")
+        store = PackageStore(root / "unified", local_publishers=preview_authority(os.environ, root))
     safe = (
         os.environ.get("CANDLESCOPE_EXTENSIONS_SAFE_MODE") == "1"
         or os.environ.get("CANDLESCOPE_PLUGIN_PLATFORM_V2_ENABLED", "1") == "0"

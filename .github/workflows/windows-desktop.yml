@@ -150,6 +150,17 @@ jobs:
           --expect-updater
           --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core"
           --out ../output/windows-package-smoke
+      - name: Exercise independent publisher approvals in a clean installed profile
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 15
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/site-packages"
+          node scripts/desktop-publisher-smoke.mjs \
+            --executable "$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe" \
+            --python "$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/python/python.exe" \
+            --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
+            --out "$RUNNER_TEMP/publisher-smoke"
+          cp "$RUNNER_TEMP/publisher-smoke/report.json" ../output/windows-publisher-smoke.json
       - name: Uninstall silently and keep user data
         shell: pwsh
         run: |
@@ -203,6 +214,7 @@ jobs:
           name: Windows-evidence-x64-${{ github.run_attempt }}
           path: |
             output/windows-package-smoke/**
+            output/windows-publisher-smoke.json
             output/windows-zip-smoke/**
             output/windows-bundled-regression.xml
             frontend/desktop-dist/builder-debug.yml

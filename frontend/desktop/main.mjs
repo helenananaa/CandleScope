@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { downloadReplayPortfolio } from "./replay-portfolio-download.mjs";
 import { resolvePythonCommand } from "./python-runtime.mjs";
 import { resolvePineChartTransport } from "./runtime-config.mjs";
+import { configurePublisherPreview } from "./publisher-preview.mjs";
 import { isTrustedAppUrl } from "./app-origin.mjs";
 import { startProfileAssetServer } from "./profile-origin.mjs";
 
@@ -34,6 +35,8 @@ const desktopDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(desktopDir, "../..");
 const runtimeRoot = app.isPackaged ? process.resourcesPath : repoRoot;
 const backendRoot = path.join(runtimeRoot, "backend");
+configurePublisherPreview(process.env, process.argv.includes("--publisher-preview")
+  ? path.join(app.getPath("appData"), "CandleScope Publisher Preview") : null);
 app.setName("CandleScope");
 // Keep this standalone replay distribution separate from development profiles
 // whose database schema may have been advanced by a different checkout.

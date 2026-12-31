@@ -101,6 +101,7 @@ class UnifiedRuntime:
         self.bundled_pine = False
         self.marketplace_policy = None
         self.marketplace_blocked = frozenset()
+        self.local_statuses: dict[str, str] = {}
         # ADR-PLUGIN-001 P3: capability calls and providers of version 2
         # packages, built on first use: they import the HTTPS gateway and the
         # market data stack, which version 1 packages never need.
@@ -165,6 +166,8 @@ class UnifiedRuntime:
         capabilities = self.capabilities.entry(manifest, identity, entry_id, instance)
         if capabilities is None:
             return None, 1
+        if self.packages.get(manifest.id, {}).get("localPublisher"):
+            capabilities.require_current_on_close = True
         from .providers import entry_calls, provider_contributions
 
         return capabilities, entry_calls(provider_contributions(manifest), entry_id)
@@ -227,6 +230,7 @@ class UnifiedRuntime:
             record
             and record["enabled"]
             and self._marketplace_allowed(run.identity.plugin_id, record)
+            and self._local_allowed(run.identity.plugin_id, record)
             and (
                 permission is None
                 or "marketplace" not in record
@@ -235,6 +239,18 @@ class UnifiedRuntime:
             and record["generation"] == run.identity.generation
             and record["packageSha256"] == run.identity.package_sha256
             and run.identity.plugin_id not in self.errors
+        )
+
+    def _local_allowed(self, plugin_id, record):
+        # An old instance cannot spend the new approval. The owner also polls
+        # the OS receipt independently of changes in the registry revision.
+        grant = record.get("localPublisher")
+        if grant != self.packages.get(plugin_id, {}).get("localPublisher"):
+            return False
+        return not grant or (
+            self.local_statuses.get(plugin_id) == "active"
+            and self.store.local_publishers is not None
+            and self.store.local_publishers.in_time(grant)
         )
 
     def _marketplace_allowed(self, plugin_id, record):
@@ -443,8 +459,12 @@ class UnifiedRuntime:
                 for runtime_id, spec in SCRIPT_BUNDLES.items()
             }
             snapshot = await asyncio.to_thread(self.store.snapshot)
+            self.local_statuses = (
+                await asyncio.to_thread(self.store.local_statuses, snapshot)
+                if any("localPublisher" in rec for rec in snapshot["plugins"].values()) else {}
+            )
             for run in self.running.values():
-                if run.entry.kind == "sidecar" and not self._current(run):
+                if run.entry.kind == "sidecar" and not self._current(run, snapshot=snapshot):
                     self.errors[run.identity.plugin_id] = (
                         "sidecar exited or lost its activation"
                     )
@@ -453,7 +473,8 @@ class UnifiedRuntime:
                 plugin_id
                 for plugin_id, record in snapshot["plugins"].items()
                 if record["enabled"]
-                and not self._marketplace_allowed(plugin_id, record)
+                and (not self._marketplace_allowed(plugin_id, record)
+                     or self.local_statuses.get(plugin_id, "active") != "active")
             )
             if (
                 start_only is None
@@ -584,7 +605,7 @@ class UnifiedRuntime:
                             plugin_id
                         )
                         package = await self._materialize(
-                            manifest, identity, migration=migration
+                            manifest, identity, migration=migration, local=record.get("localPublisher")
                         )
                     root = package["root"]
                     for entry in manifest.entries:
@@ -644,18 +665,20 @@ class UnifiedRuntime:
                     if current is not previous_scripts[runtime_id]:
                         await indicators.refresh_runtime(runtime_id)
 
-    async def _materialize(self, manifest, identity, *, migration=None):
+    async def _materialize(self, manifest, identity, *, migration=None, local=None):
         root, files = await asyncio.to_thread(
-            self.store.materialize, identity.package_sha256
+            self.store.materialize, identity.package_sha256, **({"expected_local": local} if local else {})
         )
         package = {
             "manifest": manifest,
             "identity": identity,
             "root": root,
             "files": files,
+            "localPublisher": local,
             "storage": self.store.private_directory(
                 manifest.id,
                 migration_generation=migration["generation"] if migration else None,
+                isolation_id=local["isolationId"] if local else None,
             ),
             "data": {},
             "coreReady": False,
@@ -1103,6 +1126,7 @@ class UnifiedRuntime:
             time.monotonic() - session["seen"] <= 120
             and record
             and record["enabled"]
+            and self._local_allowed(value["pluginId"], record)
             and record["generation"] == value["identity"]["generation"]
             and record["packageSha256"] == value["identity"]["packageSha256"]
         )
@@ -1126,6 +1150,7 @@ class UnifiedRuntime:
             if (
                 record["enabled"]
                 and self._marketplace_allowed(plugin_id, record)
+                and self._local_allowed(plugin_id, record)
                 and record["generation"] == identity.generation
                 and record["packageSha256"] == identity.package_sha256
             ):
@@ -1247,11 +1272,22 @@ class UnifiedRuntime:
         snapshot = self.store.snapshot()
         plugins = []
         for plugin_id, desired in snapshot["plugins"].items():
+            local = desired.get("localPublisher")
+            if local:
+                # No vault locator or storage identity is needed by a renderer.
+                desired = {**desired, "localPublisher": {
+                    "publisherId": local["publisherId"], "publisherKeyId": local["publisherKeyId"],
+                    "expiresAtMs": local["expiresAtMs"],
+                    "status": self.local_statuses.get(plugin_id, "disabled"),
+                }}
             try:
                 digest = desired["packageSha256"]
                 if digest not in self.metadata:
-                    self.metadata[digest] = self.store.installed_metadata(desired)
+                    self.metadata[digest] = self.store.installed_metadata(snapshot["plugins"][plugin_id])
                 manifest, blocked = self.metadata[digest]
+                if local:
+                    status = desired["localPublisher"]["status"]
+                    blocked = f"LOCAL_APPROVAL_{status.upper()}" if status != "active" else None
             except Exception as exc:  # noqa: BLE001 -- a corrupt package stays individually inspectable
                 plugins.append(
                     {
@@ -1396,6 +1432,7 @@ class UnifiedRuntime:
         return {
             "revision": snapshot["revision"],
             "hostInstance": self.instance,
+            "localPublisherPreview": getattr(self.store, "local_publishers", None) is not None,
             "safeMode": self.safe_mode,
             "executorsAttached": self.ready,
             "plugins": plugins,

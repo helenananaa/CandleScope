@@ -91,9 +91,10 @@ def plugin_source_id(plugin_id: str, exchange: str) -> str:
     return f"{plugin_id}:{exchange}"
 
 
-def series_source_id(plugin_id: str, contribution_id: str) -> str:
+def series_source_id(plugin_id: str, contribution_id: str, isolation_id: str | None = None) -> str:
     # Exchange ids cannot contain a dot, even across a package upgrade.
-    return plugin_source_id(plugin_id, f"series.{contribution_id}")
+    prefix = f"local.{isolation_id}." if isolation_id else ""
+    return plugin_source_id(plugin_id, f"{prefix}series.{contribution_id}")
 
 
 def is_plugin_source_id(source_id: str) -> bool:
@@ -114,9 +115,9 @@ def provider_sources(plugin_id: str, contributions: Iterable[Any]) -> tuple[Data
         if item.kind not in ("market-data-provider/2", SERIES_PROVIDER) or not config.get("credentials"):
             continue
         series = item.kind == SERIES_PROVIDER
-        source_id = (series_source_id(plugin_id, item.id) if series
-                     else plugin_source_id(plugin_id, config["exchange"]))
-        exchange = source_id.partition(":")[2]
+        namespace = getattr(item, "isolation_id", None)
+        exchange = f"series.{item.id}" if series else config["exchange"]
+        source_id = plugin_source_id(plugin_id, f"local.{namespace}.{exchange}" if namespace else exchange)
         sources.append(DataSource(
             id=source_id,
             name=config["title"] if series else names.get(exchange, exchange),

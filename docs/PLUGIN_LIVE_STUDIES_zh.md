@@ -27,7 +27,7 @@ python backend/scripts/unified_plugin.py inspect ./average.cspkg
 
 构建命令也可指向仓库外的插件项目。`--include-python-sdk` 在打包时加入此工作树的 SDK，不改动作者目录。已经放入同名 SDK 时拒绝覆盖。作者目录会被整个打包，私钥、虚拟环境和本机配置应放在外面。
 
-以上命令只生成供检查的候选包。正式使用前按[签名说明](plugin-signing_zh.md)完成双签名和发布者授权。不能把测试公钥或样例 ID 加入生产信任策略来省略授权。
+以上命令只生成供检查的候选包。正式使用前按[签名说明](plugin-signing_zh.md)完成双签名和发布者授权。第三方作者可以通过[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)在独立配置内安装并验证签名版本。不能把测试公钥或样例 ID 加入生产信任策略来省略授权。
 
 ## 实际使用
 

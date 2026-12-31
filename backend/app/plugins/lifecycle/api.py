@@ -148,7 +148,7 @@ def create_unified_router():
                     # A package this build cannot activate is reviewed from the
                     # upload: kept, it would hold space no record could free.
                     package, restored = await asyncio.to_thread(
-                        runtime.store.stage_restoring, path
+                        runtime.store.stage_restoring, path, for_review=True
                     )
                     if restored:
                         snapshot = await asyncio.to_thread(runtime.store.snapshot)
@@ -166,12 +166,11 @@ def create_unified_router():
         body = await _body(request)
         action = body.get("action")
         try:
-            if action == "activate" and set(body) == {
-                "action",
-                "digest",
-                "revision",
-                "acknowledgement",
-            }:
+            activation_fields = {"action", "digest", "revision", "acknowledgement"}
+            if (action == "activate" and set(body) == activation_fields) or (
+                action == "approve-local" and set(body) == activation_fields | {"decision", "fingerprint"}
+                and isinstance(body["decision"], str)
+            ):
                 from candlescope_plugin_sdk.unified import Manifest
 
                 platform = getattr(request.app.state, "plugin_platform_v2", None)
@@ -192,6 +191,7 @@ def create_unified_router():
                         body["digest"],
                         expected_revision=body["revision"],
                         acknowledgement=body["acknowledgement"],
+                        local_decision=body.get("decision"), fingerprint=body.get("fingerprint"),
                     )
             elif action == "select-appearance" and set(body) == {
                 "action",
@@ -205,13 +205,13 @@ def create_unified_router():
                     body["id"],
                     expected_revision=body["revision"],
                 )
-            elif action in {"disable", "uninstall"} and set(body) == {
+            elif action in {"disable", "uninstall", "revoke-local"} and set(body) == {
                 "action",
                 "id",
                 "revision",
             }:
                 result = await asyncio.to_thread(
-                    getattr(runtime.store, action),
+                    getattr(runtime.store, action.replace("-", "_")),
                     body["id"],
                     expected_revision=body["revision"],
                 )

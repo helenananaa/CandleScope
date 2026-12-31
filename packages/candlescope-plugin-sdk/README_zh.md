@@ -6,8 +6,9 @@
 [完整字段与 Python 示例](docs/live-studies.md)。请搭配本分支的宿主与 SDK 使用，
 可用范围以接入说明为准。[公共扩展平台总设计](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md)还包含未交付能力。
 
-统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器；
-`candlescope_plugin_sdk.unified` 仍只提供不执行代码的元数据与依赖契约。
+通过[独立发布者预览](../../docs/PLUGIN_LOCAL_PUBLISHERS_zh.md)可用脚手架生成源码，在独立配置中核验、升级与撤销签名包。
+统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器。
+`candlescope_plugin_sdk.unified.study` 提供受限序列与指标入口，清单和依赖检查不执行插件代码。
 使用方法和本批限制见 [运行指南](../../backend/app/plugins/lifecycle/README_zh.md)。
 以下旧 API 的消费者由 #351 迁移，构建前接管与原生恢复由 #350 交付。
 

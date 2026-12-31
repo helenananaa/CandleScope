@@ -57,7 +57,7 @@ class ExtensionRuntime:
     def _epoch(item) -> str:
         if not item.configuration.get("credentials"):
             return ""
-        return credential_epoch(series_source_id(item.plugin_id, item.id))
+        return credential_epoch(series_source_id(item.plugin_id, item.id, getattr(item, "isolation_id", None)))
 
     async def catalog(self) -> list[dict]:
         if not self._items:

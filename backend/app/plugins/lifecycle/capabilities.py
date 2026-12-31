@@ -174,6 +174,7 @@ class EntryCapabilities:
         self.renewal: asyncio.TimerHandle | None = None
         # Set when the package's providers start to drain.
         self.ending = False
+        self.require_current_on_close = False
 
     def mint(self) -> list[dict[str, Any]]:
         """Handles for the activate request; they name only this entry's contributions."""
@@ -312,7 +313,9 @@ class EntryCapabilities:
                     "CAPABILITY_HANDLE_INVALID",
                     "host calls are accepted only during a contribution invocation",
                 )
-            if not self.contexts[context] and (self.ending or not self._active(snapshot)):
+            if (not self.contexts[context] or self.require_current_on_close) and (
+                self.ending or not self._active(snapshot)
+            ):
                 raise PlatformHostRequestError(
                     "CAPABILITY_HANDLE_INVALID",
                     "the activation changed; only closing streams may use its handles",

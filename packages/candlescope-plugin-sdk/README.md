@@ -7,6 +7,9 @@ with the unified SDK, including a keyed HTTP example and an offline moving avera
 Use the matching host and SDK from this branch. The guide distinguishes runtime support
 from the [long-term architecture](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md).
 
+An independent author can [scaffold and sign a restricted plugin](docs/live-studies.md)
+for the isolated publisher preview. The desktop host keeps its default trust policy.
+
 The [unified plugin implementation](../../docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md)
 is in progress under #349/#350/#351. The dependency-free
 `candlescope_plugin_sdk.unified` namespace provides metadata validation and
