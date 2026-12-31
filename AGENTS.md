@@ -10,6 +10,15 @@ Do not migrate scripts automatically or execute them as Pine or Python.
 Keep regression coverage for retired entry points. Shared infrastructure
 must respect the separate contracts of supported languages and plugins.
 
+## Public extension architecture
+
+Follow [ADR-PLUGIN-003](docs/adr/ADR-PLUGIN-003-public-extension-platform.md)
+when changing the plugin host, SDK, distribution or product extension points.
+Keep one lifecycle. Use the section 9 checklist for affected contracts, time
+boundaries, permissions and product evidence. Treat proposed APIs as design
+targets until the product supports them. Resolve conflicts in the linked issue
+and record the decision in the ADR before implementing a departure.
+
 ## Claiming tasks across machines
 
 CandleScope is developed on a Mac and a Windows machine at the same time. Issue labels say who is
