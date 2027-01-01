@@ -32,7 +32,7 @@
   position: absolute;
   z-index: 6;
   top: 7px;
-  inset-inline-end: 84px;
+  inset-inline-end: min(108px, 20%);
   background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
@@ -42,7 +42,7 @@
   position: absolute;
   z-index: 5;
   top: var(--ext-dock-top);
-  inset-inline-end: clamp(8px, 10%, 84px);
+  inset-inline-end: clamp(8px, calc(100% - 330px), 108px);
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -58,7 +58,6 @@
 /* Leave room for the imported chart's own layer selector and price labels. */
 .strategy-research-imported-chart > .ext-panel-dock {
   --ext-dock-top: 82px;
-  inset-inline-end: min(96px, 10%);
 }
 .ext-panel {
   flex: none;

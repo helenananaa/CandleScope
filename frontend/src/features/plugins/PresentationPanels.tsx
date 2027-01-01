@@ -7,7 +7,7 @@ import type { CalendarPage, ReleaseEvent } from "./calendarEvents.js";
 import { extensionMessage } from "./extensionCatalog.js";
 import { watchHeatmap, type HeatSnapshot } from "./heatmapData.js";
 import type { HeatPanel, Presentation } from "./presentationCatalog.js";
-
+import { panelNumber } from "./presentationNumbers.js";
 import { MAX_OPEN } from "./presentationPreferences.js";
 
 export function ViewMenu({ views, active, toggle }: {
@@ -67,11 +67,11 @@ export function PresentationPanel({ view, close, children, focus = null }: {
   </section>;
 }
 
-function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: EventFocus; format: Intl.NumberFormat }) {
+function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: EventFocus; format(value: number): string }) {
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => { if (focus) row.current?.scrollIntoView({ block: "nearest" }); }, [focus]);
   const withdrawn = event.status === "withdrawn";
-  const actual = event.value === null ? "—" : format.format(event.value) + " " + event.unit;
+  const actual = event.value === null ? "—" : format(event.value) + " " + event.unit;
   const anchor = stamp(event.eventTimeMs);
   return <li ref={row} data-ext-event={event.eventId} data-revision={event.revision} data-selected={!!focus}
     aria-current={focus ? "true" : undefined}>
@@ -81,7 +81,7 @@ function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: EventF
     </div>
     <div className="ext-event-meta">
       <time dateTime={new Date(event.eventTimeMs).toISOString()} dir="ltr" title={stamp(event.eventTimeMs, true)}>{anchor}</time>
-      {event.expected !== null && <span>{t("unified.views.expected")} <bdi>{format.format(event.expected)}</bdi></span>}
+      {event.expected !== null && <span>{t("unified.views.expected")} <bdi>{format(event.expected)}</bdi></span>}
     </div>
     <div className="ext-event-release">
       <span>{t("local.revisions")} {event.revision}</span>
@@ -93,7 +93,7 @@ function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: EventF
 export function CalendarList({ page, focus }: { page: CalendarPage; focus: EventFocus }) {
   const locale = useLocale();
   const rows = useMemo(() => {
-    const format = new Intl.NumberFormat(getNumberLocale(locale), { maximumFractionDigits: 8 });
+    const format = panelNumber(getNumberLocale(locale), "events");
     return page.events.map(event => <EventRow key={event.eventId} event={event} format={format}
       focus={event.eventId === focus?.eventId ? focus : null} />);
   }, [locale, page.events, focus]);
@@ -118,7 +118,7 @@ export const Heatmap = memo(function Heatmap({ view, start }: { view: HeatPanel;
     if (start) void owner.refresh();
     return () => { watcher.current = null; owner.dispose(); };
   }, [panel, start]);
-  const format = new Intl.NumberFormat(getNumberLocale(locale), { maximumFractionDigits: 4, signDisplay: "exceptZero" });
+  const format = useMemo(() => panelNumber(getNumberLocale(locale), "heatmap"), [locale]);
   const { cells, following, busy } = snapshot;
   const times = [...cells.values()].flatMap(c => "observedAtMs" in c ? [c.observedAtMs] : []);
   const errors = new Set([...cells.values()].flatMap(c => "error" in c ? [c.error] : []));
@@ -141,11 +141,13 @@ export const Heatmap = memo(function Heatmap({ view, start }: { view: HeatPanel;
             : cell.state === "value" && cell.eventTimeMs !== null ? stamp(cell.eventTimeMs, true)
             : cell.state === "expired" ? t("common.state.expired") : t("unified.series.empty");
           const failed = cell && "error" in cell;
-          return <li key={asset} title={asset + " · " + detail} data-ext-asset={asset} data-tone={failed ? "error" : tone}
+          const unit = view.unit === "%" ? "%" : " " + view.unit;
+          const title = asset + " · " + (n === null ? "" : String(n) + unit + " · ") + detail;
+          return <li key={asset} title={title} data-ext-asset={asset} data-tone={failed ? "error" : tone}
             style={{ backgroundColor: tone === "up" || tone === "down"
               ? "color-mix(in srgb, var(--ext-tile) " + intensity + "%, var(--surface-1))" : undefined }}>
             <bdi>{asset}</bdi>
-            <strong dir="ltr">{!cell ? "…" : failed ? "!" : n === null ? "—" : format.format(n) + (view.unit === "%" ? "%" : " " + view.unit)}</strong>
+            <strong dir="ltr">{!cell ? "…" : failed ? "!" : n === null ? "—" : format(n) + unit}</strong>
             {n === null && <span className="ext-visually-hidden">{detail}</span>}
           </li>;
         })}

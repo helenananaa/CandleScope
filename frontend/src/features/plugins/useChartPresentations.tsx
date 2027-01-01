@@ -34,13 +34,15 @@ export function useChartPresentations(context: Context) {
   const preferences = usePresentationPreferences(scope, views);
   const active = views.filter(v => preferences.keys.has(v.viewKey)).slice(0, MAX_OPEN);
   const [focus, setFocus] = useState<{ source: string; eventId: string } | null>(null);
+  const selectionKey = (source: EventSource) =>
+    JSON.stringify([scope, exchange, marketType, symbol, source.instanceId, source.id, source.approvalId]);
   const select = useRef<(layer: EventLayer, eventId: string) => void>(() => undefined);
   useLayoutEffect(() => {
     select.current = (layer, eventId) => {
       const panel = views.find(v => v.view === "events" && sourceKey(v.source) === sourceKey(layer.source));
       if (panel) {
         preferences.set(panel, true, views);
-        setFocus({ source: layer.source.instanceId + "/" + layer.source.id, eventId });
+        setFocus({ source: selectionKey(layer.source), eventId });
       }
     };
   });
@@ -66,7 +68,7 @@ export function useChartPresentations(context: Context) {
     }
     if (view.view === "markers" && error !== "MODE_UNSUPPORTED"
       && active.some(v => v.view === "events" && sourceKey(v.source) === sourceKey(source))) return null;
-    const selected = focus?.source === source.instanceId + "/" + source.id ? focus : null;
+    const selected = focus?.source === selectionKey(source) ? focus : null;
     return <PresentationPanel key={scope + ":" + view.viewKey + ":" + source.instanceId} view={view} close={close}
       focus={selected}>
       {page ? <CalendarList page={page} focus={selected} />

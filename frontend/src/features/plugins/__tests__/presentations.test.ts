@@ -7,6 +7,7 @@ import { calendarMarkers } from "../calendarMarkers.js";
 import { createHeatPool, watchHeatmap, type HeatCell, type HeatSnapshot } from "../heatmapData.js";
 import { eventSources, presentationsFor, type EventLayer, type EventSource, type HeatPanel } from "../presentationCatalog.js";
 import { heatKey, presentationPreferences } from "../presentationPreferences.js";
+import { panelNumber } from "../presentationNumbers.js";
 import { PluginPlatformApiError } from "../pluginPlatformApi.js";
 
 const market = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" };
@@ -29,6 +30,17 @@ const heat: HeatPanel = { command: "Show", title: "Rates", id: "tile", viewKey: 
     credentialRevision: "0", configuration: { title: "Rates", timing: "published", cacheTtlSeconds: 5,
       fields: [{ id: "price", unit: "%" }], bindings: [binding] } } };
 const cell = (asset: string): HeatCell => ({ asset, eventTimeMs: 1, value: 0, state: "value", observedAtMs: 1, asOfMs: 1 });
+
+test("nonzero readings keep their sign and magnitude in localized heatmaps and calendars", () => {
+  const tile = panelNumber("en-US", "heatmap");
+  assert.equal(tile(0), "0");
+  assert.equal(tile(-0), "0");
+  assert.equal(tile(2.84), "+2.84");
+  assert.equal(tile(-0.0000032), "-3.2E-6");
+  assert.equal(tile(1e-12), "+1E-12");
+  assert.equal(panelNumber("de-DE", "heatmap")(0.00321), "+0,00321");
+  assert.equal(panelNumber("en-US", "events")(2.1e-10), "2.1E-10");
+});
 
 test("package-local targets and menus keep separate owners and discard malformed declarations", () => {
   const bundle = (owner: string, n: number) => [
