@@ -64,7 +64,7 @@
 - **历史。** 使用 UTC 毫秒，终点不晚于当前时间，跨度至少 16 毫秒。在两个端点及中间 15 个等距切点分别查询。不能整除时向下取整到毫秒。每个切点选择已可见的最新事件和该事件的最新修订。按观测时间的档案取发布与观测两者中的较晚时刻。旧事件的迟到修订不能覆盖新事件。数据年龄达到 `maxAgeMs` 即过期。图形仅表达采样点，期间内发生又恢复的事件可能没有落在采样点上。
 - **并发和取消。** 宿主最多同时执行 4 次扫描，每个入口实例同时 1 次，每次最多 2 个取数任务。单次来源调用限时 8 秒，整次扫描限时 24 秒。关闭窗口或取消时释放本次等待，共用同一次读取的其他消费者仍可继续。服务撤销或凭据、包、实例变化会使旧请求失效。出现忙碌提示后等待原任务完成再试。
 - **区分状态。** 缺值表示已有记录但该字段为空。未发布表示截止时刻尚无可用版本。已撤回、过期或档案未覆盖整段时分别显示原因。来源失败只影响对应的行。遇到限流、缺密钥或认证失败，停止发起新请求，已发出的请求可以结束。其余行标成未请求。确认额度、凭据或授权状态后由用户重新运行。
-- **保存与复核。** 桌面宿主按扫描器、字段和单位记住最近提交的筛选条件，最多 24 组且不超过 64 KiB。P5 面板引用与其分开保存。没有缓存查询结果、授权、凭据或自动运行命令。历史摘要覆盖包、规则、按请求顺序排列的行、档案和计算版本。重新确认相同档案并使用原包与相同参数，可复核相同结果。升级和跨语言实现的包身份不同，比较时核对行值、时点、状态和修订。相同摘要不能替代激活授权。
+- **保存与复核。** 桌面宿主按扫描器、字段和单位记住最近成功运行的筛选条件，最多 24 组且不超过 64 KiB。P5 面板引用与其分开保存。偏好中不保存结果、授权、凭据或自动运行命令。历史摘要覆盖包、规则、按请求顺序排列的行、档案和计算版本。重新确认相同档案并使用原包与相同参数，可复核相同结果。升级和跨语言实现的包身份不同，比较时核对行值、时点、状态和修订。相同摘要不能替代激活授权。
 
 ## 作者入口
 
@@ -75,3 +75,48 @@
 - [清单与跨引用校验](../packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/unified/scanners.py)和 [JSON Schema](../packages/candlescope-plugin-sdk/schemas/scanner-1.json)共同说明声明格式。
 - [宿主扫描器](../backend/app/plugins/capabilities/series/scanners.py)复用现有来源、授权与时间索引。扫描器本身不产生额外调用句柄或独立注册表。
 - [产品对话框](../frontend/src/features/plugins/ScanDialog.tsx)和[响应检查](../frontend/src/features/plugins/scanModel.ts)校验实例、单位、资产顺序、匹配状态和档案引用。窗口不会在来源失效时自动改选其他发布者。
+
+## 2027-01-01 验收记录
+
+### 环境和制品
+
+产品提交 `2ce13113da49a866e2fce01ac9e8b6a93fe1531d`，基线是 P6 的 `6f12649828238eb11a50a5b5b15bca2dec961dd8`。应用版本仍为 1.2.0。使用 Windows 11 x64、Python 3.12.16、Node.js 24.22.3、Chrome 159 和 Electron 43.3.0。桌面端用 Playwright Core 1.56.1 操作实际插件中心和策略研究窗口。
+
+| 本次 Windows 制品 | SHA-256 |
+| --- | --- |
+| `CandleScope.exe` | `2e09d3e2d9436a0aa99e432f5bd4efd79278aa35992d26eecdb9c75e4ef34f41` |
+| `resources/app.asar` | `ddf14c6e7320d7dfd010c1a069f2e3e3376c671cba47fc741a3dbf850fdfeb97` |
+| 预览构建的 `official-plugin-trust.json` | `62e781a861d4ef4fda14f44594bbc4ccd83cbe1a55c5fd1a15650d62a59fde60` |
+| `node.exe`，93,944,648 字节 | `86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6` |
+| `example.activity-scan` 0.1.0，Python | `8e5c2e4cb981f8568ca8f7445bf99fa68118cc80445274c6b7a5c3e0ed60f2b6` |
+| `example.activity-scan-ts` 0.1.0，TypeScript | `efb73f97b65b282a14903f11678d76d06eb7fa4e191d2b862ff31f1832682ca3` |
+
+以上包由本机不同演示身份分别完成 Ed25519 和 ML-DSA-65 双签名。重新生成作者密钥或改变签名会改变包摘要。未在仓库提交私钥、授权收据或运行时二进制。预览构建用既有预览发布者流程核验两个内置运行包。P7 最终目录使用同机已核验的独立 Node 副本，常规产品打包仍未内置 Node 发行版。
+
+### 分层检查
+
+| 层次 | 实际结果 |
+| --- | --- |
+| 作者和契约 | SDK 414 项通过。JSON Schema 2020-12 验证了示例与拒绝条件。Python 和 TypeScript 处理相同的激活、读取、错误代次、停用和关闭请求。单测还验证 TypeScript 拒绝额外权限、未绑定资产和超量并发。两套脚手架、离线签名核验与 TypeScript 严格类型检查通过 |
+| 后端源码 | 49 个文件，883 项通过，5 项因本机测试账户无法创建符号链接跳过，8 条警告，耗时 25 分 05 秒。覆盖签名安装、Pine 和 Python 运行包、授权与撤销、服务共享和 [P7 集成](../backend/tests/test_extension_scanners.py)。另跑 4 项可移植调度和预检测试全部通过。两组按唯一用例合计 887 项通过 |
+| Chrome | 5 个真实浏览器场景通过，退出后无残留 Worker。扫描首轮用时 73 ms，连续 20 轮共 1283 ms。总计 22 次扫描含 1 次被刻意延迟的响应，切换资产将其取消。缓存期内底层只有 6 次读取。32 次就地排序未新增读取。连续扫描前、后和停用后的 JS 堆采样分别为 8,701,706、9,299,376、9,358,124 字节。以上是短时观测，未做长时间泄漏评估 |
+| 前端 | 6313 项功能测试和 1 项独立性能测试通过。另有一项 POSIX 重定位测试跳过。TypeScript、变更文件 ESLint、插件边界、架构、样式、CSS 分层、30 种语言检查与生产构建通过 |
+| 桌面单元测试 | 171 项通过，Windows 上跳过 1 项 POSIX 进程组测试。覆盖宿主分别保存面板和扫描偏好、UTF-8 长度上限、关闭刷盘和重新读取 |
+| P7 Windows 解包程序 | 两次独立配置各 8 步通过。最终目录中 TypeScript 首次实时 6 资产 `390 ms`，首次历史对比 `57 ms`，含按钮操作和界面渲染。整个验收发起 3 次实时扫描和 6 次历史比较，未单独调用 `/extensions/read`。未授权、只打开、排序、筛选、重启都未自动执行扫描。两包移除后核验系统凭据库无演示授权 |
+| 既有桌面入口 | 同一交付预览中 P3 本机发布者 13 步、P4 历史与策略 8 步、P5 面板与事件 9 步通过。P5 重启恢复视图而不恢复取数。P6 用同一产品提交和单独预置的离线演示市场公钥验证 9 步，包含导入、暂停、重启、版本替换、撤销。6 个单元、8 次读取、0 次远端市场请求。P6 临时构建的 `app.asar` 与预览相同，宿主策略 SHA-256 为 `ae86e0cfba925c9fa91a342bd2f15c8f7cf3bd3675c99658a5a38f3d527ab684` |
+
+[可移植调度测试](../backend/tests/test_extension_scanner_limits.py)还覆盖 24 资产、4 个入口同时扫描、拒绝第 5 个请求、取消时保留其他订阅读取、HTTP 断开后释放任务，以及缓存命中后的可见性与到期边界。两个 P7 测试模块已加入后端插件阶段，本地按该清单可收集 23 个模块的 521 个测试用例，收集数量不计入通过数。未在远程 CI 执行。
+
+使用上表 TypeScript 包及默认历史区间首次计算、回退终点后恢复、切到策略研究重新计算，均得到 `sha256:07ec794ab76f02bd8c5fd48d5633a3301871ffb853429386b82bc6b3942a6e7a`。改动包、资产顺序或阈值后不能复用该摘要。安装后跨语言行值和状态一致。超限批次、重复修订、发布时间早于事件、意外字段均在对应资产上拒绝，其他有效资产仍能返回。切换版本后旧请求失效，回滚到原包并重新授权可重现原历史结果。
+
+**适用范围。** 单机时间只记录这次样例开销。未测试在线供应商的配额、网络时延或大量连续刷新。未发布应用、插件或市场，未做 Windows 安装版、Windows 代码签名、macOS 或 Linux 的桌面验收。这里的证据不代替 [#819](https://github.com/helenananaa/CandleScope/issues/819) 或 [#906](https://github.com/helenananaa/CandleScope/issues/906)。
+
+### 重复验证
+
+1. 在 `packages/candlescope-plugin-sdk` 跑 SDK 测试。[共用消息样例](../packages/candlescope-plugin-sdk/tests/test_unified_scanner_adapters.py)需要 Node 24 或更新版本运行受信任的仓库测试代码。这里检查 JSONL 契约，宿主实际准入仍限定上述摘要。
+2. 在 `backend` 运行 [扫描集成测试](../backend/tests/test_extension_scanners.py)和[独立作者测试](../backend/tests/test_local_publishers.py)。Windows 机器要提供符合摘要的 Node 及 AppContainer。运行[浏览器测试](../backend/tests/test_public_studies_browser.py)还需要 Chrome、前端依赖并在本次测试中设置 `CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER=1`。核对跳过的项目。源码环境中多次启停 Python 进程的用例较慢，本次统一扩展升级、回滚与重启测试用时 141 秒。该时间包含多次隔离环境准备和释放。
+3. 在 `frontend` 用 `npm test`、`npm run test:desktop`、`npm run typecheck` 和 `npm run check:plugins` 做回归。运行以下命令实测同一提交的解包版，将环境中的各参数指向匹配的应用、后端 Python、Playwright Core 模块和本次专用的空白输出路径。脚本用新配置和临时签名材料完成[真实桌面步骤](../frontend/scripts/desktop-scanners.mjs)。只保留需要的公开包、报告与截图。
+
+```powershell
+node scripts/desktop-publisher-smoke.mjs --scanners --executable $application --python $python --playwright-module $playwright --out $newOutputDirectory
+```
