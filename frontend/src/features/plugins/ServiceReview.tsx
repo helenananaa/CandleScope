@@ -47,9 +47,10 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
       {approved && <Badge>{t("unified.service.active")}</Badge>}
     </div>
     <div dir="ltr" className="extension-service-path">
-      <bdi>{request.provider}@{request.version} / {request.service}</bdi> → <bdi>{link.pluginId} / {link.id}</bdi>
+      <bdi>{request.provider}@{request.beforeVersion
+        ? "[" + request.version + ", " + request.beforeVersion + ")" : request.version} / {request.service}</bdi> → <bdi>{link.pluginId} / {link.id}</bdi>
     </div>
-    {reason ? <p role="status">{t(request.mode !== "live" && reason !== "SERVICE_UNAVAILABLE"
+    {reason ? <p role="status">{t((request.mode !== "live" || request.beforeVersion) && reason !== "SERVICE_UNAVAILABLE"
       ? "unified.method.incompatible" : serviceStatus(link))}</p>
       : <div className="extension-series">
         {request.mode === "live" ? <>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocale } from "../../i18n/useLocale.js";
 import { studyPresets, studySpec } from "./studyCatalog.js";
-import { useExtensionCatalog } from "../plugins/extensionCatalog.js";
+import { numericProjections, useExtensionCatalog } from "../plugins/extensionCatalog.js";
 import { extensionPreset } from "./extensionIndicators.js";
 import {
   deleteCustomIndicator as deleteCustomIndicatorRequest,
@@ -315,10 +315,18 @@ export function useIndicatorCatalogRuntime({
   const resolvedCustomIndicators = staticCatalog ? [] : cached?.customIndicators || customIndicators;
   const locale=useLocale();
   const extensions = useExtensionCatalog(isOpen && !staticCatalog);
-  const expanded=useMemo(()=>[...resolvedPresets,...studyPresets(locale.startsWith("zh")).filter(
-    study=>!resolvedPresets.some(record=>record.engineName===study.engineName)
-  ), ...extensions.items.flatMap(entry => entry.kind === "indicator/1" ? [extensionPreset(entry)] : [])],
-    [resolvedPresets, locale, extensions.items]);
+  const expanded = useMemo(() => {
+    const projections = numericProjections(extensions.items);
+    const presets = extensions.items.flatMap(entry => {
+      if (entry.kind !== "indicator/1") return [];
+      const item = extensionPreset(entry);
+      if (projections.has(entry.pluginId + ":" + entry.id)) item.name += " · " + entry.id;
+      return [item];
+    });
+    return [...resolvedPresets, ...studyPresets(locale.startsWith("zh")).filter(
+      study => !resolvedPresets.some(record => record.engineName === study.engineName)
+    ), ...presets];
+  }, [resolvedPresets, locale, extensions.items]);
 
   return {
     customIndicators: resolvedCustomIndicators,

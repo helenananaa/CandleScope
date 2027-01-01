@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { MutableRefObject } from "react";
 import { t } from "../../i18n/index.js";
-import { releaseForMarket, type Extension, type Market } from "../plugins/extensionCatalog.js";
+import { releaseOutputs, type Extension, type Market } from "../plugins/extensionCatalog.js";
 import { resolveExtension } from "./extensionIndicators.js";
 
 import {
@@ -99,8 +99,8 @@ export function replayIndicatorSupport(item: IndicatorDefinition, catalog: Exten
   if (policy && policy !== "NONE") return { supported: false, reason: t("unified.history.hidden") };
   const binding = resolveExtension(item, catalog);
   if (!binding?.source?.archive) return { supported: false, reason: t("unified.series.liveOnly") };
-  if (!binding.indicator.history) return { supported: false, reason: t("unified.history.required") };
-  const supported = !!market && !!releaseForMarket(binding.indicator, binding.source, market);
+  if (!binding.source.archive.approved) return { supported: false, reason: t("unified.history.required") };
+  const supported = !!market && releaseOutputs(binding.indicator, binding.source, market, catalog).length > 0;
   return { supported, reason: supported ? null : t("indicator.unsupported") };
 }
 

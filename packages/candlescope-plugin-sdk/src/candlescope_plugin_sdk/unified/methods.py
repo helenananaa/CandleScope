@@ -5,8 +5,14 @@ import math
 import re
 from dataclasses import dataclass
 
+from .compatibility import service_pin
 from .manifest import (
-    METHOD, METHOD_USE, WORKSPACE, ManifestError, _object, identifier, version,
+    METHOD,
+    METHOD_USE,
+    WORKSPACE,
+    ManifestError,
+    _object,
+    identifier,
 )
 from .series import _integer, _label, _list
 
@@ -68,7 +74,7 @@ def _method(item, plugin, required, sidecars, data):
     keys = METHOD_KEYS | ({"consumers", "license"} if offer else {"provider", "version", "service"})
     if c.get("mode") == "subscription":
         keys.add("intervalMs")
-    _object(c, keys, set(), item.kind)
+    _object(c, keys, set() if offer else {"beforeVersion"}, item.kind)
     _label(c["title"], "method title")
     if c["mode"] not in ("query", "subscription", "command"):
         raise ManifestError("unknown service mode")
@@ -94,7 +100,7 @@ def _method(item, plugin, required, sidecars, data):
     else:
         provider = identifier(c["provider"], "method provider")
         identifier(c["service"], "method service")
-        version(c["version"], "method version")
+        service_pin(c)
         if provider == plugin or provider in required or item.entry_id not in data:
             raise ManifestError("method requires a separate optional provider and a data entry")
 
@@ -149,7 +155,8 @@ def validate_methods(plugin, entries, items, required, permissions, commands):
         if item.kind == METHOD_USE:
             requests[item.id] = item
             c = item.configuration
-            if pins.setdefault(c["provider"], c["version"]) != c["version"]:
+            pin = service_pin(c)
+            if pins.setdefault(c["provider"], pin) != pin:
                 raise ManifestError("method provider pins disagree")
     used = set()
     for item in items:

@@ -393,3 +393,23 @@ async def test_consumer_of_networked_data_is_never_a_credential_or_network_princ
             assert dict(transport.requests[-1].headers)["authorization"] == "Bearer " + KEY + "-rotated"
     finally:
         credentials.activate(None)
+
+
+@windows
+@pytest.mark.anyio
+async def test_version_range_preserves_compatibility_but_never_carries_consent(tmp_path):
+    async with owner(tmp_path) as rt:
+        approve(rt.store, board(tmp_path, beforeVersion="0.2.0"))
+        ext = rt.providers.extensions
+        for version in ("0.1.0", "0.1.1", "0.2.0"):
+            approve(rt.store, provider_package(tmp_path, "funding-rates", version))
+            await rt.reconcile()
+            assert not rt.errors
+            _, (link,) = await ext.discovery()
+            assert not link["approved"]
+            if version == "0.2.0":
+                assert link["reason"] == "SERVICE_VERSION"
+            else:
+                assert link["reason"] is None
+                await ext.services.review(decision(link))
+                assert len((await ext.query(read(await ext.catalog())))["result"]["observations"]) == 42

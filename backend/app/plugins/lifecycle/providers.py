@@ -96,7 +96,9 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
     """The validated provider contributions of a version 2 manifest."""
     values = []
     try:
-        for item in manifest.contributions:
+        from candlescope_plugin_sdk.unified.outputs import expand_outputs
+
+        for item in expand_outputs(manifest.contributions):
             try:
                 # Every call names its contribution in a v2 request context,
                 # whose identifier grammar is stricter than the manifest's.

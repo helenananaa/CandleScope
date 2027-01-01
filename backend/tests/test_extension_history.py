@@ -215,3 +215,38 @@ async def test_approved_content_is_repeatable_but_approval_never_survives_restar
             ext.prepare(pin, MARKET, stamp(5), stamp(6))
         await runtime.reconcile()
         assert not (ext._signals or ext._archives or ext._pins or ext._approved or ext._live)
+
+
+@windows
+@pytest.mark.usefixtures("signed_plugin_host")
+@pytest.mark.anyio
+async def test_layered_projections_reuse_the_same_live_and_historical_fields(tmp_path):
+    async with owner(tmp_path) as rt:
+        approve(rt.store, provider_package(tmp_path, "layered-releases"))
+        await rt.reconcile()
+        assert not rt.errors
+        ext = rt.providers.extensions
+        entries = {row["id"]: row for row in await ext.catalog()}
+        assert set(entries) == {"bulletins", "activity", "score", "mentions"}
+        assert "history" not in entries["mentions"]
+        await ext.review_history(review(entries["bulletins"]))
+        entries = {row["id"]: row for row in await ext.catalog()}
+        ids = [entries[key]["signalId"] for key in ("score", "mentions")]
+        at, prior = stamp(10, 9), stamp(3, 9)
+        values, previous, _ = await ext.alert_read(ids, MARKET, at, prior)
+        assert [values[k] for k in ids] == [54, 162]
+        assert [previous[k] for k in ids] == [60, 180]
+        assert len(ext._cache) == 1
+        pin = next(h for h in entries["mentions"]["history"] if h["asset"] == "bitcoin")
+        frozen = ext.prepare(pin["snapshotId"], MARKET, prior, at, approval=pin["approvalId"])
+        assert frozen.timeline.at(at, at).value == 162
+        assert frozen.timeline.at(at, prior).value == 180
+        screen, = ext.scanners.catalog(list(entries.values()))
+        query = {**target(screen), "mode": "research", "assets": ["bitcoin"], "operator": "gte",
+                 "threshold": 170, "fromMs": prior, "throughMs": at, "approvalId": pin["approvalId"]}
+        report = await ext.scanners.run(query)
+        assert report["rows"][0]["samples"][0] == 180
+        assert report["rows"][0]["samples"][-1] == 162
+        await ext.review_history({**review(entries["bulletins"]), "approved": False})
+        with pytest.raises(ExtensionError, match="EVIDENCE_REQUIRED"):
+            ext.prepare(pin["snapshotId"], MARKET, prior, at)

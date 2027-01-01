@@ -7,7 +7,7 @@ import { useLocale } from "../../i18n/useLocale.js";
 import { getDateTimeLocale, getNumberLocale, t } from "../../i18n/index.js";
 import { eventSources } from "./presentationCatalog.js";
 import { ServiceReview } from "./ServiceReview.js";
-import { extensionError, extensionMessage, fetchSeries, useExtensionCatalog,
+import { extensionError, extensionMessage, fetchSeries, numericProjections, useExtensionCatalog,
   type SeriesEntry, type SeriesRead } from "./extensionCatalog.js";
 
 function SeriesPreview({ source }: { source: SeriesEntry }) {
@@ -105,6 +105,8 @@ export function ExtensionPreview({ pluginId }: { pluginId: string }) {
   const catalog = useExtensionCatalog(true);
   const [scanner, setScanner] = useState("");
   const entries = catalog.items.filter(item => item.pluginId === pluginId);
+  const projections = numericProjections(entries);
+  const locale = useLocale();
   const views = catalog.presentations.filter(item => item.pluginId === pluginId);
   const links = [...catalog.services, ...catalog.methods].filter(link => link.pluginId === pluginId
     || (link.approved && link.provider?.pluginId === pluginId));
@@ -112,12 +114,32 @@ export function ExtensionPreview({ pluginId }: { pluginId: string }) {
   return <>
     {links.map(link => <ServiceReview key={link.reviewId} link={link} owner={pluginId} />)}
     <div className="extension-actions">{entries.map(item => item.kind === "indicator/1"
+      && !projections.has(pluginId + ":" + item.id)
       ? <Badge key={item.id}>{item.configuration.title}</Badge> : null)}
       {views.map(item => <Badge key={item.viewKey}>{item.command}</Badge>)}
       {catalog.scanners.filter(s => s.pluginId === pluginId).map(s =>
         <Button key={s.id} size="sm" data-open-scanner={screenKey(s)} aria-haspopup="dialog"
           onClick={() => setScanner(screenKey(s))}>{t("unified.scan.title")} · <bdi>{s.configuration.title}</bdi></Button>)}
     </div>
+    {projections.size > 0 && <dl className="extension-realms">
+      {entries.map(item => {
+        if (item.kind !== "indicator/1" || !projections.has(pluginId + ":" + item.id)) return null;
+        const input = item.configuration.input;
+        if (input.type !== "series") return null;
+        const source = entries.find((c): c is SeriesEntry => c.kind === "series-provider/1" && c.id === input.source);
+        const field = source?.configuration.fields.find(f => f.id === input.field);
+        const days = input.maxAgeMs % 86400000 === 0;
+        const age = new Intl.NumberFormat(getNumberLocale(locale), {
+          style: "unit", unit: days ? "day" : "second", unitDisplay: "long", maximumFractionDigits: 3,
+        }).format(input.maxAgeMs / (days ? 86400000 : 1000));
+        return <div key={item.id} data-numeric-output={item.id} data-history-approved={!!item.history}>
+          <dt><bdi>{item.configuration.title} · {item.id} · {field?.unit}</bdi></dt>
+          <dd>{t("workbench.live")} · {t("shell.alerts")} · {item.history
+            ? [t("shell.replay"), t("unified.history.strategy")].join(" · ") : t("unified.history.required")}
+            <br />{t("unified.outputExpiry", { age })}</dd>
+        </div>;
+      })}
+    </dl>}
     {scanner && <ScanDialog initial={scanner} onClose={() => setScanner("")} />}
     {eventSources(views).map(source => <ArchiveReview key={source.instanceId + ":" + source.id}
       source={source} time={ms => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />)}

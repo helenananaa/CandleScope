@@ -1,5 +1,7 @@
 export const unifiedMessages = {
   "en": {
+    "unified.outputExpiry": "Expires after {age}. Gaps stay blank.",
+    "unified.reclaimable": "Space you can free",
     "unified.update.verifying": "Refresh again to verify the remaining history.",
     "unified.archives": "Unused plugin archives",
     "unified.impact": "Affected items",
@@ -146,6 +148,8 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.outputExpiry": "{age} 后失效，缺失值留空。",
+    "unified.reclaimable": "可释放空间",
     "unified.update.verifying": "请再次刷新，继续核验剩余的历史索引。",
     "unified.archives": "未引用的插件归档",
     "unified.impact": "受影响的项目",
@@ -292,6 +296,8 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.outputExpiry": "تنتهي الصلاحية بعد {age}. تبقى الفجوات فارغة.",
+    "unified.reclaimable": "المساحة التي يمكن تحريرها",
     "unified.update.verifying": "حدّث مجددًا للتحقق من بقية السجل.",
     "unified.archives": "أرشيفات الإضافات غير المستخدمة",
     "unified.impact": "العناصر المتأثرة",
@@ -438,6 +444,8 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.outputExpiry": "Platnost vyprší po {age}. Mezery zůstanou prázdné.",
+    "unified.reclaimable": "Uvolnitelné místo",
     "unified.update.verifying": "Obnovte znovu pro ověření zbývající historie.",
     "unified.archives": "Nepoužívané archivy pluginů",
     "unified.impact": "Dotčené položky",
@@ -584,6 +592,8 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.outputExpiry": "Nach {age} ungültig. Lücken bleiben leer.",
+    "unified.reclaimable": "Freigebbarer Speicherplatz",
     "unified.update.verifying": "Erneut aktualisieren, um den restlichen Verlauf zu prüfen.",
     "unified.archives": "Ungenutzte Plugin-Archive",
     "unified.impact": "Betroffene Elemente",
@@ -730,6 +740,8 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.outputExpiry": "Caduca en {age}. Los huecos quedan en blanco.",
+    "unified.reclaimable": "Espacio que se puede liberar",
     "unified.update.verifying": "Actualiza de nuevo para verificar el historial restante.",
     "unified.archives": "Archivos de complementos sin usar",
     "unified.impact": "Elementos afectados",
@@ -876,6 +888,8 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.outputExpiry": "Expire après {age}. Les lacunes restent vides.",
+    "unified.reclaimable": "Espace libérable",
     "unified.update.verifying": "Actualisez à nouveau pour vérifier le reste de l’historique.",
     "unified.archives": "Archives de plugins inutilisées",
     "unified.impact": "Éléments concernés",
@@ -1022,6 +1036,8 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.outputExpiry": "פג תוקף אחרי {age}. פערים נשארים ריקים.",
+    "unified.reclaimable": "מקום שניתן לפנות",
     "unified.update.verifying": "רעננו שוב כדי לאמת את שאר ההיסטוריה.",
     "unified.archives": "ארכיוני תוספים שאינם בשימוש",
     "unified.impact": "פריטים מושפעים",
@@ -1168,6 +1184,8 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.outputExpiry": "{age} बाद अमान्य। रिक्त मान खाली रहेंगे।",
+    "unified.reclaimable": "खाली की जा सकने वाली जगह",
     "unified.update.verifying": "बाकी इतिहास की पुष्टि के लिए फिर से रीफ़्रेश करें।",
     "unified.archives": "अप्रयुक्त प्लगइन संग्रह",
     "unified.impact": "प्रभावित आइटम",
@@ -1314,6 +1332,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.outputExpiry": "{age} után lejár. A hiányzó értékek üresen maradnak.",
+    "unified.reclaimable": "Felszabadítható hely",
     "unified.update.verifying": "A fennmaradó előzmények ellenőrzéséhez frissítsen újra.",
     "unified.archives": "Nem használt bővítményarchívumok",
     "unified.impact": "Érintett elemek",
@@ -1460,6 +1480,8 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.outputExpiry": "Kedaluwarsa setelah {age}. Data yang hilang tetap kosong.",
+    "unified.reclaimable": "Ruang yang dapat dikosongkan",
     "unified.update.verifying": "Segarkan lagi untuk memverifikasi sisa riwayat.",
     "unified.archives": "Arsip plugin yang tidak digunakan",
     "unified.impact": "Item terdampak",
@@ -1606,6 +1628,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.outputExpiry": "Scade dopo {age}. I valori mancanti restano vuoti.",
+    "unified.reclaimable": "Spazio liberabile",
     "unified.update.verifying": "Aggiorna di nuovo per verificare la cronologia restante.",
     "unified.archives": "Archivi dei plugin inutilizzati",
     "unified.impact": "Elementi interessati",
@@ -1752,6 +1776,8 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.outputExpiry": "{age} で失効します。欠損値は空白のままです。",
+    "unified.reclaimable": "解放できる容量",
     "unified.update.verifying": "残りの履歴を検証するにはもう一度更新してください。",
     "unified.archives": "未使用のプラグインアーカイブ",
     "unified.impact": "影響を受ける項目",
@@ -1898,6 +1924,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.outputExpiry": "{age} 후 만료됩니다. 누락된 값은 비워 둡니다.",
+    "unified.reclaimable": "확보 가능한 공간",
     "unified.update.verifying": "나머지 기록을 검증하려면 다시 새로 고치세요.",
     "unified.archives": "사용하지 않는 플러그인 보관 파일",
     "unified.impact": "영향을 받는 항목",
@@ -2044,6 +2072,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.outputExpiry": "Tamat selepas {age}. Jurang dibiarkan kosong.",
+    "unified.reclaimable": "Ruang yang boleh dikosongkan",
     "unified.update.verifying": "Muat semula untuk mengesahkan baki sejarah.",
     "unified.archives": "Arkib pemalam yang tidak digunakan",
     "unified.impact": "Item terjejas",
@@ -2190,6 +2220,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.outputExpiry": "Verloopt na {age}. Ontbrekende waarden blijven leeg.",
+    "unified.reclaimable": "Vrij te maken ruimte",
     "unified.update.verifying": "Vernieuw opnieuw om de resterende geschiedenis te controleren.",
     "unified.archives": "Ongebruikte plug-inarchieven",
     "unified.impact": "Betrokken items",
@@ -2336,6 +2368,8 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.outputExpiry": "Wygasa po {age}. Braki pozostają puste.",
+    "unified.reclaimable": "Miejsce do zwolnienia",
     "unified.update.verifying": "Odśwież ponownie, aby zweryfikować resztę historii.",
     "unified.archives": "Nieużywane archiwa wtyczek",
     "unified.impact": "Elementy objęte zmianą",
@@ -2482,6 +2516,8 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.outputExpiry": "Expira após {age}. As lacunas ficam em branco.",
+    "unified.reclaimable": "Espaço que pode ser liberado",
     "unified.update.verifying": "Atualize novamente para verificar o restante do histórico.",
     "unified.archives": "Arquivos de plugins não utilizados",
     "unified.impact": "Itens afetados",
@@ -2628,6 +2664,8 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.outputExpiry": "Expira após {age}. As lacunas ficam em branco.",
+    "unified.reclaimable": "Espaço que pode ser libertado",
     "unified.update.verifying": "Atualize novamente para verificar o resto do histórico.",
     "unified.archives": "Arquivos de extensões não utilizados",
     "unified.impact": "Itens afetados",
@@ -2774,6 +2812,8 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.outputExpiry": "Expiră după {age}. Datele lipsă rămân necompletate.",
+    "unified.reclaimable": "Spațiu care poate fi eliberat",
     "unified.update.verifying": "Reîmprospătați pentru a verifica restul istoricului.",
     "unified.archives": "Arhive de extensii neutilizate",
     "unified.impact": "Elemente afectate",
@@ -2920,6 +2960,8 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.outputExpiry": "Срок действия — {age}. Пропуски не заполняются.",
+    "unified.reclaimable": "Можно освободить",
     "unified.update.verifying": "Обновите ещё раз, чтобы проверить оставшуюся историю.",
     "unified.archives": "Неиспользуемые архивы плагинов",
     "unified.impact": "Затронутые элементы",
@@ -3066,6 +3108,8 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.outputExpiry": "Upphör efter {age}. Luckor lämnas tomma.",
+    "unified.reclaimable": "Utrymme som kan frigöras",
     "unified.update.verifying": "Uppdatera igen för att verifiera resten av historiken.",
     "unified.archives": "Oanvända tilläggsarkiv",
     "unified.impact": "Berörda objekt",
@@ -3212,6 +3256,8 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.outputExpiry": "หมดอายุหลัง {age} ค่าที่ขาดจะเว้นว่างไว้",
+    "unified.reclaimable": "พื้นที่ที่เพิ่มได้",
     "unified.update.verifying": "รีเฟรชอีกครั้งเพื่อตรวจสอบประวัติที่เหลือ",
     "unified.archives": "ไฟล์เก็บถาวรของปลั๊กอินที่ไม่ได้ใช้",
     "unified.impact": "รายการที่ได้รับผลกระทบ",
@@ -3358,6 +3404,8 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.outputExpiry": "{age} sonra geçerliliğini yitirir. Boşluklar doldurulmaz.",
+    "unified.reclaimable": "Boşaltılabilecek alan",
     "unified.update.verifying": "Kalan geçmişi doğrulamak için tekrar yenileyin.",
     "unified.archives": "Kullanılmayan eklenti arşivleri",
     "unified.impact": "Etkilenen öğeler",
@@ -3504,6 +3552,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.outputExpiry": "Термін дії — {age}. Пропуски не заповнюються.",
+    "unified.reclaimable": "Можна звільнити",
     "unified.update.verifying": "Оновіть ще раз для перевірки решти історії.",
     "unified.archives": "Невикористані архіви плагінів",
     "unified.impact": "Пов’язані елементи",
@@ -3650,6 +3700,8 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.outputExpiry": "Hết hạn sau {age}. Giá trị thiếu được để trống.",
+    "unified.reclaimable": "Dung lượng có thể giải phóng",
     "unified.update.verifying": "Làm mới lần nữa để xác minh phần lịch sử còn lại.",
     "unified.archives": "Tệp lưu trữ tiện ích không dùng",
     "unified.impact": "Mục bị ảnh hưởng",
@@ -3796,6 +3848,8 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.outputExpiry": "{age} 後失效，缺失值留空。",
+    "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
@@ -3942,6 +3996,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.outputExpiry": "{age} 後失效，缺失值留空。",
+    "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
@@ -4088,6 +4144,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.outputExpiry": "{age} 後失效，缺失值留空。",
+    "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
@@ -4234,6 +4292,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.outputExpiry": "{age} 後失效，缺失值留空。",
+    "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",

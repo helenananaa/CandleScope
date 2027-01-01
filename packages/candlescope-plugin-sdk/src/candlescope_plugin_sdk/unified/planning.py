@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from .compatibility import accepts_version
 from .manifest import METHOD_USE, SERIES_IMPORT, Manifest, ManifestError, identifier, version
 
 MAX_PLAN_PLUGINS = 256
@@ -22,7 +23,7 @@ def activation_edges(manifest: Manifest, plugins: dict[str, Manifest]) -> tuple[
         if item.kind in (SERIES_IMPORT, METHOD_USE):
             config = item.configuration
             provider = plugins.get(config["provider"])
-            if provider is not None and provider.version == config["version"]:
+            if provider is not None and accepts_version(config, provider.version):
                 edges.add(provider.id)
     return tuple(sorted(edges))
 

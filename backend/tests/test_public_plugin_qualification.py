@@ -8,7 +8,7 @@ def test_portable_contract_is_stable_and_cannot_confer_desktop_support():
     assert result["schema"] == CONTRACT and result["result"] == "passed"
     assert result["executedPlugins"] is False and result["desktopQualified"] is False
     assert len(result["activationOrder"]) >= len(REQUIRED)
-    assert len(set(result["rejected"])) == 10
+    assert len(set(result["rejected"])) == 12
     assert "missing-dependency" in result["rejected"]
     assert "wss-wildcard" in result["rejected"]
     assert result == qualify()

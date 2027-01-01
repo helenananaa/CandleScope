@@ -1,0 +1,136 @@
+[
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "bulletins",
+    "asset": "bitcoin",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic example / January 2025 UTC release log",
+    "startMs": 1735689600000,
+    "throughMs": 1738367999999,
+    "revisions": [
+      {
+        "eventTimeMs": 1735689600000,
+        "availableAtMs": 1735893000000,
+        "observedAtMs": 1735893060000,
+        "revision": 1,
+        "evidenceId": "example-20250103-0830",
+        "status": "published",
+        "values": {
+          "activity": 60,
+          "count": 180
+        }
+      },
+      {
+        "eventTimeMs": 1735689600000,
+        "availableAtMs": 1736497800000,
+        "observedAtMs": 1736497860000,
+        "revision": 2,
+        "evidenceId": "example-20250110-0830",
+        "status": "published",
+        "values": {
+          "activity": 54,
+          "count": 162
+        }
+      },
+      {
+        "eventTimeMs": 1736553600000,
+        "availableAtMs": 1736670600000,
+        "observedAtMs": 1736670660000,
+        "revision": 1,
+        "evidenceId": "example-20250112-0830",
+        "status": "published",
+        "values": {
+          "activity": 0,
+          "count": 0
+        }
+      },
+      {
+        "eventTimeMs": 1736553600000,
+        "availableAtMs": 1736757000000,
+        "observedAtMs": 1736757060000,
+        "revision": 2,
+        "evidenceId": "example-20250113-0830",
+        "status": "published",
+        "values": {
+          "activity": null,
+          "count": null
+        }
+      },
+      {
+        "eventTimeMs": 1736812800000,
+        "availableAtMs": 1736929800000,
+        "observedAtMs": 1736929860000,
+        "revision": 1,
+        "evidenceId": "example-20250115-0830",
+        "status": "published",
+        "values": {
+          "activity": 64,
+          "count": 192
+        }
+      },
+      {
+        "eventTimeMs": 1736812800000,
+        "availableAtMs": 1737016200000,
+        "observedAtMs": 1737016260000,
+        "revision": 2,
+        "evidenceId": "example-20250116-0830",
+        "status": "withdrawn",
+        "values": {
+          "activity": null,
+          "count": null
+        }
+      },
+      {
+        "eventTimeMs": 1737072000000,
+        "availableAtMs": 1737189000000,
+        "observedAtMs": 1737189060000,
+        "revision": 1,
+        "evidenceId": "example-20250118-0830",
+        "status": "published",
+        "values": {
+          "activity": 59,
+          "count": 177
+        }
+      }
+    ]
+  },
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "bulletins",
+    "asset": "ethereum",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic example / January 2025 UTC release log",
+    "startMs": 1735689600000,
+    "throughMs": 1736639999999,
+    "revisions": [
+      {
+        "eventTimeMs": 1735689600000,
+        "availableAtMs": 1735893000000,
+        "observedAtMs": 1735893060000,
+        "revision": 1,
+        "evidenceId": "example-20250103-0830-eth",
+        "status": "published",
+        "values": {
+          "activity": 37,
+          "count": 111
+        }
+      },
+      {
+        "eventTimeMs": 1735689600000,
+        "availableAtMs": 1736497800000,
+        "observedAtMs": 1736497860000,
+        "revision": 2,
+        "evidenceId": "example-20250110-0830-eth",
+        "status": "published",
+        "values": {
+          "activity": 44,
+          "count": 132
+        }
+      }
+    ]
+  }
+]

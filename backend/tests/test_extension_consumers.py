@@ -261,7 +261,8 @@ async def _replay_product(path, runtime, source, monkeypatch):
             assert (await client.post(url + "/history", json=review(source))).status_code == 403
             result = await client.post(url + "/history", json=review(source), headers=headers)
             assert result.status_code == 200, result.text
-            _, indicator = await runtime.providers.extensions.catalog()
+            indicator = next(row for row in await runtime.providers.extensions.catalog()
+                             if row["id"] in ("score", "activity") and "history" in row)
             body = {
                 **{k: indicator["history"][0][k] for k in ("snapshotId", "approvalId")}, "runId": run["run_id"], "sessionId": session,
                 "trackId": "track-1", "dataEpoch": binding["session_data_epoch"], "market": MARKET,
@@ -348,13 +349,16 @@ async def _repeat_backtest(root, extension, indicator):
 @windows
 @pytest.mark.anyio
 @pytest.mark.usefixtures("signed_plugin_host")
-async def test_signed_alert_replay_and_repeat_offline_strategy(tmp_path, monkeypatch):
+@pytest.mark.parametrize("project", ["public-releases", "layered-releases"])
+async def test_signed_alert_replay_and_repeat_offline_strategy(tmp_path, monkeypatch, project):
     async with owner(tmp_path) as runtime:
-        approve(runtime.store, provider_package(tmp_path, "public-releases"))
+        approve(runtime.store, provider_package(tmp_path, project))
         await runtime.reconcile()
         assert not runtime.errors
         ext = runtime.providers.extensions
-        source, indicator = await ext.catalog()
+        items = await ext.catalog()
+        source = items[0]
+        indicator = next(row for row in items if "signalId" in row)
         await _real_alert(tmp_path / "alerts.json", ext, indicator)
 
         async def forbidden(*args, **kwargs):

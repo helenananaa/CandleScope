@@ -11,7 +11,7 @@ import { ExtensionPreview } from "../../features/plugins/ExtensionPreview.js";
 import { ResearchReleaseInput } from "../../features/strategy-research/ResearchReleaseInput.js";
 import { epochSeconds } from "../testHelpers.js";
 
-export type ReleaseFixture = { clock: ReplayStudyClock; digest: string };
+export type ReleaseFixture = { project?: string; clock: ReplayStudyClock; digest: string };
 const market = { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" };
 const first = Date.UTC(2025, 0, 3, 8, 29);
 
@@ -45,7 +45,8 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
   };
   let runtime: IndicatorRuntime;
   let selected = "";
-  const line = () => runtime.view.subPanes[0]?.lines[0]?.data;
+  const layered = fixture.project === "layered-releases";
+  const line = (index = 0) => runtime.view.subPanes[0]?.lines[index]?.data;
   function Cell({ end, picker }: { end: number; picker: boolean }) {
     const catalog = useExtensionCatalog(true);
     const bars = useMemo(() => [first, first + 60000].filter(t => t <= end).map(ms => ({
@@ -58,7 +59,7 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     useLayoutEffect(() => { runtime = current; });
     const { view, actions } = current;
     return <>
-      <div id="preview" className="extension-manager"><ExtensionPreview pluginId="example.public-releases" /></div>
+      <div id="preview" className="extension-manager"><ExtensionPreview pluginId={"example." + (fixture.project ?? "public-releases")} /></div>
       <section id="research">
         <ResearchReleaseInput symbol="BTCUSDT" busy={false} source={{
           kind: "IMPORTED_DATASET", datasetId: "sample", dataEpoch: "test", symbol: "BTCUSDT",
@@ -82,10 +83,15 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     await until(() => !!review(), "Archive review unavailable");
     document.querySelector("summary")!.click();
     if (!review().disabled) throw new Error("Archive trusted without evidence");
+    if (layered && (document.querySelectorAll('[data-history-approved="false"]').length !== 2
+      || !document.querySelector('[data-numeric-output="mentions"]')?.textContent?.includes("posts")))
+      throw new Error("Unapproved output or unit missing");
     fill(document.querySelector(".extension-history input")!, fixture.digest);
     await until(() => !review().disabled, "Matching archive digest rejected");
     review().click();
     await until(() => !!document.querySelector("#research select"), "Approval did not enable research");
+    if (layered && document.querySelectorAll('[data-history-approved="true"]').length !== 2)
+      throw new Error("Approved output modes not refreshed");
     const selector = document.querySelector<HTMLSelectElement>("#research select")!;
     selector.selectedIndex = 1;
     selector.dispatchEvent(new Event("change", { bubbles: true }));
@@ -102,14 +108,16 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     const firstMs = Math.round(performance.now() - start);
     if (line()!.length !== 1 || line()![0]!.time !== (first + 60000) / 1000 || line()![0]!.value !== 60)
       throw new Error("Unexpected publication time");
+    if (layered && (line(1)?.length !== 1 || line(1)?.[0]?.value !== 180))
+      throw new Error("Layered count differs from its approved publication");
     show(first);
-    if (line()?.length) throw new Error("Future point survived rewind");
+    if (line()?.length || line(1)?.length) throw new Error("Future point survived rewind");
     await until(() => reads >= 2, "No rewind read");
     show(end);
     await until(() => line()?.[0]?.value === 60, "Could not restore released prefix");
     review().click();
     await until(() => !line()?.length && !!document.querySelector(".extension-history input"), "Revoked plot retained");
-    if (live || writes !== 2 || reads > 5) throw new Error("Unexpected extension traffic " + JSON.stringify({ live, reads, writes }));
+    if (live || writes !== 2 || reads > (layered ? 10 : 5)) throw new Error("Unexpected extension traffic " + JSON.stringify({ live, reads, writes }));
     return { live, reads, writes, firstMs, checked: ["digest", "research", "picker", "release", "rewind", "revocation"] };
   } finally {
     root.unmount();

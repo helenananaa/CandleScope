@@ -1044,7 +1044,7 @@ export default function IndicatorPanel({
                             {activeControls?.(ind)}
                             {retired && <InlineAlert tone="warning">{t("indicator.pyneRetired")}</InlineAlert>}
                             {ind.error && !retired && <InlineAlert tone="danger" action={retryActions.has(ind)
-                              ? <Button size="sm" onClick={retryActions.get(ind)}>{t("shell.retry")}</Button> : null}>
+                              ? <Button size="sm" data-extension-retry={ind.id} onClick={retryActions.get(ind)}>{t("shell.retry")}</Button> : null}>
                               {ind.error}
                             </InlineAlert>}
                             {ind.runtimeNotice && <InlineAlert>{t(ind.runtimeNotice)}</InlineAlert>}

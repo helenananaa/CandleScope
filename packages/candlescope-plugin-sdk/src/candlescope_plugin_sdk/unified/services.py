@@ -6,9 +6,15 @@ plugin, and never calls back through another import.
 """
 from __future__ import annotations
 
+from .compatibility import service_pin
 from .manifest import (
-    INDICATOR, SERIES_EXPORT, SERIES_IMPORT, SERIES_PROVIDER, ManifestError,
-    _object, identifier, version,
+    INDICATOR,
+    SERIES_EXPORT,
+    SERIES_IMPORT,
+    SERIES_PROVIDER,
+    ManifestError,
+    _object,
+    identifier,
 )
 from .series import _bindings, _label, _list
 
@@ -55,10 +61,10 @@ def validate_services(plugin_id, trust, entries, contributions, required) -> set
                     or plugin_id in consumers or not set(assets) <= {b["asset"] for b in actual["bindings"]}):
                 raise ManifestError("export needs distinct consumers and known assets")
         else:
-            _object(c, common | {"provider", "version", "service", "bindings", "unit"}, set(), SERIES_IMPORT)
+            _object(c, common | {"provider", "version", "service", "bindings", "unit"}, {"beforeVersion"}, SERIES_IMPORT)
             provider = identifier(c["provider"], "service provider")
             identifier(c["service"], "export id")
-            pin = version(c["version"], "service provider version")
+            pin = service_pin(c)
             if (item.entry_id not in data or provider == plugin_id or provider in required
                     or pins.setdefault(provider, pin) != pin):
                 raise ManifestError("import requires a data entry and one separate optional provider pin")

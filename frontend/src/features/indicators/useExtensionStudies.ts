@@ -1,9 +1,10 @@
+import { markChartReferences } from "../plugins/studyViewPreferences.js";
 import { retryActions } from "./extensionRetry.js";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { serviceStatus } from "../plugins/serviceLinks.js";
 import {
-  computeBars, computeClose, extensionError, extensionMessage, fetchSeries, releaseForMarket, useExtensionCatalog,
+  computeBars, computeClose, currentCatalog, extensionError, extensionMessage, fetchSeries, releaseOutputs, useExtensionCatalog,
   type Market, type SeriesRead,
 } from "../plugins/extensionCatalog.js";
 import type { BarInput, InputRow, LayerSamples } from "../plugins/indicatorLayers.js";
@@ -229,6 +230,9 @@ export function useExtensionStudies(
   const enabled = context.liveExtensions === true && !context.provided && items.length > 0;
   const replay = context.provided && context.replayClock !== undefined && items.length > 0;
   const catalog = useExtensionCatalog(enabled || replay);
+  const references = items.flatMap(item => item.extension?.contract === "indicator/1"
+    ? [item.extension.pluginId + ":" + item.extension.id] : []).sort().join("|");
+  useEffect(() => markChartReferences(references ? references.split("|") : []), [references]);
   const ready = enabled && rows.length > 0;
   const slots = useMemo(() => items.map(item =>
     ({ item, binding: resolveExtension(item, catalog.items) })), [items, catalog.items]);
@@ -237,19 +241,19 @@ export function useExtensionStudies(
     [scope, interval, ready, exchange, marketType, symbol]);
   const owner = useMemo(() => watchStudies(contextKey.market), [contextKey]);
   const values = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
-  const pins = useMemo(() => !replay ? [] : slots.flatMap(({ item, binding }) => {
-    const approved = item.visible !== false && binding?.source
-      ? releaseForMarket(binding.indicator, binding.source, contextKey.market) : null;
-    return approved ? [approved.pin] : [];
-  }), [slots, replay, contextKey]);
+  const projections = useMemo(() => slots.map(({ item, binding }) =>
+    replay && item.visible !== false && binding?.source
+      ? releaseOutputs(binding.indicator, binding.source, contextKey.market, catalog.items) : []),
+    [slots, replay, contextKey, catalog.items]);
+  const pins = useMemo(() => projections.flatMap(group => group.map(([, pin]) => pin)), [projections]);
   const clock = context.replayClock;
   const hidden = clock === "hidden";
   const historical = useReleasePages(contextKey.market, pins, replay && !hidden ? clock ?? null : null,
     rows, JSON.stringify([scope, interval]));
   useEffect(() => () => owner.dispose(), [owner]);
   useEffect(() => {
-    if (ready) owner.update(slots, rows);
-  }, [owner, ready, slots, rows]);
+    if (ready) owner.update(currentCatalog(catalog) ? slots : [], rows);
+  }, [owner, ready, slots, rows, catalog]);
 
   return useMemo(() => {
     const statuses = new Map<string, string>();
@@ -275,17 +279,26 @@ export function useExtensionStudies(
       if (replay) {
         if (hidden) return projectExtension(item, undefined, [], t("unified.history.hidden", {}, locale), rows);
         if (!source?.archive) return projectExtension(item, undefined, [], t("unified.series.liveOnly", {}, locale), rows);
-        const pin = releaseForMarket(indicator, source, contextKey.market)?.pin;
-        if (!pin) {
-          return projectExtension(item, undefined, [], t(!indicator.history ? "unified.history.required" : "indicator.unsupported", {}, locale), rows);
+        const group = projections[index]!;
+        if (!group.length) {
+          return projectExtension(item, undefined, [], t(!source.archive.approved ? "unified.history.required" : "indicator.unsupported", {}, locale), rows);
         }
-        const page = historical(pin);
-        const points = page?.values.flatMap((value, i) =>
-          value === null ? [] : [{ time: rows[i]!.time, value }]) ?? [];
-        const error = page?.error ? extensionMessage(page.error, source.configuration.title, locale) : null;
-        if (!error && (!page || page.values.length < rows.length)) statuses.set(item.id, t("indicator.computing", {}, locale));
-        else if (!error && !points.length) statuses.set(item.id, t("unified.series.empty", {}, locale));
-        return projectExtension(item, indicator, points, error, rows);
+        const pages = group.map(([key, pin]) => ({ key, page: historical(pin) }));
+        const failed = pages.find(row => row.page?.error)?.page?.error;
+        const error = failed ? extensionMessage(failed, source.configuration.title, locale) : null;
+        // Publish only the prefix shared by every member of the group.
+        const length = Math.min(...pages.map(({ page }) => page?.values.length ?? 0));
+        const points: LayerPoints = {};
+        for (const { key, page } of pages) {
+          points[key] = page?.values.slice(0, length).flatMap((value, i) =>
+            value === null ? [] : [{ time: rows[i]!.time, value }]) ?? [];
+        }
+        if (!error && length < rows.length) statuses.set(item.id, t("indicator.computing", {}, locale));
+        else if (!error && !Object.values(points).some(line => line.length)) statuses.set(item.id, t("unified.series.empty", {}, locale));
+        if (!indicator.configuration.layers) return projectExtension(item, indicator, points.value ?? [], error, rows);
+        const display = projectLayers(item, indicator, points, error, rows);
+        fills.push(...display.fills);
+        return display.projected;
       }
       const error = result?.error
         ? extensionMessage(result.error, (source ?? indicator).configuration.title, locale) : null;
@@ -312,5 +325,5 @@ export function useExtensionStudies(
       }
     }
     return { projected, statuses, markers, fills };
-  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, contextKey, owner]);
+  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, owner, projections]);
 }

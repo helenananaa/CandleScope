@@ -1,5 +1,5 @@
 import { name, positive, record } from "./extensionValidation.js";
-import { label, party, version, type ServiceLink } from "./serviceLinks.js";
+import { acceptsVersion, label, party, type ServiceLink } from "./serviceLinks.js";
 
 export type Value = number | string | boolean;
 type Input = { id: string; type: "text" | "integer" | "boolean"; choices: Value[] };
@@ -7,7 +7,7 @@ type Column = { id: string; type: Input["type"] | "number"; unit: string };
 export type Method = Omit<ServiceLink, "request"> & {
   protocol: number | null;
   request: {
-    title: string; provider: string; version: string; service: string;
+    title: string; provider: string; version: string; beforeVersion?: string; service: string;
     mode: "query" | "subscription" | "command"; intervalMs?: number;
     inputs: Input[]; outputs: Column[]; maxRows: number; protocol: { min: number; max: number };
   };
@@ -45,11 +45,11 @@ function valid(value: unknown): value is Method {
       || value.reason === "SERVICE_UNAVAILABLE") || (value.approved && value.reason !== null)) return false;
   const c = value.request;
   return record(c) && label(c.title) && name(c.service) && name(c.provider) && c.provider !== value.pluginId
-    && version(c.version) && (value.provider === null || value.provider.pluginId === c.provider)
+    && acceptsVersion(c) && (value.provider === null || value.provider.pluginId === c.provider)
     && (c.mode === "query" || c.mode === "command" || (c.mode === "subscription"
       && positive(c.intervalMs, 60000) && Number(c.intervalMs) >= 1000))
     && record(c.protocol) && positive(c.protocol.max, 65535) && positive(c.protocol.min, Number(c.protocol.max))
-    && (value.reason !== null || (value.provider?.version === c.version && positive(value.protocol, Number(c.protocol.max))
+    && (value.reason !== null || (!!value.provider && acceptsVersion(c, value.provider.version) && positive(value.protocol, Number(c.protocol.max))
       && Number(value.protocol) >= Number(c.protocol.min)))
     && Array.isArray(c.inputs) && c.inputs.length <= 4 && c.inputs.every(input) && unique(c.inputs.map(v => v.id))
     && positive(c.maxRows, 64) && Array.isArray(c.outputs) && c.outputs.length > 0 && c.outputs.length <= 8

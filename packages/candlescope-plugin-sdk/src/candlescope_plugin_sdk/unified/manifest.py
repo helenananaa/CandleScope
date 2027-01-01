@@ -408,10 +408,13 @@ class Manifest:
                 raise ManifestError("declarative presentations cannot use host permissions")
         if imported and permissions and not any(item.entry_id in sidecars for item in services):
             raise ManifestError("service imports do not grant sidecar permissions")
+        from .outputs import expand_outputs
+
+        effective = expand_outputs(contributions)
         if any(item.kind == SCANNER for item in contributions):
             from .scanners import validate_scanners
 
-            validate_scanners(self.trust, contributions)
+            validate_scanners(self.trust, effective)
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))

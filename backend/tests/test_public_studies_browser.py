@@ -74,13 +74,14 @@ async def test_browser_signed_studies(tmp_path, record_property):
 )
 @pytest.mark.usefixtures("signed_plugin_host")
 @pytest.mark.anyio
-async def test_browser_release_history(tmp_path, monkeypatch, record_property):
+@pytest.mark.parametrize("project", ["public-releases", "layered-releases"])
+async def test_browser_release_history(tmp_path, monkeypatch, record_property, project):
     import hashlib
     from tests.test_extension_consumers import training_service
     from tests.test_unified_providers import provider_package
 
     async with owner(tmp_path) as runtime:
-        approve(runtime.store, provider_package(tmp_path, "public-releases"))
+        approve(runtime.store, provider_package(tmp_path, project))
         await runtime.reconcile()
         assert not runtime.errors
         service = await training_service(tmp_path / "replay.db", monkeypatch)
@@ -91,9 +92,9 @@ async def test_browser_release_history(tmp_path, monkeypatch, record_property):
             )))["run"]
             session = run["adapter_session_id"]
             b = await service.training.store.history_binding(session_id=session, track_id="track-1")
-            digest = hashlib.sha256((EXAMPLES / "public-releases" / "releases.json").read_bytes()).hexdigest()
+            digest = hashlib.sha256((EXAMPLES / project / "releases.json").read_bytes()).hexdigest()
             result = await _run_browser(tmp_path / "browser", runtime, replay=service, release={
-                "digest": digest, "clock": {"runId": b["run_id"], "sessionId": session,
+                "digest": digest, "project": project, "clock": {"runId": b["run_id"], "sessionId": session,
                     "trackId": b["track_id"], "dataEpoch": b["session_data_epoch"],
                     "cursorMs": b["virtual_time_ms"], "sourceSequence": b["source_sequence"]},
             })

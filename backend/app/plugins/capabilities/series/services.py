@@ -6,11 +6,19 @@ import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from candlescope_plugin_sdk.unified.diagnostics import resolve_offer
 from candlescope_plugin_sdk.unified.manifest import (
-    INDICATOR, MENU_ITEM, METHOD, METHOD_USE, PANEL, SERIES_EXPORT, SERIES_IMPORT, SERIES_PROVIDER, WORKSPACE,
+    INDICATOR,
+    MENU_ITEM,
+    METHOD,
+    METHOD_USE,
+    PANEL,
+    SERIES_EXPORT,
+    SERIES_IMPORT,
+    SERIES_PROVIDER,
+    WORKSPACE,
 )
-from candlescope_plugin_sdk.unified.methods import negotiate
-from candlescope_plugin_sdk.unified.services import accepts_series, imported_series
+from candlescope_plugin_sdk.unified.services import imported_series
 
 from .contract import ExtensionError, market_asset
 from .methods import MethodState
@@ -107,21 +115,15 @@ class ServiceLinks:
         if offer is not None and offer.kind == kind and host._reference_current(offer, snapshot):
             provider = host._current(offer, snapshot)
         if provider:
-            if provider["version"] != c["version"]:
-                reason = "SERVICE_VERSION"
-            elif kind == METHOD:
-                protocol, reason = negotiate(item.plugin_id, c, offer.configuration)
-                if protocol is not None:
-                    source = offer
-            else:
-                candidate = host._items.get((c["provider"], offer.configuration["source"]))
-                if (candidate and candidate.kind == SERIES_PROVIDER and candidate.instance == offer.instance
-                        and host._current(candidate, snapshot) == provider):
-                    if accepts_series(item.plugin_id, c, offer.configuration, candidate.configuration):
-                        reason = None
-                        source = candidate
-                    else:
-                        reason = "SERVICE_SCOPE"
+            candidate = offer if kind == METHOD else host._items.get((c["provider"], offer.configuration["source"]))
+            if (candidate and candidate.instance == offer.instance
+                    and (kind == METHOD or candidate.kind == SERIES_PROVIDER)
+                    and host._current(candidate, snapshot) == provider):
+                protocol, reason = resolve_offer(
+                    item.plugin_id, c, provider["version"], offer.configuration, candidate.configuration,
+                )
+                if reason is None:
+                    source = candidate
         # A trial may still roll back. It is never a party to a user grant.
         if any((snapshot.get(trial) or {}).get("pluginId") in (item.plugin_id, c["provider"])
                for trial in ("marketplaceTrial", "localTrial")):

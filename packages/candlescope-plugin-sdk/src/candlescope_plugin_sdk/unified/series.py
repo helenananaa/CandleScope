@@ -83,7 +83,7 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
     """Whether the calculation needs an explicit live chart input grant."""
     from .layers import validate_bars, validate_layers
 
-    _object(config, {"title", "plot", "color", "input"}, {"parameters", "layers"}, INDICATOR)
+    _object(config, {"title", "plot", "color", "input"}, {"parameters", "layers", "numericOutputs"}, INDICATOR)
     _label(config["title"], "indicator title")
     if config["plot"] not in ("line", "histogram"):
         raise ManifestError("indicator plot must be line or histogram")
@@ -92,6 +92,8 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
     spec = config["input"]
     if not isinstance(spec, dict):
         raise ManifestError("indicator input must be an object")
+    if "numericOutputs" in config and (spec.get("type") != "series" or "layers" not in config):
+        raise ManifestError("numeric outputs require layered series")
     if spec.get("type") == "series":
         _object(spec, {"type", "source", "field", "maxAgeMs"}, set(), "series input")
         _integer(spec["maxAgeMs"], "maxAgeMs", 1, 366 * 86_400_000)

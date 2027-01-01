@@ -54,6 +54,7 @@ def policy():
         sorted(BUILTINS)
         + [f"example.{name}" for name in examples]
         + [
+            "example.layered-releases",
             "candlescope.aho-corasick",
             "candlescope.hello-command",
             "candlescope.keyed-fx-provider",

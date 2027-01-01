@@ -25,7 +25,7 @@ CONTRACT = "candlescope.public-plugins.portable/1"
 REQUIRED = {
     "activity-scan", "close-average", "economic-calendar", "funding-rates", "funding-board",
     "live-feed", "market-heatmap", "metrics-desk", "metrics-service", "paged-activity",
-    "practice-balance", "practice-ticket", "public-releases", "range-channel", "social-data",
+    "practice-balance", "practice-ticket", "public-releases", "layered-releases", "range-channel", "social-data",
 }
 
 
@@ -46,6 +46,8 @@ def negative_cases(manifests):
         ("page-budget", "paged-activity", ("contributions", 0, "configuration", "paging", "maxPages"), 17),
         ("chart-budget", "range-channel", ("permissions", 0, "scope", "maxBars"), 513),
         ("reversed-protocol", "metrics-desk", ("contributions", 0, "configuration", "protocol", "min"), 3),
+        ("empty-output-map", "layered-releases", ("contributions", 1, "configuration", "numericOutputs"), {}),
+        ("empty-service-range", "funding-board", ("contributions", 0, "configuration", "beforeVersion"), "0.1.0"),
         ("future-host", "close-average", ("hostApiVersion",), 9999),
         ("missing-owner", "metrics-service", ("contributions", 0, "entryId"), "absent"),
         ("invalid-runtime", "live-feed", ("entries", 0, "runtime"), "unmanaged"),

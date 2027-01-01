@@ -9,7 +9,15 @@ import { t, type LocaleId } from "../../i18n/index.js";
 import { PluginPlatformApiError, pluginManagementAvailable, unifiedBackgroundRequest } from "./pluginPlatformApi.js";
 
 export function extensionError(error: unknown): string {
-  return error instanceof PluginPlatformApiError && error.code ? error.code : "SERVICE_UNAVAILABLE";
+  if (error instanceof PluginPlatformApiError) {
+    if (error.code) return error.code;
+    if (error.status === 401 || error.status === 403) return "AUTH_REFUSED";
+    if (error.status === 429) return "RATE_LIMITED";
+    if (error.status === 408 || error.status === 504) return "TIMEOUT";
+    if (error.status >= 400 && error.status < 500) return "INVALID_DATA";
+  }
+  if (error instanceof Error && error.name === "TimeoutError") return "TIMEOUT";
+  return "SERVICE_UNAVAILABLE";
 }
 
 export function extensionMessage(code: string, source: string, locale: LocaleId): string {
@@ -71,6 +79,7 @@ export type IndicatorEntry = Entry & {
     color: string;
     input: FieldInput | CloseInput | BarInput;
     layers?: Layers;
+    numericOutputs?: Record<string, string>;
     parameters?: { key: string; label: string; min: number; max: number; default: number }[];
   };
 };
@@ -100,6 +109,27 @@ export function releaseForMarket(indicator: IndicatorEntry, source: SeriesEntry,
       || indicator.configuration.input.source !== source.id) return null;
   const { snapshotId, approvalId } = found;
   return { ledger, pin: { snapshotId, approvalId } };
+}
+
+/** Replay a group from exactly the independently approved numeric projections. */
+export function releaseOutputs(indicator: IndicatorEntry, source: SeriesEntry, market: Market, items: Extension[]) {
+  const result: [string, ReleasePin][] = [];
+  const outputs = indicator.configuration.numericOutputs ?? { value: indicator.id };
+  for (const [key, id] of Object.entries(outputs)) {
+    const item = items.find((v): v is IndicatorEntry =>
+      v.kind === "indicator/1" && v.pluginId === indicator.pluginId && v.id === id);
+    const pin = item && releaseForMarket(item, source, market)?.pin;
+    if (!pin) return [];
+    result.push([key, pin]);
+  }
+  return result;
+}
+
+/** Resolve generated fields within a package. The parent plot and each
+ * individual output have different IDs even when their titles match. */
+export function numericProjections(items: Extension[]) {
+  return new Set(items.flatMap(item => item.kind === "indicator/1"
+    ? Object.values(item.configuration.numericOutputs ?? {}).map(id => item.pluginId + ":" + id) : []));
 }
 
 export function marketSignals(items: Extension[], market: Market): IndicatorEntry[] {
@@ -158,7 +188,22 @@ export function parseExtensions(raw: unknown): Extension[] {
   if (new Set(items.map(item => item.pluginId + ":" + item.id)).size !== items.length)
     throw new Error("Duplicate extension identity");
   for (const item of items) {
-    if (item.kind !== "indicator/1" || !item.signalId) continue;
+    if (item.kind !== "indicator/1") continue;
+    const { numericOutputs, input: spec, layers } = item.configuration;
+    if (numericOutputs !== undefined) {
+      if (!layers || spec.type !== "series" || !record(numericOutputs)) throw new Error("Invalid output map");
+      const columns = [{ id: "value", field: spec.field }, ...layers.plots ?? []];
+      if (Object.keys(numericOutputs).length !== columns.length ||
+          new Set(Object.values(numericOutputs)).size !== columns.length) throw new Error("Invalid output count");
+      for (const column of columns) {
+        const output = items.find(v => v.pluginId === item.pluginId && v.id === numericOutputs[column.id]);
+        if (output?.kind !== "indicator/1" || !output.signalId || output.instanceId !== item.instanceId || output.configuration.layers
+            || output.configuration.input.type !== "series" || output.configuration.input.source !== spec.source
+            || output.configuration.input.field !== column.field || output.configuration.input.maxAgeMs !== spec.maxAgeMs)
+          throw new Error("Invalid output binding");
+      }
+    }
+    if (!item.signalId) continue;
     const input = item.configuration.input;
     const source = items.find((entry): entry is SeriesEntry => entry.kind === "series-provider/1"
       && input.type === "series" && item.pluginId === entry.pluginId && entry.id === input.source
@@ -181,7 +226,7 @@ export async function readExtension(item: Extension, input: object, signal: Abor
     pluginId, id, instanceId, credentialRevision, mode: "live", ...input,
   }, signal);
   if (!record(raw) || raw.instanceId !== instanceId || raw.id !== id || !record(raw.result))
-    throw new Error("Invalid extension receipt");
+    throw new PluginPlatformApiError("Invalid extension receipt", 422, "INVALID_DATA");
   return raw.result;
 }
 
@@ -197,7 +242,7 @@ export async function fetchSeries(item: SeriesEntry, market: Market, signal: Abo
   const result = await readExtension(item, { market, ...(range ? { range } : {}) }, signal);
   const data = parseSeries(item, market, result);
   if (range && (data.paging?.endMs !== range.endMs || data.paging.incremental
-      || data.observations.some(r => r.eventTimeMs < range.startMs))) throw new Error("Invalid series window");
+      || data.observations.some(r => r.eventTimeMs < range.startMs))) throw new PluginPlatformApiError("Invalid series window", 422, "INVALID_DATA");
   return data;
 }
 
@@ -222,17 +267,17 @@ export function parseSeries(item: SeriesEntry, market: Market, result: Record<st
             && availableAtMs >= eventTimeMs && availableAtMs <= observedAtMs
           : availableAtMs === null);
     }))
-    throw new Error("Invalid series result");
+    throw new PluginPlatformApiError("Invalid series result", 422, "INVALID_DATA");
   const policy = item.configuration.paging;
   if (!policy) return { observations, asset, observedAtMs };
   const p = result.paging;
   if (!record(p) || typeof p.pages !== "number" || !positive(p.pages, policy.maxPages)
     || typeof p.incremental !== "boolean" || (p.incremental && !policy.incremental)
     || typeof p.endMs !== "number" || !Number.isSafeInteger(p.endMs) || p.endMs < 0 || p.endMs > observedAtMs)
-    throw new Error("Invalid series receipt");
+    throw new PluginPlatformApiError("Invalid series receipt", 422, "INVALID_DATA");
   const endMs = p.endMs;
   if (observations.some(row => row.eventTimeMs > endMs || row.eventTimeMs < endMs - policy.lookbackMs))
-    throw new Error("Invalid series interval");
+    throw new PluginPlatformApiError("Invalid series interval", 422, "INVALID_DATA");
   return { observations, asset, observedAtMs, paging: { pages: p.pages, incremental: p.incremental, endMs } };
 }
 
@@ -240,11 +285,15 @@ export async function computeBars(
   item: IndicatorEntry, bars: InputRow[], params: Record<string, unknown>, signal: AbortSignal,
 ) {
   const { input, layers, parameters } = item.configuration;
-  if (input.type !== "bars" || !layers) throw new Error("Invalid indicator");
+  if (input.type !== "bars" || !layers) throw new PluginPlatformApiError("Invalid indicator", 422, "INVALID_DATA");
   const { outputs } = await readExtension(item, { bars, params }, signal);
   const warmup = typeof input.warmup === "number" ? input.warmup
     : Number(params[input.warmup] ?? parameters?.find(p => p.key === input.warmup)?.default);
-  return checkedOutputs(layers, outputs, bars.length, warmup);
+  try {
+    return checkedOutputs(layers, outputs, bars.length, warmup);
+  } catch {
+    throw new PluginPlatformApiError("Invalid study output", 422, "INVALID_DATA");
+  }
 }
 
 export async function computeClose(
@@ -252,7 +301,7 @@ export async function computeClose(
 ): Promise<(number | null)[]> {
   const { values } = await readExtension(item, { close, params }, signal);
   if (!Array.isArray(values) || values.length !== close.length || !values.every(numeric))
-    throw new Error("Invalid calculation result");
+    throw new PluginPlatformApiError("Invalid calculation result", 422, "INVALID_DATA");
   return values;
 }
 
@@ -315,6 +364,9 @@ function subscribe(listener: () => void) {
 }
 
 const noop = () => () => {};
+// A replacement chart may render from the old snapshot before the previous
+// document's last unsubscribe resets it. Never start work from that render.
+export const currentCatalog = (value: Catalog) => value === snapshot && snapshot.state === "ready";
 const readSnapshot = () => snapshot;
 const disabled = () => unavailable;
 export function useExtensionCatalog(enabled: boolean): Catalog {

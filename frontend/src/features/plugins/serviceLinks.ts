@@ -11,7 +11,7 @@ export type ServiceLink = {
   reason: null | "SERVICE_UNAVAILABLE" | "SERVICE_VERSION" | "SERVICE_SCOPE";
   consumer: Party; provider: Party | null;
   request: {
-    title: string; mode: "live"; provider: string; version: string; service: string;
+    title: string; mode: "live"; provider: string; version: string; beforeVersion?: string; service: string;
     field: string; unit: string; bindings: (Market & { asset: string })[];
   };
 };
@@ -20,8 +20,32 @@ export function label(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && [...value].length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(value);
 }
 export function version(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 128 && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(value);
+  if (typeof value !== "string" || value.length > 128) return false;
+  const match = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-([a-zA-Z0-9.-]+))?(?:\+([a-zA-Z0-9.-]+))?$/.exec(value);
+  if (!match || match[0] !== value) return false;
+  const pre = match[1]?.split(".");
+  return !pre?.some(seg => !seg || /^0\d+$/.test(seg)) && !match[2]?.split(".").some(seg => !seg);
 }
+function stable(value: unknown) {
+  return version(value) && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)
+    ? value.split(".").map(n => BigInt(n)) : null;
+}
+
+export function acceptsVersion(c: Record<string, unknown>, installed?: string) {
+  if (!version(c.version)) return false;
+  if (!Object.hasOwn(c, "beforeVersion")) return installed === undefined || installed === c.version;
+  const a = stable(c.version), b = stable(c.beforeVersion);
+  if (!a || !b) return false;
+  const less = (x: bigint[], y: bigint[]) => {
+    const i = x.findIndex((v, j) => v !== y[j]);
+    return i !== -1 && x[i]! < y[i]!;
+  };
+  if (!less(a, b) || less([a[0]! + BigInt(1), BigInt(0), BigInt(0)], b)) return false;
+  if (installed === undefined) return true;
+  const v = stable(installed);
+  return !!v && !less(v, a) && less(v, b);
+}
+
 export function party(x: unknown): x is Party {
   return record(x) && name(x.pluginId) && version(x.version) && positive(x.generation, Number.MAX_SAFE_INTEGER)
     && typeof x.packageSha256 === "string" && /^sha256:[0-9a-f]{64}$/.test(x.packageSha256)
@@ -40,9 +64,9 @@ function valid(value: unknown): value is ServiceLink {
       || value.reason === "SERVICE_UNAVAILABLE") || (value.approved && value.reason !== null)) return false;
   const c = value.request;
   return record(c) && label(c.title) && c.mode === "live" && name(c.service) && name(c.provider)
-    && c.provider !== value.pluginId && version(c.version) && name(c.field) && label(c.unit)
+    && c.provider !== value.pluginId && acceptsVersion(c) && name(c.field) && label(c.unit)
     && (value.provider === null || value.provider.pluginId === c.provider)
-    && (value.reason !== null || value.provider?.version === c.version)
+    && (value.reason !== null || (!!value.provider && acceptsVersion(c, value.provider.version)))
     && Array.isArray(c.bindings) && c.bindings.length > 0 && c.bindings.length <= 128
     && c.bindings.every((b: unknown) => record(b) && [b.exchange, b.marketType, b.symbol, b.asset].every(label));
 }

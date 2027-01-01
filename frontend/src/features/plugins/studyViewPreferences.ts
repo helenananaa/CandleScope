@@ -1,4 +1,4 @@
-import type { StrategyStorage } from "../../shared/strategyStorage.js";
+import { getStrategyStorage, type StrategyStorage } from "../../shared/strategyStorage.js";
 import { record } from "./extensionValidation.js";
 
 // Fixed host namespaces, never a storage handle or key chosen by a plugin.
@@ -26,11 +26,53 @@ export function writeViewOptions(store: StrategyStorage | null, view: View, rows
     while (true) {
       const json = JSON.stringify(recent);
       if (encoder.encode(json).length <= limit) {
-        void Promise.resolve(store.setItem(keys[view], json)).catch(() => {});
+        void Promise.resolve(store.setItem(keys[view], json)).then(notifyReferences).catch(() => {});
         return;
       }
       if (recent.length <= 1) return;
       recent.shift();
     }
   } catch { /* Keep using the current settings in memory. */ }
+}
+
+// Inform the lifecycle owner about inert pins. Never transmit scopes, queries,
+// symbols, selected controls, layout data or an approval obtained in another session.
+const activeCharts = new Set<readonly string[]>();
+const ref = /^[a-z0-9._-]{1,128}:[a-z0-9._-]{1,128}$/;
+const pin = /^sha256:[0-9a-f]{64}$/;
+export const VIEW_REFERENCES_CHANGED = "candlescope:extension-references-changed";
+function notifyReferences() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(VIEW_REFERENCES_CHANGED));
+}
+
+export function markChartReferences(items: readonly string[]) {
+  if (!items.length) return;
+  activeCharts.add(items);
+  notifyReferences();
+  return () => {
+    activeCharts.delete(items);
+    notifyReferences();
+  };
+}
+
+export function viewReferences(store = getStrategyStorage()): string[] | undefined {
+  if (!store) return undefined;
+  const result = new Set<string>();
+  for (const row of readViewOptions(store, "panels")) {
+    if (!Array.isArray(row.keys) || row.keys.length > 8) continue;
+    for (const key of row.keys) if (typeof key === "string" && pin.test(key)) result.add(key);
+  }
+  for (const { viewKey } of readViewOptions(store, "workspace")) {
+    if (typeof viewKey === "string" && pin.test(viewKey)) result.add(viewKey);
+  }
+  for (const { key } of readViewOptions(store, "scans")) {
+    if (typeof key !== "string" || key.length > 2048) continue;
+    try {
+      const fields: unknown = JSON.parse(key);
+      if (Array.isArray(fields) && typeof fields[0] === "string" && ref.test(fields[0])) result.add(fields[0]);
+    } catch { /* Ignore malformed legacy drafts. */ }
+  }
+  for (const items of activeCharts) for (const item of items) if (ref.test(item)) result.add(item);
+  const keys = [...result].sort();
+  return keys.length <= 520 && JSON.stringify(keys).length < 61000 ? keys : undefined;
 }

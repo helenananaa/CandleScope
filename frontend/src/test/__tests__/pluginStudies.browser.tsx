@@ -45,6 +45,8 @@ export async function checkPluginStudies(host?: { sessionToken: string; csrfToke
   const root = createRoot(document.getElementById("checks")!);
   let runtime: IndicatorRuntime;
   let active = true, requests = 0, calculations = 0, unexpected = 0;
+  let denied = false;
+  const rejectedReads: { id: string; at: number; signal?: AbortSignal | null }[] = [];
   let liveStore: SeriesWindowStore;
   let pending: (() => void) | undefined;
   const sessionToken = host?.sessionToken ?? "s".repeat(40);
@@ -75,6 +77,10 @@ export async function checkPluginStudies(host?: { sessionToken: string; csrfToke
     const { id, instanceId, close, market, params } = request;
     assert(request.mode === "live", "Non-live request");
     if (close) calculations++;
+    if (denied && market?.symbol === "BTCUSDT") {
+      rejectedReads.push({ id, at: performance.now(), signal: init?.signal ?? null });
+      return Response.json({ detail: { code: "AUTH_REFUSED" } }, { status: 403 });
+    }
     if (host) {
       if (market) requests++;
       const response = await oldFetch(url, init);
@@ -134,7 +140,7 @@ export async function checkPluginStudies(host?: { sessionToken: string; csrfToke
           theme="dark" customBg="" upColor="#22c9a7" downColor="#ec6173" drawingReadOnly followLatest={false}
           mainOverlayLines={view.mainOverlayLines} subPanes={view.subPanes} />
       </div>
-      <IndicatorPanel isOpen={picker} onClose={() => {}} activeIndicators={view.activeIndicators}
+      <IndicatorPanel initialTab={definitions.length ? "active" : "presets"} isOpen={picker} onClose={() => {}} activeIndicators={view.activeIndicators}
         onAddIndicator={actions.addIndicator} onRemoveIndicator={actions.removeIndicator}
         onToggleVisibility={actions.toggleVisibility} onUpdateParams={actions.updateIndicatorParams}
         onUpdateScript={actions.updateIndicatorScript} computing={false} />
@@ -226,9 +232,21 @@ export async function checkPluginStudies(host?: { sessionToken: string; csrfToke
     show("BTCUSDT", false);
     pending?.();
     await until(() => runtime.view.subPanes.length === 0, "Hidden/replay chart retained plugin plots");
+    denied = true;
+    show("BTCUSDT", true, "restored", true);
+    await until(() => document.querySelectorAll("[data-extension-retry]").length === 2, "No retry in the two failed panes");
+    await new Promise(resolve => setTimeout(resolve, 700));
+    assert(rejectedReads.length === 1, "Denied reads retried automatically " + JSON.stringify(
+      rejectedReads.map(row => [row.id, Math.round(row.at - rejectedReads[0]!.at), row.signal?.aborted])));
+    const beforeRetry = requests;
+    denied = false;
+    const retry = document.querySelectorAll<HTMLButtonElement>("[data-extension-retry]");
+    retry[0]!.click();
+    retry[1]!.click();
+    await until(() => series("average")?.data.at(-1)?.value === averageOf(3) && series("sentiment")?.data.at(-1)?.value === 63
+      && !!series("mentions")?.data.length, "Workspace did not restore");
+    assert(requests === beforeRetry + 1, "Retry did not coalesce the two panes");
     show("BTCUSDT", true, "restored");
-    await until(() => series("average")?.data.at(-1)?.value === averageOf(3) && series("sentiment")?.data.at(-1)?.value === 63,
-      "Workspace did not restore");
     if (host) {
       const change = await unifiedManagementRequest("/change",
         { action: "disable", id: social.id, revision: host.revision }) as { revision: number };
@@ -244,7 +262,7 @@ export async function checkPluginStudies(host?: { sessionToken: string; csrfToke
     await new Promise(resolve => setTimeout(resolve, 240));
     assert(requests + calculations === calls, "Disabled study still consuming ticks");
     return { checks: ["user-triggered preview", "native picker and three panes", "publication, zero, gaps",
-      "live tick coalescing", "market switch and hidden context", "parameter restoration", "revocation"],
+      "live tick coalescing", "market switch and hidden context", "one retry for two panes", "parameter restoration", "revocation"],
       requests, previewMs, firstAverageMs, tickCalls, tickMs };
   } finally {
     pending?.();

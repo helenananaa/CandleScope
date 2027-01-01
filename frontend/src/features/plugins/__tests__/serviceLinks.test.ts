@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { serviceLinks, serviceStatus, type ServiceLink } from "../serviceLinks.js";
 import { fetchSeries, type SeriesEntry } from "../extensionCatalog.js";
 import { PluginPlatformApiError } from "../pluginPlatformApi.js";
@@ -46,4 +47,17 @@ test("an out-of-scope symbol never starts a desktop HTTP read", async () => {
   const signal = new AbortController().signal;
   await assert.rejects(fetchSeries(source, { ...binding, symbol: "XRPUSDT" }, signal),
     (error: unknown) => error instanceof PluginPlatformApiError && error.code === "NO_COVERAGE");
+});
+
+test("the service version contract matches the author SDK", async () => {
+  const { acceptsVersion } = await import("../serviceLinks.js");
+  const path = new URL("../../../../../examples/plugin-contracts/service-versions.json", import.meta.url);
+  const cases = JSON.parse(readFileSync(path, "utf8")) as {
+    request: Record<string, unknown>; accept?: string[]; reject?: string[]; invalid?: boolean;
+  }[];
+  for (const row of cases) {
+    assert.equal(acceptsVersion(row.request), !row.invalid, JSON.stringify(row));
+    for (const v of row.accept ?? []) assert.ok(acceptsVersion(row.request, v), v);
+    for (const v of row.reject ?? []) assert.ok(!acceptsVersion(row.request, v), v);
+  }
 });
