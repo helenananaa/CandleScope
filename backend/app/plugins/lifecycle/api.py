@@ -336,10 +336,17 @@ def create_unified_router():
 
     @router.post("/manage/unified/extensions")
     async def extensions(request: Request):
+        from candlescope_plugin_sdk.unified.manifest import PRESENTATION_KINDS
+
         runtime = await _runtime(request, background=True)
         if await _body(request):
             raise HTTPException(400, "Unexpected extension filter")
-        return {"contributions": await runtime.providers.extensions.catalog()}
+        entries = await runtime.providers.extensions.catalog()
+        surfaces = [item for item in entries if item["kind"] in PRESENTATION_KINDS]
+        if not surfaces:
+            return {"contributions": entries}
+        return {"contributions": [item for item in entries if item["kind"] not in PRESENTATION_KINDS],
+                "presentations": surfaces}
 
     @router.post("/manage/unified/extensions/history")
     async def review_history(request: Request):
@@ -371,6 +378,18 @@ def create_unified_router():
         body = await _body(request, max_bytes=128 * 1024)
         try:
             return await while_connected(request, runtime.providers.extensions.query(body))
+        except ExtensionError as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+
+    @router.post("/manage/unified/extensions/events")
+    async def calendar_events(request: Request):
+        from app.plugins.capabilities.series.contract import ExtensionError
+
+        runtime = await _runtime(request, background=True)
+        body = await _body(request)
+        training = getattr(getattr(request.app.state, "replay_service", None), "training", None)
+        try:
+            return await while_connected(request, runtime.providers.extensions.events(training, body))
         except ExtensionError as exc:
             raise HTTPException(409, {"code": str(exc)}) from exc
 

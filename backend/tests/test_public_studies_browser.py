@@ -104,7 +104,48 @@ async def test_browser_release_history(tmp_path, monkeypatch, record_property):
             await service.shutdown(step_timeout=2)
 
 
-async def _run_browser(output, runtime, *, replay=None, release=None):
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.usefixtures("signed_plugin_host")
+@pytest.mark.anyio
+async def test_browser_public_presentations(tmp_path, monkeypatch, record_property):
+    import hashlib
+    from tests.test_extension_consumers import training_service
+    from tests.test_extension_presentations import calendar
+    from tests.test_unified_providers import provider_package
+    from tests import test_replay_v2_training_phase3 as training_fixture
+
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, calendar(tmp_path))
+        approve(runtime.store, provider_package(tmp_path, "market-heatmap"))
+        await runtime.reconcile()
+        assert not runtime.errors
+        service = await training_service(tmp_path / "replay.db", monkeypatch)
+        try:
+            run = (await service.training.create_run(await training_fixture._request(
+                service, display_interval="1m"
+            )))["run"]
+            session = run["adapter_session_id"]
+            b = await service.training.store.history_binding(session_id=session, track_id="track-1")
+            digest = hashlib.sha256((EXAMPLES / "economic-calendar" / "events.json").read_bytes()).hexdigest()
+            result = await _run_browser(tmp_path / "browser", runtime, replay=service, presentations={
+                "digest": digest, "clock": {"runId": b["run_id"], "sessionId": session,
+                    "trackId": b["track_id"], "dataEpoch": b["session_data_epoch"],
+                    "cursorMs": b["virtual_time_ms"], "sourceSequence": b["source_sequence"]},
+            })
+            assert result["cells"] == 12 and result["peak"] == 2
+            assert result["replayReads"] == 3 and result["liveReads"] == 1
+            assert not runtime.providers.extensions._reads
+            assert not runtime.providers.extensions._running
+            for name, value in result.items():
+                record_property(name, value)
+        finally:
+            await service.shutdown(step_timeout=2)
+
+
+async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -118,7 +159,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None):
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
             if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
-                              base + "/extensions/history", base + "/extensions/replay"}:
+                              base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events"}:
                 app.router.routes.append(route)
         app.mount("/", StaticFiles(directory=dist))
         headers = guard.trusted_headers()
@@ -129,6 +170,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None):
                 "csrfToken": headers["X-CandleScope-CSRF"],
                 "revision": runtime.store.snapshot()["revision"],
                 **({"release": release} if release else {}),
+                **({"presentations": presentations} if presentations else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

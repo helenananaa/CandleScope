@@ -50,6 +50,19 @@ def _artifact(identity):
     return {k: v for k, v in identity.to_wire().items() if k != "generation"}
 
 
+def archive_summary(digest: str, ledgers: dict) -> dict:
+    """Only review metadata travels with discovery, never the records themselves."""
+    return {
+        "sha256": digest,
+        "assets": [{
+            **{k: ledger[k] for k in ("authority", "asset", "basis", "tier", "license", "startMs", "throughMs")},
+            "count": len(ledger["revisions"]),
+            "firstEvidence": ledger["revisions"][0]["evidenceId"],
+            "lastEvidence": ledger["revisions"][-1]["evidenceId"],
+        } for ledger in ledgers.values()],
+    }
+
+
 def compile_signals(contributions, package, packages):
     sources = {item.id: item for item in contributions
                if item.kind == SERIES_PROVIDER and item.configuration["timing"] == "published"}
@@ -65,15 +78,7 @@ def compile_signals(contributions, package, packages):
         entry = next(item for item in package["manifest"].entries if item.id == entry_id)
         data = package["data"][entry_id]
         ledgers[source.id] = validate_history(data, source.id, source.configuration, now_ms=time.time_ns() // 1_000_000)
-        archives[source.plugin_id, source.id] = {
-            "sha256": package["files"][entry.path],
-            "assets": [{
-                **{k: ledger[k] for k in ("authority", "asset", "basis", "tier", "license", "startMs", "throughMs")},
-                "count": len(ledger["revisions"]),
-                "firstEvidence": ledger["revisions"][0]["evidenceId"],
-                "lastEvidence": ledger["revisions"][-1]["evidenceId"],
-            } for ledger in ledgers[source.id].values()],
-        }
+        archives[source.plugin_id, source.id] = archive_summary(package["files"][entry.path], ledgers[source.id])
 
     signals = {}
     for item in contributions:

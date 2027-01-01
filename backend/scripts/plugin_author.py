@@ -17,6 +17,8 @@ TEMPLATES = {
     "close-average": ("average.py",),
     "social-data": ("source.py",),
     "public-releases": ("source.py", "releases.json"),
+    "economic-calendar": ("events.json",),
+    "market-heatmap": ("source.py",),
 }
 COMMANDS = {"scaffold", "preview-init", "verify-local"}
 
@@ -62,6 +64,7 @@ def run_command(args):
         with (args.destination / entry).open("xb") as output:
             output.write(contents)
     result = {"id": pid, "template": args.template, "executorsAttached": False}
-    if "releases.json" in files:
-        result["archiveSha256"] = hashlib.sha256(files["releases.json"]).hexdigest()
+    for archive in ("releases.json", "events.json"):
+        if archive in files:
+            result["archiveSha256"] = hashlib.sha256(files[archive]).hexdigest()
     return result

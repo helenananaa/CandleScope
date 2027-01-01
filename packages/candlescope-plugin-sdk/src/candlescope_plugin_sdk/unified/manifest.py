@@ -23,8 +23,14 @@ SUPPORTED_API_VERSIONS = frozenset({1, 2})
 # configuration against its own contract.
 SERIES_PROVIDER = "series-provider/1"
 INDICATOR = "indicator/1"
+EVENT_SOURCE = "event-source/1"
+PANEL = "panel/1"
+CHART_LAYER = "chart-layer/1"
+MENU_ITEM = "menu-item/1"
+PRESENTATION_KINDS = frozenset({EVENT_SOURCE, PANEL, CHART_LAYER, MENU_ITEM})
 CONTRIBUTION_KINDS = frozenset({
     "symbol-provider/2", "market-data-provider/2", SERIES_PROVIDER, INDICATOR,
+    *PRESENTATION_KINDS,
 })
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
@@ -227,7 +233,7 @@ def _bounded_object(value: Any, limits: JsonLimits, label: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Contribution:
-    """One capability a sidecar entry offers the host (hostApiVersion 2)."""
+    """One executable or host-rendered contribution (hostApiVersion 2)."""
 
     id: str
     kind: str
@@ -351,14 +357,21 @@ class Manifest:
         if len({item.id for item in contributions}) != len(contributions):
             raise ManifestError("duplicate contribution id")
         sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
-        if any(item.entry_id not in sidecars for item in contributions):
+        services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS)
+        if any(item.entry_id not in sidecars for item in services):
             raise ManifestError("contribution must target a sidecar entry in the same package")
         if "indicator.input/1" in permissions or any(
             item.kind in (SERIES_PROVIDER, INDICATOR) for item in contributions
         ):
             from .series import validate_extensions
 
-            validate_extensions(contributions, permissions, self.permission_scope, entries)
+            validate_extensions(services, permissions, self.permission_scope, entries)
+        if len(services) != len(contributions):
+            from .presentation import validate_presentations
+
+            validate_presentations(contributions, entries)
+            if not services and permissions:
+                raise ManifestError("declarative presentations cannot use host permissions")
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))

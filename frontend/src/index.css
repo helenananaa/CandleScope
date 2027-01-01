@@ -27,6 +27,7 @@
 @import "./components/chartPanes.css" layer(features);
 @import "./app/statusBar.css" layer(features);
 @import "./features/plugins/pluginPlatform.css" layer(features);
+@import "./features/plugins/presentations.css" layer(features);
 @import "./features/plugins/pluginLiveControl.css" layer(features);
 @import "./features/indicators/indicators.css" layer(features);
 @import "./features/alerts/alerts.css" layer(features);

@@ -1,6 +1,7 @@
 # 统一插件体系实施与交付记录
 
 公共扩展的历史证据、回放、警报及策略消费见 [ADR-PLUGIN-003 P4 说明与验证](PLUGIN_RELEASE_HISTORY_zh.md)。
+公共扩展的事件标记、菜单与多面板共存见 [ADR-PLUGIN-003 P5 说明与验证](PLUGIN_PRESENTATIONS_zh.md)。
 
 独立发布者的受限包安装、升级、撤销与恢复见 [P3 本机授权说明](PLUGIN_LOCAL_PUBLISHERS_zh.md)。该预览共用统一生命周期，与下文原有插件层合并计划的阶段编号分开。
 

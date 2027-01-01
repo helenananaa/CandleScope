@@ -299,7 +299,9 @@ def test_desktop_profile_is_explicit_separate_and_never_created_over_existing_da
         preview_authority(env, root / "platform")
 
 
-@pytest.mark.parametrize("template", ["close-average", "social-data", "public-releases"])
+@pytest.mark.parametrize("template", [
+    "close-average", "social-data", "public-releases", "economic-calendar", "market-heatmap",
+])
 def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_path, template):
     def cli(*args, valid=True):
         proc = subprocess.run([sys.executable, "-B", CLI, *args], cwd=tmp_path,
@@ -312,13 +314,14 @@ def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_pat
 
     author = tmp_path / "my-plugin"
     scaffold = cli("scaffold", author, "--template", template, "--plugin-id", ID, "--name", "Independent")
-    if template == "public-releases":
+    if template in ("public-releases", "economic-calendar"):
         import hashlib
-        data = (author / "releases.json").read_bytes()
+        data = (author / ("events.json" if template == "economic-calendar" else "releases.json")).read_bytes()
         assert scaffold["archiveSha256"] == hashlib.sha256(data).hexdigest()
     cli("scaffold", author, "--plugin-id", ID, "--name", "Cannot overwrite", valid=False)
     fingerprint = cli("keygen", "--key", "signing.key", "--public", "publisher.pub")["keyId"]
-    cli("build", author, "release.cspkg", "--key", "signing.key", "--publisher", PUBLISHER, "--include-python-sdk")
+    cli("build", author, "release.cspkg", "--key", "signing.key", "--publisher", PUBLISHER,
+        *([] if template == "economic-calendar" else ["--include-python-sdk"]))
     args = ("verify-local", "release.cspkg", "--plugin-id", ID, "--publisher", PUBLISHER)
     result = cli(*args, "--fingerprint", fingerprint)
     assert result["fingerprintMatched"] and not result["publisherVerified"]

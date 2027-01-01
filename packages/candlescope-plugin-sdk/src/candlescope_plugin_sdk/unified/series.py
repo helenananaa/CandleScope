@@ -35,6 +35,18 @@ def _label(value: Any, label: str) -> str:
     return value
 
 
+def _bindings(bindings) -> None:
+    markets = set()
+    for binding in _list(bindings, "bindings", 128):
+        _object(binding, {"exchange", "marketType", "symbol", "asset"}, set(), "binding")
+        for key, value in binding.items():
+            _label(value, key)
+        market = (binding["exchange"], binding["marketType"], binding["symbol"])
+        if market in markets:
+            raise ManifestError("ambiguous series binding")
+        markets.add(market)
+
+
 def _source(config: dict, data_entries: set[str]) -> set[str]:
     _object(config, {"title", "fields", "bindings", "timing", "cacheTtlSeconds"},
             {"credentials", "historyEntry"}, SERIES_PROVIDER)
@@ -50,15 +62,7 @@ def _source(config: dict, data_entries: set[str]) -> set[str]:
         if field_id in fields:
             raise ManifestError("duplicate series field")
         fields.add(field_id)
-    markets = set()
-    for binding in _list(config["bindings"], "bindings", 128):
-        _object(binding, {"exchange", "marketType", "symbol", "asset"}, set(), "binding")
-        for key, value in binding.items():
-            _label(value, key)
-        market = (binding["exchange"], binding["marketType"], binding["symbol"])
-        if market in markets:
-            raise ManifestError("ambiguous series binding")
-        markets.add(market)
+    _bindings(config["bindings"])
     if "historyEntry" in config:
         if identifier(config["historyEntry"], "historyEntry") not in data_entries:
             raise ManifestError("historyEntry must reference a JSON data entry in this package")

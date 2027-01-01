@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
+import { presentationsFor, type Presentation } from "./presentationCatalog.js";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { PluginPlatformApiError, pluginManagementAvailable, unifiedBackgroundRequest } from "./pluginPlatformApi.js";
 
@@ -35,11 +37,7 @@ type Entry = {
   credentialRevision: string;
   modes: ["live"] | ["live", "alert"] | ["live", "alert", "replay", "backtest"];
 };
-type ReleaseLedger = {
-  asset: string; authority: string; basis: "publication" | "observation"; tier: "public"; license: "redistributable";
-  count: number; startMs: number; throughMs: number; firstEvidence: string; lastEvidence: string;
-};
-export type ReleaseArchive = { sha256: string; approved: boolean; assets: ReleaseLedger[] };
+export type { ReleaseArchive } from "./extensionValidation.js";
 export type ReleasePin = { snapshotId: string; approvalId: string };
 export type SeriesEntry = Entry & {
   kind: "series-provider/1";
@@ -74,31 +72,6 @@ export type Observation = {
   values: Record<string, number | null>;
 };
 export type SeriesRead = { observations: Observation[]; observedAtMs: number; asset: string };
-
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
-const name = (value: unknown): value is string =>
-  typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,127}$/.test(value);
-const positive = (value: unknown, limit: number) =>
-  typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= limit;
-
-function validLedger(value: unknown): value is ReleaseLedger {
-  return record(value) && value.tier === "public" && value.license === "redistributable"
-    && (value.basis === "publication" || value.basis === "observation")
-    && [value.authority, value.firstEvidence, value.lastEvidence, value.asset].every(v =>
-      typeof v === "string" && !!v && [...v].length <= 160)
-    && positive(value.count, 4096)
-    && typeof value.startMs === "number" && Number.isSafeInteger(value.startMs) && value.startMs >= 0
-    && typeof value.throughMs === "number" && Number.isSafeInteger(value.throughMs)
-    && value.throughMs >= value.startMs && value.throughMs <= 8_640_000_000_000_000;
-}
-
-function validArchive(value: unknown): value is ReleaseArchive {
-  return record(value) && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256)
-    && typeof value.approved === "boolean" && Array.isArray(value.assets)
-    && value.assets.length > 0 && value.assets.length <= 128 && value.assets.every(validLedger)
-    && new Set(value.assets.map(ledger => ledger.asset)).size === value.assets.length;
-}
 
 function supportsMarket(source: SeriesEntry, market: Market): boolean {
   return source.configuration.bindings.some(b =>
@@ -184,7 +157,7 @@ export function parseExtensions(raw: unknown): Extension[] {
   return items;
 }
 
-async function read(item: Extension, input: object, signal: AbortSignal) {
+export async function readExtension(item: Extension, input: object, signal: AbortSignal) {
   const { pluginId, id, instanceId, credentialRevision } = item;
   const raw = await unifiedBackgroundRequest("/extensions/read", {
     pluginId, id, instanceId, credentialRevision, mode: "live", ...input,
@@ -197,7 +170,7 @@ async function read(item: Extension, input: object, signal: AbortSignal) {
 const numeric = (value: unknown): value is number | null => value === null || Number.isFinite(value);
 
 export async function fetchSeries(item: SeriesEntry, market: Market, signal: AbortSignal): Promise<SeriesRead> {
-  const result = await read(item, { market }, signal);
+  const result = await readExtension(item, { market }, signal);
   return parseSeries(item, market, result);
 }
 
@@ -229,7 +202,7 @@ export function parseSeries(item: SeriesEntry, market: Market, result: Record<st
 export async function computeClose(
   item: IndicatorEntry, close: number[], params: Record<string, unknown>, signal: AbortSignal,
 ): Promise<(number | null)[]> {
-  const { values } = await read(item, { close, params }, signal);
+  const { values } = await readExtension(item, { close, params }, signal);
   if (!Array.isArray(values) || values.length !== close.length || !values.every(numeric))
     throw new Error("Invalid calculation result");
   return values;
@@ -237,9 +210,9 @@ export async function computeClose(
 
 // A single demand-driven catalog for open pickers, previews and active charts.
 // No desktop credentials or stale activation ids are persisted in a workspace.
-type Catalog = { items: Extension[]; state: "loading" | "ready" | "unavailable" };
-const unavailable: Catalog = { items: [], state: "unavailable" };
-const loading: Catalog = { items: [], state: "loading" };
+type Catalog = { items: Extension[]; presentations: Presentation[]; state: "loading" | "ready" | "unavailable" };
+const unavailable: Catalog = { items: [], presentations: [], state: "unavailable" };
+const loading: Catalog = { items: [], presentations: [], state: "loading" };
 const listeners = new Set<() => void>();
 let snapshot = loading;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -253,14 +226,17 @@ function refresh() {
   pending = controller;
   const publish = (next: Catalog) => {
     if (controller.signal.aborted) return;
-    if (next.state !== snapshot.state || JSON.stringify(snapshot.items) !== JSON.stringify(next.items)) {
+    if (next.state !== snapshot.state || JSON.stringify(snapshot) !== JSON.stringify(next)) {
       snapshot = next;
       for (const notify of listeners) notify();
     }
     if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
   };
   void unifiedBackgroundRequest("/extensions", {}, controller.signal)
-    .then(raw => publish({ state: "ready", items: parseExtensions(raw) }))
+    .then(raw => {
+      const items = parseExtensions(raw);
+      publish({ state: "ready", items, presentations: presentationsFor(record(raw) ? raw.presentations : null, items) });
+    })
     .catch(() => publish(unavailable));
 }
 

@@ -7,12 +7,13 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from candlescope_plugin_sdk.unified.manifest import INDICATOR, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER
 
 from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
 
 from .contract import ExtensionError, calculation, market_asset, observations, values
+from .presentation import compile_presentations, heatmap_cell, read_events
 from .projection import Timeline
 from .signals import FrozenSignal, Signal, compile_signals
 
@@ -40,6 +41,8 @@ class ExtensionRuntime:
         self._pins: dict[str, Signal] = {}
         self._archives: dict[tuple[str, str], dict] = {}
         self._approved: dict[tuple[str, str], str] = {}
+        self._events: dict[tuple[str, str], dict] = {}
+        self._references: dict[tuple[str, str], tuple] = {}
         self._history_slots = asyncio.Semaphore(MAX_CONCURRENT)
         self._history_pending = 0
         self._cache = OrderedDict()
@@ -49,6 +52,10 @@ class ExtensionRuntime:
     def register(self, contributions, *, package=None, packages=None):
         if package is not None:
             signals, archives = compile_signals(contributions, package, packages)
+            events, summaries, references = compile_presentations(contributions, package, packages)
+            self._events.update(events)
+            self._archives.update(summaries)
+            self._references.update(references)
             self._archives.update(archives)
             self._signals.update(signals)
             for signal in signals.values():
@@ -56,7 +63,7 @@ class ExtensionRuntime:
                 for frozen in signal.frozen.values():
                     self._pins[frozen.snapshot_id] = signal
         for item in contributions:
-            if item.kind in (SERIES_PROVIDER, INDICATOR):
+            if item.kind in (SERIES_PROVIDER, INDICATOR) or item.kind in PRESENTATION_KINDS:
                 self._items[item.plugin_id, item.id] = item
 
     async def remove(self, plugin_id):
@@ -67,7 +74,8 @@ class ExtensionRuntime:
                 self._live.pop(signal.signal_id, None)
                 for frozen in signal.frozen.values():
                     self._pins.pop(frozen.snapshot_id, None)
-        for table in (self._items, self._cache, self._reads, self._signals, self._archives, self._approved):
+        for table in (self._items, self._cache, self._reads, self._signals, self._archives, self._approved,
+                      self._events, self._references):
             for key in list(table):
                 if key[0] == plugin_id:
                     del table[key]
@@ -95,6 +103,12 @@ class ExtensionRuntime:
             config = {k: v for k, v in item.configuration.items() if k != "credentials"}
             key = (item.plugin_id, item.id)
             extra = {}
+            if item.kind in PRESENTATION_KINDS:
+                if not self._reference_current(item, snapshot):
+                    continue
+                extra["viewKey"] = self._references[key][0]
+                if item.kind == EVENT_SOURCE and key in self._approved:
+                    extra["approvalId"] = self._approved[key]
             if archive := self._archives.get(key):
                 extra["archive"] = {**archive, "approved": key in self._approved}
             signal = self._signals.get(key)
@@ -106,14 +120,26 @@ class ExtensionRuntime:
                         {"asset": asset, "snapshotId": frozen.snapshot_id, "approvalId": approval}
                         for asset, frozen in signal.frozen.items()
                     ]
+            modes = ["live", *(["alert"] if "signalId" in extra else []),
+                     *(["replay", "backtest"] if "history" in extra else [])]
+            if item.kind in PRESENTATION_KINDS:
+                source = item
+                for field in ("target", "source"):
+                    if field in source.configuration:
+                        source = self._items[item.plugin_id, source.configuration[field]]
+                if source.kind == EVENT_SOURCE:
+                    modes = ["live", "replay"] if (item.plugin_id, source.id) in self._approved else []
             result.append({
                 "pluginId": item.plugin_id, "id": item.id, "kind": item.kind,
                 "identity": identity, "entryId": item.entrypoint_id, "instanceId": item.instance,
                 "credentialRevision": self._epoch(item), "configuration": config,
-                "modes": ["live", *(["alert"] if "signalId" in extra else []),
-                          *(["replay", "backtest"] if "history" in extra else [])], **extra,
+                "modes": modes, **extra,
             })
         return result
+
+    def _reference_current(self, item, snapshot):
+        ref = self._references.get((item.plugin_id, item.id))
+        return ref is not None and all(self._dependency_current(dep, snapshot) for dep in ref[1])
 
     def _valid(self, signal, snapshot):
         return (self._live.get(signal.signal_id) is signal
@@ -143,12 +169,18 @@ class ExtensionRuntime:
     async def replay(self, training, body: dict):
         from .replay import replay_values
 
+        return await self._history_call(replay_values, training, body)
+
+    async def events(self, training, body: dict):
+        return await self._history_call(read_events, training, body)
+
+    async def _history_call(self, operation, training, body):
         if self._history_pending >= MAX_PENDING:
             raise ExtensionError("BUSY")
         self._history_pending += 1
         try:
             async with asyncio.timeout(CALL_TIMEOUT_SECONDS), self._history_slots:
-                return await replay_values(self, training, body)
+                return await operation(self, training, body)
         except TimeoutError as exc:
             raise ExtensionError("TIMEOUT") from exc
         finally:
@@ -216,6 +248,7 @@ class ExtensionRuntime:
     async def _check(self, item, epoch):
         snapshot = await asyncio.to_thread(self._snapshot)
         if (self._items.get((item.plugin_id, item.id)) is not item
+                or (item.kind in PRESENTATION_KINDS and not self._reference_current(item, snapshot))
                 or self._current(item, snapshot) is None or epoch != self._epoch(item)):
             raise ExtensionError("ACTIVATION_CHANGED")
 
@@ -297,11 +330,13 @@ class ExtensionRuntime:
         epoch = body["credentialRevision"]
         await self._check(item, epoch)
         try:
-            if item.kind == SERIES_PROVIDER:
+            if item.kind == SERIES_PROVIDER and set(body) == target | {"market", "panelId"}:
+                result = await heatmap_cell(self, item, body, epoch)
+            elif item.kind == SERIES_PROVIDER:
                 if set(body) != target | {"market"}:
                     raise ExtensionError("INVALID_MARKET")
                 result = await self._series(item, body["market"], epoch)
-            else:
+            elif item.kind == INDICATOR:
                 # Declarative projections have no sidecar call. A renderer
                 # reads their declared series once and aligns it to local bars.
                 if item.configuration["input"]["type"] != "close" or set(body) != target | {"close", "params"}:
@@ -309,6 +344,8 @@ class ExtensionRuntime:
                 payload = calculation(item.configuration, body["close"], body["params"])
                 reply = await self._start(item, payload)
                 result = {"values": values(reply, len(payload["close"]))}
+            else:
+                raise ExtensionError("INVALID_TARGET")
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
                 raise

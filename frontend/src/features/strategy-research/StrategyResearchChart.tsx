@@ -1,6 +1,7 @@
 import { marketColorsForScheme } from "../../chart-adapter/chartPalette.js";
 import { paneColorScheme } from "../../chart-adapter/chartPaneLifecycle.js";
 import { findLocalImportCalendar } from "../local-data/localTradingCalendars.js";
+import { useChartPresentations } from "../plugins/useChartPresentations.js";
 import { formatIntervalLabel } from "../../utils/intervals.js";
 import { Button, InlineAlert } from "../../components/ui/index.js";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
@@ -150,14 +151,19 @@ function StrategyResearchChartPanes({
   onCrosshairMove(value: MainSeriesCrosshairValue | null): void;
 }) {
   const focusTime = runtime.focusTime;
+  const presentations = useChartPresentations({
+    scope: "reference:" + manifest.dataset_id, mode: "reference",
+    enabled: manifest.source === "local_dataset", market: { exchange: "local", marketType: "spot", symbol: manifest.symbol },
+    chartType: settings.chartType, interval, series: runtime.loading || runtime.error ? null : runtime.seriesStore,
+  });
   const analysisMarkerSource = useMemo(() => createLocalAnalysisMarkerSource({
     eventStore,
     seriesStore: runtime.seriesStore,
     interval,
   }), [eventStore, interval, runtime.seriesStore]);
   const markerSources = useMemo(
-    () => [analysisMarkerSource, overlaySource?.markers],
-    [analysisMarkerSource, overlaySource],
+    () => [analysisMarkerSource, overlaySource?.markers, presentations.markerSource],
+    [analysisMarkerSource, overlaySource, presentations.markerSource],
   );
   // The dataset's paged reader, drawn through the shared chart surface (ADR-BACKTEST-015 P5d3). It is a
   // reference: a run reads the backend snapshot of the dataset, not this chart.
@@ -213,6 +219,8 @@ function StrategyResearchChartPanes({
       data-data-epoch={manifest.data_epoch}
       data-interval={interval}
     >
+      {presentations.control && <div className="ext-reference-toolbar">{presentations.control}</div>}
+      {presentations.panels}
       {runtime.error !== null && (
         <InlineAlert tone="danger" className="local-chart-error"
           action={<Button size="sm" onClick={runtime.retry}>{t("replay.retry")}</Button>}>

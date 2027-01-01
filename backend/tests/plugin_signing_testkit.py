@@ -62,6 +62,8 @@ def policy():
             "candlescope.terminal-workbench",
             "example.social-data",
             "example.public-releases",
+            "example.economic-calendar",
+            "example.market-heatmap",
             "example.close-average",
             "local.completed-adapter",
         ]

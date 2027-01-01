@@ -7,6 +7,7 @@ import os
 import stat
 import struct
 import tempfile
+import time
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -21,7 +22,8 @@ from candlescope_plugin_sdk.platform_v2 import (
 )
 from candlescope_plugin_sdk.unified import Manifest, ManifestError
 from candlescope_plugin_sdk.unified.history import HISTORY_MAX_BYTES, validate_history
-from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES, identifier, package_path
+from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, MAX_MANIFEST_BYTES, identifier, package_path
+from candlescope_plugin_sdk.unified.presentation import validate_events
 
 from .. import signatures
 
@@ -309,14 +311,19 @@ def verify_package(path: Path | str) -> VerifiedPackage:
                             )
                 for item in manifest.contributions:
                     config = item.configuration
-                    if item.kind == "series-provider/1" and "historyEntry" in config:
-                        entry = next(e for e in manifest.entries if e.id == config["historyEntry"])
+                    if item.kind == EVENT_SOURCE or (item.kind == "series-provider/1" and "historyEntry" in config):
+                        entry_id = item.entry_id if item.kind == EVENT_SOURCE else config["historyEntry"]
+                        entry = next(e for e in manifest.entries if e.id == entry_id)
                         with archive.open(files[entry.path]) as source:
                             history = loads_strict(
                                 source.read(HISTORY_MAX_BYTES + 1),
                                 limits=JsonLimits(max_message_bytes=HISTORY_MAX_BYTES),
                             )
-                        validate_history(history, item.id, config)
+                        if item.kind == EVENT_SOURCE:
+                            # Reject impossible evidence before an upgrade can replace a valid archive.
+                            validate_events(history, item.id, config, now_ms=time.time_ns() // 1_000_000)
+                        else:
+                            validate_history(history, item.id, config)
             signer_key = (
                 signatures.decode(envelope["signature"]["publicKey"], signatures.PUBLIC_BYTES)
                 if signer_id else None

@@ -634,6 +634,7 @@ class UnifiedRuntime:
                                     raw, limits=JsonLimits(max_message_bytes=256 * 1024)
                                 )
                             )
+                            package["dataInstances"][entry.id] = uuid.uuid4().hex
                             continue
                         run = self.running.get((plugin_id, entry.id))
                         if run is None:
@@ -681,6 +682,7 @@ class UnifiedRuntime:
                 isolation_id=local["isolationId"] if local else None,
             ),
             "data": {},
+            "dataInstances": {},
             "coreReady": False,
             "pendingOutputs": collections.deque(maxlen=32),
         }

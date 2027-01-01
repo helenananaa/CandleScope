@@ -3,10 +3,11 @@ import { Badge, Button, Field, Input, Select } from "../../components/ui/index.j
 import { unifiedManagementRequest } from "./pluginPlatformApi.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { getDateTimeLocale, getNumberLocale, t } from "../../i18n/index.js";
+import { eventSources, type EventSource } from "./presentationCatalog.js";
 import { extensionError, extensionMessage, fetchSeries, useExtensionCatalog,
   type SeriesEntry, type SeriesRead } from "./extensionCatalog.js";
 
-function ArchiveReview({ source, time }: { source: SeriesEntry; time(ms: number): string }) {
+function ArchiveReview({ source, time }: { source: SeriesEntry | EventSource; time(ms: number): string }) {
   const locale = useLocale();
   const [digest, setDigest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -120,10 +121,15 @@ function SeriesPreview({ source }: { source: SeriesEntry }) {
 export function ExtensionPreview({ pluginId }: { pluginId: string }) {
   const catalog = useExtensionCatalog(true);
   const entries = catalog.items.filter(item => item.pluginId === pluginId);
-  if (!entries.length) return null;
+  const views = catalog.presentations.filter(item => item.pluginId === pluginId);
+  if (!entries.length && !views.length) return null;
   return <>
     <div className="extension-actions">{entries.map(item => item.kind === "indicator/1"
-      ? <Badge key={item.id}>{item.configuration.title}</Badge> : null)}</div>
+      ? <Badge key={item.id}>{item.configuration.title}</Badge> : null)}
+      {views.map(item => <Badge key={item.viewKey}>{item.command}</Badge>)}
+    </div>
+    {eventSources(views).map(source => <ArchiveReview key={source.instanceId + ":" + source.id}
+      source={source} time={ms => new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC"} />)}
     {entries.map(item => item.kind === "series-provider/1"
       ? <SeriesPreview key={item.instanceId + ":" + item.id + ":" + item.credentialRevision} source={item} />
       : null)}

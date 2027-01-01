@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestContext
-from candlescope_plugin_sdk.unified.manifest import INDICATOR, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER
 
 from app.plugins.center.contracts import validate_network_scope
 from app.plugins.center.errors import CorePluginError
@@ -61,7 +61,7 @@ def entry_calls(contributions, entry_id: str) -> int:
     total = 0
     has_extensions = False
     for item in contributions:
-        if item.entrypoint_id != entry_id:
+        if item.entrypoint_id != entry_id or item.kind in PRESENTATION_KINDS:
             continue
         if item.kind in (SERIES_PROVIDER, INDICATOR):
             has_extensions = True
@@ -107,7 +107,10 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
                 raise LifecycleError(
                     f"contribution {item.id} cannot be invoked: {exc.message}"
                 ) from exc
-            if item.kind in (SERIES_PROVIDER, INDICATOR):
+            if item.kind in PRESENTATION_KINDS:
+                # No executable request, gateway grant or provider pair for this UI.
+                configuration = item.configuration
+            elif item.kind in (SERIES_PROVIDER, INDICATOR):
                 # The SDK checks the series contract and local dependencies
                 # before any entry starts. Credential policy stays host-owned.
                 configuration = item.configuration
@@ -207,6 +210,10 @@ class UnifiedProviders:
 
     def _current_extension(self, contribution, snapshot):
         package = self.runtime.packages.get(contribution.plugin_id)
+        if (not self.runtime.safe_mode and package and contribution.kind in PRESENTATION_KINDS
+                and package.get("dataInstances", {}).get(contribution.entrypoint_id) == contribution.instance
+                and self._dependency_current(package["identity"], snapshot)):
+            return package["identity"].to_wire()
         run = self._run(contribution)
         if (not self.runtime.safe_mode and package and package["coreReady"]
                 and run and self.runtime._current(run, snapshot=snapshot)):
@@ -253,10 +260,12 @@ class UnifiedProviders:
 
     async def register(self, manifest) -> None:
         local = self.runtime.packages.get(manifest.id, {}).get("localPublisher")
+        data_instances = self.runtime.packages[manifest.id].get("dataInstances", {})
         contributions = tuple(
             replace(
                 item,
-                instance=self.runtime.running[(manifest.id, item.entrypoint_id)].instance,
+                instance=data_instances.get(item.entrypoint_id)
+                or self.runtime.running[(manifest.id, item.entrypoint_id)].instance,
                 isolation_id=local["isolationId"] if local else None,
             )
             for item in provider_contributions(manifest)

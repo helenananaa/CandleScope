@@ -1,8 +1,10 @@
 /** Opt-in test against a relocated desktop build. Creates a new profile and
  * independent author, and drives only the shipped plugin center for approvals.
  * Use the same playwright-core installation as desktop-package-smoke.mjs.
- * Pass --release-history to check P4 approval and an offline strategy. */
+ * Pass --release-history to check P4 approval and an offline strategy.
+ * Pass --presentations to check P5 data-only events and concurrent panels. */
 import assert from "node:assert/strict";
+import { exercisePresentations } from "./desktop-presentations.mjs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -25,6 +27,9 @@ const source = path.join(output, "author");
 const historyMode = process.argv.includes("--release-history");
 const id = historyMode ? "independent.public-releases" : "independent.close-average";
 const publisher = "independent.studies";
+const presentationMode = process.argv.includes("--presentations");
+assert.ok(!(historyMode && presentationMode), "Choose one desktop exercise");
+const testAuthors = presentationMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -68,7 +73,7 @@ async function build(version, limit, identity) {
 }
 
 let app, page, center, review, item;
-const installed = async () => (await readJson(registry)).plugins[id];
+const installed = async (pluginId = id) => (await readJson(registry)).plugins[pluginId];
 async function launch(preview = true) {
   const root = preview ? profile : path.join(output, "normal");
   const selected = { ...env };
@@ -139,11 +144,11 @@ async function authorize(fingerprint) {
   await box.check();
   await review.getByRole("button", { name: /确认启用|Enable this version/i }).click();
 }
-async function running(pkg) {
+async function running(pkg, card = item) {
   await review.waitFor({ state: "hidden" });
-  await item.locator('[data-local-approval="active"]').waitFor();
-  await item.locator(".extension-realms").getByText(/运行中|Running|就绪|可用|Ready|Available/i).first().waitFor();
-  const record = await installed();
+  await card.locator('[data-local-approval="active"]').waitFor();
+  await card.locator(".extension-realms").getByText(/运行中|Running|就绪|可用|Ready|Available/i).first().waitFor();
+  const record = await installed(pkg.pluginId);
   assert.equal(record.packageSha256, pkg.packageSha256);
   assert.ok(record.enabled && record.localPublisher.publisherKeyId === pkg.fingerprint);
   receipts.add(record.localPublisher.receiptId);
@@ -202,6 +207,21 @@ async function exerciseAlertDraft() {
   pass();
 }
 
+async function importLibrary() {
+  step("import the sample via the desktop research library");
+  await page.goto(new URL("/strategy.html?source=imported", page.url()).href, { waitUntil: "load" });
+  const form = page.getByTestId("research-data-import-form");
+  await form.locator('input[type="file"]').setInputFiles(path.join(repo, "examples", "Release-demo-BTCUSDT-1h.csv"));
+  await form.locator(".research-csv-preview").waitFor();
+  await form.locator("input[required]").first().fill("BTCUSDT");
+  await form.locator('input[placeholder="1m"]').fill("1h");
+  await form.locator('select:has(option[value="ms"])').selectOption("ms");
+  assert.equal(await form.locator('input[placeholder="UTC"]').inputValue(), "UTC");
+  await form.locator(".research-import-submit").click();
+  await form.waitFor({ state: "hidden" });
+  pass();
+}
+
 async function exerciseHistory() {
   step("independent release author");
   const scaffold = cli("scaffold", source, "--template", "public-releases", "--name", "Release history",
@@ -243,18 +263,7 @@ async function exerciseHistory() {
 
   await exerciseAlertDraft();
 
-  step("import the sample via the desktop research library");
-  await page.goto(new URL("/strategy.html?source=imported", page.url()).href, { waitUntil: "load" });
-  const form = page.getByTestId("research-data-import-form");
-  await form.locator('input[type="file"]').setInputFiles(path.join(repo, "examples", "Release-demo-BTCUSDT-1h.csv"));
-  await form.locator(".research-csv-preview").waitFor();
-  await form.locator("input[required]").first().fill("BTCUSDT");
-  await form.locator('input[placeholder="1m"]').fill("1h");
-  await form.locator('select:has(option[value="ms"])').selectOption("ms");
-  assert.equal(await form.locator('input[placeholder="UTC"]').inputValue(), "UTC");
-  await form.locator(".research-import-submit").click();
-  await form.waitFor({ state: "hidden" });
-  pass();
+  await importLibrary();
 
   step("run the approved indicator over the imported bars from the research page");
   const tool = page.locator(".strategy-research-external").first();
@@ -423,10 +432,14 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 // The fresh directory belongs only to this test. Never adopt an existing profile.
 await mkdir(output);
 try {
-  if (historyMode) await exerciseHistory();
+  if (presentationMode) await exercisePresentations({
+    output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
+    launch: async () => { await launch(); return { page, center }; }, importLibrary,
+  });
+  else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, historyMode ? 1 : 6);
+  assert.equal(receipts.size, presentationMode ? 2 : historyMode ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path
@@ -452,7 +465,7 @@ for token in argv[2:]:
   await close();
   // The output was created exclusively for this run. If a UI assertion failed,
   // clean up only this test publisher's receipt in that disposable OS namespace.
-  if (report.result !== "passed") {
+  if (report.result !== "passed") for (const [pluginId, owner] of testAuthors) {
     pythonCheck(`
 import json
 from pathlib import Path
@@ -465,7 +478,7 @@ if record and record.get("localPublisher", {}).get("publisherId") == publisher:
     authority.retire(pid, record)
     authority.forget(record["localPublisher"]["receiptId"])
     assert not authority.pending, "Cleanup of the test OS receipt failed"
-`, registry, id, publisher);
+`, registry, pluginId, owner);
   }
   console.log(JSON.stringify(report));
 }

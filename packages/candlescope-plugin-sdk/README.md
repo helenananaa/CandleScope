@@ -2,6 +2,8 @@
 
 [简体中文](README_zh.md)
 
+**Chart extensions** · [Add a public event calendar, host-drawn markers, menus and multi-asset heatmaps](docs/presentations.md).
+
 **Live chart extensions** · [Build a scalar series provider or a native indicator](docs/live-studies.md)
 
 **Historical decisions** · [Declare release times, corrections and independently verifiable evidence](docs/release-history.md)

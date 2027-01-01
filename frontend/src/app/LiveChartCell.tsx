@@ -113,6 +113,7 @@ import { pluginCommands } from "../features/app-control/pluginCommands.js";
 import { useExtensionService } from "../features/extensions/hooks.js";
 import PluginPlatformSurfaces, { PluginUiErrorBoundary } from "../features/plugins/PluginPlatformSurfaces.js";
 import PluginPlatformToolbar from "../features/plugins/PluginPlatformToolbar.js";
+import { useChartPresentations } from "../features/plugins/useChartPresentations.js";
 import { t } from "../i18n/index.js";
 import { useLocale } from "../i18n/useLocale.js";
 import { LIVE_RAIL_VIEW_IDS } from "../shared/marketRailLayout.js";
@@ -597,6 +598,12 @@ function LiveChartCell({
     ...cell.chartSettings,
   }), [cell.chartSettings, globalSettings.settings]);
   const resolvedTheme = useCellChartTheme(cell.chartSettings.theme, globalSettings.resolvedTheme);
+  const presentations = useChartPresentations({
+    mode: "live", scope: "live:" + pluginChartId, enabled: livePluginContext && !study.active,
+    market: liveSourceSession, interval: liveSourceSession.interval, chartType: combinedSettings.chartType,
+    unmapped: !!klineSeriesIdentityField(liveSourceSession.exchange, liveSourceSession).identity,
+    series: pluginInputReady ? pluginStore ?? null : null,
+  });
   // What this chart draws: the default pair takes its light values on a light background.
   const drawnColors = marketColorsForScheme(
     { upColor: combinedSettings.upColor, downColor: combinedSettings.downColor },
@@ -1261,6 +1268,7 @@ function LiveChartCell({
             source={liveReferenceSource}
             tradeFlow={tradeFlow}
             strategyMarkerSource={strategyMarkerSource}
+            eventMarkerSource={presentations.markerSource}
             accountMarkerSource={tradingOverlay.markerSource}
             accountPriceLineSource={tradingOverlay.priceLineSource}
             pluginChartLayerSource={combinedChartLayerSource}
@@ -1269,6 +1277,7 @@ function LiveChartCell({
             onDrawingInteractionReadyChange={setDrawingInteractionReady}
             paused={obscured || !!replay.key || study.masked}
           />}
+          {presentations.panels}
           {quickReplay && !study.masked && (
             <Suspense fallback={<div className="history-study-mask" role="status">{t("study.loading")}</div>}>
               <QuickReplayOverlay
@@ -1372,6 +1381,7 @@ function LiveChartCell({
             <>
               {workspaceControls}
               <PluginUiErrorBoundary>
+                {presentations.control}
                 <PluginPlatformToolbar runtime={plugins} />
               </PluginUiErrorBoundary>
             </>

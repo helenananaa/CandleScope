@@ -10,5 +10,7 @@
 <body><main id="checks"></main><script type="module">
 import { checkPluginStudies } from "/src/test/__tests__/pluginStudies.browser.tsx";
 import { checkReleaseHistory } from "/src/test/__tests__/releaseHistory.browser.tsx";
-window.__frontendScriptCheck = host => host?.release ? checkReleaseHistory(host, host.release) : checkPluginStudies(host);
+import { checkPresentations } from "/src/test/__tests__/presentations.browser.tsx";
+window.__frontendScriptCheck = host => host?.presentations ? checkPresentations(host, host.presentations)
+  : host?.release ? checkReleaseHistory(host, host.release) : checkPluginStudies(host);
 </script></body></html>

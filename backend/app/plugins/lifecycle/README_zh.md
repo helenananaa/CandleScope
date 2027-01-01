@@ -1,5 +1,7 @@
 # 统一插件宿主
 
+公共扩展的事件档案和多面板使用同一包的激活、审批及撤销记录。参阅 [P5 接入与验证](../../../../docs/PLUGIN_PRESENTATIONS_zh.md)。
+
 共同 owner 保存唯一的包期望配置，执行器消费同一份验证后的计划。
 默认存储位于既有平台 root 的 `unified/`；可用
 `CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT` 改平台 root。live/offline 均接入。

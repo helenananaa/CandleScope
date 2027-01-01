@@ -220,7 +220,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           await unifiedManagementRequest("/change", { action: "revoke-local", id: plugin.id, revision: catalog!.revision });
         })} />}
       {enabled(plugin.desired) && plugin.manifest?.contributions?.some(item =>
-        item.kind === "series-provider/1" || item.kind === "indicator/1"
+        item.kind === "series-provider/1" || item.kind === "indicator/1" || item.kind === "event-source/1"
       ) && <ExtensionPreview pluginId={plugin.id} />}
       <dl className="extension-realms">{plugin.entries.map((entry) => <div key={entry.id}>
         <dt>{realmNames[entry.kind] ?? (entry.kind === "sandbox-view" ? t("plugin.host.sandboxOpaque") : t("plugin.runtime"))}</dt>

@@ -1,0 +1,180 @@
+/* The chart keeps its own layout. Panel contents never acquire drawing focus. */
+.ext-view-menu { gap: 5px; }
+.ext-view-menu b {
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+  background: var(--surface-2);
+  color: var(--text-accent);
+}
+.ext-view-choice {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  max-width: min(282px, 70vw);
+  padding-block: 3px;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.ext-view-choice small,
+.ext-panel small {
+  color: var(--text-secondary);
+  font: 400 var(--font-size-xs)/1.4 var(--font-sans);
+}
+.ext-view-choice > bdi { font-weight: 600; }
+.strategy-research-imported-chart:has(.ext-reference-toolbar),
+.replay-chart-cell:has(> .ext-panel-dock),
+.market-workspace-chart-slot:has(> .ext-panel-dock) { position: relative; }
+.ext-reference-toolbar {
+  position: absolute;
+  z-index: 6;
+  top: 7px;
+  inset-inline-end: 84px;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+.ext-panel-dock {
+  position: absolute;
+  z-index: 5;
+  top: 48px;
+  inset-inline-end: clamp(8px, 10%, 84px);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+  width: min(316px, calc(90% - 20px));
+  max-height: calc(100% - 80px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  color: var(--text-primary);
+  font: var(--font-size-sm)/1.45 var(--font-sans);
+  pointer-events: none;
+}
+.ext-panel {
+  pointer-events: auto;
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+.ext-panel > header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 6px;
+}
+.ext-panel > header div { display: grid; }
+.ext-panel > header strong {
+  font-size: var(--font-size-md);
+  line-height: 1.3;
+}
+.ext-panel > header small {
+  text-align: start;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ext-panel > div {
+  padding: 0 var(--space-3) var(--space-3);
+}
+.ext-view-note, .ext-heat-actions {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.ext-view-note[role="alert"] { color: var(--text-danger); }
+.ext-event-list {
+  display: grid;
+  max-height: 208px;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0;
+  margin: var(--space-2) 0 0;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+.ext-event-list li {
+  min-width: 0;
+  padding: 8px 3px;
+  border-top: 1px solid var(--border-subtle);
+}
+.ext-event-list li[data-selected="true"] {
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 var(--text-accent);
+  padding-inline: 8px;
+}
+.ext-event-title, .ext-event-meta, .ext-heat-actions {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 6px;
+}
+.ext-event-title { font-weight: 500; }
+.ext-event-title > strong { color: var(--text-accent); }
+.ext-event-title > strong[data-withdrawn="true"] { color: var(--text-muted); }
+.ext-event-meta, .ext-event-release {
+  margin-top: 3px;
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+}
+.ext-event-release {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-muted);
+}
+.ext-event-release span { font-weight: 500; }
+.ext-heat { display: grid; gap: var(--space-2); }
+.ext-heat-actions { align-items: center; }
+.ext-heat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.ext-heat-grid li {
+  display: grid;
+  justify-items: center;
+  padding: 7px 2px;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  text-align: center;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.ext-heat-grid strong { font-size: var(--font-size-md); }
+.ext-heat-grid [data-tone="up"] { --ext-tile: var(--candle-up); }
+.ext-heat-grid [data-tone="down"] { --ext-tile: var(--candle-down); }
+.ext-heat-grid [data-tone="empty"] {
+  background: var(--surface-0);
+  color: var(--text-secondary);
+}
+.ext-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 1280px) {
+  .ext-view-menu > span:not(.ui-control-icon) { display: none; }
+}
+@media (max-width: 680px) {
+  .ext-panel-dock { inset-inline-end: 6px; width: min(288px, calc(100% - 12px)); }
+  .ext-reference-toolbar { inset-inline-end: 8px; }
+}

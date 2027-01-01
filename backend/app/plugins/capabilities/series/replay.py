@@ -11,6 +11,14 @@ from .contract import ExtensionError, _clock
 MAX_POINTS = 4096
 
 
+async def released_window(window, training, first_ms: int, last_ms: int):
+    try:
+        return await window.check(training, first_open_ms=first_ms, last_open_ms=last_ms)
+    except TrainingRunError as exc:
+        raise ExtensionError("CLOCK_HIDDEN" if exc.code == "HISTORY_CLOCK_HIDDEN"
+                             else "REPLAY_CHANGED") from exc
+
+
 async def replay_values(extensions, training, body: dict) -> dict:
     labels = {"runId", "sessionId", "trackId", "dataEpoch", "snapshotId", "approvalId"}
     if (training is None or set(body) != labels | {"cursorMs", "sourceSequence", "market", "opensMs"}
@@ -29,11 +37,7 @@ async def replay_values(extensions, training, body: dict) -> dict:
 
     async def authorize():
         snapshot = await extensions.activation_snapshot()
-        try:
-            revision, offset = await window.check(training, first_open_ms=opens[0], last_open_ms=opens[-1])
-        except TrainingRunError as exc:
-            raise ExtensionError("CLOCK_HIDDEN" if exc.code == "HISTORY_CLOCK_HIDDEN"
-                                 else "REPLAY_CHANGED") from exc
+        revision, offset = await released_window(window, training, opens[0], opens[-1])
         # Authorize the same activation and archive on both sides of the read.
         signal = extensions.prepare(
             body["snapshotId"], market, opens[0] + offset, opens[-1] + offset,

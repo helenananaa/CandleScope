@@ -30,6 +30,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     HostCallRequest,
     RequestContext,
 )
+from candlescope_plugin_sdk.unified.manifest import PRESENTATION_KINDS
 
 from app.plugins.capabilities.gateway.adapters import (
     NETWORK_CALLS_PER_MINUTE,
@@ -136,7 +137,8 @@ class UnifiedCapabilities:
             if item in HOST_PERMISSIONS
         }
         contributions = tuple(
-            item.id for item in manifest.contributions if item.entry_id == entry_id
+            item.id for item in manifest.contributions
+            if item.entry_id == entry_id and item.kind not in PRESENTATION_KINDS
         )
         # Version 2 entries with contributions get request contexts even when
         # they hold no handle; version 1 entries keep their protocol unchanged.
