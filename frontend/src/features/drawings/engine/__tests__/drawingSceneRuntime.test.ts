@@ -551,6 +551,7 @@ test("chart-frame synchronization replaces an unannounced stale viewport plan be
   const renderer = fakeRenderer(store.getSnapshot());
   const published: ReturnType<typeof project>[] = [];
   const projectedToleranceClasses: string[] = [];
+  let pannedPointReads = 0;
   const delayed = new Map<number, Readonly<{ callback: () => void; delayMs: number }>>();
   let nextDelayHandle = 0;
   const runtime = createDrawingSceneRuntime({
@@ -570,7 +571,12 @@ test("chart-frame synchronization replaces an unannounced stale viewport plan be
     store,
     projectScene: (request) => {
       projectedToleranceClasses.push(request.lodToleranceClass);
-      return project(request);
+      const list = project(request);
+      if (request.frame !== pannedFrame) return list;
+      return Object.freeze({
+        ...list,
+        get points() { pannedPointReads += 1; return list.points; },
+      });
     },
     publishScene: (plan) => {
       published.push(plan);
@@ -587,6 +593,12 @@ test("chart-frame synchronization replaces an unannounced stale viewport plan be
     "same-frame publication must carry one immutable capture through build and freshness checks");
   assert.equal(published.length, 2);
   assert.equal(published[1]?.stamp.viewportRevision, pannedFrame.viewportRevision);
+  const hitIndex = runtime.snapshot().hitIndex;
+  assert.ok(hitIndex);
+  assert.strictEqual(hitIndex.list, published[1]);
+  assert.equal(pannedPointReads, 0, "a passive chart paint should not traverse hit segments");
+  assert.equal(hitTestDrawingHitIndex(hitIndex, 3, 16)?.entityId, published[1]?.entities[0]?.id);
+  assert.ok(pannedPointReads > 0);
   assert.equal(runtime.snapshot().lodToleranceClass, "continuousViewport");
   assert.deepEqual(projectedToleranceClasses, ["normalStatic", "continuousViewport"]);
   assert.deepEqual([...delayed.values()].map((task) => task.delayMs), [40]);

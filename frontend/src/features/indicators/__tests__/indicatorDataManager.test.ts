@@ -167,6 +167,27 @@ test("a shared forming input is owned once per demand and re-read before the nex
   assert.equal(manager.diagnostics().compute.pending, 0);
 });
 
+test("sharing the array cannot admit an uncached symbol or merge replay contexts", async t => {
+  const gate = new ForegroundPreloadGate(0);
+  const sent: string[] = [];
+  const manager = new IndicatorDataManager({ cache: seeded(), gate, coalesceMs: 0, compute: async ({ jobs }) => {
+    assert.equal(jobs.length, 1);
+    const { clientId, jobKey, request } = jobs[0]!;
+    sent.push(request.symbol + "/" + request.replayContext?.sessionId);
+    return { ok: true, results: [{ clientId, jobKey, payload }] };
+  } });
+  t.after(() => { manager.dispose(); gate.dispose(); });
+  const replay = { sessionId: "first", trackId: "track", dataEpoch: "v1", revealedBoundaryMs: 180000 };
+  const request = { ...series, mode: "builtin", name: "MA", ohlcv: rows, replayContext: replay };
+  await assert.rejects(manager.compute({ jobs: [
+    { clientId: "a", jobKey: "a", request },
+    { clientId: "b", jobKey: "b", request: { ...request, symbol: "ETHUSDT" } },
+    { clientId: "c", jobKey: "c", request: { ...request, replayContext: { ...replay, sessionId: "second" } } },
+  ] }), { name: "AbortError" });
+  assert.deepEqual(sent.sort(), ["BTCUSDT/first", "BTCUSDT/second"]);
+  assert.equal(manager.diagnostics().compute.pending, 0);
+});
+
 test("bounded broker prioritizes queued foreground work and rejects overflow", async t => {
   const started: string[][] = [], done: Array<() => void> = [];
   const broker = new IndicatorRequestBroker<string, string>({ coalesceMs: 0, maxConcurrent: 1, maxPending: 3,
