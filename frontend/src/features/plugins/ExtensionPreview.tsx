@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Field, Select } from "../../components/ui/index.js";
+import { Badge, Button, Checkbox, Field, Input, Select } from "../../components/ui/index.js";
 import { ArchiveReview } from "./ArchiveReview.js";
 import { ScanDialog } from "./ScanDialog.js";
-import { screenKey } from "./scanModel.js";
+import { parseUtc, screenKey, utcInput } from "./scanModel.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { getDateTimeLocale, getNumberLocale, t } from "../../i18n/index.js";
 import { eventSources } from "./presentationCatalog.js";
@@ -18,6 +18,10 @@ function SeriesPreview({ source }: { source: SeriesEntry }) {
   }) + " UTC";
   const { title, fields, bindings, timing } = source.configuration;
   const [index, setIndex] = useState(0);
+  const [custom, setCustom] = useState(false);
+  const [end, setEnd] = useState(() => utcInput(Date.now()));
+  const [start, setStart] = useState(() => utcInput(parseUtc(end) - Math.min(source.configuration.paging?.lookbackMs ?? 0, 7 * 86400000)));
+  const range = custom ? { startMs: parseUtc(start), endMs: parseUtc(end) } : undefined;
   const [result, setResult] = useState<SeriesRead | string | null>(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -36,7 +40,7 @@ function SeriesPreview({ source }: { source: SeriesEntry }) {
     setBusy(true);
     setResult(null);
     try {
-      const data = await fetchSeries(source, { exchange, marketType, symbol }, controller.signal);
+      const data = await fetchSeries(source, { exchange, marketType, symbol }, controller.signal, range);
       if (!controller.signal.aborted) setResult(data);
     } catch (error) {
       if (!controller.signal.aborted) setResult(extensionError(error));
@@ -56,7 +60,19 @@ function SeriesPreview({ source }: { source: SeriesEntry }) {
             <option key={i} value={i}>{exchange} · {marketType} · {symbol} → {asset}</option>)}
         </Select>
       </Field>
-      <Button size="sm" disabled={busy} onClick={() => void preview()}>
+      {source.configuration.paging && <Checkbox checked={custom} label={t("workspace.dateRange")} disabled={busy}
+        data-series-range onChange={event => { setCustom(event.target.checked); setResult(null); }} />}
+      {custom && <>
+        <Field label={t("replay.hub.start") + " · UTC"}>
+          <Input type="datetime-local" data-series-from step="0.001" dir="ltr" value={start} disabled={busy}
+            onChange={e => { setStart(e.target.value); setResult(null); }} />
+        </Field>
+        <Field label={t("replay.control.end") + " · UTC"}>
+          <Input type="datetime-local" data-series-until step="0.001" dir="ltr" value={end} disabled={busy}
+            onChange={e => { setEnd(e.target.value); setResult(null); }} />
+        </Field>
+      </>}
+      <Button size="sm" data-series-load disabled={busy} onClick={() => void preview()}>
         {t("unified.series.preview")}
       </Button>
     </div>
@@ -64,6 +80,10 @@ function SeriesPreview({ source }: { source: SeriesEntry }) {
     <div role="status" aria-busy={busy}>
       {busy && t("indicator.loading")}
       {typeof result === "string" && extensionMessage(result, title, locale)}
+      {result && typeof result !== "string" && result.paging && <div data-series-pages={result.paging.pages}>
+        <Badge>{t(result.paging.incremental ? "unified.page.delta" : "unified.page.full")}</Badge>
+        {" · "}{t("unified.page.pages")} {result.paging.pages} · {t("unified.scan.value")} × {result.observations.length}
+      </div>}
       {result && typeof result !== "string" && !latest && t("unified.series.empty")}
       {latest && <>
         <small>{formatTime(latest.eventTimeMs)}<br />{timing === "published"

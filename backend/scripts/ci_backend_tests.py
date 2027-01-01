@@ -238,6 +238,7 @@ STAGES = {
         "test_extension_scanners.py", "test_extension_scanner_limits.py",
         "test_extension_practice.py",
         "test_market_socket.py", "test_market_socket_policy.py",
+        "test_series_paging.py",
         "test_retired_trading_notice.py", "test_plugin_predecessor_reader.py",
         "test_platform_marketplace_migration.py", "test_plugin_center.py",
         "test_plugin_github_import_v3.py", "test_plugin_integration_gateway_v2.py",

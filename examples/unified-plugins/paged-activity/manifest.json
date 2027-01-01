@@ -1,0 +1,91 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.paged-activity",
+  "name": "Paged activity",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "path": "source.py",
+      "runtime": "python-module"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "activity",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity · UTC",
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "BTC"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ETH"
+          }
+        ],
+        "timing": "published",
+        "cacheTtlSeconds": 5,
+        "fields": [
+          {
+            "id": "count",
+            "unit": "posts"
+          },
+          {
+            "id": "score",
+            "unit": "pts"
+          }
+        ],
+        "paging": {
+          "lookbackMs": 2592000000,
+          "pageSize": 7,
+          "maxPages": 8,
+          "incremental": true
+        }
+      }
+    },
+    {
+      "id": "activity-count",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity count",
+        "plot": "histogram",
+        "color": "#28b296",
+        "input": {
+          "type": "series",
+          "source": "activity",
+          "field": "count",
+          "maxAgeMs": 172800000
+        }
+      }
+    },
+    {
+      "id": "activity-score",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity score",
+        "plot": "line",
+        "color": "#528fff",
+        "input": {
+          "type": "series",
+          "source": "activity",
+          "field": "score",
+          "maxAgeMs": 172800000
+        }
+      }
+    }
+  ]
+}

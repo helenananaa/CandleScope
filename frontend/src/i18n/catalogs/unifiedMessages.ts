@@ -1,5 +1,9 @@
 export const unifiedMessages = {
   "en": {
+    "unified.page.full": "Full window",
+    "unified.page.delta": "Changes only",
+    "unified.page.limit": "Try a shorter date range.",
+    "unified.page.pages": "Pages",
     "unified.practice.title": "Practice desk",
     "unified.practice.ledger": "Isolated practice account",
     "unified.practice.notice": "Use a hypothetical price. No order goes to an exchange.",
@@ -123,6 +127,10 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.page.full": "完整区间",
+    "unified.page.delta": "增量更新",
+    "unified.page.limit": "请缩短查询区间。",
+    "unified.page.pages": "页数",
     "unified.practice.title": "练习交易台",
     "unified.practice.ledger": "隔离演练账户",
     "unified.practice.notice": "使用假设成交价，不会向交易所下单。",
@@ -246,6 +254,10 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.page.full": "النطاق الكامل",
+    "unified.page.delta": "التغييرات فقط",
+    "unified.page.limit": "اختر فترة أقصر.",
+    "unified.page.pages": "الصفحات",
     "unified.practice.title": "منصة التدريب",
     "unified.practice.ledger": "حساب تدريب معزول",
     "unified.practice.notice": "السعر افتراضي ولن يُرسل أي أمر إلى البورصة.",
@@ -369,6 +381,10 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.page.full": "Celé období",
+    "unified.page.delta": "Pouze změny",
+    "unified.page.limit": "Zvolte kratší období.",
+    "unified.page.pages": "Stránky",
     "unified.practice.title": "Cvičné obchodování",
     "unified.practice.ledger": "Oddělený cvičný účet",
     "unified.practice.notice": "Cena je hypotetická. Na burzu se neodešle žádný pokyn.",
@@ -492,6 +508,10 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.page.full": "Gesamter Zeitraum",
+    "unified.page.delta": "Nur Änderungen",
+    "unified.page.limit": "Kürzeren Zeitraum wählen.",
+    "unified.page.pages": "Seiten",
     "unified.practice.title": "Handel üben",
     "unified.practice.ledger": "Isoliertes Übungskonto",
     "unified.practice.notice": "Der Kurs ist fiktiv. Es geht keine Order an eine Börse.",
@@ -615,6 +635,10 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.page.full": "Período completo",
+    "unified.page.delta": "Solo cambios",
+    "unified.page.limit": "Prueba con un período más corto.",
+    "unified.page.pages": "Páginas",
     "unified.practice.title": "Práctica de trading",
     "unified.practice.ledger": "Cuenta de práctica aislada",
     "unified.practice.notice": "Usa un precio hipotético. No se enviarán órdenes al mercado.",
@@ -738,6 +762,10 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.page.full": "Période complète",
+    "unified.page.delta": "Modifications seules",
+    "unified.page.limit": "Essayez une période plus courte.",
+    "unified.page.pages": "Pages",
     "unified.practice.title": "Espace d’entraînement",
     "unified.practice.ledger": "Compte d’exercice isolé",
     "unified.practice.notice": "Prix hypothétique. Aucun ordre ne sera envoyé en bourse.",
@@ -861,6 +889,10 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.page.full": "כל הטווח",
+    "unified.page.delta": "שינויים בלבד",
+    "unified.page.limit": "יש לבחור טווח קצר יותר.",
+    "unified.page.pages": "עמודים",
     "unified.practice.title": "עמדת תרגול",
     "unified.practice.ledger": "חשבון תרגול מבודד",
     "unified.practice.notice": "המחיר היפותטי. לא תישלח הוראה לבורסה.",
@@ -984,6 +1016,10 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.page.full": "पूरी अवधि",
+    "unified.page.delta": "केवल बदलाव",
+    "unified.page.limit": "कम अवधि चुनें।",
+    "unified.page.pages": "पृष्ठ",
     "unified.practice.title": "अभ्यास पटल",
     "unified.practice.ledger": "अलग अभ्यास खाता",
     "unified.practice.notice": "काल्पनिक भाव का उपयोग होगा। एक्सचेंज को कोई ऑर्डर नहीं भेजा जाएगा।",
@@ -1107,6 +1143,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.page.full": "Teljes időszak",
+    "unified.page.delta": "Csak változások",
+    "unified.page.limit": "Válassz rövidebb időszakot.",
+    "unified.page.pages": "Oldalak",
     "unified.practice.title": "Gyakorlófelület",
     "unified.practice.ledger": "Elkülönített gyakorlószámla",
     "unified.practice.notice": "Feltételezett ár. A megbízás nem kerül tőzsdére.",
@@ -1230,6 +1270,10 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.page.full": "Seluruh rentang",
+    "unified.page.delta": "Hanya perubahan",
+    "unified.page.limit": "Coba rentang yang lebih pendek.",
+    "unified.page.pages": "Halaman",
     "unified.practice.title": "Ruang latihan",
     "unified.practice.ledger": "Akun latihan terpisah",
     "unified.practice.notice": "Harga bersifat hipotetis. Tidak ada order yang dikirim ke bursa.",
@@ -1353,6 +1397,10 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.page.full": "Intero periodo",
+    "unified.page.delta": "Solo modifiche",
+    "unified.page.limit": "Prova un intervallo più breve.",
+    "unified.page.pages": "Pagine",
     "unified.practice.title": "Area di pratica",
     "unified.practice.ledger": "Conto di prova isolato",
     "unified.practice.notice": "Il prezzo è ipotetico. Nessun ordine sarà inviato al mercato.",
@@ -1476,6 +1524,10 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.page.full": "全期間",
+    "unified.page.delta": "差分のみ",
+    "unified.page.limit": "期間を短くしてください。",
+    "unified.page.pages": "ページ数",
     "unified.practice.title": "取引練習",
     "unified.practice.ledger": "独立した練習口座",
     "unified.practice.notice": "仮の価格を使用し、取引所には発注しません。",
@@ -1599,6 +1651,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.page.full": "전체 기간",
+    "unified.page.delta": "변경 사항만",
+    "unified.page.limit": "더 짧은 기간을 선택하세요.",
+    "unified.page.pages": "페이지 수",
     "unified.practice.title": "모의 거래창",
     "unified.practice.ledger": "분리된 연습 계좌",
     "unified.practice.notice": "가상 가격을 사용하며 거래소에 주문을 보내지 않습니다.",
@@ -1722,6 +1778,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.page.full": "Keseluruhan julat",
+    "unified.page.delta": "Perubahan sahaja",
+    "unified.page.limit": "Cuba julat lebih pendek.",
+    "unified.page.pages": "Halaman",
     "unified.practice.title": "Ruang latihan",
     "unified.practice.ledger": "Akaun latihan berasingan",
     "unified.practice.notice": "Harga andaian digunakan. Tiada pesanan dihantar ke bursa.",
@@ -1845,6 +1905,10 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.page.full": "Volledige periode",
+    "unified.page.delta": "Alleen wijzigingen",
+    "unified.page.limit": "Kies een kortere periode.",
+    "unified.page.pages": "Pagina’s",
     "unified.practice.title": "Oefenpaneel",
     "unified.practice.ledger": "Afzonderlijke oefenrekening",
     "unified.practice.notice": "De prijs is fictief. Er gaan geen orders naar de beurs.",
@@ -1968,6 +2032,10 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.page.full": "Cały okres",
+    "unified.page.delta": "Tylko zmiany",
+    "unified.page.limit": "Wybierz krótszy okres.",
+    "unified.page.pages": "Strony",
     "unified.practice.title": "Panel ćwiczeń",
     "unified.practice.ledger": "Osobne konto treningowe",
     "unified.practice.notice": "Cena jest hipotetyczna. Zlecenia nie trafią na giełdę.",
@@ -2091,6 +2159,10 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.page.full": "Período completo",
+    "unified.page.delta": "Somente alterações",
+    "unified.page.limit": "Tente um período menor.",
+    "unified.page.pages": "Páginas",
     "unified.practice.title": "Painel de simulação",
     "unified.practice.ledger": "Conta de treino isolada",
     "unified.practice.notice": "O preço é hipotético. Nenhuma ordem será enviada à corretora.",
@@ -2214,6 +2286,10 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.page.full": "Período completo",
+    "unified.page.delta": "Apenas alterações",
+    "unified.page.limit": "Escolha um período mais curto.",
+    "unified.page.pages": "Páginas",
     "unified.practice.title": "Simulador de negociação",
     "unified.practice.ledger": "Conta de treino isolada",
     "unified.practice.notice": "O preço é hipotético. Não será enviada nenhuma ordem à bolsa.",
@@ -2337,6 +2413,10 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.page.full": "Interval complet",
+    "unified.page.delta": "Doar modificări",
+    "unified.page.limit": "Alege un interval mai scurt.",
+    "unified.page.pages": "Pagini",
     "unified.practice.title": "Panou de simulare",
     "unified.practice.ledger": "Cont de probă izolat",
     "unified.practice.notice": "Preț ipotetic. Niciun ordin nu va fi trimis la bursă.",
@@ -2460,6 +2540,10 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.page.full": "Весь период",
+    "unified.page.delta": "Только изменения",
+    "unified.page.limit": "Выберите более короткий период.",
+    "unified.page.pages": "Страницы",
     "unified.practice.title": "Тренировочная панель",
     "unified.practice.ledger": "Изолированный учебный счёт",
     "unified.practice.notice": "Цена условная. Заявки не отправляются на биржу.",
@@ -2583,6 +2667,10 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.page.full": "Hela perioden",
+    "unified.page.delta": "Bara ändringar",
+    "unified.page.limit": "Välj en kortare period.",
+    "unified.page.pages": "Sidor",
     "unified.practice.title": "Övningspanel",
     "unified.practice.ledger": "Isolerat övningskonto",
     "unified.practice.notice": "Priset är hypotetiskt. Inga order skickas till en börs.",
@@ -2706,6 +2794,10 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.page.full": "ช่วงทั้งหมด",
+    "unified.page.delta": "เฉพาะการเปลี่ยนแปลง",
+    "unified.page.limit": "ลองช่วงวันที่สั้นลง",
+    "unified.page.pages": "จำนวนหน้า",
     "unified.practice.title": "หน้าฝึกซื้อขาย",
     "unified.practice.ledger": "บัญชีฝึกแยกต่างหาก",
     "unified.practice.notice": "ใช้ราคาสมมติ ไม่มีการส่งคำสั่งไปยังตลาด",
@@ -2829,6 +2921,10 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.page.full": "Tüm dönem",
+    "unified.page.delta": "Yalnızca değişiklikler",
+    "unified.page.limit": "Daha kısa bir aralık seçin.",
+    "unified.page.pages": "Sayfalar",
     "unified.practice.title": "Alıştırma paneli",
     "unified.practice.ledger": "Yalıtılmış deneme hesabı",
     "unified.practice.notice": "Fiyat varsayımsaldır. Borsaya emir gönderilmez.",
@@ -2952,6 +3048,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.page.full": "Увесь період",
+    "unified.page.delta": "Лише зміни",
+    "unified.page.limit": "Виберіть коротший період.",
+    "unified.page.pages": "Сторінки",
     "unified.practice.title": "Тренувальна панель",
     "unified.practice.ledger": "Ізольований навчальний рахунок",
     "unified.practice.notice": "Ціна умовна. Заявки не надсилаються на біржу.",
@@ -3075,6 +3175,10 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.page.full": "Toàn bộ khoảng",
+    "unified.page.delta": "Chỉ thay đổi",
+    "unified.page.limit": "Hãy chọn khoảng ngắn hơn.",
+    "unified.page.pages": "Số trang",
     "unified.practice.title": "Bàn giao dịch thử",
     "unified.practice.ledger": "Tài khoản thực hành riêng",
     "unified.practice.notice": "Sử dụng giá giả định. Không gửi lệnh đến sàn.",
@@ -3198,6 +3302,10 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.page.full": "完整區間",
+    "unified.page.delta": "增量更新",
+    "unified.page.limit": "請縮短查詢區間。",
+    "unified.page.pages": "頁數",
     "unified.practice.title": "練習交易台",
     "unified.practice.ledger": "隔離演練帳戶",
     "unified.practice.notice": "使用假設成交價，不會向交易所下單。",
@@ -3321,6 +3429,10 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.page.full": "完整區間",
+    "unified.page.delta": "增量更新",
+    "unified.page.limit": "請縮短查詢區間。",
+    "unified.page.pages": "頁數",
     "unified.practice.title": "練習交易台",
     "unified.practice.ledger": "隔離演練帳戶",
     "unified.practice.notice": "使用假設成交價，不會向交易所下單。",
@@ -3444,6 +3556,10 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.page.full": "完整區間",
+    "unified.page.delta": "增量更新",
+    "unified.page.limit": "請縮短查詢區間。",
+    "unified.page.pages": "頁數",
     "unified.practice.title": "練習交易台",
     "unified.practice.ledger": "隔離演練帳戶",
     "unified.practice.notice": "使用假設成交價，不會向交易所下單。",
@@ -3567,6 +3683,10 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.page.full": "完整區間",
+    "unified.page.delta": "增量更新",
+    "unified.page.limit": "請縮短查詢區間。",
+    "unified.page.pages": "頁數",
     "unified.practice.title": "練習交易台",
     "unified.practice.ledger": "隔離演練帳戶",
     "unified.practice.notice": "使用假設成交價，不會向交易所下單。",

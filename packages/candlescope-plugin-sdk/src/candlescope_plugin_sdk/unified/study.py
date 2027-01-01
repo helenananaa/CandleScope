@@ -22,8 +22,33 @@ class HttpSeries:
     """The gateway injects the named key. parse receives a successful body only."""
 
     url: str
-    parse: Callable[[bytes], list[dict]]
+    parse: Callable[[bytes], list[dict] | SeriesPage]
     credentials: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PageRequest:
+    asset: str
+    start_ms: int
+    end_ms: int
+    as_of_ms: int
+    limit: int
+    cursor: str | None
+    since: str | None
+
+
+@dataclass(frozen=True)
+class SeriesPage:
+    observations: list[dict]
+    checkpoint: str
+    next_cursor: str | None = None
+
+    def wire(self):
+        return {"observations": self.observations, "checkpoint": self.checkpoint, "nextCursor": self.next_cursor}
+
+
+class CheckpointExpired(ValueError):
+    """The upstream no longer has this delta base. Request one fresh window."""
 
 
 class StudyPlugin(BasePlatformPlugin):
@@ -57,6 +82,9 @@ class StudyPlugin(BasePlatformPlugin):
     def read(self, source: str, asset: str) -> list[dict] | HttpSeries:
         raise NotImplementedError
 
+    def page(self, source: str, request: PageRequest) -> SeriesPage | HttpSeries:
+        raise NotImplementedError
+
     def compute(self, indicator: str, close: list[float], params: dict[str, int]) -> list[float | None]:
         raise NotImplementedError
 
@@ -84,10 +112,21 @@ class StudyPlugin(BasePlatformPlugin):
         data = request.input
         if data["operation"] == "indicator.compute":
             return {"values": self.compute(request.contribution_id, data["close"], data["params"])}
-        if data["operation"] != "series.read":
+        paged = data["operation"] == "series.page"
+        if paged:
+            query = PageRequest(data["asset"], data["startMs"], data["endMs"], data["asOfMs"],
+                                data["limit"], data["cursor"], data["since"])
+            try:
+                result = self.page(request.contribution_id, query)
+            except CheckpointExpired:
+                return {"error": "CHECKPOINT_EXPIRED"}
+        elif data["operation"] == "series.read":
+            result = self.read(request.contribution_id, data["asset"])
+        else:
             return {"error": "INVALID_DATA"}
-        result = self.read(request.contribution_id, data["asset"])
         if not isinstance(result, HttpSeries):
+            if paged:
+                return result.wire() if isinstance(result, SeriesPage) else {"error": "INVALID_DATA"}
             return {"observations": result}
         if self._network is None:
             return {"error": "SERVICE_UNAVAILABLE"}
@@ -98,11 +137,11 @@ class StudyPlugin(BasePlatformPlugin):
             request.request_context,
         )
         token = uuid.uuid4().hex
-        self._pending[token] = result.parse
+        self._pending[token] = (result.parse, paged)
         return HostCallInvocation(token=token, call=call)
 
     def complete_host_call(self, token, response):
-        parse = self._pending.pop(token)
+        parse, paged = self._pending.pop(token)
         if isinstance(response, RpcFailure):
             return {"error": "CREDENTIAL_MISSING" if response.error.code == "PLUGIN_CREDENTIAL_MISSING"
                     else "SERVICE_UNAVAILABLE"}
@@ -111,6 +150,11 @@ class StudyPlugin(BasePlatformPlugin):
             return {"error": {401: "AUTH_REFUSED", 403: "AUTH_REFUSED", 404: "NO_COVERAGE",
                               422: "NO_COVERAGE", 429: "RATE_LIMITED"}.get(reply.status, "SERVICE_UNAVAILABLE")}
         try:
-            return {"observations": parse(reply.body)}
+            result = parse(reply.body)
+            if paged:
+                return result.wire() if isinstance(result, SeriesPage) else {"error": "INVALID_DATA"}
+            return {"observations": result}
+        except CheckpointExpired:
+            return {"error": "CHECKPOINT_EXPIRED"}
         except (ValueError, KeyError, TypeError, OverflowError):
             return {"error": "INVALID_DATA"}

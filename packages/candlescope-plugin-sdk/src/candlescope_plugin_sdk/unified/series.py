@@ -49,7 +49,7 @@ def _bindings(bindings) -> None:
 
 def _source(config: dict, data_entries: set[str]) -> set[str]:
     _object(config, {"title", "fields", "bindings", "timing", "cacheTtlSeconds"},
-            {"credentials", "historyEntry"}, SERIES_PROVIDER)
+            {"credentials", "historyEntry", "paging"}, SERIES_PROVIDER)
     _label(config["title"], "series title")
     _integer(config["cacheTtlSeconds"], "cacheTtlSeconds", 5, 86_400)
     if config["timing"] not in ("published", "period-end"):
@@ -63,6 +63,14 @@ def _source(config: dict, data_entries: set[str]) -> set[str]:
             raise ManifestError("duplicate series field")
         fields.add(field_id)
     _bindings(config["bindings"])
+    if "paging" in config:
+        spec = config["paging"]
+        _object(spec, {"pageSize", "maxPages", "lookbackMs", "incremental"}, set(), "series paging")
+        _integer(spec["pageSize"], "pageSize", 1, 1024)
+        _integer(spec["maxPages"], "maxPages", 1, 16)
+        _integer(spec["lookbackMs"], "lookbackMs", 1, 366 * 86_400_000)
+        if type(spec["incremental"]) is not bool or config["timing"] != "published":
+            raise ManifestError("paging needs published observations and an explicit incremental choice")
     if "historyEntry" in config:
         if identifier(config["historyEntry"], "historyEntry") not in data_entries:
             raise ManifestError("historyEntry must reference a JSON data entry in this package")

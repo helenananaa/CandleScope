@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseExtensions, parseSeries, type FieldInput, type IndicatorEntry, type SeriesEntry } from "../../plugins/extensionCatalog.js";
+import { fetchSeries, parseExtensions, parseSeries, type FieldInput, type IndicatorEntry, type SeriesEntry } from "../../plugins/extensionCatalog.js";
 import { alignObservations, extensionPreset, projectExtension, resolveExtension } from "../extensionIndicators.js";
 import { watchStudies } from "../useExtensionStudies.js";
 
@@ -16,6 +16,25 @@ const plot: IndicatorEntry = {
   ...common, id: "mentions", kind: "indicator/1", modes: ["live"],
   configuration: { title: "Mentions", color: "#336699", plot: "histogram", input },
 };
+
+test("paged series validate declarations, ranges and completed window receipts", async () => {
+  const paging = { pageSize: 5, maxPages: 3, lookbackMs: 100, incremental: true };
+  const paged = { ...source, configuration: { ...source.configuration, paging } };
+  assert.deepEqual(parseExtensions({ contributions: [paged] }), [paged]);
+  for (const change of [{ maxPages: 17 }, { pageSize: 0 }, { lookbackMs: 0 }, { incremental: "true" }])
+    assert.throws(() => parseExtensions({ contributions: [
+      { ...paged, configuration: { ...paged.configuration, paging: { ...paging, ...change } } },
+    ] }));
+  const signal = new AbortController().signal;
+  for (const [startMs, endMs] of [[0, 101], [2, 1], [NaN, 1], [-1, 0], [0, Date.now() + 10000]])
+    await assert.rejects(fetchSeries(paged, market, signal, { startMs, endMs }), { code: "INVALID_RANGE" });
+  await assert.rejects(fetchSeries(source, market, signal, { startMs: 0, endMs: 1 }), { code: "INVALID_RANGE" });
+  const receipt = { asset: "bitcoin", observedAtMs: 103, paging: { pages: 2, endMs: 101, incremental: false },
+    observations: [{ eventTimeMs: 1, availableAtMs: 102, values: { count: 0 }, revision: 0 }] };
+  assert.deepEqual(parseSeries(paged, market, receipt), receipt);
+  for (const change of [{ pages: 4 }, { endMs: 102 }, { endMs: 0 }, { endMs: 104 }, { incremental: 1 }])
+    assert.throws(() => parseSeries(paged, market, { ...receipt, paging: { ...receipt.paging, ...change } }));
+});
 
 test("stable references bind only within one active package and instance", () => {
   const catalog = parseExtensions({ contributions: [source, plot] });

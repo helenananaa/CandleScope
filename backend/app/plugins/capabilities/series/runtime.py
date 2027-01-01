@@ -15,6 +15,7 @@ from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
 
 from .contract import ExtensionError, calculation, market_asset, observations, values
+from . import paging
 from .presentation import compile_presentations, heatmap_cell, read_events
 from .projection import Timeline
 from .services import ServiceLinks
@@ -52,6 +53,7 @@ class ExtensionRuntime:
         self._history_slots = asyncio.Semaphore(MAX_CONCURRENT)
         self._history_pending = 0
         self._cache = OrderedDict()
+        self._baselines = OrderedDict()
         self._reads: dict[tuple, _Read] = {}
         self._running: dict[asyncio.Task, tuple[str, str]] = {}
 
@@ -81,7 +83,7 @@ class ExtensionRuntime:
                 self._live.pop(signal.signal_id, None)
                 for frozen in signal.frozen.values():
                     self._pins.pop(frozen.snapshot_id, None)
-        for table in (self._items, self._cache, self._reads, self._signals, self._archives, self._approved,
+        for table in (self._items, self._cache, self._reads, self._baselines, self._signals, self._archives, self._approved,
                       self._events, self._references):
             for key in list(table):
                 if key[0] == plugin_id:
@@ -270,7 +272,7 @@ class ExtensionRuntime:
                 or self._current(item, snapshot) is None or epoch != self._epoch(item)):
             raise ExtensionError("ACTIVATION_CHANGED")
 
-    def _start(self, item, payload):
+    def _start(self, item, payload, *, page=None):
         owner = (item.plugin_id, item.instance)
         if (len(self._running) >= MAX_PENDING
                 or sum(value == owner for value in self._running.values()) >= MAX_CONCURRENT):
@@ -279,7 +281,18 @@ class ExtensionRuntime:
         async def work():
             try:
                 async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                    if page:
+                        epoch, start, end, cutoff, baseline = page
+
+                        async def invoke(request):
+                            await self._check(item, epoch)
+                            return await self._invoke(item, request)
+
+                        return await paging.collect(invoke, item.configuration, payload["asset"],
+                                                    start, end, cutoff, baseline)
                     return await self._invoke(item, payload)
+            except ExtensionError:
+                raise
             except TimeoutError as exc:
                 raise ExtensionError("TIMEOUT") from exc
             except Exception as exc:
@@ -294,12 +307,19 @@ class ExtensionRuntime:
         task.add_done_callback(lambda done: self._running.pop(done, None))
         return task
 
-    async def _series(self, item, market, epoch):
+    async def _series(self, item, market, epoch, requested=None):
         if item.kind == SERIES_IMPORT:
             return await self.services.read(item, market, epoch)
         config = item.configuration
         asset = market_asset(config, market)
         key = (item.plugin_id, item.id, item.instance, epoch, asset)
+        page = None
+        if "paging" in config:
+            cutoff = time.time_ns() // 1_000_000
+            start, end = paging.bounds(config["paging"], requested, cutoff)
+            if requested is not None:
+                key += (start, end)
+            page = (epoch, start, end, cutoff, self._baselines.get(key))
         cached = self._cache.get(key)
         if cached is not None:
             expires, result = cached
@@ -309,7 +329,7 @@ class ExtensionRuntime:
             del self._cache[key]
         read = self._reads.get(key)
         if read is None:
-            read = _Read(self._start(item, {"operation": "series.read", "asset": asset}))
+            read = _Read(self._start(item, {"operation": "series.read", "asset": asset}, page=page))
             self._reads[key] = read
         if read.waiters >= MAX_PENDING:
             raise ExtensionError("BUSY")
@@ -321,8 +341,18 @@ class ExtensionRuntime:
             if cached is not None:
                 return cached[1]
             now = time.time_ns() // 1_000_000
-            rows = observations(reply, config, now)
-            result = {"asset": asset, "observedAtMs": now, "observations": rows}
+            if isinstance(reply, paging.PageSet):
+                result = {"asset": asset, "observedAtMs": now, "observations": reply.observations,
+                          "paging": {"pages": reply.pages, "incremental": reply.incremental,
+                                     "endMs": reply.end_ms}}
+                if config["paging"]["incremental"] and requested is None:
+                    self._baselines[key] = reply
+                    self._baselines.move_to_end(key)
+                    while len(self._baselines) > MAX_CACHE_ENTRIES:
+                        self._baselines.popitem(last=False)
+            else:
+                rows = observations(reply, config, now)
+                result = {"asset": asset, "observedAtMs": now, "observations": rows}
             self._cache[key] = (time.monotonic() + config["cacheTtlSeconds"], result)
             while len(self._cache) > MAX_CACHE_ENTRIES:
                 self._cache.popitem(last=False)
@@ -352,6 +382,9 @@ class ExtensionRuntime:
         try:
             if item.kind in (SERIES_PROVIDER, SERIES_IMPORT) and set(body) == target | {"market", "panelId"}:
                 result = await heatmap_cell(self, item, body, epoch)
+            elif (item.kind == SERIES_PROVIDER and "paging" in item.configuration
+                  and set(body) == target | {"market", "range"} and isinstance(body["range"], dict)):
+                result = await self._series(item, body["market"], epoch, body["range"])
             elif item.kind in (SERIES_PROVIDER, SERIES_IMPORT):
                 if set(body) != target | {"market"}:
                     raise ExtensionError("INVALID_MARKET")

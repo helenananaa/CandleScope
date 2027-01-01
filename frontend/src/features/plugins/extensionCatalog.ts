@@ -19,6 +19,7 @@ export function extensionMessage(code: string, source: string, locale: LocaleId)
     ].join(" → ");
     case "AUTH_REFUSED": return t("unified.series.auth", {}, locale);
     case "RATE_LIMITED": return t("dataSources.error.rateLimited", { source }, locale);
+    case "PAGE_LIMIT": case "INVALID_RANGE": return t("unified.page.limit", {}, locale);
     case "INVALID_PARAMETERS": return t("unified.series.invalidParams", {}, locale);
     case "INVALID_DATA": return t("unified.series.invalidData", {}, locale);
     case "ACTIVATION_CHANGED": return t("unified.series.changed", {}, locale);
@@ -53,6 +54,7 @@ export type SeriesEntry = Entry & {
     fields: { id: string; unit: string }[];
     timing: "period-end" | "published";
     cacheTtlSeconds: number;
+    paging?: { pageSize: number; maxPages: number; lookbackMs: number; incremental: boolean };
   };
 };
 export type FieldInput = { type: "series"; source: string; field: string; maxAgeMs: number };
@@ -76,7 +78,9 @@ export type Observation = {
   revision: number;
   values: Record<string, number | null>;
 };
-export type SeriesRead = { observations: Observation[]; observedAtMs: number; asset: string };
+export type ReadRange = { startMs: number; endMs: number };
+export type SeriesRead = { observations: Observation[]; observedAtMs: number; asset: string;
+  paging?: { pages: number; incremental: boolean; endMs: number } };
 
 function supportsMarket(source: SeriesEntry, market: Market): boolean {
   return source.configuration.bindings.some(b =>
@@ -122,6 +126,9 @@ function validEntry(item: unknown): item is Extension {
   if (!record(c) || typeof c.title !== "string" || !c.title || [...c.title].length > 80) return false;
   if (item.kind === "series-provider/1") {
     if (signalId || (item.archive !== undefined && (!validArchive(item.archive) || c.timing !== "published"))) return false;
+    if (c.paging !== undefined && (c.timing !== "published" || !record(c.paging)
+        || !positive(c.paging.pageSize, 1024) || !positive(c.paging.maxPages, 16)
+        || !positive(c.paging.lookbackMs, 366 * 86400000) || typeof c.paging.incremental !== "boolean")) return false;
     return positive(c.cacheTtlSeconds, 86400) && (c.timing === "published" || c.timing === "period-end")
       && Array.isArray(c.bindings) && c.bindings.length > 0 && c.bindings.length <= 128 && c.bindings.every((b: unknown) =>
         record(b) && [b.exchange, b.marketType, b.symbol, b.asset].every(v => typeof v === "string"))
@@ -174,11 +181,18 @@ export async function readExtension(item: Extension, input: object, signal: Abor
 
 const numeric = (value: unknown): value is number | null => value === null || Number.isFinite(value);
 
-export async function fetchSeries(item: SeriesEntry, market: Market, signal: AbortSignal): Promise<SeriesRead> {
+export async function fetchSeries(item: SeriesEntry, market: Market, signal: AbortSignal, range?: ReadRange): Promise<SeriesRead> {
   if (!supportsMarket(item, market))
     throw new PluginPlatformApiError("Market is outside the declared series bindings", 409, "NO_COVERAGE");
-  const result = await readExtension(item, { market }, signal);
-  return parseSeries(item, market, result);
+  if (range && (!item.configuration.paging || !Number.isSafeInteger(range.startMs) || !Number.isSafeInteger(range.endMs)
+    || range.startMs < 0 || range.startMs > range.endMs || range.endMs > Date.now()
+    || range.endMs - range.startMs > item.configuration.paging.lookbackMs))
+    throw new PluginPlatformApiError("Invalid series range", 400, "INVALID_RANGE");
+  const result = await readExtension(item, { market, ...(range ? { range } : {}) }, signal);
+  const data = parseSeries(item, market, result);
+  if (range && (data.paging?.endMs !== range.endMs || data.paging.incremental
+      || data.observations.some(r => r.eventTimeMs < range.startMs))) throw new Error("Invalid series window");
+  return data;
 }
 
 export function parseSeries(item: SeriesEntry, market: Market, result: Record<string, unknown>): SeriesRead {
@@ -203,7 +217,17 @@ export function parseSeries(item: SeriesEntry, market: Market, result: Record<st
           : availableAtMs === null);
     }))
     throw new Error("Invalid series result");
-  return { observations, asset, observedAtMs };
+  const policy = item.configuration.paging;
+  if (!policy) return { observations, asset, observedAtMs };
+  const p = result.paging;
+  if (!record(p) || typeof p.pages !== "number" || !positive(p.pages, policy.maxPages)
+    || typeof p.incremental !== "boolean" || (p.incremental && !policy.incremental)
+    || typeof p.endMs !== "number" || !Number.isSafeInteger(p.endMs) || p.endMs < 0 || p.endMs > observedAtMs)
+    throw new Error("Invalid series receipt");
+  const endMs = p.endMs;
+  if (observations.some(row => row.eventTimeMs > endMs || row.eventTimeMs < endMs - policy.lookbackMs))
+    throw new Error("Invalid series interval");
+  return { observations, asset, observedAtMs, paging: { pages: p.pages, incremental: p.incremental, endMs } };
 }
 
 export async function computeClose(
