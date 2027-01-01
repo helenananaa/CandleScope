@@ -6,7 +6,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .manifest import SERIES_IMPORT, Manifest, ManifestError, identifier, version
+from .manifest import METHOD_USE, SERIES_IMPORT, Manifest, ManifestError, identifier, version
 
 MAX_PLAN_PLUGINS = 256
 
@@ -19,7 +19,7 @@ def activation_edges(manifest: Manifest, plugins: dict[str, Manifest]) -> tuple[
     """Hard pins are mandatory. Present, matching service pins also participate in cycle checks."""
     edges = {dep_id for dep_id, _ in manifest.dependencies}
     for item in manifest.contributions:
-        if item.kind == SERIES_IMPORT:
+        if item.kind in (SERIES_IMPORT, METHOD_USE):
             config = item.configuration
             provider = plugins.get(config["provider"])
             if provider is not None and provider.version == config["version"]:

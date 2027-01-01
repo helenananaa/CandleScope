@@ -303,6 +303,7 @@ def test_desktop_profile_is_explicit_separate_and_never_created_over_existing_da
     "close-average", "social-data", "public-releases", "economic-calendar", "market-heatmap",
     "funding-rates", "funding-board", "activity-scan", "activity-scan-ts",
     "practice-balance", "practice-ticket", "live-feed", "paged-activity", "range-channel",
+    "metrics-service", "metrics-desk",
 ])
 def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_path, template):
     def cli(*args, valid=True):
@@ -324,7 +325,7 @@ def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_pat
     fingerprint = cli("keygen", "--key", "signing.key", "--public", "publisher.pub")["keyId"]
     cli("build", author, "release.cspkg", "--key", "signing.key", "--publisher", PUBLISHER,
         *([] if template in {"economic-calendar", "funding-board", "activity-scan-ts",
-                             "practice-balance", "practice-ticket"} else ["--include-python-sdk"]))
+                             "practice-balance", "practice-ticket", "metrics-desk"} else ["--include-python-sdk"]))
     args = ("verify-local", "release.cspkg", "--plugin-id", ID, "--publisher", PUBLISHER)
     result = cli(*args, "--fingerprint", fingerprint)
     assert result["fingerprintMatched"] and not result["publisherVerified"]

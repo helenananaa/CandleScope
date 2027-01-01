@@ -393,7 +393,8 @@ class SidecarEntry:
         """
         if self.capabilities is None:
             raise LifecycleError("entry has no contributions")
-        with self.capabilities.invocation(contribution_id, closing=closing) as context:
+        action = payload.get("operation") == "service.call" and payload.get("mode") == "command"
+        with self.capabilities.invocation(contribution_id, closing=closing, user_action=action) as context:
             request = asyncio.ensure_future(
                 self.transport.request(
                     "invoke",

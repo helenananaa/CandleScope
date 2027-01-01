@@ -183,3 +183,38 @@
   .ext-panel-dock { inset-inline-end: 6px; width: min(288px, calc(100% - 12px)); }
   .ext-reference-toolbar { inset-inline-end: 8px; }
 }
+
+.ext-method-desk { display: grid; gap: var(--space-2); min-width: 0; }
+.ext-method-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.ext-method-filters > :not(:last-child) { min-width: 80px; flex: 1; }
+.ext-method-widget {
+  border-top: 1px solid var(--border-strong);
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding-top: var(--space-1);
+}
+.ext-method-widget > header { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; }
+.ext-method-widget p { color: var(--text-secondary); margin: 0; font-size: var(--font-size-xs); }
+.ext-method-widget [role="alert"] { color: var(--text-danger); }
+.ext-method-widget > div, .ext-method-table { min-width: 0; overflow: auto; max-height: 220px; }
+.ext-method-table table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.ext-method-table th, .ext-method-table td { text-align: end; padding: 3px var(--space-1); }
+.ext-method-table tr > :first-child { text-align: start; }
+.ext-method-table th { color: var(--text-muted); font-weight: 500; }
+.ext-method-table tr:nth-child(even), .ext-method-metrics > div { background: var(--surface-2); }
+.ext-method-metrics {
+  display: grid;
+  gap: var(--space-1);
+  grid-template-columns: repeat(auto-fit, minmax(min(72px, 100%), 1fr));
+}
+.ext-method-metrics > div { padding: var(--space-2); border-radius: var(--radius-sm); display: grid; }
+.ext-method-metrics strong { font-size: var(--font-size-md); font-variant-numeric: tabular-nums; }
+.ext-method-trend { margin: var(--space-1) 0; }
+.ext-method-trend svg { color: var(--text-accent); display: block; width: 100%; }
+.ext-method-trend figcaption { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }

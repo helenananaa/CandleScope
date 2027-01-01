@@ -5,6 +5,12 @@ import { useLocale } from "../../i18n/useLocale.js";
 import { extensionError, extensionMessage } from "./extensionCatalog.js";
 import { unifiedManagementRequest } from "./pluginPlatformApi.js";
 import { serviceStatus, type ServiceLink } from "./serviceLinks.js";
+import type { Method } from "./workspaceCatalog.js";
+
+function methodTitle(mode: Method["request"]["mode"]) {
+  return t(mode === "query" ? "unified.method.query"
+    : mode === "subscription" ? "unified.method.subscription" : "unified.method.button");
+}
 
 function Party({ party }: { party: ServiceLink["consumer"] }) {
   return <div className="extension-ledger">
@@ -14,7 +20,7 @@ function Party({ party }: { party: ServiceLink["consumer"] }) {
   </div>;
 }
 
-export function ServiceReview({ link, owner }: { link: ServiceLink; owner: string }) {
+export function ServiceReview({ link, owner }: { link: ServiceLink | Method; owner: string }) {
   const locale = useLocale();
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -36,25 +42,34 @@ export function ServiceReview({ link, owner }: { link: ServiceLink; owner: strin
   return <section className="extension-service" data-series-link={link.pluginId + ":" + link.id}
     data-service-state={reason ?? (approved ? "approved" : "pending")}>
     <div className="extension-actions">
-      <strong>{t("unified.service.title")}</strong>
+      <strong>{request.mode === "live" ? t("unified.service.title") : methodTitle(request.mode)}</strong>
       <bdi>{request.title}</bdi>
       {approved && <Badge>{t("unified.service.active")}</Badge>}
     </div>
     <div dir="ltr" className="extension-service-path">
       <bdi>{request.provider}@{request.version} / {request.service}</bdi> → <bdi>{link.pluginId} / {link.id}</bdi>
     </div>
-    {reason ? <p role="status">{t(serviceStatus(link))}</p>
+    {reason ? <p role="status">{t(request.mode !== "live" && reason !== "SERVICE_UNAVAILABLE"
+      ? "unified.method.incompatible" : serviceStatus(link))}</p>
       : <div className="extension-series">
+        {request.mode === "live" ? <>
         <div><bdi>{request.field} · {request.unit}</bdi> · {t("unified.series.liveOnly")}</div>
         <div className="extension-service-bindings">{request.bindings.map(binding =>
           <bdi key={JSON.stringify(binding)}>{binding.exchange} / {binding.marketType} / {binding.symbol} → {binding.asset}</bdi>)}</div>
+        </> : <div className="extension-method-schema" dir="ltr">
+          <bdi>{request.service} · {"protocol" in link && "v" + String(link.protocol)}
+            {request.intervalMs && " · " + request.intervalMs + " ms"}</bdi>
+          {request.inputs.map(field => <bdi key={field.id}>{field.id} ({field.type}) = {field.choices.join(" / ")}</bdi>)}
+          <bdi>→ {request.outputs.map(f => f.id + " (" + f.type + ", " + f.unit + ")").join(" · ")} × {request.maxRows}</bdi>
+        </div>}
         <details className="extension-history">
           <summary>{t("unified.service.parties")}</summary>
           {link.provider && <Party party={link.provider} />}
           <Party party={link.consumer} />
         </details>
         {awaiting && owner === link.pluginId && <Checkbox checked={checked} disabled={busy}
-          label={t("unified.service.consent")} onChange={e => setChecked(e.target.checked)} />}
+          label={t(request.mode === "live" ? "unified.service.consent" : "unified.method.consent")}
+          onChange={e => setChecked(e.target.checked)} />}
         {(owner === link.pluginId || approved) && <div className="extension-history-action">
           <Button size="sm" disabled={busy || (awaiting && !checked)} onClick={() => void review()}>
             {t(approved ? "unified.service.revoke" : "unified.service.approve")}

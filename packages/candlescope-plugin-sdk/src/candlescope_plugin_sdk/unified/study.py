@@ -13,7 +13,8 @@ from ..platform_v2.models import (
 )
 from ..platform_v2.rpc import RpcFailure
 from ..platform_v2.runtime import BasePlatformPlugin, HostCallInvocation
-from .manifest import INDICATOR, SERIES_PROVIDER, Manifest
+from .manifest import INDICATOR, METHOD, SERIES_PROVIDER, Manifest
+from .methods import ServiceCall
 from .platform import serve_unified_platform_plugin
 
 
@@ -70,7 +71,7 @@ class StudyPlugin(BasePlatformPlugin):
             contributions=tuple(
                 Contribution(item.id, item.kind, item.configuration["title"], entry_id)
                 for item in package.contributions if item.entry_id == entry_id
-                and item.kind in (SERIES_PROVIDER, INDICATOR)
+                and item.kind in (SERIES_PROVIDER, INDICATOR, METHOD)
             ),
             permissions=PermissionSet(required=tuple(
                 PermissionRequest(name.split("/")[0], package.permission_scope(name) or {})
@@ -89,6 +90,9 @@ class StudyPlugin(BasePlatformPlugin):
         raise NotImplementedError
 
     def compute_bars(self, indicator: str, bars: list[dict], params: dict[str, int]) -> dict[str, list[float | None]]:
+        raise NotImplementedError
+
+    def service(self, method: str, call: ServiceCall) -> list[dict]:
         raise NotImplementedError
 
     def serve(self) -> int:
@@ -113,6 +117,11 @@ class StudyPlugin(BasePlatformPlugin):
 
     def invoke(self, request):
         data = request.input
+        if data["operation"] == "service.call":
+            if request.request_context.user_action != (data["mode"] == "command"):
+                return {"error": "INVALID_DATA"}
+            call = ServiceCall(data["consumer"], data["protocol"], data["mode"], data["sequence"], data["inputs"])
+            return {"rows": self.service(request.contribution_id, call)}
         if data["operation"] == "indicator.compute":
             return {"values": self.compute(request.contribution_id, data["close"], data["params"])}
         if data["operation"] == "indicator.bars":

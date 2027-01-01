@@ -11,6 +11,7 @@ import { calendarMarkers, type DrawingSet } from "./calendarMarkers.js";
 import { eventSources, type EventLayer, type EventSource, type Presentation } from "./presentationCatalog.js";
 import { heatKey, MAX_OPEN, usePresentationPreferences } from "./presentationPreferences.js";
 import { CalendarList, Heatmap, PresentationPanel, ViewMenu } from "./PresentationPanels.js";
+import { MethodWorkspace } from "./MethodWorkspace.js";
 
 type Context = {
   scope: string; enabled: boolean; series: SeriesWindowView | null; market: Market; interval: string; chartType: unknown;
@@ -30,7 +31,8 @@ export function useChartPresentations(context: Context) {
   const locale = useLocale();
   const { scope, enabled, market: { exchange, marketType, symbol }, interval, series, mode } = context;
   const { presentations } = useExtensionCatalog(enabled);
-  const views = useMemo(() => presentations.filter(v => v.view !== "heatmap" || mode === "live"), [presentations, mode]);
+  const views = useMemo(() => presentations.filter(v =>
+    (v.view !== "heatmap" && v.view !== "workspace") || mode === "live"), [presentations, mode]);
   const preferences = usePresentationPreferences(scope, views);
   const active = views.filter(v => preferences.keys.has(v.viewKey)).slice(0, MAX_OPEN);
   const [focus, setFocus] = useState<{ source: string; eventId: string } | null>(null);
@@ -55,6 +57,10 @@ export function useChartPresentations(context: Context) {
   const drawings: DrawingSet[] = [];
   const panels = active.map(view => {
     const close = () => preferences.set(view, false, views);
+    if (view.view === "workspace")
+      return <PresentationPanel key={scope + ":" + view.viewKey + ":" + view.instanceId} view={view} close={close}>
+        <MethodWorkspace scope={scope} view={view} />
+      </PresentationPanel>;
     if (view.view === "heatmap") return <PresentationPanel key={scope + ":" + heatKey(view)} view={view} close={close}>
       <Heatmap view={view} start={preferences.armed.has(heatKey(view))} />
     </PresentationPanel>;

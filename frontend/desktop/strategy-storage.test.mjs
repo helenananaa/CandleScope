@@ -48,6 +48,10 @@ test("study view settings are profile-owned and bounded by encoded bytes", async
     const first = new DesktopStrategyStorage(file);
     const views = "candlescope:chart-presentations:1";
     const scans = "candlescope:scan-options:1";
+    const layout = "candlescope:method-layout:1";
+    await first.setItem(layout, '[{"order":["summary"]}]');
+    assert.throws(() => first.setItem(layout, "x".repeat(65537)), /Invalid/);
+    assert.throws(() => first.getItem("candlescope:method-grants:1"), /Unsupported/);
     await first.setItem(views, "[]");
     await first.setItem(scans, '[{"threshold":50}]');
     assert.throws(() => first.setItem(scans, "图".repeat(24000)), /Invalid/);
@@ -56,6 +60,7 @@ test("study view settings are profile-owned and bounded by encoded bytes", async
     const second = new DesktopStrategyStorage(file);
     await second.load();
     assert.equal(second.getItem(views), "[]");
+    assert.equal(second.getItem(layout), '[{"order":["summary"]}]');
     assert.equal(second.getItem(scans), '[{"threshold":50}]');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

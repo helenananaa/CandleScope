@@ -1,0 +1,105 @@
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { useChartPresentations } from "../../features/plugins/useChartPresentations.js";
+import { ExtensionPreview } from "../../features/plugins/ExtensionPreview.js";
+import { unifiedManagementRequest } from "../../features/plugins/pluginPlatformApi.js";
+
+const desk = "example.metrics-desk";
+const find = (selector: string) => document.querySelector<HTMLElement>(selector);
+async function until(check: () => boolean, message: string) {
+  const end = performance.now() + 8000;
+  while (!check()) {
+    if (performance.now() > end) throw Error(message + " · " + document.body.innerText.slice(-640));
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+export async function checkMethodWorkspaces(host: { sessionToken: string; csrfToken: string; revision: number }) {
+  window.__CANDLESCOPE_PLUGIN_MANAGEMENT_V1__ = {
+    apiBase: location.origin + "/api/v2/plugins", sessionToken: host.sessionToken, csrfToken: host.csrfToken,
+  };
+  const root = createRoot(document.getElementById("checks")!);
+  const original = window.fetch;
+  const stats = { commands: 0, leases: 0, renewals: 0, closes: 0, queries: 0 };
+  window.fetch = async (url, init) => {
+    const path = new URL(String(url), location.href).pathname;
+    if (/service\/(read|command)$/.test(path)) {
+      const body = JSON.parse(String(init?.body)) as { action: string };
+      if (body.action === "command") stats.commands++;
+      if (body.action === "open") stats.leases++;
+      if (body.action === "next") stats.renewals++;
+      if (body.action === "close") stats.closes++;
+      if (body.action === "query") stats.queries++;
+    }
+    return original(url, init);
+  };
+  function Layout({ live }: { live: boolean }) {
+    const menu = useChartPresentations({
+      scope: "methods:demo", enabled: true, chartType: "candlestick", mode: live ? "live" : "reference",
+      interval: "1d", market: { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" }, series: null,
+    });
+    return <>
+      <div id="preview" className="extension-manager">{menu.control}<ExtensionPreview pluginId={desk} /></div>
+      <div id="chart">{menu.panels}</div>
+    </>;
+  }
+  const show = (id: number, live = true) => flushSync(() => root.render(<Layout key={id} live={live} />));
+  const review = (id: string) => '[data-series-link="' + desk + ':use-' + id + '"]';
+  const widget = (id: string) => '[data-widget="' + id + '"]';
+  const value = (id: string) => find(widget(id) + " .ext-method-metrics")?.textContent ?? "";
+  async function approve(id: string) {
+    find(review(id) + " input[type=checkbox]")!.click();
+    await until(() => !!find(review(id) + " button:enabled"), "Missing approval " + id);
+    find(review(id) + " button:enabled")!.click();
+    await until(() => !!find(review(id) + '[data-service-state="approved"]'), "Approval failed " + id);
+  }
+  try {
+    show(1);
+    await until(() => !!find(".ext-view-menu"), "Workspace unavailable");
+    find(".ext-view-menu")!.click();
+    await until(() => !!find('[role="menuitemcheckbox"]'), "No workspace menu item");
+    find('[role="menuitemcheckbox"]')!.click();
+    await until(() => !!find(widget("summary")), "Failed to open workspace");
+    if (stats.queries || find("[data-workspace-command]")) throw Error("Called before approval");
+    const start = performance.now();
+    await approve("summary");
+    await until(() => value("summary").includes("43"), "No initial value");
+    const firstMs = Math.round(performance.now() - start);
+    if (find("[data-workspace-stream]")) throw Error("Implicit subscription grant");
+    for (const id of ["pulse", "compare", "anchor"]) await approve(id);
+    await until(() => !!find(".ext-method-table"), "No comparison");
+    find("[data-workspace-command]")!.click();
+    await until(() => value("anchor").includes("43"), "Command failed");
+    const asset = find('[data-workspace-control="asset"]') as HTMLSelectElement;
+    asset.value = "1";
+    asset.dispatchEvent(new Event("change", { bubbles: true }));
+    await until(() => value("summary").includes("ETH") && value("summary").includes("25")
+      && value("summary").includes("43"), "Inputs or saved reference not linked");
+    find("[data-workspace-stream]")!.click();
+    await until(() => !!find('[data-workspace-sequence="2"] svg'), "No second subscription snapshot");
+    find(widget("pulse") + " [data-workspace-up]")!.click();
+    find(widget("compare") + " [data-workspace-fold]")!.click();
+    await until(() => !find(".ext-method-table") && find("[data-widget]")?.dataset.widget === "pulse", "Layout edit");
+    const saved = localStorage.getItem("candlescope:method-layout:1") ?? "";
+    if (!saved.includes("ETH") || /reviewId|subscription|instanceId|credentialRevision|rows|approved|token/.test(saved))
+      throw Error("Transient rights saved");
+    show(2, false);
+    await until(() => !find("[data-method-workspace]") && stats.closes === 1, "Closing leaked a subscription");
+    show(3);
+    await until(() => value("summary").includes("ETH"), "Restore lost selection");
+    if (stats.commands !== 1 || stats.leases !== 1 || find(".ext-method-table") || find("[data-widget]")?.dataset.widget !== "pulse")
+      throw Error("Restore triggered action or changed layout");
+    find(review("summary") + " button")!.click();
+    await until(() => !!find(widget("summary") + ' [role="status"]') && !value("summary"), "Revoked widget retained data");
+    if (!find("[data-workspace-command]")) throw Error("Sibling method removed");
+    await unifiedManagementRequest("/change", { action: "disable", id: "example.metrics-service", revision: host.revision });
+    await until(() => !!find(widget("anchor")) && !find("[data-workspace-command]")
+      && !find("[data-workspace-stream]"), "Missing provider was not fenced");
+    return { firstMs, ...stats };
+  } finally {
+    root.unmount();
+    window.fetch = original;
+    localStorage.removeItem("candlescope:method-layout:1");
+    localStorage.removeItem("candlescope:chart-presentations:1");
+  }
+}

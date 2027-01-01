@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestContext
-from candlescope_plugin_sdk.unified.manifest import DECLARATIVE_KINDS, INDICATOR, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import DECLARATIVE_KINDS, INDICATOR, METHOD, SERIES_PROVIDER
 
 from app.plugins.center.contracts import validate_network_scope
 from app.plugins.center.errors import CorePluginError
@@ -63,7 +63,7 @@ def entry_calls(contributions, entry_id: str) -> int:
     for item in contributions:
         if item.entrypoint_id != entry_id or item.kind in DECLARATIVE_KINDS:
             continue
-        if item.kind in (SERIES_PROVIDER, INDICATOR):
+        if item.kind in (SERIES_PROVIDER, INDICATOR, METHOD):
             has_extensions = True
         elif item.kind in SYMBOL_PROVIDER_KINDS:
             total += SYMBOL_PAGE_CALLS
@@ -110,7 +110,7 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
             if item.kind in DECLARATIVE_KINDS:
                 # No executable request, gateway grant or provider pair for this UI.
                 configuration = item.configuration
-            elif item.kind in (SERIES_PROVIDER, INDICATOR):
+            elif item.kind in (SERIES_PROVIDER, INDICATOR, METHOD):
                 # The SDK checks the series contract and local dependencies
                 # before any entry starts. Credential policy stays host-owned.
                 configuration = item.configuration

@@ -336,15 +336,17 @@ def create_unified_router():
 
     @router.post("/manage/unified/extensions")
     async def extensions(request: Request):
-        from candlescope_plugin_sdk.unified.manifest import PRESENTATION_KINDS
+        from candlescope_plugin_sdk.unified.manifest import PRESENTATION_KINDS, WORKSPACE
 
         runtime = await _runtime(request, background=True)
         if await _body(request):
             raise HTTPException(400, "Unexpected extension filter")
         entries, services = await runtime.providers.extensions.discovery()
         surfaces = [item for item in entries if item["kind"] in PRESENTATION_KINDS]
+        desks = [item for item in entries if item["kind"] == WORKSPACE]
         scanners = runtime.providers.extensions.scanners.catalog(entries)
-        return {"contributions": [item for item in entries if item["kind"] not in PRESENTATION_KINDS],
+        return {"contributions": [item for item in entries if item["kind"] not in PRESENTATION_KINDS | {WORKSPACE}],
+                **({"workspaces": desks} if desks else {}),
                 **({"presentations": surfaces} if surfaces else {}),
                 **({"scanners": scanners} if scanners else {}),
                 **({"services": services} if services else {})}
@@ -391,6 +393,25 @@ def create_unified_router():
     @router.post("/manage/unified/extensions/practice/decision")
     async def practice_decision(request: Request):
         return await practice_request(request, native=True)
+
+    async def call_method(request, *, command):
+        from app.plugins.capabilities.series.contract import ExtensionError
+        from app.plugins.capabilities.series.methods import call
+
+        runtime = await _runtime(request, background=not command)
+        body = await _body(request, max_bytes=4096)
+        try:
+            return await while_connected(request, call(runtime.providers.extensions.services, body, command=command))
+        except ExtensionError as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
+
+    @router.post("/manage/unified/extensions/service/read")
+    async def read_method(request: Request):
+        return await call_method(request, command=False)
+
+    @router.post("/manage/unified/extensions/service/command")
+    async def service_command(request: Request):
+        return await call_method(request, command=True)
 
     @router.post("/manage/unified/extensions/service")
     async def review_service(request: Request):

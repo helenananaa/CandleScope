@@ -1,5 +1,13 @@
 export const unifiedMessages = {
   "en": {
+    "unified.method.subscription": "Subscription",
+    "unified.method.start": "Start updates",
+    "unified.method.stop": "Stop updates",
+    "unified.method.query": "Query",
+    "unified.method.button": "User command",
+    "unified.method.consent": "Allow this method for this session.",
+    "unified.method.incompatible": "Service contract mismatch",
+    "unified.method.unknown": "Result unknown. Check before repeating.",
     "unified.page.full": "Full window",
     "unified.page.delta": "Changes only",
     "unified.page.limit": "Try a shorter date range.",
@@ -127,6 +135,14 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.method.subscription": "数据订阅",
+    "unified.method.start": "开始订阅",
+    "unified.method.stop": "停止订阅",
+    "unified.method.query": "查询",
+    "unified.method.button": "用户命令",
+    "unified.method.consent": "本次会话允许调用此方法。",
+    "unified.method.incompatible": "服务契约不匹配",
+    "unified.method.unknown": "结果未知，请核对后再操作。",
     "unified.page.full": "完整区间",
     "unified.page.delta": "增量更新",
     "unified.page.limit": "请缩短查询区间。",
@@ -254,6 +270,14 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.method.subscription": "اشتراك",
+    "unified.method.start": "بدء التحديثات",
+    "unified.method.stop": "إيقاف التحديثات",
+    "unified.method.query": "استعلام",
+    "unified.method.button": "أمر المستخدم",
+    "unified.method.consent": "السماح بهذه الطريقة لهذه الجلسة.",
+    "unified.method.incompatible": "عدم تطابق عقد الخدمة",
+    "unified.method.unknown": "النتيجة غير معروفة. تحقق قبل التكرار.",
     "unified.page.full": "النطاق الكامل",
     "unified.page.delta": "التغييرات فقط",
     "unified.page.limit": "اختر فترة أقصر.",
@@ -381,6 +405,14 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.method.subscription": "Odběr",
+    "unified.method.start": "Spustit aktualizace",
+    "unified.method.stop": "Zastavit aktualizace",
+    "unified.method.query": "Dotaz",
+    "unified.method.button": "Příkaz uživatele",
+    "unified.method.consent": "Povolit tuto metodu pro tuto relaci.",
+    "unified.method.incompatible": "Neshoda rozhraní služby",
+    "unified.method.unknown": "Výsledek není znám. Před opakováním jej ověřte.",
     "unified.page.full": "Celé období",
     "unified.page.delta": "Pouze změny",
     "unified.page.limit": "Zvolte kratší období.",
@@ -508,6 +540,14 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.method.subscription": "Abonnement",
+    "unified.method.start": "Aktualisierung starten",
+    "unified.method.stop": "Aktualisierung stoppen",
+    "unified.method.query": "Abfrage",
+    "unified.method.button": "Benutzerbefehl",
+    "unified.method.consent": "Diese Methode für diese Sitzung zulassen.",
+    "unified.method.incompatible": "Dienstschnittstelle passt nicht",
+    "unified.method.unknown": "Ergebnis unbekannt. Vor Wiederholung prüfen.",
     "unified.page.full": "Gesamter Zeitraum",
     "unified.page.delta": "Nur Änderungen",
     "unified.page.limit": "Kürzeren Zeitraum wählen.",
@@ -635,6 +675,14 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.method.subscription": "Suscripción",
+    "unified.method.start": "Iniciar actualizaciones",
+    "unified.method.stop": "Detener actualizaciones",
+    "unified.method.query": "Consulta",
+    "unified.method.button": "Orden del usuario",
+    "unified.method.consent": "Permitir este método en esta sesión.",
+    "unified.method.incompatible": "Contrato de servicio incompatible",
+    "unified.method.unknown": "Resultado desconocido. Compruébalo antes de repetir.",
     "unified.page.full": "Período completo",
     "unified.page.delta": "Solo cambios",
     "unified.page.limit": "Prueba con un período más corto.",
@@ -762,6 +810,14 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.method.subscription": "Abonnement",
+    "unified.method.start": "Démarrer le suivi",
+    "unified.method.stop": "Arrêter le suivi",
+    "unified.method.query": "Requête",
+    "unified.method.button": "Commande utilisateur",
+    "unified.method.consent": "Autoriser cette méthode pour cette session.",
+    "unified.method.incompatible": "Contrat de service incompatible",
+    "unified.method.unknown": "Résultat inconnu. Vérifiez avant de recommencer.",
     "unified.page.full": "Période complète",
     "unified.page.delta": "Modifications seules",
     "unified.page.limit": "Essayez une période plus courte.",
@@ -889,6 +945,14 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.method.subscription": "מינוי",
+    "unified.method.start": "התחלת עדכונים",
+    "unified.method.stop": "עצירת עדכונים",
+    "unified.method.query": "שאילתה",
+    "unified.method.button": "פקודת משתמש",
+    "unified.method.consent": "לאפשר שיטה זו בהפעלה הנוכחית.",
+    "unified.method.incompatible": "חוזה השירות אינו תואם",
+    "unified.method.unknown": "התוצאה אינה ידועה. יש לבדוק לפני חזרה.",
     "unified.page.full": "כל הטווח",
     "unified.page.delta": "שינויים בלבד",
     "unified.page.limit": "יש לבחור טווח קצר יותר.",
@@ -1016,6 +1080,14 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.method.subscription": "सदस्यता",
+    "unified.method.start": "अपडेट शुरू करें",
+    "unified.method.stop": "अपडेट रोकें",
+    "unified.method.query": "क्वेरी",
+    "unified.method.button": "उपयोगकर्ता आदेश",
+    "unified.method.consent": "इस सत्र के लिए यह विधि अनुमत करें।",
+    "unified.method.incompatible": "सेवा अनुबंध मेल नहीं खाता",
+    "unified.method.unknown": "परिणाम अज्ञात है। फिर से करने से पहले जाँचें।",
     "unified.page.full": "पूरी अवधि",
     "unified.page.delta": "केवल बदलाव",
     "unified.page.limit": "कम अवधि चुनें।",
@@ -1143,6 +1215,14 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.method.subscription": "Előfizetés",
+    "unified.method.start": "Frissítések indítása",
+    "unified.method.stop": "Frissítések leállítása",
+    "unified.method.query": "Lekérdezés",
+    "unified.method.button": "Felhasználói parancs",
+    "unified.method.consent": "A módszer engedélyezése erre a munkamenetre.",
+    "unified.method.incompatible": "Eltérő szolgáltatási szerződés",
+    "unified.method.unknown": "Ismeretlen eredmény. Ismétlés előtt ellenőrizze.",
     "unified.page.full": "Teljes időszak",
     "unified.page.delta": "Csak változások",
     "unified.page.limit": "Válassz rövidebb időszakot.",
@@ -1270,6 +1350,14 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.method.subscription": "Langganan",
+    "unified.method.start": "Mulai pembaruan",
+    "unified.method.stop": "Hentikan pembaruan",
+    "unified.method.query": "Kueri",
+    "unified.method.button": "Perintah pengguna",
+    "unified.method.consent": "Izinkan metode ini untuk sesi ini.",
+    "unified.method.incompatible": "Kontrak layanan tidak cocok",
+    "unified.method.unknown": "Hasil tidak diketahui. Periksa sebelum mengulangi.",
     "unified.page.full": "Seluruh rentang",
     "unified.page.delta": "Hanya perubahan",
     "unified.page.limit": "Coba rentang yang lebih pendek.",
@@ -1397,6 +1485,14 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.method.subscription": "Sottoscrizione",
+    "unified.method.start": "Avvia aggiornamenti",
+    "unified.method.stop": "Interrompi aggiornamenti",
+    "unified.method.query": "Query",
+    "unified.method.button": "Comando utente",
+    "unified.method.consent": "Consenti questo metodo per questa sessione.",
+    "unified.method.incompatible": "Contratto del servizio incompatibile",
+    "unified.method.unknown": "Risultato sconosciuto. Verifica prima di ripetere.",
     "unified.page.full": "Intero periodo",
     "unified.page.delta": "Solo modifiche",
     "unified.page.limit": "Prova un intervallo più breve.",
@@ -1524,6 +1620,14 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.method.subscription": "データ購読",
+    "unified.method.start": "購読開始",
+    "unified.method.stop": "購読停止",
+    "unified.method.query": "照会",
+    "unified.method.button": "ユーザー操作",
+    "unified.method.consent": "このセッションでこのメソッドを許可します。",
+    "unified.method.incompatible": "サービス契約の不一致",
+    "unified.method.unknown": "結果不明。再実行前に確認してください。",
     "unified.page.full": "全期間",
     "unified.page.delta": "差分のみ",
     "unified.page.limit": "期間を短くしてください。",
@@ -1651,6 +1755,14 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.method.subscription": "데이터 구독",
+    "unified.method.start": "구독 시작",
+    "unified.method.stop": "구독 중지",
+    "unified.method.query": "조회",
+    "unified.method.button": "사용자 명령",
+    "unified.method.consent": "이 세션에서 이 메서드를 허용합니다.",
+    "unified.method.incompatible": "서비스 계약 불일치",
+    "unified.method.unknown": "결과를 알 수 없습니다. 다시 실행하기 전에 확인하세요.",
     "unified.page.full": "전체 기간",
     "unified.page.delta": "변경 사항만",
     "unified.page.limit": "더 짧은 기간을 선택하세요.",
@@ -1778,6 +1890,14 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.method.subscription": "Langganan",
+    "unified.method.start": "Mulakan kemas kini",
+    "unified.method.stop": "Hentikan kemas kini",
+    "unified.method.query": "Pertanyaan",
+    "unified.method.button": "Arahan pengguna",
+    "unified.method.consent": "Benarkan kaedah ini untuk sesi ini.",
+    "unified.method.incompatible": "Kontrak perkhidmatan tidak sepadan",
+    "unified.method.unknown": "Hasil tidak diketahui. Semak sebelum mengulang.",
     "unified.page.full": "Keseluruhan julat",
     "unified.page.delta": "Perubahan sahaja",
     "unified.page.limit": "Cuba julat lebih pendek.",
@@ -1905,6 +2025,14 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.method.subscription": "Abonnement",
+    "unified.method.start": "Updates starten",
+    "unified.method.stop": "Updates stoppen",
+    "unified.method.query": "Opvraag",
+    "unified.method.button": "Gebruikersopdracht",
+    "unified.method.consent": "Deze methode toestaan voor deze sessie.",
+    "unified.method.incompatible": "Servicecontract komt niet overeen",
+    "unified.method.unknown": "Resultaat onbekend. Controleer voor herhaling.",
     "unified.page.full": "Volledige periode",
     "unified.page.delta": "Alleen wijzigingen",
     "unified.page.limit": "Kies een kortere periode.",
@@ -2032,6 +2160,14 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.method.subscription": "Subskrypcja",
+    "unified.method.start": "Rozpocznij aktualizacje",
+    "unified.method.stop": "Zatrzymaj aktualizacje",
+    "unified.method.query": "Zapytanie",
+    "unified.method.button": "Polecenie użytkownika",
+    "unified.method.consent": "Zezwól na tę metodę w tej sesji.",
+    "unified.method.incompatible": "Niezgodny kontrakt usługi",
+    "unified.method.unknown": "Wynik nieznany. Sprawdź przed powtórzeniem.",
     "unified.page.full": "Cały okres",
     "unified.page.delta": "Tylko zmiany",
     "unified.page.limit": "Wybierz krótszy okres.",
@@ -2159,6 +2295,14 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.method.subscription": "Assinatura",
+    "unified.method.start": "Iniciar atualizações",
+    "unified.method.stop": "Parar atualizações",
+    "unified.method.query": "Consulta",
+    "unified.method.button": "Comando do usuário",
+    "unified.method.consent": "Permitir este método nesta sessão.",
+    "unified.method.incompatible": "Contrato de serviço incompatível",
+    "unified.method.unknown": "Resultado desconhecido. Verifique antes de repetir.",
     "unified.page.full": "Período completo",
     "unified.page.delta": "Somente alterações",
     "unified.page.limit": "Tente um período menor.",
@@ -2286,6 +2430,14 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.method.subscription": "Subscrição",
+    "unified.method.start": "Iniciar atualizações",
+    "unified.method.stop": "Parar atualizações",
+    "unified.method.query": "Consulta",
+    "unified.method.button": "Comando do utilizador",
+    "unified.method.consent": "Permitir este método nesta sessão.",
+    "unified.method.incompatible": "Contrato de serviço incompatível",
+    "unified.method.unknown": "Resultado desconhecido. Verifique antes de repetir.",
     "unified.page.full": "Período completo",
     "unified.page.delta": "Apenas alterações",
     "unified.page.limit": "Escolha um período mais curto.",
@@ -2413,6 +2565,14 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.method.subscription": "Abonament",
+    "unified.method.start": "Pornește actualizările",
+    "unified.method.stop": "Oprește actualizările",
+    "unified.method.query": "Interogare",
+    "unified.method.button": "Comandă utilizator",
+    "unified.method.consent": "Permite această metodă în sesiunea curentă.",
+    "unified.method.incompatible": "Contract de serviciu incompatibil",
+    "unified.method.unknown": "Rezultat necunoscut. Verifică înainte să repeți.",
     "unified.page.full": "Interval complet",
     "unified.page.delta": "Doar modificări",
     "unified.page.limit": "Alege un interval mai scurt.",
@@ -2540,6 +2700,14 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.method.subscription": "Подписка",
+    "unified.method.start": "Начать обновления",
+    "unified.method.stop": "Остановить обновления",
+    "unified.method.query": "Запрос",
+    "unified.method.button": "Команда пользователя",
+    "unified.method.consent": "Разрешить этот метод в текущем сеансе.",
+    "unified.method.incompatible": "Несовместимый контракт сервиса",
+    "unified.method.unknown": "Результат неизвестен. Проверьте перед повтором.",
     "unified.page.full": "Весь период",
     "unified.page.delta": "Только изменения",
     "unified.page.limit": "Выберите более короткий период.",
@@ -2667,6 +2835,14 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.method.subscription": "Prenumeration",
+    "unified.method.start": "Starta uppdateringar",
+    "unified.method.stop": "Stoppa uppdateringar",
+    "unified.method.query": "Fråga",
+    "unified.method.button": "Användarkommando",
+    "unified.method.consent": "Tillåt den här metoden i den här sessionen.",
+    "unified.method.incompatible": "Tjänstekontraktet stämmer inte",
+    "unified.method.unknown": "Okänt resultat. Kontrollera innan du upprepar.",
     "unified.page.full": "Hela perioden",
     "unified.page.delta": "Bara ändringar",
     "unified.page.limit": "Välj en kortare period.",
@@ -2794,6 +2970,14 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.method.subscription": "การสมัครรับข้อมูล",
+    "unified.method.start": "เริ่มรับข้อมูล",
+    "unified.method.stop": "หยุดรับข้อมูล",
+    "unified.method.query": "คำค้น",
+    "unified.method.button": "คำสั่งผู้ใช้",
+    "unified.method.consent": "อนุญาตวิธีนี้สำหรับเซสชันนี้",
+    "unified.method.incompatible": "สัญญาบริการไม่ตรงกัน",
+    "unified.method.unknown": "ไม่ทราบผล โปรดตรวจสอบก่อนทำซ้ำ",
     "unified.page.full": "ช่วงทั้งหมด",
     "unified.page.delta": "เฉพาะการเปลี่ยนแปลง",
     "unified.page.limit": "ลองช่วงวันที่สั้นลง",
@@ -2921,6 +3105,14 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.method.subscription": "Abonelik",
+    "unified.method.start": "Güncellemeleri başlat",
+    "unified.method.stop": "Güncellemeleri durdur",
+    "unified.method.query": "Sorgu",
+    "unified.method.button": "Kullanıcı komutu",
+    "unified.method.consent": "Bu oturum için bu yönteme izin ver.",
+    "unified.method.incompatible": "Hizmet sözleşmesi uyuşmuyor",
+    "unified.method.unknown": "Sonuç bilinmiyor. Yinelemeden önce kontrol edin.",
     "unified.page.full": "Tüm dönem",
     "unified.page.delta": "Yalnızca değişiklikler",
     "unified.page.limit": "Daha kısa bir aralık seçin.",
@@ -3048,6 +3240,14 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.method.subscription": "Підписка",
+    "unified.method.start": "Почати оновлення",
+    "unified.method.stop": "Зупинити оновлення",
+    "unified.method.query": "Запит",
+    "unified.method.button": "Команда користувача",
+    "unified.method.consent": "Дозволити цей метод у поточному сеансі.",
+    "unified.method.incompatible": "Несумісний контракт сервісу",
+    "unified.method.unknown": "Результат невідомий. Перевірте перед повтором.",
     "unified.page.full": "Увесь період",
     "unified.page.delta": "Лише зміни",
     "unified.page.limit": "Виберіть коротший період.",
@@ -3175,6 +3375,14 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.method.subscription": "Đăng ký dữ liệu",
+    "unified.method.start": "Bắt đầu cập nhật",
+    "unified.method.stop": "Dừng cập nhật",
+    "unified.method.query": "Truy vấn",
+    "unified.method.button": "Lệnh người dùng",
+    "unified.method.consent": "Cho phép phương thức này trong phiên này.",
+    "unified.method.incompatible": "Hợp đồng dịch vụ không khớp",
+    "unified.method.unknown": "Chưa rõ kết quả. Kiểm tra trước khi lặp lại.",
     "unified.page.full": "Toàn bộ khoảng",
     "unified.page.delta": "Chỉ thay đổi",
     "unified.page.limit": "Hãy chọn khoảng ngắn hơn.",
@@ -3302,6 +3510,14 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.method.subscription": "資料訂閱",
+    "unified.method.start": "開始訂閱",
+    "unified.method.stop": "停止訂閱",
+    "unified.method.query": "查詢",
+    "unified.method.button": "使用者命令",
+    "unified.method.consent": "此工作階段允許呼叫此方法。",
+    "unified.method.incompatible": "服務契約不符",
+    "unified.method.unknown": "結果未知，請核對後再操作。",
     "unified.page.full": "完整區間",
     "unified.page.delta": "增量更新",
     "unified.page.limit": "請縮短查詢區間。",
@@ -3429,6 +3645,14 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.method.subscription": "資料訂閱",
+    "unified.method.start": "開始訂閱",
+    "unified.method.stop": "停止訂閱",
+    "unified.method.query": "查詢",
+    "unified.method.button": "使用者命令",
+    "unified.method.consent": "此工作階段允許呼叫此方法。",
+    "unified.method.incompatible": "服務契約不符",
+    "unified.method.unknown": "結果未知，請核對後再操作。",
     "unified.page.full": "完整區間",
     "unified.page.delta": "增量更新",
     "unified.page.limit": "請縮短查詢區間。",
@@ -3556,6 +3780,14 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.method.subscription": "資料訂閱",
+    "unified.method.start": "開始訂閱",
+    "unified.method.stop": "停止訂閱",
+    "unified.method.query": "查詢",
+    "unified.method.button": "使用者命令",
+    "unified.method.consent": "此工作階段允許呼叫此方法。",
+    "unified.method.incompatible": "服務契約不符",
+    "unified.method.unknown": "結果未知，請核對後再操作。",
     "unified.page.full": "完整區間",
     "unified.page.delta": "增量更新",
     "unified.page.limit": "請縮短查詢區間。",
@@ -3683,6 +3915,14 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.method.subscription": "資料訂閱",
+    "unified.method.start": "開始訂閱",
+    "unified.method.stop": "停止訂閱",
+    "unified.method.query": "查詢",
+    "unified.method.button": "使用者命令",
+    "unified.method.consent": "此工作階段允許呼叫此方法。",
+    "unified.method.incompatible": "服務契約不符",
+    "unified.method.unknown": "結果未知，請核對後再操作。",
     "unified.page.full": "完整區間",
     "unified.page.delta": "增量更新",
     "unified.page.limit": "請縮短查詢區間。",

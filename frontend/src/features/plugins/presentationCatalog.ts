@@ -1,5 +1,6 @@
 /** Resolve only references in one accepted package. No payload is a UI callback. */
 import type { Extension, Market, SeriesEntry } from "./extensionCatalog.js";
+import type { Workspace } from "./workspaceCatalog.js";
 import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
 
 export type EventSource = {
@@ -22,7 +23,7 @@ export type EventPanel = Control & { view: "events"; source: EventSource };
 export type HeatPanel = Control & {
   view: "heatmap"; source: SeriesEntry; assets: string[]; field: string; unit: string; scale: number; maxAgeMs: number;
 };
-export type Presentation = EventLayer | EventPanel | HeatPanel;
+export type Presentation = EventLayer | EventPanel | HeatPanel | Workspace;
 
 type Wire = {
   pluginId: string; id: string; kind: string; entryId: string; instanceId: string;
@@ -123,7 +124,7 @@ export function presentationsFor(raw: unknown, services: Extension[]): Presentat
 export function eventSources(views: Presentation[]): EventSource[] {
   const unique = new Map<string, EventSource>();
   for (const view of views) {
-    if (view.view !== "heatmap") unique.set(view.pluginId + ":" + view.source.id, view.source);
+    if (view.view === "events" || view.view === "markers") unique.set(view.pluginId + ":" + view.source.id, view.source);
   }
   return [...unique.values()];
 }

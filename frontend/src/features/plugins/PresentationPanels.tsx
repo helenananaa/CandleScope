@@ -27,7 +27,7 @@ export function ViewMenu({ views, active, toggle }: {
       items={views.map((view, i) => {
         const checked = active.has(view.viewKey);
         const limit = !checked && active.size >= MAX_OPEN;
-        const kind = t(view.view === "heatmap" ? "unified.views.heatmap"
+        const kind = t(view.view === "workspace" ? "workspace.title" : view.view === "heatmap" ? "unified.views.heatmap"
           : view.view === "markers" ? "unified.views.markers" : "unified.views.events");
         return { id: view.viewKey, checked, disabled: limit,
           separatorBefore: i > 0 && views[i - 1]?.pluginId !== view.pluginId,
@@ -63,7 +63,7 @@ export function PresentationPanel({ view, close, children, focus = null }: {
       <IconButton size="sm" label={t("common.close") + " · " + view.title}
         icon={<Icon name="close" size={15} />} onClick={close} />
     </header>
-    <div hidden={folded}>{children}</div>
+    <div hidden={folded}>{folded && view.view === "workspace" ? null : children}</div>
   </section>;
 }
 

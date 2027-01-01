@@ -11,7 +11,8 @@ const RESEARCH_BATCH_KEY = "candlescope:strategy-research-batch:v1";
 const MAX_RESEARCH_BATCH_BYTES = 256 * 1024;
 const RESEARCH_INDICATOR_SCOPES_KEY = "candlescope:research-indicator-scopes:v1";
 const MAX_RESEARCH_INDICATOR_SCOPES_BYTES = 128 * 1024;
-const STUDY_VIEW_KEYS = new Set(["candlescope:scan-options:1", "candlescope:chart-presentations:1"]);
+const STUDY_VIEW_KEYS = new Set(["candlescope:scan-options:1", "candlescope:chart-presentations:1",
+  "candlescope:method-layout:1"]);
 const MAX_STUDY_VIEW_BYTES = 64 * 1024;
 const INDICATOR_LIBRARY_KEY = "candlescope-indicator-library-v1";
 const MAX_INDICATOR_LIBRARY_BYTES = 1024 * 1024;

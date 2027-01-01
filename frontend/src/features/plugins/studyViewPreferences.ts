@@ -2,8 +2,9 @@ import type { StrategyStorage } from "../../shared/strategyStorage.js";
 import { record } from "./extensionValidation.js";
 
 // Fixed host namespaces, never a storage handle or key chosen by a plugin.
-const keys = { panels: "candlescope:chart-presentations:1", scans: "candlescope:scan-options:1" };
-const counts = { panels: 48, scans: 24 };
+const keys = { panels: "candlescope:chart-presentations:1", scans: "candlescope:scan-options:1",
+  workspace: "candlescope:method-layout:1" };
+const counts = { panels: 48, scans: 24, workspace: 24 };
 const limit = 64 * 1024;
 const encoder = new TextEncoder();
 type View = keyof typeof keys;

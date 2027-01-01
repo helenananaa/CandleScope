@@ -24,7 +24,11 @@ SUPPORTED_API_VERSIONS = frozenset({1, 2})
 SERIES_PROVIDER = "series-provider/1"
 SERIES_EXPORT = "series-export/1"
 SERIES_IMPORT = "series-import/1"
-SERVICE_KINDS = frozenset({SERIES_EXPORT, SERIES_IMPORT})
+METHOD = "service-method/1"
+METHOD_USE = "service-use/1"
+WORKSPACE = "workspace/1"
+METHOD_KINDS = frozenset({METHOD, METHOD_USE, WORKSPACE})
+SERVICE_KINDS = frozenset({SERIES_EXPORT, SERIES_IMPORT}) | METHOD_KINDS
 INDICATOR = "indicator/1"
 SCANNER = "scanner/1"
 PRACTICE_ACCOUNT = "practice-account/1"
@@ -35,10 +39,10 @@ PANEL = "panel/1"
 CHART_LAYER = "chart-layer/1"
 MENU_ITEM = "menu-item/1"
 PRESENTATION_KINDS = frozenset({EVENT_SOURCE, PANEL, CHART_LAYER, MENU_ITEM})
-DECLARATIVE_KINDS = PRESENTATION_KINDS | SERVICE_KINDS | PRACTICE_KINDS | {SCANNER}
+DECLARATIVE_KINDS = PRESENTATION_KINDS | (SERVICE_KINDS - {METHOD}) | PRACTICE_KINDS | {SCANNER}
 CONTRIBUTION_KINDS = frozenset({
     "symbol-provider/2", "market-data-provider/2", SERIES_PROVIDER, INDICATOR,
-    *DECLARATIVE_KINDS,
+    *DECLARATIVE_KINDS, METHOD,
 })
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
@@ -376,7 +380,7 @@ class Manifest:
             from .wss import validate_wss
             validate_wss(self.permission_scope("network.wss/1"), contributions, entries, self.trust)
         services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS | PRACTICE_KINDS
-                         and item.kind not in (SERIES_EXPORT, SCANNER))
+                         and item.kind not in (SERIES_EXPORT, SCANNER, METHOD_USE, WORKSPACE))
         imported = {item.id for item in services if item.kind == SERIES_IMPORT}
         if "indicator.input/1" in permissions or any(
             item.kind in (SERIES_PROVIDER, SERIES_IMPORT, INDICATOR) for item in contributions
@@ -385,6 +389,10 @@ class Manifest:
 
             validate_extensions(services, permissions, self.permission_scope, entries)
         projections = set()
+        if any(item.kind in METHOD_KINDS for item in contributions):
+            from .methods import validate_methods
+
+            validate_methods(self.id, entries, contributions, dict(dependencies), permissions, commands)
         if any(item.kind in SERVICE_KINDS for item in contributions):
             from .services import validate_services
 

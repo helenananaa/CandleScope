@@ -7,11 +7,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from candlescope_plugin_sdk.unified.manifest import (
-    INDICATOR, MENU_ITEM, PANEL, SERIES_EXPORT, SERIES_IMPORT, SERIES_PROVIDER,
+    INDICATOR, MENU_ITEM, METHOD, METHOD_USE, PANEL, SERIES_EXPORT, SERIES_IMPORT, SERIES_PROVIDER, WORKSPACE,
 )
+from candlescope_plugin_sdk.unified.methods import negotiate
 from candlescope_plugin_sdk.unified.services import accepts_series, imported_series
 
 from .contract import ExtensionError, market_asset
+from .methods import MethodState
 
 if TYPE_CHECKING:
     from ...lifecycle.providers import ProviderContribution
@@ -29,15 +31,18 @@ class Link:
     review_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     token: str = ""
     jobs: set = field(default_factory=set)
+    methods: MethodState = field(default_factory=MethodState)
 
     def wire(self):
         return {**self.details, "reviewId": self.review_id, "approved": bool(self.token)}
 
     def revoke(self):
         self.token = ""
+        self.methods.revoke()
         self.review_id = uuid.uuid4().hex
         for job in tuple(self.jobs):
-            job.cancel()
+            if not job.cancelling():
+                job.cancel()
 
 
 def _party(identity, snapshot):
@@ -96,12 +101,18 @@ class ServiceLinks:
         offer = host._items.get((c["provider"], c["service"]))
         provider = None
         source = None
+        protocol = None
         reason = "SERVICE_UNAVAILABLE"
-        if offer is not None and offer.kind == SERIES_EXPORT and host._reference_current(offer, snapshot):
+        kind = METHOD if item.kind == METHOD_USE else SERIES_EXPORT
+        if offer is not None and offer.kind == kind and host._reference_current(offer, snapshot):
             provider = host._current(offer, snapshot)
         if provider:
             if provider["version"] != c["version"]:
                 reason = "SERVICE_VERSION"
+            elif kind == METHOD:
+                protocol, reason = negotiate(item.plugin_id, c, offer.configuration)
+                if protocol is not None:
+                    source = offer
             else:
                 candidate = host._items.get((c["provider"], offer.configuration["source"]))
                 if (candidate and candidate.kind == SERIES_PROVIDER and candidate.instance == offer.instance
@@ -116,6 +127,7 @@ class ServiceLinks:
             reason, source = "SERVICE_UNAVAILABLE", None
         details = {
             "pluginId": item.plugin_id, "id": item.id, "request": c,
+            **({"protocol": protocol} if kind == METHOD else {}),
             "consumer": _party(consumer, snapshot),
             "provider": _party(provider, snapshot) if provider else None,
             "reason": reason,
@@ -132,7 +144,7 @@ class ServiceLinks:
     def discover(self, snapshot):
         links = {}
         for key, item in self.owner._items.items():
-            if item.kind == SERIES_IMPORT and (link := self._resolve(item, snapshot)):
+            if item.kind in (SERIES_IMPORT, METHOD_USE) and (link := self._resolve(item, snapshot)):
                 links[key] = link
         return links
 
@@ -150,8 +162,10 @@ class ServiceLinks:
 
     def project(self, links, item, wire):
         """Expose a live-only native projection under the consumer's own stable ID."""
-        if item.kind == SERIES_EXPORT:
+        if item.kind in (SERIES_EXPORT, METHOD, METHOD_USE):
             return None
+        if item.kind == WORKSPACE:
+            return wire
         key = _local_import(item, self.owner._items)
         if key is None:
             return wire
@@ -174,7 +188,7 @@ class ServiceLinks:
             raise ExtensionError("INVALID_TARGET")
         snapshot = await asyncio.to_thread(self.owner._snapshot)
         item = self.owner._items.get((body["pluginId"], body["id"]))
-        if not item or item.kind != SERIES_IMPORT:
+        if not item or item.kind not in (SERIES_IMPORT, METHOD_USE):
             raise ExtensionError("ACTIVATION_CHANGED")
         link = self._resolve(item, snapshot)
         if not link or link.review_id != body["reviewId"]:

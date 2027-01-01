@@ -8,7 +8,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 from candlescope_plugin_sdk.unified.manifest import (
-    EVENT_SOURCE, INDICATOR, PRESENTATION_KINDS, SERIES_IMPORT, SERIES_PROVIDER, SERVICE_KINDS,
+    EVENT_SOURCE, INDICATOR, PRESENTATION_KINDS, SERIES_IMPORT, SERIES_PROVIDER, SERVICE_KINDS, WORKSPACE,
 )
 
 from app.data_sources.credentials import credential_epoch
@@ -95,8 +95,9 @@ class ExtensionRuntime:
         tasks = self.services.remove(plugin_id)
         tasks.extend(self.scanners.remove(plugin_id))
         tasks.extend(task for task, (owner, _) in self._running.items() if owner == plugin_id)
-        for task in tasks:
-            task.cancel()
+        for task in set(tasks):
+            if not task.cancelling():
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -122,7 +123,7 @@ class ExtensionRuntime:
             config = {k: v for k, v in item.configuration.items() if k != "credentials"}
             key = (item.plugin_id, item.id)
             extra = {}
-            if item.kind in PRESENTATION_KINDS:
+            if item.kind in PRESENTATION_KINDS or item.kind == WORKSPACE:
                 if not self._reference_current(item, snapshot):
                     continue
                 extra["viewKey"] = self._references[key][0]

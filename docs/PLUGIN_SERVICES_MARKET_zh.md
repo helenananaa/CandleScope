@@ -4,6 +4,8 @@
 
 ## 先看一对能独立安装的包
 
+本页介绍单字段共享。需要有类型的记录、联动控件、按需订阅和用户命令时，参见 [P12 跨插件方法和工作区](PLUGIN_METHOD_WORKSPACES_zh.md)。
+
 [Funding data](../examples/unified-plugins/funding-rates) 每次读取返回最近 42 个八小时结算点，含 `rate` 和 `contracts`。它只向 [Funding board](../examples/unified-plugins/funding-board) 开放六个标的的 `rate`。后者只需数据入口，宿主负责预览、原生柱状副图和热力图。两个包使用不同的发布者和不同的签名密钥，市场维护者另有一把独立密钥。
 
 数据为合成样例，无需供应商账户。每次结算时间对齐 UTC 00、08、16 时。`binance/spot` 是展示用的标的映射。现货图上的资金费率不代表现货产生资金结算，也不证明任何交易所的实际费率。样例会随当前时间移动，不能用来证明历史可知性。

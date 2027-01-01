@@ -238,8 +238,25 @@ async def test_browser_chart_layers(tmp_path, record_property):
             record_property(name, value)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
+async def test_browser_workspaces(tmp_path, record_property):
+    from tests.test_workspace_methods import session
+
+    async with session(tmp_path) as (runtime, host):
+        result = await _run_browser(tmp_path / "browser", runtime, workspaces=True)
+        assert result["commands"] == 1 and result["leases"] == 1 and result["renewals"] >= 1
+        assert not host.services.waiters and not host._running
+        assert not any(link.methods.feeds or link.token for link in host.services.links.values())
+        for name, value in result.items():
+            record_property(name, value)
+
+
 async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None,
-                       services=False, scanners=False, practice=False, layers=False):
+                       services=False, scanners=False, practice=False, layers=False, workspaces=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -255,6 +272,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
             if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
                               base + "/extensions/service", base + "/extensions/scan", base + "/extensions/practice",
+                              base + "/extensions/service/read", base + "/extensions/service/command",
                               base + "/extensions/practice/status", base + "/extensions/practice/decision"}:
                 app.router.routes.append(route)
         app.mount("/", StaticFiles(directory=dist))
@@ -271,6 +289,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"scanners": True} if scanners else {}),
                 **({"practice": True} if practice else {}),
                 **({"layers": True} if layers else {}),
+                **({"workspaces": True} if workspaces else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

@@ -276,7 +276,7 @@ class EntryCapabilities:
             await asyncio.wait(tasks)
 
     @contextmanager
-    def invocation(self, contribution_id: str, *, closing: bool = False):
+    def invocation(self, contribution_id: str, *, closing: bool = False, user_action: bool = False):
         """A request context that host calls must carry while it lasts.
 
         ``closing`` marks a stream.close: once the activation is no longer the
@@ -285,7 +285,7 @@ class EntryCapabilities:
         """
         context = RequestContext(
             contribution_id=contribution_id,
-            user_action=False,
+            user_action=user_action,
             generation=self.identity.generation,
             trace_id=f"unified:{uuid4().hex}",
         )

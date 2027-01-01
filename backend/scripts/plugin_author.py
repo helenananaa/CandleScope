@@ -19,6 +19,8 @@ TEMPLATES = {
     "live-feed": ("provider.py",),
     "paged-activity": ("source.py",),
     "range-channel": ("channel.py",),
+    "metrics-service": ("engine.py",),
+    "metrics-desk": ("desk.json",),
     "public-releases": ("source.py", "releases.json"),
     "economic-calendar": ("events.json",),
     "market-heatmap": ("source.py",),
@@ -39,7 +41,7 @@ def register_commands(commands):
     scaffold.add_argument("--plugin-id", required=True)
     scaffold.add_argument("--name", required=True)
     scaffold.add_argument("--template", choices=sorted(TEMPLATES), default="close-average")
-    scaffold.add_argument("--peer-id", help="other plugin ID for a funding service example")
+    scaffold.add_argument("--peer-id", help="other plugin ID for a paired service example")
     preview = commands.add_parser("preview-init", help="create a clean desktop publisher preview profile")
     preview.add_argument("destination", type=Path)
     check = commands.add_parser("verify-local", help="check an independent identity without trusting or running it")
@@ -80,8 +82,14 @@ def run_command(args):
             manifest["contributions"][0]["configuration"]["provider"] = args.peer_id
         elif args.template == "funding-rates":
             manifest["contributions"][1]["configuration"]["consumers"] = [args.peer_id]
+        elif args.template in ("metrics-service", "metrics-desk"):
+            for item in manifest["contributions"]:
+                if item["kind"] == "service-method/1":
+                    item["configuration"]["consumers"] = [args.peer_id]
+                elif item["kind"] == "service-use/1":
+                    item["configuration"]["provider"] = args.peer_id
         else:
-            raise ValueError("--peer-id requires a funding service example")
+            raise ValueError("--peer-id requires a paired service example")
     Manifest.from_wire(manifest)
     args.destination.mkdir(parents=True, exist_ok=False)
     with (args.destination / "manifest.json").open("x", encoding="utf8") as output:

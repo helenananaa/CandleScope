@@ -3,6 +3,7 @@ import { checkedOutputs, validBars, validLayers, type BarInput, type InputRow, t
 import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
 import { presentationsFor, type Presentation } from "./presentationCatalog.js";
 import { serviceLinks, type ServiceLink } from "./serviceLinks.js";
+import { methodLinks, workspacesFor, type Method } from "./workspaceCatalog.js";
 import { resolveScanners, type Screen } from "./scanModel.js";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { PluginPlatformApiError, pluginManagementAvailable, unifiedBackgroundRequest } from "./pluginPlatformApi.js";
@@ -257,9 +258,9 @@ export async function computeClose(
 
 // A single demand-driven catalog for open pickers, previews and active charts.
 // No desktop credentials or stale activation ids are persisted in a workspace.
-type Catalog = { items: Extension[]; presentations: Presentation[]; services: ServiceLink[]; scanners: Screen[];
+type Catalog = { items: Extension[]; presentations: Presentation[]; services: ServiceLink[]; methods: Method[]; scanners: Screen[];
   state: "loading" | "ready" | "unavailable" };
-const unavailable: Catalog = { items: [], presentations: [], services: [], scanners: [], state: "unavailable" };
+const unavailable: Catalog = { items: [], presentations: [], services: [], methods: [], scanners: [], state: "unavailable" };
 const loading: Catalog = { ...unavailable, state: "loading" };
 const listeners = new Set<() => void>();
 let snapshot = loading;
@@ -283,7 +284,11 @@ function refresh() {
   void unifiedBackgroundRequest("/extensions", {}, controller.signal)
     .then(raw => {
       const items = parseExtensions(raw);
-      publish({ state: "ready", items, presentations: presentationsFor(record(raw) ? raw.presentations : null, items),
+      const methods = methodLinks(record(raw) ? raw.services : null);
+      publish({ state: "ready", items, methods, presentations: [
+        ...presentationsFor(record(raw) ? raw.presentations : null, items),
+        ...workspacesFor(record(raw) ? raw.workspaces : null, methods),
+      ],
         scanners: resolveScanners(record(raw) ? raw.scanners : null, items),
         services: serviceLinks(record(raw) ? raw.services : null) });
     })

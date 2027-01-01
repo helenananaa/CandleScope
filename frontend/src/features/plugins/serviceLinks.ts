@@ -1,7 +1,7 @@
 import type { Market } from "./extensionCatalog.js";
 import { name, positive, record } from "./extensionValidation.js";
 
-type Party = {
+export type Party = {
   pluginId: string; version: string; packageSha256: string; generation: number;
   publisherId: string | null; publisherKeyId: string | null;
 };
@@ -16,13 +16,13 @@ export type ServiceLink = {
   };
 };
 
-function label(value: unknown): value is string {
+export function label(value: unknown): value is string {
   return typeof value === "string" && !!value.trim() && [...value].length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(value);
 }
-function version(value: unknown): value is string {
+export function version(value: unknown): value is string {
   return typeof value === "string" && value.length <= 128 && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(value);
 }
-function party(x: unknown): x is Party {
+export function party(x: unknown): x is Party {
   return record(x) && name(x.pluginId) && version(x.version) && positive(x.generation, Number.MAX_SAFE_INTEGER)
     && typeof x.packageSha256 === "string" && /^sha256:[0-9a-f]{64}$/.test(x.packageSha256)
     && ((x.publisherId === null && x.publisherKeyId === null) || (name(x.publisherId)
@@ -61,7 +61,7 @@ export function serviceLinks(raw: unknown): ServiceLink[] {
   return checked.filter(link => !duplicate.has(link.pluginId + ":" + link.id));
 }
 
-export function serviceStatus(link: ServiceLink) {
+export function serviceStatus(link: Pick<ServiceLink, "approved" | "reason">) {
   if (link.reason === "SERVICE_UNAVAILABLE") return "unified.service.unavailable";
   if (link.reason === "SERVICE_VERSION") return "unified.service.version";
   if (link.reason === "SERVICE_SCOPE") return "unified.service.scope";

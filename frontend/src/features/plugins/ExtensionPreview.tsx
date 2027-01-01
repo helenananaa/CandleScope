@@ -106,7 +106,7 @@ export function ExtensionPreview({ pluginId }: { pluginId: string }) {
   const [scanner, setScanner] = useState("");
   const entries = catalog.items.filter(item => item.pluginId === pluginId);
   const views = catalog.presentations.filter(item => item.pluginId === pluginId);
-  const links = catalog.services.filter(link => link.pluginId === pluginId
+  const links = [...catalog.services, ...catalog.methods].filter(link => link.pluginId === pluginId
     || (link.approved && link.provider?.pluginId === pluginId));
   if (!entries.length && !views.length && !links.length) return null;
   return <>
