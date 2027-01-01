@@ -12,7 +12,7 @@ const invoke = promisify(execFile);
 const helper = fileURLToPath(new URL("./desktop-practice-prompt.ps1", import.meta.url));
 
 export async function exercisePractice({
-  executable, output, report, testAuthors, launch, stage, authorize, running, installed, cli, generate, close, step, pass,
+  executable, output, report, testAuthors, launch, stage, authorize, running, installed, cli, generate, pythonCheck, close, step, pass,
 }) {
   assert.equal(process.platform, "win32");
   async function author(template, name, publisher) {
@@ -75,6 +75,29 @@ export async function exercisePractice({
   assert.ok(await center.locator("[data-local-review] input").isDisabled());
   assert.equal(await center.locator("[data-exercise-center]").count(), 0);
   await close();
+  // Synthetic native accounts belong only to the just-created test profile.
+  // Give the read-only selection a balance distinguishable from the rehearsal.
+  pythonCheck(`
+from pathlib import Path
+from sys import argv
+from app.trading_accounts.service import TradingAccountService
+from app.trading_accounts.store import TradingStore
+base = Path(argv[1]).resolve()
+preview = base / "preview"
+data = preview / "data"
+ledger = data / "trading-accounts.sqlite3"
+assert ledger.resolve() == ledger and ledger.is_file() and ledger.stat().st_nlink == 1
+assert (preview / ".candlescope-publisher-preview").read_bytes() == b"candlescope.publisher-preview/1"
+store = TradingStore(ledger)
+try:
+    svc = TradingAccountService(store, snapshot_dir=data / "never-used")
+    svc.create_account({"kind": "practice", "name": "Sample read only", "settings": {"initialBalance": "4321.12"}})
+    svc.create_account({"kind": "manual", "name": "Sample manual"})
+    archived = svc.create_account({"kind": "practice", "name": "Sample archived"})
+    svc.update_account(archived["id"], {"archived": True})
+finally:
+    store.close()
+`, output);
   pass();
 
   step("approve both authors separately without initiating account reads or orders");
@@ -104,6 +127,26 @@ export async function exercisePractice({
   await leave();
   pass();
 
+  step("show only eligible native practice accounts and keep the trading template read-only there");
+  await open(ticket);
+  const accounts = at("accounts");
+  await accounts.waitFor();
+  assert.doesNotMatch(await accounts.textContent(), /Sample manual|Sample archived/);
+  const sample = await accounts.locator("option").filter({ hasText: "Sample read only" }).getAttribute("value");
+  assert.match(sample, /^acc_[0-9a-f]{20}$/);
+  await accounts.selectOption(sample);
+  await at("grant").click();
+  await available("4321.12");
+  assert.equal(await at("ticket").count(), 0);
+  const accessBadge = desk().locator(".exercise-source .ui-badge");
+  assert.match(await accessBadge.innerText(), /只读|Read.only/i);
+  await capture("native-account");
+  await at("revoke").click();
+  await at("grant").waitFor();
+  assert.equal(await at("available").count(), 0);
+  await leave();
+  pass();
+
   step("reject an oversized request and preview a 300 USDT order without a fill");
   await open(ticket);
   const begin = performance.now();
@@ -111,8 +154,10 @@ export async function exercisePractice({
   await available("10000");
   report.firstViewMs = Math.round(performance.now() - begin);
   assert.equal(await at("prepare").count(), 0);
+  assert.match(await accessBadge.innerText(), /只读|Read.only/i);
   await at("arm").click();
   await at("price").fill("120000");
+  assert.equal(await accessBadge.getAttribute("data-tone"), "warning");
   await at("prepare").click();
   await desk().getByText(/请检查可用资金和交易限额|Check available funds/).waitFor();
   assert.equal(await at("confirm").count(), 0);
@@ -208,5 +253,17 @@ export async function exercisePractice({
   report.traffic = { reads, previews };
   await leave();
   await close();
+  pythonCheck(`
+from pathlib import Path
+from sys import argv
+from contextlib import closing
+import sqlite3
+ledger = Path(argv[1]).resolve() / "preview" / "data" / "trading-accounts.sqlite3"
+with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as db:
+    aid, = db.execute("SELECT id FROM accounts WHERE name='Sample read only'").fetchone()
+    assert not db.execute("SELECT 1 FROM orders WHERE account_id=?", (aid,)).fetchone()
+    assert not db.execute("SELECT 1 FROM fills WHERE account_id=?", (aid,)).fetchone()
+    assert db.execute("SELECT amount FROM cash_flows WHERE account_id=?", (aid,)).fetchall() == [("4321.12",)]
+`, output);
   pass();
 }

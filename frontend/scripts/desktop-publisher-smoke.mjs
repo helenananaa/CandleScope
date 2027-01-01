@@ -446,7 +446,7 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 await mkdir(output);
 try {
   if (practiceMode) await exercisePractice({
-    executable, output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
+    executable, output, report, testAuthors, stage, authorize, running, installed, cli, generate, pythonCheck, close, step, pass,
     launch: async practice => { await launch(true, practice); return { app, page, center }; },
   });
   else if (scanMode) await exerciseScanners({

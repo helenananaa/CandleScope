@@ -77,6 +77,14 @@ Python 模块与 Node 模块、Java JAR、native executable、wasmtime 的启动
 贡献，交给 `PluginProviderRuntime`；`_stop_package` 先排空 provider（其他调用的
 `host.call` 被取消，`stream.close` 仍可用旧句柄），再停入口。详见 `docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md` §1。
 
+## 练习账户和逐笔演练
+
+[P8](../../../../docs/PLUGIN_PRACTICE_zh.md) 复用本机发布者的安装、停用与撤销。账户卡和交易模板只登记在纯数据入口。
+宿主在 [PracticeDesk](../capabilities/practice/desk.py) 中复核可用实例与短期授权，按区段读取。普通练习账户始终只读。
+桌面主进程另行确认后，[演练账本](../../trading_accounts/rehearsal.py) 才能在一笔事务内写入原生成交和审计。
+停止入口不依赖插件元数据。停用会清除对应的临时授权，重启时待确认提案失效，保留已提交回执。
+不得从通用命令、`host.call`、交易所行情 provider、扫描或脚本运行时导出确认接口。
+
 ## 统一命令
 
 清单可选的 `commands` 最多声明 16 项。每项有包内唯一的 `id`、显示用的 `title` 和同包 backend 或 sidecar 的 `entryId`，可附一个有界的 `exampleInput` JSON 对象供命令面板编辑。

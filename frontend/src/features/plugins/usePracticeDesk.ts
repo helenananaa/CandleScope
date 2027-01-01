@@ -50,6 +50,7 @@ export function usePracticeDesk(initial?: string) {
   const [lastRevision, setLastRevision] = useState<number>();
   const mounted = useRef(true);
   const card = data.overview?.cards.find(c => c.actor.pluginId === data.selected);
+  const armed = !data.overview?.stopped && (card?.grant?.armedUntilMs ?? 0) > now;
   const clear = useCallback((code: string) => {
     setData(s => s.selected ? { selected: s.selected } : {});
     setNotice({ error: code });
@@ -190,7 +191,7 @@ export function usePracticeDesk(initial?: string) {
     }
   });
 
-  return { data, card, busy, now, notice, lastRevision, refresh, select, history, stop, decideAccess, prepare, discard, confirm,
+  return { data, card, armed, busy, now, notice, lastRevision, refresh, select, history, stop, decideAccess, prepare, discard, confirm,
     abandon: () => { if (data.review) void request({ action: "discard", ...ref(data.review) }).catch(() => {}); } };
 }
 

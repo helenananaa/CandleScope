@@ -73,7 +73,7 @@ export function PracticeTicket({ card, desk }: { card: Card; desk: Desk }) {
   const proposal = desk.data.review;
   const grant = card.grant!;
   const off = desk.data.overview!.stopped;
-  const armed = !off && grant.armedUntilMs !== null && grant.armedUntilMs > desk.now;
+  const { armed } = desk;
   const expired = proposal && proposal.expiresMs <= desk.now;
   return <section className="exercise-ticket" data-exercise-ticket>
     <div className="exercise-line"><strong>{t("trading.ticket.title")}</strong>

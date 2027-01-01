@@ -10,6 +10,8 @@
 .\CandleScope.exe --publisher-preview
 ```
 
+要验证 [P8 练习账户和逐笔演练](PLUGIN_PRACTICE_zh.md)，在具备条件的 Windows x64 解包版上还需传 `--practice-extensions`。仅打开发布者预览无法启用账户卡。建议为这项验证单独指定新的预览目录。
+
 首次启动会在系统应用数据目录中创建 `CandleScope Publisher Preview`，其中 `desktop`、`data` 和 `platform` 分别存放窗口配置、应用数据和插件。再次带参数启动会回到同一预览配置。遇到缺少预览标记或目录不完整的现有目录时启动失败，避免接管原有数据。退出后不带参数、也不设置预览环境变量，即回到原配置。预览中的安装、授权及密钥不自动迁移。
 
 1. 到「设置 → 插件与扩展 → 安装插件」，选择签名包。核对发布者、插件 ID、读取范围、域名和密钥目标。「技术详情」可查看精确的声明及制品摘要。
@@ -36,6 +38,7 @@ python $tool inspect $package
 
 - `scaffold` 默认生成 `close-average`，也可传入 `--template social-data`。后者只用于模拟，切勿向示例域名发送真实密钥。替换实现时同步更新清单、版本、授权范围、展示信息和许可声明。详见 [SDK 契约](../packages/candlescope-plugin-sdk/docs/live-studies.md)。
 - 多资产示例选 `--template activity-scan` 或 `--template activity-scan-ts`。后者自动带上 TypeScript 适配器，构建时省略 `--include-python-sdk`。用 `python $tool scan-support` 可预检本机运行环境。
+- 练习扩展选 `--template practice-balance` 或 `--template practice-ticket`。二者只包含清单和 JSON 数据，构建时省略 `--include-python-sdk`，详见 [SDK 契约](../packages/candlescope-plugin-sdk/docs/practice.md)。
 - `keygen` 只需执行一次。用同一发布者密钥签发后续版本。请按[签名说明](plugin-signing_zh.md)保护未加密私钥。构建会携带作者目录中的全部文件，密钥、缓存、虚拟环境及本地配置均应留在目录外。构建器会拒绝直接放在源码内的签名密钥路径。
 - 发布 `.cspkg`，经独立可信渠道提供发布者 ID、插件 ID 和生成时的 `result.keyId`。发布者轮换密钥时，经独立渠道重新发出新指纹。已经泄露的密钥不应再次使用。
 - 收到制品的开发者可以执行以下检查。将变量设为**独立取得**的值，不要从刚下载的制品里提取后回填。

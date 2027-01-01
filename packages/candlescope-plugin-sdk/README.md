@@ -4,6 +4,8 @@
 
 **Scan published indicators** · [Build the same live screen and historical comparison in Python and TypeScript](docs/scanners.md). See the [qualified environments](../../docs/PLUGIN_SCANNERS_zh.md) before packaging.
 
+**Practice account cards** · [Declare a read-only view or an optional spot rehearsal ticket](docs/practice.md). The preview host owns account selection, display and each simulated fill. No account callbacks or exchange credentials.
+
 **Chart extensions** · [Add a public event calendar, host-drawn markers, menus and multi-asset heatmaps](docs/presentations.md).
 
 **Shared live fields** · [Declare an export and a pinned request](docs/services.md). The user reviews a link between two installed packages. See the [signed market walkthrough](../../docs/PLUGIN_SERVICES_MARKET_zh.md) for publishing and withdrawal.

@@ -4,6 +4,7 @@
 公共扩展的事件标记、菜单与多面板共存见 [ADR-PLUGIN-003 P5 说明与验证](PLUGIN_PRESENTATIONS_zh.md)。
 公共扩展的服务授权与离线市场见 [P6 说明与验证](PLUGIN_SERVICES_MARKET_zh.md)。
 多资产扫描、时点研究和受限 TypeScript 入口见 [P7 支持矩阵及验收](PLUGIN_SCANNERS_zh.md)。
+按字段授权的练习账户视图和隔离账本的逐笔演练见 [P8 说明与验收](PLUGIN_PRACTICE_zh.md) 及 [ADR-PLUGIN-005](adr/ADR-PLUGIN-005-practice-extensions.md)。`practice-account/1` 和 `practice-ticket/1` 只允许在独立发布者的纯数据包中声明，常规配置保持关闭。
 
 独立发布者的受限包安装、升级、撤销与恢复见 [P3 本机授权说明](PLUGIN_LOCAL_PUBLISHERS_zh.md)。该预览共用统一生命周期，与下文原有插件层合并计划的阶段编号分开。
 

@@ -4,6 +4,8 @@
 
 **多资产扫描和历史对比**　使用 [Python 和 TypeScript 脚手架](docs/scanners.md)实现相同的字段契约，参阅[示例、时点规则与支持矩阵](../../docs/PLUGIN_SCANNERS_zh.md)。
 
+**练习账户卡和交易模板**　参阅[纯数据包契约](docs/practice.md)和 [P8 试用步骤](../../docs/PLUGIN_PRACTICE_zh.md)。账户由宿主选择并展示，成交需逐笔确认，只有独立演练账本可写。
+
 **事件与面板**　参阅[图表菜单、经济日历与市场热力图](../../docs/PLUGIN_PRESENTATIONS_zh.md)和[SDK 字段规范](docs/presentations.md)。
 
 **跨插件共享**　参阅[成对声明、权限与降级规则](docs/services.md)和[独立发布者、市场签名及撤销演示](../../docs/PLUGIN_SERVICES_MARKET_zh.md)。

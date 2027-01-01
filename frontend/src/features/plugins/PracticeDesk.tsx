@@ -98,8 +98,8 @@ export function PracticeDesk({ initial, onClose }: { initial: string | undefined
               {c.title} · {c.actor.pluginId} · {c.actor.version}
             </option>)}
           </Select>
-          {card && <Badge tone={card.ticket ? "warning" : "neutral"}>
-            {t(card.ticket ? "trading.ticket.title" : "settings.workbench.readOnly")}
+          {card && (card.grant || !card.ticket) && <Badge tone={desk.armed ? "warning" : "neutral"}>
+            {t(desk.armed ? "trading.ticket.title" : "settings.workbench.readOnly")}
           </Badge>}
         </div>}
         {card ? <>
