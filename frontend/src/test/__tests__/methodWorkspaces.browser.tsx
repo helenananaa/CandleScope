@@ -49,7 +49,13 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
   const widget = (id: string) => '[data-widget="' + id + '"]';
   const value = (id: string) => find(widget(id) + " .ext-method-metrics")?.textContent ?? "";
   async function approve(id: string) {
-    find(review(id) + " input[type=checkbox]")!.click();
+    // The chart and the management catalog load independently. A rendered
+    // widget does not mean its provider review is already interactive.
+    const pending = review(id) + '[data-service-state="pending"]';
+    const checkbox = pending + " input[type=checkbox]:enabled";
+    await until(() => !!find(checkbox), "Missing consent control " + id);
+    if (!find(pending + " button:disabled")) throw Error("Could grant before consent " + id);
+    find(checkbox)!.click();
     await until(() => !!find(review(id) + " button:enabled"), "Missing approval " + id);
     find(review(id) + " button:enabled")!.click();
     await until(() => !!find(review(id) + '[data-service-state="approved"]'), "Approval failed " + id);

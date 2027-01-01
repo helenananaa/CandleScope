@@ -167,8 +167,10 @@ def _isolate_process_proxy_http_admission(monkeypatch):
 def signed_plugin_host(monkeypatch, tmp_path):
     """Install a public-only build policy for tests that sign fixture packages."""
     import json
+
     from app.plugins import trust
     from app.plugins.lifecycle import pine
+
     from tests.plugin_signing_testkit import policy
 
     # prepare_unified binds the process-wide strategy host. Restore the caller's
