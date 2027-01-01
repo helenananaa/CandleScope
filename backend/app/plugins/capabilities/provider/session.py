@@ -27,6 +27,7 @@ from app.data_engine.ingestion.models import (
     StreamDescriptor,
 )
 from app.data_engine.ingestion.session_types import HealthCallback, MessageCallback
+from app.plugins.capabilities.gateway.market_socket import StreamWindow
 
 
 logger = logging.getLogger("plugin_provider_v2.session")
@@ -49,7 +50,8 @@ class ProviderStreamSession:
         self._descriptor = descriptor
         self._provider_descriptor = provider_descriptor
         self._channel = channel_configuration
-        self._invoke = invoke
+        self._provider_call = invoke
+        self._window = StreamWindow()
         self._metrics = LayerMetrics("L2_ProviderStream")
         self._health = SessionHealth.DISCONNECTED
         self._on_message: MessageCallback | None = None
@@ -135,6 +137,7 @@ class ProviderStreamSession:
         self._running = False
         self._metrics.set("invalidated_reason", reason)
         current = asyncio.current_task()
+        self._window.release()
         pending = [
             task
             for task in (self._task, self._closing)
@@ -178,8 +181,6 @@ class ProviderStreamSession:
                     else "provider stream opening",
                 )
                 await self._open_provider_stream(resync=resync)
-                self._consecutive_failures = 0
-                delay = float(self._cfg.ws_reconnect_delay_initial)
                 await self._set_health(
                     SessionHealth.CONNECTED, "provider stream connected"
                 )
@@ -199,6 +200,8 @@ class ProviderStreamSession:
                 self._metrics.inc("stream_failures")
                 self._metrics.mark("last_failure_at")
                 self._consecutive_failures += 1
+                if self._consecutive_failures == 1:
+                    delay = float(self._cfg.ws_reconnect_delay_initial)
                 logger.warning(
                     "Provider stream failed (%s): %s",
                     self._descriptor.key,
@@ -219,7 +222,12 @@ class ProviderStreamSession:
                 resync = True
         await self._close_provider_stream()
 
+    async def _invoke(self, payload):
+        return await self._window.invoke(self._provider_call, payload)
+
     async def _open_provider_stream(self, *, resync: bool) -> None:
+        self._window.release()
+        self._window = StreamWindow()
         host_stream_id = "host-" + uuid.uuid4().hex
         raw = await self._invoke(
             {
@@ -280,6 +288,7 @@ class ProviderStreamSession:
                 self._last_message_time = time.monotonic()
                 self._metrics.inc("events_forwarded")
             self._book_last_update_id = next_book_id
+            self._consecutive_failures = 0
             self._next_sequence = batch["nextSequence"]
             self._metrics.inc("batches_received")
             self._metrics.mark("last_batch_at")
@@ -324,6 +333,7 @@ class ProviderStreamSession:
             self._closing = asyncio.ensure_future(self._send_close(stream_id))
         closing = self._closing
         if closing is None:
+            self._window.release()
             return
         # stop() cancels the polling task but not a close it started: it waits
         # here for that close, so the provider is not left holding the stream.
@@ -339,12 +349,15 @@ class ProviderStreamSession:
             self._closing = None
 
     async def _send_close(self, stream_id: str) -> None:
-        with contextlib.suppress(Exception):
-            raw = await self._invoke(
-                {"operation": "stream.close", "providerStreamId": stream_id}
-            )
-            validate_provider_stream_close(raw, expected_provider_stream_id=stream_id)
-        self._metrics.inc("streams_closed")
+        window = self._window
+        try:
+            with contextlib.suppress(Exception):
+                raw = await window.invoke(self._provider_call,
+                                          {"operation": "stream.close", "providerStreamId": stream_id})
+                validate_provider_stream_close(raw, expected_provider_stream_id=stream_id)
+            self._metrics.inc("streams_closed")
+        finally:
+            window.release()
 
     async def _set_health(self, health: SessionHealth, reason: str) -> None:
         if health == self._health:

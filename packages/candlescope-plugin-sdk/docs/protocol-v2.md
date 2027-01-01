@@ -350,6 +350,9 @@ The public SDK exports strict, bounded models for three Host-owned integration
 paths:
 
 - `network.http.request` under an opaque `network.connect` handle;
+- [public market WSS](market-streams.md) with a separate `network.wss/1` approval for a unified realtime provider.
+  The host calls `stream.poll` over the sidecar protocol. A plugin uses
+  `network.wss.read` to receive upstream frames without a REST request;
 - `filesystem.user-selected.read` and `filesystem.user-selected.write` under
   separate open/save handles;
 - `candlescope.http-endpoint-request/1` and

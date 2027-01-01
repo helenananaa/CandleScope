@@ -76,6 +76,10 @@ export function accessRows(manifest?: UnifiedManifest): Map<string, string> {
         continue;
       }
     }
+    if (id === "network.wss/1" && strings(scope.domains) && typeof scope.maxConnections === "number") {
+      rows.set(id, ["WSS", strings(scope.domains), strings(scope.ports), "× " + scope.maxConnections].join(" · "));
+      continue;
+    }
     if (id === "network.connect/1" && strings(scope.domains) && strings(scope.methods)) {
       rows.set(id, [strings(scope.methods), strings(scope.domains), strings(scope.ports)].filter(Boolean).join(" · "));
       continue;

@@ -16,6 +16,7 @@ EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "unified-plugins"
 TEMPLATES = {
     "close-average": ("average.py",),
     "social-data": ("source.py",),
+    "live-feed": ("provider.py",),
     "public-releases": ("source.py", "releases.json"),
     "economic-calendar": ("events.json",),
     "market-heatmap": ("source.py",),

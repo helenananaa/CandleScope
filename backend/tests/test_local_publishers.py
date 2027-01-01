@@ -302,7 +302,7 @@ def test_desktop_profile_is_explicit_separate_and_never_created_over_existing_da
 @pytest.mark.parametrize("template", [
     "close-average", "social-data", "public-releases", "economic-calendar", "market-heatmap",
     "funding-rates", "funding-board", "activity-scan", "activity-scan-ts",
-    "practice-balance", "practice-ticket",
+    "practice-balance", "practice-ticket", "live-feed",
 ])
 def test_independent_author_can_scaffold_sign_and_check_in_a_new_profile(tmp_path, template):
     def cli(*args, valid=True):

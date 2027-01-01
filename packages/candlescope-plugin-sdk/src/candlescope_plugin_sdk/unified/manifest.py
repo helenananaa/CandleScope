@@ -372,6 +372,9 @@ class Manifest:
                     or len(entries) != 1 or entries[0].kind != "data" or entries[0].id in {"theme", "layout"}):
                 raise ManifestError("practice packages require one isolated data entry and no privileges")
             validate_practice(contributions, entries[0].id)
+        if "network.wss/1" in permissions:
+            from .wss import validate_wss
+            validate_wss(self.permission_scope("network.wss/1"), contributions, entries, self.trust)
         services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS | PRACTICE_KINDS
                          and item.kind not in (SERIES_EXPORT, SCANNER))
         imported = {item.id for item in services if item.kind == SERIES_IMPORT}
