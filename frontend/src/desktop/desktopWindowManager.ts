@@ -71,6 +71,7 @@ interface NativeDesktopBridge extends Partial<AiControlBridge>, Partial<UpdateBr
   readonly apiBase: string;
   readonly pineChartTransport?: "calculation" | "snapshot";
   getPluginManagementSession?(): { apiBase: string; sessionToken: string; csrfToken: string } | null;
+  confirmPractice?(reference: { reviewId: string; digest: string; locale: string }): Promise<unknown>;
   getExtensionDiagnostics?(): Promise<import("../features/extensions/contracts.js").ExtensionDiagnostics>;
   downloadReplayPortfolio?(runId: string): Promise<{ started: true }>;
   openAppPage?(url: string): Promise<{ windowId: string }>;

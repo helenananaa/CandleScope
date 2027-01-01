@@ -25,6 +25,11 @@ export function AccessSummary({ manifest, previous }: { manifest: UnifiedManifes
   };
   const none = t("extensions.none");
   return <dl className="extension-realms extension-access">
+    {manifest.contributions?.some(c => c.kind === "practice-account/1") &&
+      <div><dt>{t("unified.practice.title")}</dt><dd>
+        {manifest.contributions.some(c => c.kind === "practice-ticket/1")
+          ? t("unified.practice.notice") : t("unified.practice.scope")}
+      </dd></div>}
     {keys.map(key => <div key={key}><dt>{Object.hasOwn(names, key) ? names[key] : key}</dt>
       <dd dir="ltr">
         {previous && before.get(key) !== after.get(key)

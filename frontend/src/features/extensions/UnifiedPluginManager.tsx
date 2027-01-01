@@ -6,6 +6,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
 import { ExtensionPreview } from "../plugins/ExtensionPreview.js";
+import { PracticeDesk } from "../plugins/PracticeDesk.js";
 import type { PluginMarketplaceCatalog } from "../plugins/pluginPlatformTypes.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
@@ -66,6 +67,7 @@ type AppearanceKind = typeof appearanceKinds[number];
 interface LegacyExtension { id: string; name: string; version: string | null; digest: string; error: string | null; appearanceOnly: boolean }
 interface Catalog {
   localPublisherPreview?: boolean;
+  practicePreview?: boolean;
   revision: number; safeMode: boolean; errors: Record<string,string>; appearance?: Partial<Record<AppearanceKind, string | null>>;
   orphaned?: {pluginId:string;entryId:string;state:string}[];
   plugins: { id: string; manifest?: UnifiedManifest; error?: string; desired: {enabled:boolean;packageSha256:string;history:string[];development?:boolean;localPublisher?:LocalApproval;
@@ -99,6 +101,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   useLocale();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [legacy, setLegacy] = useState<LegacyExtension[]>([]);
+  const [exercise, setExercise] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [accepted, setAccepted] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
@@ -156,7 +159,10 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   return <section className="extension-manager" aria-label={t("unified.title")} aria-busy={busy}>
     <header className="extension-manager-head"><h3>{t(installOnly ? "pc.install" : "unified.title")}</h3>
       {catalog?.localPublisherPreview && <Badge>{t("unified.local.title")}</Badge>}
+      {catalog?.practicePreview && !installOnly && <Button size="sm" disabled={busy}
+        data-exercise-center onClick={() => setExercise("")}>{t("unified.practice.title")}</Button>}
       {!installOnly && <Button size="sm" disabled={!available || busy} onClick={() => void run(reload)}>{t("extensions.refresh")}</Button>}</header>
+    {catalog?.practicePreview && exercise !== null && <PracticeDesk initial={exercise || undefined} onClose={() => setExercise(null)} />}
     {error && <InlineAlert tone="danger">{problem(error)}</InlineAlert>}
     {Object.entries(catalog?.errors ?? {}).filter(([id, message]) =>
       !catalog?.plugins.some(plugin => plugin.id === id && plugin.error === message)
@@ -237,6 +243,15 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         item.kind === "series-provider/1" || item.kind === "indicator/1" || item.kind === "event-source/1"
           || item.kind === "series-import/1"
       ) && <ExtensionPreview pluginId={plugin.id} />}
+      {catalog?.practicePreview && enabled(plugin.desired) && !plugin.error
+        && plugin.manifest?.contributions?.some(item => item.kind === "practice-account/1")
+        && <div className="extension-actions">
+          <Button size="sm" disabled={busy} data-open-exercise={plugin.id} onClick={() => setExercise(plugin.id)}>
+            {t("unified.practice.title")}
+          </Button>
+          <Badge>{t(plugin.manifest.contributions.some(i => i.kind === "practice-ticket/1")
+            ? "trading.ticket.title" : "settings.workbench.readOnly")}</Badge>
+        </div>}
       <dl className="extension-realms">{plugin.entries.map((entry) => <div key={entry.id}>
         <dt>{realmNames[entry.kind] ?? (entry.kind === "sandbox-view" ? t("plugin.host.sandboxOpaque") : t("plugin.runtime"))}</dt>
         <dd>{entry.observed.length ? entry.observed.map((item) => `${statuses[item.state] ?? item.state} · ${item.identity.version}`).join(" / ")

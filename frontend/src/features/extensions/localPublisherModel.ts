@@ -29,6 +29,7 @@ export function fingerprintReady(value: string): boolean {
 
 export function localProblem(message: string): string {
   switch (message) {
+    case "PRACTICE_DISABLED": return t("unified.practice.disabled");
     case "RESTRICTED_NODE_UNAVAILABLE":
     case "RESTRICTED_NODE_NOT_QUALIFIED":
       return t("unified.scan.node", { runtime: "Node.js 24.22.3", platform: "Windows x64" });
