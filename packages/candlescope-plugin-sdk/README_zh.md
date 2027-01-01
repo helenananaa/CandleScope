@@ -4,6 +4,8 @@
 
 **事件与面板**　参阅[图表菜单、经济日历与市场热力图](../../docs/PLUGIN_PRESENTATIONS_zh.md)和[SDK 字段规范](docs/presentations.md)。
 
+**跨插件共享**　参阅[成对声明、权限与降级规则](docs/services.md)和[独立发布者、市场签名及撤销演示](../../docs/PLUGIN_SERVICES_MARKET_zh.md)。
+
 **实时图表扩展**　参阅[数值序列与指标接入说明](../../docs/PLUGIN_LIVE_STUDIES_zh.md)和
 [完整字段与 Python 示例](docs/live-studies.md)。请搭配本分支的宿主与 SDK 使用，
 可用范围以接入说明为准。[公共扩展平台总设计](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md)还包含未交付能力。

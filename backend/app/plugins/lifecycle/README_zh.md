@@ -2,6 +2,8 @@
 
 公共扩展的事件档案和多面板使用同一包的激活、审批及撤销记录。参阅 [P5 接入与验证](../../../../docs/PLUGIN_PRESENTATIONS_zh.md)。
 
+[P6 服务与签名市场](../../../../docs/PLUGIN_SERVICES_MARKET_zh.md)沿用同一注册表。强制依赖和匹配的可选服务引用一起检查循环。共享仅存在于两个当前实例之间，读取前后都要核对安装、市场和凭据。撤销时仅取消相应读者。
+
 共同 owner 保存唯一的包期望配置，执行器消费同一份验证后的计划。
 默认存储位于既有平台 root 的 `unified/`；可用
 `CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT` 改平台 root。live/offline 均接入。

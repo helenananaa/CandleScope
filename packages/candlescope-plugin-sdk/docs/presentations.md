@@ -16,7 +16,8 @@ arbitrary CSS, callback, remote image or new capability is accepted.
 | `menu-item/1` | Same as its target | `title`, `target` (panel or layer id), `slot: "chart.extensions"`. Give each visual target exactly one menu item |
 
 A data-only package needs no interpreter. A heatmap references an ordinary
-`series-provider/1` on a sidecar entry. The UI receives no host-call handles.
+`series-provider/1` on a sidecar entry or an approved [`series-import/1`](services.md)
+on its own data entry. The UI receives no host-call handles.
 It can only read the selected field of explicitly bound assets. Existing network,
 credential, activation and TTL checks still apply. Opening a live heatmap can
 spend vendor quota. It must never fetch during replay.

@@ -28,12 +28,13 @@ MARKET = {"exchange": "binance", "marketType": "spot", "symbol": "BTCUSDT"}
 URL = "/api/v2/plugins/manage/unified/extensions"
 
 
-def board(tmp_path, **changes):
+def board(tmp_path, *, extra_bindings=(), **changes):
     folder = tmp_path / "funding-board"
     shutil.copytree(EXAMPLES / "funding-board", folder)
     path = folder / "manifest.json"
     raw = json.loads(path.read_bytes())
     raw["contributions"][0]["configuration"].update(changes)
+    raw["contributions"][0]["configuration"]["bindings"].extend(extra_bindings)
     path.write_text(json.dumps(raw), encoding="utf8")
     output = tmp_path / "board.cspkg"
     build_package(folder, output, signer=sign_fixture)
@@ -48,6 +49,27 @@ def read(entries, plugin=BOARD):
     source = next(r for r in entries if r["pluginId"] == plugin and r["kind"] == "series-provider/1")
     return {**{k: source[k] for k in ("pluginId", "id", "instanceId", "credentialRevision")},
             "market": MARKET, "mode": "live"}
+
+
+def test_hard_and_optional_cycle_is_rejected_before_mutating_the_registry(tmp_path):
+    from candlescope_plugin_sdk.unified import PlanError
+    from app.plugins.lifecycle import PackageStore
+
+    store = PackageStore(tmp_path / "unified")
+    approve(store, board(tmp_path))
+    source = tmp_path / "provider"
+    shutil.copytree(EXAMPLES / "funding-rates", source)
+    path = source / "manifest.json"
+    raw = json.loads(path.read_bytes())
+    raw["dependencies"] = {BOARD: "0.1.0"}
+    path.write_text(json.dumps(raw), encoding="utf8")
+    out = tmp_path / "cycle.cspkg"
+    build_package(source, out, signer=sign_fixture, python_sdk=SDK)
+    before = store.snapshot()
+    with pytest.raises(PlanError, match="cycle"):
+        approve(store, out)
+    assert store.snapshot() == before
+    assert store.identity(BOARD) and not store.identity(PROVIDER)
 
 
 @windows
@@ -203,6 +225,50 @@ async def test_revoking_an_import_releases_its_waiter_but_preserves_other_reader
 
 @windows
 @pytest.mark.anyio
+async def test_two_explicit_markets_share_one_settlement_without_early_or_stale_values(tmp_path):
+    from app.plugins.capabilities.series.projection import Timeline
+
+    # An author can publish the same reference rate against two chart markets.
+    # The fixture adds one explicit binding to each of the signed examples.
+    other = {"exchange": "sample", "marketType": "perpetual", "symbol": "BTC-PERP"}
+    source = tmp_path / "two-markets"
+    shutil.copytree(EXAMPLES / "funding-rates", source)
+    path = source / "manifest.json"
+    raw = json.loads(path.read_bytes())
+    raw["contributions"][0]["configuration"]["bindings"].append({**other, "asset": "BTC"})
+    path.write_text(json.dumps(raw), encoding="utf8")
+    out = tmp_path / "provider.cspkg"
+    build_package(source, out, signer=sign_fixture, python_sdk=SDK)
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, out)
+        installed = approve(runtime.store, board(tmp_path, extra_bindings=[{**other, "asset": "BTC"}]))
+        panel = next(c.configuration for c in installed.manifest.contributions if c.id == "board")
+        await runtime.reconcile()
+        ext = runtime.providers.extensions
+        _, links = await ext.discovery()
+        await ext.services.review(decision(links[0]))
+        via = read(await ext.catalog())
+        spot, contract = await asyncio.gather(ext.query(via), ext.query({**via, "market": other}))
+        assert spot == contract and len(ext._cache) == 1
+        with pytest.raises(ExtensionError, match="NO_COVERAGE"):
+            await ext.query({**via, "market": {**other, "symbol": MARKET["symbol"]}})
+        snapshot = spot["result"]
+        rows = snapshot["observations"]
+        width = 8 * 3600 * 1000
+        last = rows[-1]["availableAtMs"]
+        assert last % width == 0 and last <= snapshot["observedAtMs"]
+        assert len(rows) == 42
+        assert all(r["availableAtMs"] == r["eventTimeMs"] == last - i * width
+                   for i, r in enumerate(reversed(rows)))
+        timeline = Timeline.build(rows, panel)
+        assert timeline.at(last, last - 1).value == rows[-2]["values"]["rate"]
+        assert timeline.at(last, last).value == 0.012
+        assert timeline.at(last + width - 1, last + width).value == 0.012
+        assert timeline.at(last + width, last + width).state == "expired"
+
+
+@windows
+@pytest.mark.anyio
 async def test_shared_reader_budgets_and_client_cancellation(tmp_path, monkeypatch):
     from app.plugins.capabilities.series import services
 
@@ -252,10 +318,7 @@ async def test_shared_reader_budgets_and_client_cancellation(tmp_path, monkeypat
                 await asyncio.gather(*readers, return_exceptions=True)
 
 
-@windows
-@pytest.mark.anyio
-async def test_consumer_of_networked_data_is_never_a_credential_or_network_principal(tmp_path):
-    """Use the existing P1 credential path, no new handle, credential store or vendor adapter."""
+def network_pair(tmp_path):
     producer = tmp_path / "social"
     shutil.copytree(EXAMPLES / "social-data", producer)
     spec = json.loads((producer / "manifest.json").read_bytes())
@@ -265,9 +328,6 @@ async def test_consumer_of_networked_data_is_never_a_credential_or_network_princ
                           "mode": "live", "title": "Public activity", "field": "mentions", "license": "redistributable"},
     })
     (producer / "manifest.json").write_text(json.dumps(spec), encoding="utf8")
-    package = build_package(producer, tmp_path / "social.cspkg", signer=sign_fixture, python_sdk=SDK)
-    with pytest.raises(LifecycleError, match="permission-free"):
-        UnifiedRuntime.validate_marketplace_scope(package.manifest)
     customer = tmp_path / "consumer"
     shutil.copytree(EXAMPLES / "funding-board", customer)
     spec = json.loads((customer / "manifest.json").read_bytes())
@@ -277,6 +337,17 @@ async def test_consumer_of_networked_data_is_never_a_credential_or_network_princ
         field="mentions", unit="posts", bindings=[{**MARKET, "asset": "bitcoin"}])
     spec["contributions"][1]["configuration"]["input"]["field"] = "mentions"
     (customer / "manifest.json").write_text(json.dumps(spec), encoding="utf8")
+    return producer, customer
+
+
+@windows
+@pytest.mark.anyio
+async def test_consumer_of_networked_data_is_never_a_credential_or_network_principal(tmp_path):
+    """Use the existing P1 credential path, no new handle, credential store or vendor adapter."""
+    producer, customer = network_pair(tmp_path)
+    package = build_package(producer, tmp_path / "social.cspkg", signer=sign_fixture, python_sdk=SDK)
+    with pytest.raises(LifecycleError, match="permission-free"):
+        UnifiedRuntime.validate_marketplace_scope(package.manifest)
     build_package(customer, tmp_path / "customer.cspkg", signer=sign_fixture)
     transport = _Transport(response(), response(42))
     try:

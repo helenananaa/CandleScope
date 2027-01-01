@@ -57,7 +57,9 @@ export async function exerciseServices({
   }
   async function post(suffix, fn, success = true) {
     const response = page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.endsWith(suffix));
-    const [, result] = await Promise.all([fn(), response]);
+    const [, result] = await Promise.all([fn(), response]).catch(error => {
+      throw new Error("Waiting for " + suffix + " · " + error.message);
+    });
     assert.equal(result.ok(), success, suffix + " returned " + result.status());
   }
   async function switchMarket(on) {
@@ -66,14 +68,16 @@ export async function exerciseServices({
   }
   async function importIndex(n, success = true) {
     await post("/" + source.marketplaceId + "/index", () =>
-      sourceCard().locator("input[type=file]").setInputFiles(file("index-" + n + ".json")), success);
+      sourceCard().locator("input[type=file]:enabled").setInputFiles(file("index-" + n + ".json")), success);
     if (success) await sourceCard().getByText(new RegExp("#" + n + "\\b")).waitFor();
   }
   async function install(id, version) {
     const item = product(id);
     const name = id.slice("example.".length) + "-" + version + ".cspkg";
     const prefix = "/marketplace/" + id + "/";
-    await post(prefix + version + "/artifact", () => item.locator("input[type=file]").setInputFiles(file(name)));
+    // A new catalog can render before the previous mutation has finished
+    // refreshing management status. setInputFiles alone skips actionability.
+    await post(prefix + version + "/artifact", () => item.locator("input[type=file]:enabled").setInputFiles(file(name)));
     await item.locator("[data-marketplace-contributions]").waitFor();
     await post(prefix + "apply", () => item.locator("[data-marketplace-apply]").click());
     assert.notEqual((await installed(id))?.version, version);
@@ -197,6 +201,7 @@ export async function exerciseServices({
   await link("SERVICE_UNAVAILABLE").waitFor();
   await discover();
   await importIndex(4);
+  await product(rates).getByText(/0\.1\.1 · GPL/).waitFor();
   await install(rates, "0.1.1");
   await library();
   await link("SERVICE_VERSION").waitFor();

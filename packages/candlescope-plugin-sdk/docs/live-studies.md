@@ -64,8 +64,9 @@ modifying the author's directory. It rejects a conflicting bundled SDK. The abov
 is for inspection only. To sign during build, supply both `--key` and `--publisher` and a new output
 filename. Follow the [publisher policy](../../../docs/plugin-signing_zh.md) for independent key
 verification and host authorization. Signing alone grants no installation rights. The examples
-have no production trust pin. Development mode and marketplace distribution do not admit
-these contributions.
+have no production trust pin. The two examples need network or close-input
+permissions, which the market does not grant to public contributions. See
+[shared live fields](services.md) for the permission-free consumer path.
 
 After installing an authorized package, check the requested scopes in the plugin center.
 For keyed sources, save the named key under Settings → Data sources. Preview explicitly
@@ -76,7 +77,7 @@ active plots may spend API credits. Opening the picker alone sends no vendor req
 
 The [manifest validator](../src/candlescope_plugin_sdk/unified/series.py) and
 [Python entry helper](../src/candlescope_plugin_sdk/unified/study.py) define the author
-surface. All contributions target a sidecar in the same package. The Python helper reads
+surface. Both examples target a sidecar in the same package. The Python helper reads
 `manifest.json` from the working directory. Use dotted, lowercase publisher-qualified package
 IDs and lowercase local IDs such as `daily-count`. The entry in the Python constructor must
 match the manifest entry. Keep stdout for the SDK's wire protocol.

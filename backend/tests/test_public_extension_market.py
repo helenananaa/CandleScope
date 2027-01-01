@@ -19,6 +19,7 @@ from app.plugins.security.management import LocalManagementGuard
 from scripts import plugin_market
 from scripts.plugin_signing import SigningKey
 from tests.test_unified_providers import EXAMPLES
+from tests.test_unified_extensions import windows
 
 ORIGIN = "https://catalog.example.invalid"
 MARKET = "example.exchange"
@@ -27,7 +28,7 @@ PUBLISHER = "studio.metrics"
 API = "/api/v2/plugins/manage/marketplace"
 
 
-def distribution(tmp_path, monkeypatch):
+def distribution(tmp_path, monkeypatch, *, consumer=None):
     root_key, author = SigningKey.generate(), SigningKey.generate()
     keys = {"curator": root_key, "author": author}
     monkeypatch.setattr(plugin_market, "read_key", keys.__getitem__)
@@ -40,7 +41,7 @@ def distribution(tmp_path, monkeypatch):
     roots = load_marketplace_roots_bytes(config.read_bytes())
     path = tmp_path / "board.cspkg"
     proposal = tmp_path / "proposal.json"
-    pkg = build_package(EXAMPLES / "funding-board", path, signer=author.bundle_signer(PUBLISHER))
+    pkg = build_package(consumer or EXAMPLES / "funding-board", path, signer=author.bundle_signer(PUBLISHER))
     release = SimpleNamespace(command="market-release", package=path, key="author", display_name="Funding",
                               output=proposal, url=ORIGIN + "/board.cspkg")
     info = plugin_market.run_command(release)
@@ -215,3 +216,94 @@ async def test_session_switch_does_not_grant_a_package_or_allow_cached_execution
     assert "accessId" not in locked.marketplace.status()
     with pytest.raises(MarketplaceError):
         locked.marketplace.set_session_access(True, "anything")
+
+
+@windows
+@pytest.mark.asyncio
+async def test_market_consumer_can_only_use_a_separately_approved_local_gateway(tmp_path, monkeypatch):
+    from app.data_sources import credentials
+    from app.data_sources.registry import plugin_sources
+    from app.plugins.capabilities.series.contract import ExtensionError
+    from app.plugins.lifecycle.capabilities import UnifiedCapabilities
+    from app.plugins.security.audit import AuditLog
+    from tests.test_extension_services import decision, network_pair, read
+    from tests.test_local_publishers import independent, request, stage
+    from tests.test_plugin_provider_credentials import KEY, PUBLIC_IP, _Transport, _Vault, _key_store
+    from tests.test_unified_extensions import response
+    from tests.test_unified_providers import SDK
+
+    source = "example.social-data"
+    producer, consumer = network_pair(tmp_path)
+    roots, index, _, release, pkg = distribution(tmp_path, monkeypatch, consumer=consumer)
+    market = PluginCenter(root=tmp_path / "platform", host_version="1.2.0",
+                          marketplace_roots=roots, marketplace_enabled=True).marketplace
+    publisher, vault = SigningKey.generate(), _Vault()
+    store = independent(tmp_path / "local", vault)
+    path = tmp_path / "provider.cspkg"
+    build_package(producer, path, signer=publisher.bundle_signer("studio.source"), python_sdk=SDK)
+    local = stage(store, path)
+    store.activate(local["packageSha256"], **request(local, publisher))
+    vendor = _Transport(response(11))
+    runtime = UnifiedRuntime(FastAPI(), store)
+    market.bind_unified(runtime)
+    runtime._capabilities = UnifiedCapabilities(
+        AuditLog(tmp_path / "audit" / "events"), current=runtime._capability_current,
+        alive=runtime._capability_alive, snapshot=store.snapshot,
+        network_resolver=lambda host, port: (PUBLIC_IP,), network_transport=vendor,
+    )
+    keys, _ = _key_store(tmp_path)
+    try:
+        await runtime.start()
+        own, = plugin_sources(source)
+        keys.save(own.id, "apiKey", KEY)
+        market.import_index(index.output.read_bytes(), marketplace_id=MARKET)
+        staged = market.prepare(BOARD, version="0.1.0", artifact_bytes=release.package.read_bytes())
+        market.apply(BOARD)
+        trial = market.begin_unified_activation(BOARD, staged["unifiedApproval"])
+        await runtime.observe_marketplace(BOARD, pkg.sha256, trial["generation"])
+        ext = runtime.providers.extensions
+        _, pending = await ext.discovery()
+        assert pending[0]["reason"] == "SERVICE_UNAVAILABLE"
+        with pytest.raises(ExtensionError, match="SERVICE_UNAVAILABLE"):
+            await ext.services.review(decision(pending[0]))
+        market.finish_unified_activation(BOARD, trial["generation"], healthy=True, detail="observed")
+        await runtime.reconcile()
+        items, links = await ext.discovery()
+        assert links[0]["provider"]["publisherKeyId"] == publisher.pin()["keyId"]
+        assert links[0]["consumer"]["publisherId"] == PUBLISHER
+        assert {(item["pluginId"], item["id"]) for item in items} == {
+            (source, "social"), (source, "mentions"), (source, "sentiment"),
+        }
+        assert not plugin_sources(BOARD) and not vendor.requests
+        await ext.services.review(decision(links[0]))
+        items = await ext.catalog()
+        via, direct = read(items), read(items, source)
+        assert not plugin_sources(BOARD)
+        answer = await ext.query(via)
+        assert answer["result"]["observations"][0]["values"] == {"mentions": 11}
+        assert len(vendor.requests) == 1 and KEY not in json.dumps(answer)
+        assert dict(vendor.requests[0].headers)["authorization"] == "Bearer " + KEY
+
+        market.set_session_access(False, market.status()["accessId"])
+        with pytest.raises(ExtensionError):
+            await ext.query(via)
+        await runtime.reconcile()
+        assert BOARD not in runtime.packages and source in runtime.packages
+        assert (await ext.query(direct))["result"]["observations"][0]["values"]["mentions"] == 11
+        market.set_session_access(True, market.status()["accessId"])
+        await runtime.reconcile()
+        _, links = await ext.discovery()
+        assert not links[0]["approved"]
+        await ext.services.review(decision(links[0]))
+        via = read(await ext.catalog())
+        store.revoke_local(source, expected_revision=store.snapshot()["revision"])
+        with pytest.raises(ExtensionError):
+            await ext.query(via)
+        await runtime.reconcile()
+        items, links = await ext.discovery()
+        assert not items and links[0]["reason"] == "SERVICE_UNAVAILABLE"
+        assert BOARD in runtime.packages and source not in runtime.packages
+        assert not vault.records and not ext._cache and len(vendor.requests) == 1
+    finally:
+        await runtime.stop()
+        credentials.activate(None)

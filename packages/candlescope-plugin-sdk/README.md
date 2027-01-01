@@ -4,6 +4,8 @@
 
 **Chart extensions** · [Add a public event calendar, host-drawn markers, menus and multi-asset heatmaps](docs/presentations.md).
 
+**Shared live fields** · [Declare an export and a pinned request](docs/services.md). The user reviews a link between two installed packages. See the [signed market walkthrough](../../docs/PLUGIN_SERVICES_MARKET_zh.md) for publishing and withdrawal.
+
 **Live chart extensions** · [Build a scalar series provider or a native indicator](docs/live-studies.md)
 
 **Historical decisions** · [Declare release times, corrections and independently verifiable evidence](docs/release-history.md)

@@ -58,14 +58,14 @@ v1 脚本运行时和 Platform v2 生命周期已删除，结果见 §8。
 | `entries` | 1–32 个入口，入口 ID 在包内唯一，共用包版本与安装状态 |
 | `dependencies` | 其他插件 ID → 精确版本；最多 32 个，不允许自依赖 |
 | `permissions` | 最多 64 个唯一的版本化 capability ID；仅为声明，不产生权限句柄。版本 2 里可写成 `{"id", "scope"}` 带范围 |
-| `contributions` | 仅版本 2，最多 16 个 `{id, kind, entryId, configuration}`，目标必须是同包的 sidecar。支持 `symbol-provider/2`、`market-data-provider/2` 和 [#1038 的实时序列与指标](PLUGIN_LIVE_STUDIES_zh.md) |
+| `contributions` | 仅版本 2，最多 16 个 `{id, kind, entryId, configuration}`。类型决定可用的同包入口。包括 `symbol-provider/2`、`market-data-provider/2`、[实时序列与指标](PLUGIN_LIVE_STUDIES_zh.md)、[事件与面板](PLUGIN_PRESENTATIONS_zh.md)和[跨包共享](PLUGIN_SERVICES_MARKET_zh.md) |
 
 版本 2 的包在审核里列出请求的权限和提供的贡献。激活确认要写出它们的摘要
 （`<trust>:<包摘要>:capabilities:<摘要>`），所以没有展示过它们的客户端无法授予。
 只有这份确认能建出激活记录，记录里的包摘要钉住了确认的内容，所以授权只属于这条
 记录的包摘要和代次（ADR-PLUGIN-001 P3），记录本身不加字段：旧版本读同一份 registry，
 只把它解析不了的包标为失败。停用、卸载或升级写出新代次，旧授权随之失效，再次启用要
-重新确认。市场包仍只接受 `chart.compute/1`。
+重新确认。没有贡献的市场包仍保留原有的 `chart.compute/1` 范围。带有公共扩展贡献的市场包必须满足下方更窄的权限限制。
 
 版本 2 的包可以激活（ADR-PLUGIN-001 P3）：
 
@@ -129,6 +129,8 @@ data 在通过各自内容验证和权限/隔离检查后才能使用。未知�
 转换器或旧安装器运行。数据主题与布局的内容验证也必须保留。
 
 ### 依赖预检
+
+普通 `dependencies` 是强制依赖。[P6 的 `series-import/1`](PLUGIN_SERVICES_MARKET_zh.md) 另外声明可选数据源。提供者存在且版本匹配时，引用参与同一激活顺序和环路检查。缺少可选来源或授权时只影响依赖它的贡献。独立发布者预览包不能替代强制依赖。
 
 `activation_order()` 的输入是**变更后的完整拟启用集合**，不是单个新插件。
 同一 ID 不能出现两个版本；缺失依赖、精确版本不符、循环和超限集合在启动任何
@@ -235,6 +237,8 @@ generation 由唯一 owner 持久分配；重启中断恢复、重新启用、�
 父 #182 保持开放，直到只有一套生命周期、Pine 原生适配、可信接管与独立恢复均合格。
 
 ### 统一市场包
+
+[公共扩展 P6](PLUGIN_SERVICES_MARKET_zh.md) 增加市场的会话开关和离线导入。受限的序列、指标、展示和共享贡献必须无权限、无权限范围、无命令。用户按制品确认具体贡献，试运行完成后才可单独授予共享。ADR-PLUGIN-001 的安装版验收仍独立跟踪。
 
 市场分发统一 `.cspkg` 时，在签名制品中设置
 `packageFormat = "candlescope.unified-bundle/2"`。市场索引 v1 和 v2 均可追加新版；
