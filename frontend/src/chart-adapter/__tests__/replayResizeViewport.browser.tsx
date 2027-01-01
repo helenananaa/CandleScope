@@ -46,6 +46,19 @@ export async function checkReplayResizeViewport() {
     await act(async () => store.applyRange([{ ...rows.at(-1)!, time: (1_800_000_000 + 370 * 60) as KlineBar["time"] }]));
     await settle(); const retained = surface.current!.getVisibleRange()!;
     assert(Math.abs(center(historical.logical!) - center(retained.logical!)) < 0.15, "resize or tick resumed following a historical view");
-    return { status: "PASS", before, split, expanded, historical, retained };
+    // Same-width range events must keep advancing the saved center. A later
+    // split must use the final gesture, even after switching zoom levels.
+    for (const [from, to] of [[80, 150], [115, 155], [180, 220]] as const) {
+      assert(surface.current?.setLinkedVisibleTimeRange({
+        from: Number(rows[from]!.time), to: Number(rows[to]!.time),
+      }), "linked pan or zoom failed");
+      await settle();
+    }
+    const panned = surface.current!.getVisibleRange()!;
+    host.style.width = "820px"; await settle();
+    const resized = surface.current!.getVisibleRange()!;
+    assert(Math.abs(center(panned.logical!) - center(resized.logical!)) < 0.15, "expand used an older linked view");
+    assert(Math.abs(panned.barSpacing! - resized.barSpacing!) < 0.01, "expand changed linked zoom");
+    return { status: "PASS", before, split, expanded, historical, retained, panned, resized };
   } finally { await act(async () => root.unmount()); host.remove(); style.remove(); }
 }

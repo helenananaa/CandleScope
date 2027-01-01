@@ -7,9 +7,15 @@ export interface PaneCrosshairFrameScheduler {
   cancel(frameId: number): void;
 }
 
+interface LegendCrosshair {
+  readonly time: AxisTime;
+  readonly value: MainSeriesCrosshairValue | null;
+}
+
 export interface PaneCrosshairStore {
   getSnapshot(): AxisTime | null;
-  publish(time: AxisTime | null | undefined): void;
+  getLegendSnapshot(): LegendCrosshair | null;
+  publish(time: AxisTime | null | undefined, value?: MainSeriesCrosshairValue | null): void;
   clear(): void;
   subscribe(listener: () => void): () => void;
   dispose(): void;
@@ -47,43 +53,6 @@ function sameMainLegendCrosshairValue(
     && left.volume === right.volume;
 }
 
-/** Own the legend frame across chart replacements and StrictMode effect replays. */
-export function createMainLegendCrosshairPublisher(
-  update: (value: MainSeriesCrosshairValue | null) => void,
-  scheduler: PaneCrosshairFrameScheduler | null = browserFrameScheduler(),
-) {
-  let active = false;
-  let current: MainSeriesCrosshairValue | null = null;
-  let pending: MainSeriesCrosshairValue | null = null;
-  let frame: number | null = null;
-  const flush = () => {
-    frame = null;
-    if (!active || sameMainLegendCrosshairValue(current, pending)) return;
-    current = pending;
-    update(current);
-  };
-  return {
-    activate() {
-      active = true;
-      return () => {
-        // A later surface cleanup publishes null. It must not schedule a new
-        // frame holding the unmounted chart while its window is hidden.
-        active = false;
-        if (frame !== null) scheduler?.cancel(frame);
-        frame = null;
-        pending = null;
-      };
-    },
-    publish(value: MainSeriesCrosshairValue | null) {
-      if (!active) return;
-      pending = value;
-      if (frame !== null || current === value) return;
-      if (scheduler) frame = scheduler.request(flush);
-      else flush();
-    },
-  };
-}
-
 function normalizeTime(time: AxisTime | null | undefined): AxisTime | null {
   if (isOrdinalAxisTime(time)) return time;
   return typeof time === "number" && Number.isFinite(time) ? time : null;
@@ -92,26 +61,31 @@ function normalizeTime(time: AxisTime | null | undefined): AxisTime | null {
 export function createPaneCrosshairStore(
   scheduler: PaneCrosshairFrameScheduler | null = browserFrameScheduler(),
 ): PaneCrosshairStore {
-  let snapshot: AxisTime | null = null;
-  let pendingSnapshot: AxisTime | null = null;
+  // Publish axis identity and the exact projected OHLCV together. Time-only
+  // consumers keep their primitive snapshot even when a bar is corrected.
+  let snapshot: LegendCrosshair | null = null;
+  let pendingSnapshot: LegendCrosshair | null = null;
   let frameId: number | null = null;
   let disposed = false;
   const listeners = new Set<() => void>();
 
   const flush = () => {
     frameId = null;
-    if (disposed || snapshot === pendingSnapshot) return;
+    if (disposed || (snapshot?.time === pendingSnapshot?.time
+      && sameMainLegendCrosshairValue(snapshot?.value ?? null, pendingSnapshot?.value ?? null))) return;
     snapshot = pendingSnapshot;
     for (const listener of listeners) listener();
   };
 
   return {
-    getSnapshot: () => snapshot,
-    publish: (time) => {
+    getSnapshot: () => snapshot?.time ?? null,
+    getLegendSnapshot: () => snapshot,
+    publish: (time, value = null) => {
       if (disposed) return;
       const next = normalizeTime(time);
-      if (pendingSnapshot === next) return;
-      pendingSnapshot = next;
+      if (next === null ? pendingSnapshot === null : pendingSnapshot?.time === next
+        && sameMainLegendCrosshairValue(pendingSnapshot.value, value)) return;
+      pendingSnapshot = next === null ? null : { time: next, value };
       if (listeners.size === 0 || !scheduler) {
         flush();
         return;
@@ -187,7 +161,8 @@ export function createPaneCrosshairStoreLifecycle(
 
   const store: PaneCrosshairStore = {
     getSnapshot: () => activeGeneration?.store.getSnapshot() ?? null,
-    publish: (time) => activeGeneration?.store.publish(time),
+    getLegendSnapshot: () => activeGeneration?.store.getLegendSnapshot() ?? null,
+    publish: (time, value) => activeGeneration?.store.publish(time, value),
     clear: () => activeGeneration?.store.clear(),
     subscribe: (listener) => {
       if (disposed) return () => undefined;

@@ -37,6 +37,26 @@ test("localization formatters resolve public and internal ordinal source time", 
   );
 });
 
+test("drag tooltip follows the source timestamp, locale and chart interval after repeat paints", () => {
+  const previous = getLocale();
+  const time = Date.UTC(2026, 7, 15, 2, 13, 7) / 1000;
+  try {
+    setLocale("zh-CN");
+    const format = buildLocalizationOptions("UTC", "1s").localization!.timeFormatter;
+    const original = format(time);
+    assert.equal(format(time), original);
+    assert.notEqual(format(time + 1), original);
+    assert.equal(format(time), original);
+    setLocale("en-US");
+    const english = format(time);
+    assert.notEqual(english, original);
+    assert.equal(english, buildLocalizationOptions("UTC", "1s").localization!.timeFormatter(time));
+    assert.notEqual(english, buildLocalizationOptions("UTC", "1d").localization!.timeFormatter(time));
+    setLocale("zh-CN");
+    assert.equal(format(time), original);
+  } finally { setLocale(previous); }
+});
+
 test("chart pane forwards the custom tick-label width budget", () => {
   const options = buildChartPaneOptions({
     container: structuralMock<HTMLElement>({

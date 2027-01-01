@@ -1,0 +1,10 @@
+{"tag":"single_pre_1","idle":22.4,"cpu":34.9,"moves":256,"thread":6.262,"klineMessages":1,"drawPixels":20191,"endDrawPixels":20308,"max":56.1,"frames":260,"over50":1}
+{"tag":"single_post_1","idle":22.2,"cpu":30.1,"moves":256,"thread":6.106,"klineMessages":2,"drawPixels":20351,"endDrawPixels":20361,"max":21.5,"frames":260,"over50":0}
+{"tag":"single_post_2","idle":18.6,"cpu":28.3,"moves":256,"thread":6.085,"klineMessages":2,"drawPixels":20345,"endDrawPixels":20342,"max":22.7,"frames":260,"over50":0}
+{"tag":"single_pre_2","idle":24.6,"cpu":36,"moves":256,"thread":6.393,"klineMessages":2,"drawPixels":20355,"endDrawPixels":20353,"max":57.8,"frames":262,"over50":2}
+{"tag":"single_pre_3","idle":24,"cpu":37.6,"moves":256,"thread":6.429,"klineMessages":1,"drawPixels":20337,"endDrawPixels":20351,"max":49.3,"frames":262,"over50":0}
+{"tag":"single_post_3","idle":19.8,"cpu":38.2,"moves":256,"thread":6.091,"klineMessages":2,"drawPixels":7585,"endDrawPixels":7582,"max":20.5,"frames":263,"over50":0}
+{"tag":"single_post_4","idle":18.7,"cpu":31.4,"moves":256,"thread":5.738,"klineMessages":2,"drawPixels":7589,"endDrawPixels":7578,"max":29.2,"frames":261,"over50":0}
+{"tag":"single_pre_4","idle":14.6,"cpu":21.9,"moves":256,"thread":5.465,"klineMessages":1,"drawPixels":7585,"endDrawPixels":7587,"max":51.5,"frames":263,"over50":1}
+{"tag":"single_pre_5","idle":24.7,"cpu":41.5,"moves":256,"thread":7.823,"klineMessages":1,"drawPixels":7582,"endDrawPixels":7585,"max":53.3,"frames":261,"over50":2}
+{"tag":"single_post_5","idle":24.8,"cpu":39.1,"moves":256,"thread":6.097,"klineMessages":0,"drawPixels":7581,"endDrawPixels":7106,"max":20.2,"frames":263,"over50":0}

@@ -26,7 +26,6 @@ import {
 
 interface MainChartLegendProps {
   allowSourceCrosshairFallback: boolean;
-  crosshair: MainSeriesCrosshairValue | null;
   crosshairStore: PaneCrosshairStore;
   lines: readonly IndicatorLine[];
   seriesStore: SeriesWindowView | null;
@@ -134,7 +133,6 @@ function partialSeedNotice(entries: readonly ChartPaneLegendValue[]): string | n
 
 export const MainChartLegend = memo(function MainChartLegend({
   allowSourceCrosshairFallback,
-  crosshair,
   crosshairStore,
   lines,
   seriesStore,
@@ -143,11 +141,13 @@ export const MainChartLegend = memo(function MainChartLegend({
 }: MainChartLegendProps) {
   useLocale();
   const storeVersion = useSeriesStoreVersion(seriesStore, displaySubscription);
-  const crosshairTime = useSyncExternalStore(
+  const position = useSyncExternalStore(
     crosshairStore.subscribe,
-    crosshairStore.getSnapshot,
-    crosshairStore.getSnapshot,
+    crosshairStore.getLegendSnapshot,
+    crosshairStore.getLegendSnapshot,
   );
+  const crosshairTime = position?.time ?? null;
+  const crosshair = position?.value ?? null;
   const latestBar = useMemo(() => {
     void storeVersion;
     return seriesStore?.last() ?? null;

@@ -4,6 +4,7 @@ import type { IndicatorCacheInputSource } from "./indicatorInputBinding.js";
 import { isFrontendScript } from "./frontendScriptContract.js";
 import { indicatorRequestKey } from "./indicatorRequestBroker.js";
 import { indicatorRuntimeAdapter } from "./indicatorRuntimeAdapter.js";
+import { cloneLiveBuiltinResult } from "./liveBuiltinResult.js";
 import {
   buildIndicatorResultCacheKey, cacheIndicatorSnapshot, getCachedIndicatorResult,
   patchCachedIndicatorResult, replaceCachedIndicatorRange, upsertCachedIndicatorLinePoint,
@@ -116,8 +117,9 @@ export class IndicatorResultManager {
     return entry.payload;
   }
 
-  publishCompute(ticket: ReturnType<IndicatorResultManager["captureCompute"]>, payload: IndicatorPayloadEnvelope): IndicatorPayloadEnvelope {
-    const owned = freeze(structuredClone(payload));
+  publishCompute(ticket: ReturnType<IndicatorResultManager["captureCompute"]>, payload: IndicatorPayloadEnvelope,
+    source: "live-builtin" | "standard" = "standard"): IndicatorPayloadEnvelope {
+    const owned = freeze(!ticket && source === "live-builtin" ? cloneLiveBuiltinResult(payload) : structuredClone(payload));
     if (!ticket || this.disposed || payload.ok !== true || !ticket.version.isCurrent()) return owned;
     // Count key storage too: exact OHLCV equality is intentionally not replaced
     // by a digest. Oversized work can execute without becoming resident.

@@ -1,0 +1,737 @@
+[
+  {
+    "tag": "sfull_trace",
+    "dragMs": 3550.4,
+    "perfAlignmentMs": -0.002,
+    "displayMs": 1.9,
+    "displayLayoutMs": 0,
+    "displayRectsMs": 0,
+    "slow": [
+      {
+        "frame": 137,
+        "offset": 1824.9,
+        "gap": 59.6,
+        "brokerSelfMs": 38.6,
+        "keySampleMs": 33.7,
+        "tasks": [
+          [
+            "RunTask",
+            1836.929,
+            45.21
+          ],
+          [
+            "TimerFire",
+            1836.934,
+            45.18
+          ],
+          [
+            "RunTask",
+            1882.207,
+            6.65
+          ],
+          [
+            "RunTask",
+            1822.594,
+            5.4
+          ]
+        ],
+        "self": [
+          "33.7 indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "8.3 (idle)",
+          "4.7 (program)",
+          "4.3 indicators/indicatorRequestBroker.ts:40 request",
+          "2.5 indicators/indicatorComputeRuntime.ts:79 buildIndicatorOhlcvSignature",
+          "1.1 market-data/manager/sharedMarketCache.ts:95 selectedTimes",
+          "0.9 mark"
+        ],
+        "inclusive": [
+          "59.6 (root)",
+          "43.8 indicators/indicatorComputeController.ts",
+          "42.9 indicators/indicatorComputeJobRuntime.ts",
+          "40.3 indicators/indicatorDataManager.ts",
+          "39.6 indicators/indicatorRequestBroker.ts",
+          "8.3 (idle)",
+          "4.7 (program)",
+          "2.5 indicators/indicatorComputeRuntime.ts"
+        ],
+        "sampleStack": [
+          "indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "indicators/indicatorDataManager.ts:115 job",
+          "indicators/indicatorDataManager.ts:114 computeDemand",
+          "indicators/indicatorDataManager.ts:112 options",
+          "indicators/indicatorComputeController.ts:506 -",
+          "indicators/indicatorComputeController.ts:472 execute",
+          "indicators/indicatorComputeJobRuntime.ts:334 -",
+          "(root)"
+        ]
+      },
+      {
+        "frame": 13,
+        "offset": 153.7,
+        "gap": 50.1,
+        "brokerSelfMs": 36.9,
+        "keySampleMs": 31.7,
+        "tasks": [
+          [
+            "RunTask",
+            158.003,
+            43.35
+          ],
+          [
+            "TimerFire",
+            158.006,
+            43.33
+          ],
+          [
+            "RunTask",
+            201.459,
+            6.74
+          ],
+          [
+            "RunTask",
+            151.452,
+            6.46
+          ],
+          [
+            "FireAnimationFrame",
+            153.712,
+            2.23
+          ],
+          [
+            "FunctionCall",
+            153.714,
+            2.12
+          ]
+        ],
+        "self": [
+          "31.7 indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "5.4 (program)",
+          "5.2 indicators/indicatorRequestBroker.ts:40 request",
+          "2.1 indicators/indicatorComputeRuntime.ts:79 buildIndicatorOhlcvSignature",
+          "1.2 (garbage collector)",
+          "1.1 lightweight-charts.production.mjs:7 Kn",
+          "0.9 mark"
+        ],
+        "inclusive": [
+          "50.1 (root)",
+          "41.2 indicators/indicatorComputeController.ts",
+          "40.2 indicators/indicatorComputeJobRuntime.ts",
+          "38.1 indicators/indicatorDataManager.ts",
+          "37.5 indicators/indicatorRequestBroker.ts",
+          "5.4 (program)",
+          "2.3 lightweight-charts.production.mjs",
+          "2.1 indicators/indicatorComputeRuntime.ts"
+        ],
+        "sampleStack": [
+          "indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "indicators/indicatorDataManager.ts:115 job",
+          "indicators/indicatorDataManager.ts:114 computeDemand",
+          "indicators/indicatorDataManager.ts:112 options",
+          "indicators/indicatorComputeController.ts:506 -",
+          "indicators/indicatorComputeController.ts:472 execute",
+          "indicators/indicatorComputeJobRuntime.ts:334 -",
+          "(root)"
+        ]
+      },
+      {
+        "frame": 15,
+        "offset": 211.2,
+        "gap": 27.7,
+        "brokerSelfMs": 0,
+        "keySampleMs": 0,
+        "tasks": [
+          [
+            "RunTask",
+            234.712,
+            12.56
+          ],
+          [
+            "RunTask",
+            219.329,
+            10.12
+          ],
+          [
+            "RunTask",
+            209.244,
+            10.05
+          ],
+          [
+            "TimerFire",
+            219.331,
+            8.04
+          ],
+          [
+            "RunTask",
+            229.509,
+            5.19
+          ],
+          [
+            "FunctionCall",
+            229.544,
+            5.06
+          ],
+          [
+            "EventDispatch",
+            235.608,
+            2.06
+          ]
+        ],
+        "self": [
+          "11.2 (program)",
+          "3.1 indicators/indicatorResultManager.ts:119 publishCompute",
+          "2.1 (idle)",
+          "1.1 app-control/commandSchema.ts:8 invalid",
+          "1 drawings/DrawingObjectList.tsx:144 DrawingObjectList",
+          "1 indicators/indicatorResultCacheStore.ts:162 normalizeContext",
+          "1 indicators/indicatorPayloadRuntime.ts:592 withIndicatorId"
+        ],
+        "inclusive": [
+          "27.6 (root)",
+          "11.2 (program)",
+          "7.3 indicators/indicatorDataManager.ts",
+          "4.7 react-dom-client.production.js",
+          "4.7 indicators/indicatorResultManager.ts",
+          "4.3 scheduler.production.js",
+          "2.6 indicators/indicatorComputeController.ts",
+          "2.6 indicators/indicatorComputeJobRuntime.ts"
+        ]
+      },
+      {
+        "frame": 33,
+        "offset": 463.4,
+        "gap": 26.8,
+        "brokerSelfMs": 0,
+        "keySampleMs": 0,
+        "tasks": [
+          [
+            "RunTask",
+            474.636,
+            14.46
+          ],
+          [
+            "RunTask",
+            489.14,
+            5.3
+          ],
+          [
+            "RunTask",
+            462.476,
+            4.58
+          ],
+          [
+            "RunTask",
+            471.417,
+            3.2
+          ],
+          [
+            "MinorGC",
+            483.855,
+            2.29
+          ],
+          [
+            "FireAnimationFrame",
+            490.198,
+            2.09
+          ],
+          [
+            "FireAnimationFrame",
+            463.478,
+            2.09
+          ],
+          [
+            "FunctionCall",
+            463.48,
+            2.02
+          ],
+          [
+            "FunctionCall",
+            490.201,
+            2
+          ]
+        ],
+        "self": [
+          "9.3 (program)",
+          "3.8 indicators/indicatorResultManager.ts:119 publishCompute",
+          "2.8 indicators/indicatorResultManager.ts:34 freeze",
+          "2.1 (garbage collector)",
+          "2 indicators/indicatorResultCacheStore.ts:117 cloneAndFreeze",
+          "1.1 (idle)",
+          "1.1 indicators/indicatorContracts.ts:270 parseIndicatorValuePoint"
+        ],
+        "inclusive": [
+          "26.8 (root)",
+          "10.9 indicators/indicatorDataManager.ts",
+          "10.3 indicators/indicatorResultManager.ts",
+          "9.3 (program)",
+          "4 indicators/indicatorComputeController.ts",
+          "3.7 indicators/indicatorComputeJobRuntime.ts",
+          "2.5 indicators/indicatorResultCacheStore.ts",
+          "2.1 lightweight-charts.production.mjs"
+        ]
+      },
+      {
+        "frame": 157,
+        "offset": 2132,
+        "gap": 19.1,
+        "brokerSelfMs": 0,
+        "keySampleMs": 0,
+        "tasks": [
+          [
+            "RunTask",
+            2148.953,
+            12.56
+          ],
+          [
+            "RunTask",
+            2129.56,
+            11.38
+          ],
+          [
+            "RunTask",
+            2141.321,
+            7.25
+          ],
+          [
+            "FunctionCall",
+            2141.343,
+            7.16
+          ],
+          [
+            "FireAnimationFrame",
+            2133.022,
+            4.09
+          ],
+          [
+            "FunctionCall",
+            2133.024,
+            4.02
+          ]
+        ],
+        "self": [
+          "6.1 (program)",
+          "1.4 set font",
+          "1 app-control/commandSchema.ts:8 invalid",
+          "1 chart-adapter/chartSeriesData.ts:148 filterEntriesByTime",
+          "1 chart-adapter/chartSeriesData.ts:80 normalizedHistogramPoint",
+          "1 lightweight-charts.production.mjs:7 Yo",
+          "0.9 react-dom-client.production.js:13577 updateProperties"
+        ],
+        "inclusive": [
+          "18.6 (root)",
+          "7.5 react-dom-client.production.js",
+          "6.8 scheduler.production.js",
+          "6.1 (program)",
+          "4.9 lightweight-charts.production.mjs",
+          "3.6 react.production.js",
+          "3.5 components/SingleChartPanes.tsx",
+          "2.6 chart-adapter/chartSeriesData.ts"
+        ]
+      }
+    ]
+  },
+  {
+    "tag": "quad_trace",
+    "dragMs": 4788.5,
+    "perfAlignmentMs": -0.054,
+    "displayMs": 175.3,
+    "displayLayoutMs": 162.8,
+    "displayRectsMs": 65.4,
+    "example": [
+      "getClientRects",
+      "canvas-element-bitmap-size.mjs:162 e._invalidateBitmapSize",
+      "canvas-element-bitmap-size.mjs:68 e.resizeCanvasElement",
+      "lightweight-charts.production.mjs:7 dm",
+      "lightweight-charts.production.mjs:7 Mg",
+      "lightweight-charts.production.mjs:7 ng",
+      "lightweight-charts.production.mjs:7 Sg",
+      "lightweight-charts.production.mjs:7 lg",
+      "lightweight-charts.production.mjs:7 sg",
+      "lightweight-charts.production.mjs:7 resize",
+      "chart-adapter/paneManager.ts:116 materializePaneLayout",
+      "components/SingleChartPanes.tsx:2115 -",
+      "components/SingleChartPanes.tsx:4519 -",
+      "market-data/chartDisplaySubscription.ts:38 -",
+      "market-data/chartWorkScheduler.ts:449 flushFrames",
+      "market-data/chartWorkScheduler.ts:439 -",
+      "shared/displayFrame.ts:22 -",
+      "(root)"
+    ],
+    "slow": [
+      {
+        "frame": 135,
+        "offset": 2894.6,
+        "gap": 85,
+        "brokerSelfMs": 53.6,
+        "keySampleMs": 46.2,
+        "tasks": [
+          [
+            "RunTask",
+            2912.54,
+            49.04
+          ],
+          [
+            "TimerFire",
+            2912.544,
+            49
+          ],
+          [
+            "RunTask",
+            2892.368,
+            20.12
+          ],
+          [
+            "RunTask",
+            2961.939,
+            15.26
+          ],
+          [
+            "TimerFire",
+            2961.941,
+            15.23
+          ],
+          [
+            "RunTask",
+            2977.318,
+            12.02
+          ],
+          [
+            "FireAnimationFrame",
+            2901.326,
+            2.84
+          ],
+          [
+            "FunctionCall",
+            2901.328,
+            2.74
+          ],
+          [
+            "FireAnimationFrame",
+            2898.826,
+            2.2
+          ]
+        ],
+        "self": [
+          "46.2 indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "16.5 (program)",
+          "6.4 indicators/indicatorRequestBroker.ts:40 request",
+          "2.1 indicators/indicatorComputeRuntime.ts:79 buildIndicatorOhlcvSignature",
+          "2.1 market-data/manager/sharedMarketCache.ts:289 read",
+          "1.8 set font",
+          "1.5 indicators/indicatorInputBinding.ts:40 captureProvided"
+        ],
+        "inclusive": [
+          "85 (root)",
+          "61.6 indicators/indicatorComputeController.ts",
+          "61.3 indicators/indicatorComputeJobRuntime.ts",
+          "57.9 indicators/indicatorDataManager.ts",
+          "54.6 indicators/indicatorRequestBroker.ts",
+          "16.5 (program)",
+          "5.5 lightweight-charts.production.mjs",
+          "3.6 indicators/indicatorInputBinding.ts"
+        ],
+        "sampleStack": [
+          "indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "indicators/indicatorDataManager.ts:115 job",
+          "indicators/indicatorDataManager.ts:114 computeDemand",
+          "indicators/indicatorDataManager.ts:112 options",
+          "indicators/indicatorComputeController.ts:506 -",
+          "indicators/indicatorComputeController.ts:472 execute",
+          "indicators/indicatorComputeJobRuntime.ts:334 -",
+          "(root)"
+        ]
+      },
+      {
+        "frame": 197,
+        "offset": 4347.8,
+        "gap": 61.4,
+        "brokerSelfMs": 0,
+        "keySampleMs": 0,
+        "tasks": [
+          [
+            "RunTask",
+            4342.565,
+            62.02
+          ],
+          [
+            "RunTask",
+            4406.526,
+            43.41
+          ],
+          [
+            "FireAnimationFrame",
+            4365.268,
+            23.59
+          ],
+          [
+            "FunctionCall",
+            4365.275,
+            23.02
+          ],
+          [
+            "FireAnimationFrame",
+            4354.703,
+            5.34
+          ],
+          [
+            "FireAnimationFrame",
+            4360.04,
+            5.23
+          ],
+          [
+            "FunctionCall",
+            4360.094,
+            5.1
+          ],
+          [
+            "FunctionCall",
+            4354.84,
+            4.7
+          ],
+          [
+            "FireAnimationFrame",
+            4389.158,
+            3.5
+          ]
+        ],
+        "self": [
+          "20.2 (program)",
+          "7.2 getClientRects",
+          "3.1 order-book/OrderBookDock.tsx:203 -",
+          "3.1 set font",
+          "2.5 chart-adapter/drawingFrameSnapshot.ts:438 drawingFrameRevisionsEqual",
+          "2.2 getBoundingClientRect",
+          "2.1 fillText"
+        ],
+        "inclusive": [
+          "61.6 (root)",
+          "27.6 lightweight-charts.production.mjs",
+          "22.4 components/SingleChartPanes.tsx",
+          "22 market-data/chartDisplaySubscription.ts",
+          "22 market-data/chartWorkScheduler.ts",
+          "22 shared/displayFrame.ts",
+          "20.2 (program)",
+          "17.6 chart-adapter/paneManager.ts"
+        ]
+      },
+      {
+        "frame": 137,
+        "offset": 2993,
+        "gap": 58.5,
+        "brokerSelfMs": 12.7,
+        "keySampleMs": 11.7,
+        "tasks": [
+          [
+            "RunTask",
+            2990.198,
+            24.27
+          ],
+          [
+            "RunTask",
+            3046.382,
+            22.56
+          ],
+          [
+            "RunTask",
+            3014.532,
+            15.86
+          ],
+          [
+            "TimerFire",
+            3014.539,
+            15.82
+          ],
+          [
+            "RunTask",
+            3030.398,
+            14.36
+          ],
+          [
+            "TimerFire",
+            3030.405,
+            11.79
+          ],
+          [
+            "FireAnimationFrame",
+            2999.636,
+            4.84
+          ],
+          [
+            "FunctionCall",
+            2999.639,
+            4.7
+          ],
+          [
+            "EventDispatch",
+            3047.904,
+            3.41
+          ]
+        ],
+        "self": [
+          "19.8 (program)",
+          "11.7 indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "3.2 indicators/indicatorInputRanges.ts:24 isCurrent",
+          "2.7 fetch",
+          "2.3 (idle)",
+          "2.1 market-data/manager/sharedMarketCache.ts:289 read",
+          "1.5 (garbage collector)"
+        ],
+        "inclusive": [
+          "58.4 (root)",
+          "24.3 indicators/indicatorDataManager.ts",
+          "21.2 indicators/indicatorComputeController.ts",
+          "20.9 indicators/indicatorComputeJobRuntime.ts",
+          "19.8 (program)",
+          "16.5 indicators/indicatorRequestBroker.ts",
+          "8.2 lightweight-charts.production.mjs",
+          "5.3 indicators/indicatorInputRanges.ts"
+        ],
+        "sampleStack": [
+          "indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "indicators/indicatorDataManager.ts:115 job",
+          "indicators/indicatorDataManager.ts:114 computeDemand",
+          "indicators/indicatorDataManager.ts:112 options",
+          "indicators/indicatorComputeController.ts:506 -",
+          "indicators/indicatorComputeController.ts:472 execute",
+          "indicators/indicatorComputeJobRuntime.ts:334 -",
+          "(root)"
+        ]
+      },
+      {
+        "frame": 38,
+        "offset": 742.1,
+        "gap": 57.9,
+        "brokerSelfMs": 39,
+        "keySampleMs": 34.8,
+        "tasks": [
+          [
+            "RunTask",
+            750.912,
+            46.93
+          ],
+          [
+            "TimerFire",
+            750.913,
+            46.9
+          ],
+          [
+            "RunTask",
+            740.287,
+            10.27
+          ],
+          [
+            "RunTask",
+            797.857,
+            6.57
+          ]
+        ],
+        "self": [
+          "34.8 indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "7.1 (program)",
+          "4.3 indicators/indicatorRequestBroker.ts:40 request",
+          "2.1 indicators/indicatorComputeRuntime.ts:79 buildIndicatorOhlcvSignature",
+          "2.1 (garbage collector)",
+          "1.4 lightweight-charts.production.mjs:7 dn",
+          "1.1 structuredClone"
+        ],
+        "inclusive": [
+          "57.9 (root)",
+          "44.4 indicators/indicatorComputeController.ts",
+          "43.8 indicators/indicatorComputeJobRuntime.ts",
+          "41.3 indicators/indicatorDataManager.ts",
+          "40.1 indicators/indicatorRequestBroker.ts",
+          "7.1 (program)",
+          "3.3 lightweight-charts.production.mjs",
+          "2.1 indicators/indicatorComputeRuntime.ts"
+        ],
+        "sampleStack": [
+          "indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "indicators/indicatorDataManager.ts:115 job",
+          "indicators/indicatorDataManager.ts:114 computeDemand",
+          "indicators/indicatorDataManager.ts:112 options",
+          "indicators/indicatorComputeController.ts:506 -",
+          "indicators/indicatorComputeController.ts:472 execute",
+          "indicators/indicatorComputeJobRuntime.ts:334 -",
+          "(root)"
+        ]
+      },
+      {
+        "frame": 43,
+        "offset": 899.8,
+        "gap": 52.7,
+        "brokerSelfMs": 26.2,
+        "keySampleMs": 23.9,
+        "tasks": [
+          [
+            "RunTask",
+            896.187,
+            18.02
+          ],
+          [
+            "RunTask",
+            914.264,
+            17.47
+          ],
+          [
+            "TimerFire",
+            914.268,
+            17.44
+          ],
+          [
+            "RunTask",
+            931.765,
+            15.11
+          ],
+          [
+            "TimerFire",
+            931.769,
+            15.08
+          ],
+          [
+            "RunTask",
+            950.341,
+            11.38
+          ],
+          [
+            "RunTask",
+            947.208,
+            3.05
+          ],
+          [
+            "FunctionCall",
+            947.242,
+            2.93
+          ]
+        ],
+        "self": [
+          "23.9 indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "14.3 (program)",
+          "2.3 indicators/indicatorRequestBroker.ts:40 request",
+          "1.5 mark",
+          "1.4 (garbage collector)",
+          "1.2 lightweight-charts.production.mjs:7 lr",
+          "1.1 market-data/manager/sharedMarketCache.ts:289 read"
+        ],
+        "inclusive": [
+          "52.7 (root)",
+          "29.6 indicators/indicatorComputeController.ts",
+          "28.8 indicators/indicatorComputeJobRuntime.ts",
+          "27.3 indicators/indicatorDataManager.ts",
+          "26.2 indicators/indicatorRequestBroker.ts",
+          "14.3 (program)",
+          "4.5 lightweight-charts.production.mjs",
+          "2.9 react-dom-client.production.js"
+        ],
+        "sampleStack": [
+          "indicators/indicatorRequestBroker.ts:2 indicatorRequestKey",
+          "indicators/indicatorDataManager.ts:115 job",
+          "indicators/indicatorDataManager.ts:114 computeDemand",
+          "indicators/indicatorDataManager.ts:112 options",
+          "indicators/indicatorComputeController.ts:506 -",
+          "indicators/indicatorComputeController.ts:472 execute",
+          "indicators/indicatorComputeJobRuntime.ts:334 -",
+          "(root)"
+        ]
+      }
+    ]
+  }
+]

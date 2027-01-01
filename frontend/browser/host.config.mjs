@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { readFileSync, mkdirSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { candlestickBordersPlugin } from '../scripts/vite-candlestick-borders.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const frontend = resolve(here, '..')
@@ -72,6 +73,7 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    candlestickBordersPlugin(),
     {
       name: 'browser-python-host',
       transformIndexHtml: {

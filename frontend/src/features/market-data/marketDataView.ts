@@ -27,13 +27,18 @@ interface ChartDisplayStateOptions {
   marketType?: string;
 }
 
+// The price display has a fixed locale. Reuse one formatter across all
+// linked OHLC legends, including their accessible descriptions.
+let priceFormatter: Intl.NumberFormat | undefined;
+
 export function formatPrice(price: number | null | undefined): string {
   if (price == null) return "--";
   if (price >= 1000) {
-    return price.toLocaleString("en-US", {
+    priceFormatter ??= new Intl.NumberFormat("en-US", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+    return priceFormatter.format(price);
   }
   if (price >= 1) return price.toFixed(4);
   if (price !== 0 && Math.abs(price) < 1e-8) return String(price);

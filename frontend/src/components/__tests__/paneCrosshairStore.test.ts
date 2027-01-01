@@ -65,3 +65,33 @@ test("pane crosshair store skips duplicate values and clears synchronously", () 
   assert.equal(store.getSnapshot(), null);
   assert.equal(notifications, 2);
 });
+
+test("main legend publishes axis and corrected volume atomically, including same-time bricks", () => {
+  const frames = controlledScheduler();
+  const store = createPaneCrosshairStore(frames.scheduler);
+  const first = { order: 1, sourceTime: 60, sourceOrdinal: 0 };
+  const second = { order: 2, sourceTime: 60, sourceOrdinal: 1 };
+  const value = { time: 60, open: 10, low: 9, high: 12, close: 11, volume: 20 };
+  const seen: unknown[] = [];
+  store.subscribe(() => {
+    const legend = store.getLegendSnapshot();
+    assert.equal(legend?.time ?? null, store.getSnapshot());
+    seen.push(legend);
+  });
+  store.publish(first, { ...value, volume: null });
+  store.publish(second, value);
+  frames.flush();
+  store.publish(second, { ...value });
+  assert.equal(frames.pendingCount(), 0);
+  store.publish(second, { ...value, volume: 21 });
+  frames.flush();
+  store.publish(first, { ...value, volume: null });
+  frames.flush();
+  store.publish(second, value);
+  store.clear();
+  frames.flush();
+  assert.deepEqual(seen, [
+    { time: second, value }, { time: second, value: { ...value, volume: 21 } },
+    { time: first, value: { ...value, volume: null } }, null,
+  ]);
+});

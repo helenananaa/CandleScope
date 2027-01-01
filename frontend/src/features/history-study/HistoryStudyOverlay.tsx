@@ -193,7 +193,7 @@ export default function HistoryStudyOverlay({ cellId, revision, workspaceId, lin
         mainOverlayLines={indicators.view.mainOverlayLines} subPanes={indicators.view.subPanes}
         indicatorDrawings={indicators.view.drawings}
         indicatorMarkers={indicators.view.markers} indicatorFills={indicators.view.fills}
-        onCrosshairMove={value => linkCoordinator.publishCrosshair(cellId, typeof value?.time === "number" ? value.time : null)}
+        onCrosshairMove={value => linkCoordinator.scheduleCrosshair(cellId, typeof value?.time === "number" ? value.time : null)}
         onUserViewportRangeChange={linkedViewport}
         indicatorHlines={indicators.view.hlines} indicatorBgcolors={indicators.view.bgcolors} indicatorBarcolors={indicators.view.barcolors} /></ChartErrorBoundary>
     </div><aside className="quick-replay-side" aria-label={t("study.notes")}>

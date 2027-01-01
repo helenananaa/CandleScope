@@ -1,5 +1,11 @@
-import { findNumericDisplayIndexForTimeAnchor, sourceTimeFromAxisTime } from "./axisTime.js";
-import type { LogicalRange } from "./chartRepresentationTypes.js";
+import {
+  findDisplayIndexForAxisAnchor,
+  findNumericDisplayIndexForTimeAnchor,
+  mapSourceTimeRangeToDisplayLogicalRange,
+  sourceTimeFromAxisTime,
+  sourceTimeRangeFromDisplayRow,
+} from "./axisTime.js";
+import type { DisplayRow, LogicalRange } from "./chartRepresentationTypes.js";
 import { addUtcCalendarMonths, createIntervalTimeline } from "../../utils/intervalTimeline.js";
 
 export interface ViewportTimeRow { readonly time?: unknown }
@@ -29,6 +35,56 @@ function coordinates(rows: readonly ViewportTimeRow[], carriers: readonly Viewpo
   }
   byCarrier.set(carriers, times);
   return times;
+}
+
+// Numeric rows can still represent a wider source bucket. Only point lineage
+// on an immutable, strictly ordered projection admits both binary searches.
+const pointAxes = new WeakMap<readonly ViewportTimeRow[], boolean>();
+function isPointAxis(rows: readonly ViewportTimeRow[]): boolean {
+  const cached = pointAxes.get(rows);
+  if (cached !== undefined) return cached;
+  let previous = -Infinity;
+  for (const row of rows) {
+    const time = row.time;
+    const range = sourceTimeRangeFromDisplayRow(row);
+    if (typeof time !== "number" || !(time > previous) || range?.from !== time || range.to !== time) {
+      pointAxes.set(rows, false);
+      return false;
+    }
+    previous = time;
+  }
+  pointAxes.set(rows, true);
+  return true;
+}
+
+function timeBoundary(times: readonly number[], time: number, edge: "from" | "to"): number {
+  let low = 0, high = times.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (times[middle]! < time || (edge === "to" && times[middle] === time)) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+export function linkedTimeAnchorIndex(rows: readonly DisplayRow[], time: number): number {
+  return isPointAxis(rows)
+    ? findNumericDisplayIndexForTimeAnchor(rows, time)
+    : findDisplayIndexForAxisAnchor(rows, time);
+}
+
+/** Test actual inclusive overlap before extrapolating fractional edges. A range
+ * wholly inside a gap must not move the chart. Reuse the shared carrier index
+ * (including deduplication after appends), falling back for interleaved rows. */
+export function linkedTimeRangeOverlap(
+  rows: readonly DisplayRow[], range: LogicalRange, carriers: readonly ViewportTimeRow[] = EMPTY_ROWS,
+): LogicalRange | null {
+  if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.from > range.to) return null;
+  const times = isPointAxis(rows) && isPointAxis(carriers) ? coordinates(rows, carriers) : null;
+  if (!times) return mapSourceTimeRangeToDisplayLogicalRange(rows, range, carriers);
+  const from = timeBoundary(times, range.from, "from");
+  const to = timeBoundary(times, range.to, "to") - 1;
+  return from <= to ? { from, to } : null;
 }
 
 /** Fractional mapping shared by period handoff, linked views and saved views.
@@ -76,12 +132,7 @@ export function createViewportTimeScale(rows: readonly ViewportTimeRow[], source
       const next = edgeShift(index, 1);
       return next !== null && next > open ? index + (time - open) / (next - open) : null;
     }
-    let low = 0, high = times.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (times[middle]! < time || (edge === "to" && times[middle] === time)) low = middle + 1;
-      else high = middle;
-    }
+    const low = timeBoundary(times, time, edge);
     if (edge === "to" && low > 0 && times[low - 1] === time) return low - 1;
     if (times[low] === time) return low;
     if (low === 0 || low > last) return null;

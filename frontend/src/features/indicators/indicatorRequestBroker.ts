@@ -1,7 +1,35 @@
+function orderedFields(value: object): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)));
+}
+
 /** Exact semantic serialization: never use a lossy digest as an equality proof. */
 export function indicatorRequestKey(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item)
-    ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
+    ? orderedFields(item) : item);
+}
+
+/**
+ * The jobs created by one compute pass share their OHLCV array. Keep only its
+ * canonical JSON field for that synchronous pass. A new tick, correction or
+ * replay step must read the rows again, even if the array itself was reused.
+ */
+export function createIndicatorBatchKey() {
+  const inputs = new WeakMap<readonly unknown[], string>();
+  return <T extends { ohlcv: readonly unknown[] }>(request: T): string => {
+    const fields: string[] = [];
+    for (const [key, value] of Object.entries(orderedFields(request))) {
+      // Serialize each field in its object context, so the existing rules for
+      // escaping, omitted values and nested metadata still apply verbatim.
+      const rows = key === "ohlcv" && Array.isArray(value) ? value : null;
+      let field = rows && inputs.get(rows);
+      if (field == null) {
+        field = indicatorRequestKey({ [key]: value }).slice(1, -1);
+        if (rows) inputs.set(rows, field);
+      }
+      if (field) fields.push(field);
+    }
+    return "{" + fields.join(",") + "}";
+  };
 }
 
 const aborted = () => new DOMException("Indicator demand no longer current", "AbortError");
@@ -37,14 +65,18 @@ export class IndicatorRequestBroker<R, P> {
   private completed = 0;
   constructor(private readonly options: IndicatorRequestBrokerOptions<R, P>) {}
 
-  request(input: { key: string; group: string; request: R; current(): boolean; signal?: AbortSignal | undefined; speculative?: boolean }): Promise<P> {
+  request(
+    input: { key: string; group: string; request: R; current(): boolean; signal?: AbortSignal | undefined; speculative?: boolean },
+    // Take ownership synchronously, only when a new physical entry is needed.
+    cloneRequest: (request: R) => R = structuredClone,
+  ): Promise<P> {
     if (this.disposed || input.signal?.aborted) return Promise.reject(aborted());
     let entry = this.entries.get(input.key);
     if (entry && !entry.current()) { this.finish(entry, undefined, aborted()); entry = undefined; }
     if (!entry) {
       if (!input.current()) return Promise.reject(aborted());
       if (this.entries.size >= (this.options.maxPending ?? 128)) return Promise.reject(new Error("Indicator request budget exceeded"));
-      entry = { key: input.key, group: input.group, request: structuredClone(input.request), current: input.current,
+      entry = { key: input.key, group: input.group, request: cloneRequest(input.request), current: input.current,
         consumers: new Set(), priority: input.speculative ? 1 : 0, batch: null, settled: false };
       this.entries.set(entry.key, entry);
     } else { this.joined += 1; if (!input.speculative) entry.priority = 0; }

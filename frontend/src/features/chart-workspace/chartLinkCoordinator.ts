@@ -129,6 +129,12 @@ export class ChartLinkCoordinator {
   private readonly viewportIssueListeners = new Set<ViewportIssueListener>();
   private readonly viewportStateByScope = new Map<ChartWorkspaceId, WorkspaceViewportState>();
   private publishingCrosshair = false;
+  private pendingCrosshair: {
+    source: ChartCellId;
+    group: ChartLinkGroupId;
+    time: number;
+    frame: number;
+  } | null = null;
   private publishingViewport = false;
   private forwardingRemote = false;
   private workspaceBus: WorkspaceBusClient | null = null;
@@ -159,6 +165,10 @@ export class ChartLinkCoordinator {
     document: ChartWorkspaceDocument,
     scopeKey: ChartWorkspaceId = this.scopeKey,
   ): void {
+    const pending = this.pendingCrosshair;
+    if (pending && (scopeKey !== this.scopeKey || document.cells[pending.source]?.linkGroupId !== pending.group)) {
+      this.cancelCrosshair();
+    }
     this.document = document;
     this.scopeKey = scopeKey;
     this.studyClocks.updateDocument(document, scopeKey);
@@ -184,6 +194,7 @@ export class ChartLinkCoordinator {
     surface: ChartLinkSurface,
     scopeKey: ChartWorkspaceId = this.scopeKey,
   ): () => void {
+    if (this.pendingCrosshair?.source === cellId) this.cancelCrosshair();
     const registration = { scopeKey, surface };
     this.surfaces.set(cellId, registration);
     const state = this.viewportState(scopeKey);
@@ -201,6 +212,7 @@ export class ChartLinkCoordinator {
     return () => {
       unsubscribeReady();
       if (this.surfaces.get(cellId) !== registration) return;
+      if (this.pendingCrosshair?.source === cellId) this.cancelCrosshair();
       this.surfaces.delete(cellId);
       this.viewportState(scopeKey).deliveredByCell.delete(cellId);
       this.viewportState(scopeKey).readinessGenerationByCell.delete(cellId);
@@ -276,9 +288,10 @@ export class ChartLinkCoordinator {
     sourceCellId: ChartCellId,
     option: LinkOption,
   ): { group: ChartLinkGroupId | null; targets: LinkedTarget[] } {
-    const group = this.sourceGroupForOption(sourceCellId, option);
-    if (group === null) return { group: null, targets: [] };
-    const targets = resolveChartLinkTargetsForChannel(this.document, sourceCellId, option)
+    const route = resolveChartLinkTargetsForChannel(this.document, sourceCellId, option);
+    const group = this.document.cells[sourceCellId]?.linkGroupId;
+    if (!group || !route.length) return { group: null, targets: [] };
+    const targets = route
       .flatMap(({ cellId }) => {
         const registration = this.surfaces.get(cellId);
         return registration?.scopeKey === this.scopeKey
@@ -308,16 +321,55 @@ export class ChartLinkCoordinator {
     }
   }
 
+  private cancelCrosshair(): void {
+    if (this.pendingCrosshair) cancelAnimationFrame(this.pendingCrosshair.frame);
+    this.pendingCrosshair = null;
+  }
+
+  /** Native scroll/zoom can report several intermediate positions in one
+   * frame. Only fan out its final position. Never retain a time across frames:
+   * a peer may have changed its data, cursor or study horizon in between. */
+  scheduleCrosshair(source: ChartCellId, time: number | null): void {
+    if (this.publishingCrosshair || this.forwardingRemote) return;
+    if (this.pendingCrosshair && this.pendingCrosshair.source !== source) this.flushCrosshair(source);
+    if (time === null || !Number.isFinite(time) || typeof requestAnimationFrame !== "function") {
+      // Clears must win even when a closing or hidden window stops painting.
+      this.publishCrosshair(source, time);
+    } else if (this.pendingCrosshair) {
+      this.pendingCrosshair.time = time;
+    } else {
+      const group = this.document.cells[source]?.linkGroupId;
+      if (!group) return;
+      this.pendingCrosshair = { source, group, time, frame: requestAnimationFrame(() => this.flushCrosshair()) };
+    }
+  }
+
+  private flushCrosshair(nextSource?: ChartCellId): void {
+    const pending = this.pendingCrosshair;
+    if (!pending) return;
+    this.cancelCrosshair();
+    // A second chart can become the pointer owner before the first frame.
+    // Never paint the outgoing cursor over the new owner's native cursor.
+    this.deliverCrosshair(pending.source, pending.time, nextSource);
+  }
+
   publishCrosshair(sourceCellId: ChartCellId, time: number | null): void {
     if (this.publishingCrosshair) return;
+    if (this.pendingCrosshair?.source === sourceCellId) this.cancelCrosshair();
+    else this.flushCrosshair(sourceCellId);
+    this.deliverCrosshair(sourceCellId, time);
+  }
+
+  private deliverCrosshair(sourceCellId: ChartCellId, time: number | null, nextSource?: ChartCellId): void {
     const normalizedTime = time === null || Number.isFinite(time) ? time : null;
     const route = this.linkedTargets(sourceCellId, "crosshair");
     if (route.group === null) return;
     this.diagnostics.crosshairPublishes += 1;
-    this.diagnostics.crosshairTargetAttempts += route.targets.length;
     this.publishingCrosshair = true;
     try {
-      for (const { surface } of route.targets) {
+      for (const { cellId, surface } of route.targets) {
+        if (cellId === nextSource) continue;
+        this.diagnostics.crosshairTargetAttempts += 1;
         try {
           if (surface.setLinkedCrosshairTime(normalizedTime)) {
             this.diagnostics.crosshairTargetDeliveries += 1;
@@ -415,6 +467,7 @@ export class ChartLinkCoordinator {
 
   private applyWorkspaceBusEvent(event: WorkspaceBusLinkEvent): void {
     if (event.workspaceId !== this.scopeKey || event.sourceWindowId === this.workspaceBus?.windowId) return;
+    if (event.kind === "crosshair") this.flushCrosshair();
     this.forwardingRemote = true;
     try {
       if (event.kind === "crosshair") {
