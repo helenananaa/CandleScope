@@ -112,7 +112,7 @@ export function ExtensionPreview({ pluginId }: { pluginId: string }) {
     || (link.approved && link.provider?.pluginId === pluginId));
   if (!entries.length && !views.length && !links.length) return null;
   const pending = links.filter(l => l.pluginId === pluginId && !l.approved && !l.reason
-    && (l.request.mode === "live" || l.request.mode === "query"));
+    && ((l.request.mode === "live" && !l.request.additionalModes) || l.request.mode === "query"));
   return <>
     <ReadGroup key={JSON.stringify(pending.map(l => l.reviewId))} links={pending} />
     {links.map(link => <ServiceReview key={link.reviewId} link={link} owner={pluginId} />)}

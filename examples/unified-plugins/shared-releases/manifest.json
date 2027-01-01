@@ -1,0 +1,105 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.shared-releases",
+  "name": "Shared releases",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "entries": [
+    {
+      "id": "archive",
+      "kind": "data",
+      "path": "releases.json"
+    },
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "source.py"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "bulletins",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Public releases · sample",
+        "fields": [
+          {
+            "id": "activity",
+            "unit": "index"
+          }
+        ],
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          }
+        ],
+        "timing": "published",
+        "cacheTtlSeconds": 600,
+        "historyEntry": "archive"
+      }
+    },
+    {
+      "id": "activity",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity · as published",
+        "plot": "line",
+        "color": "#0d9488",
+        "input": {
+          "type": "series",
+          "source": "bulletins",
+          "field": "activity",
+          "maxAgeMs": 2592000000
+        }
+      }
+    },
+    {
+      "id": "public-index",
+      "kind": "series-export/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Share public activity",
+        "mode": "live",
+        "source": "bulletins",
+        "field": "activity",
+        "license": "redistributable",
+        "consumers": [
+          "example.release-desk"
+        ],
+        "assets": [
+          "bitcoin",
+          "ethereum"
+        ],
+        "additionalModes": [
+          "alert",
+          "history"
+        ]
+      }
+    }
+  ]
+}

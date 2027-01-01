@@ -89,7 +89,9 @@ async def exercise(ext, link, commands):
     if mode == "command" and not commands:
         return {**row, "skipped": "EXPLICIT_COMMAND_REQUIRED"}
     decision = {k: link[k] for k in ("pluginId", "id", "reviewId")}
-    await ext.services.review({**decision, "approved": True})
+    await ext.services.review({**decision, "approved": True, **{
+            k: link["request"][k] for k in ("additionalModes",) if k in link["request"]
+        }})
     entries, links = await ext.discovery()
     current = next(r for r in links if r["id"] == link["id"])
     require(current["approved"], "APPROVAL_FAILED")
@@ -131,7 +133,9 @@ async def _upgrade(rt, packages, commands):
     held = [row for row in links if commands or row["request"]["mode"] != "command"]
     for link in held:
         decision = {k: link[k] for k in ("pluginId", "id", "reviewId")}
-        await ext.services.review({**decision, "approved": True})
+        await ext.services.review({**decision, "approved": True, **{
+            k: link["request"][k] for k in ("additionalModes",) if k in link["request"]
+        }})
     _, links = await ext.discovery()
     require(sum(r["approved"] for r in links) == len(held), "APPROVAL_FAILED")
     review = rt.store.review(pkg.sha256)

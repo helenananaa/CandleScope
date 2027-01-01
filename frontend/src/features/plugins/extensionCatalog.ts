@@ -52,7 +52,7 @@ type Entry = {
   id: string;
   instanceId: string;
   credentialRevision: string;
-  modes: ["live"] | ["live", "alert"] | ["live", "alert", "replay", "backtest"];
+  modes: ["live"] | ["live", "alert"] | ["live", "replay", "backtest"] | ["live", "alert", "replay", "backtest"];
 };
 export type { ReleaseArchive } from "./extensionValidation.js";
 export type ReleasePin = { snapshotId: string; approvalId: string };
@@ -133,9 +133,9 @@ export function numericProjections(items: Extension[]) {
     ? Object.values(item.configuration.numericOutputs ?? {}).map(id => item.pluginId + ":" + id) : []));
 }
 
-export function marketSignals(items: Extension[], market: Market): IndicatorEntry[] {
+export function marketSignals(items: Extension[], market: Market, mode: "alert" | "backtest" = "alert"): IndicatorEntry[] {
   return items.filter((entry): entry is IndicatorEntry => {
-    if (entry.kind !== "indicator/1" || !entry.signalId) return false;
+    if (entry.kind !== "indicator/1" || !entry.signalId || !entry.modes.some(m => m === mode)) return false;
     const input = entry.configuration.input;
     return input.type === "series" && items.some(s => s.kind === "series-provider/1"
       && s.pluginId === entry.pluginId && s.id === input.source && s.instanceId === entry.instanceId
@@ -153,7 +153,8 @@ function validEntry(item: unknown): item is Extension {
       && /^sha256:[0-9a-f]{64}$/.test(p.snapshotId) && typeof p.approvalId === "string"
       && /^[0-9a-f]{32}$/.test(p.approvalId)))) return false;
   if (signalId !== undefined && (typeof signalId !== "string" || !/^[a-f0-9]{64}$/.test(signalId))) return false;
-  const modes = history ? ["live", "alert", "replay", "backtest"] : signalId ? ["live", "alert"] : ["live"];
+  const modes = ["live", ...(signalId && item.modes.includes("alert") ? ["alert"] : []),
+    ...(history ? ["replay", "backtest"] : [])];
   if (JSON.stringify(item.modes) !== JSON.stringify(modes)) return false;
   const c = item.configuration;
   // Match the SDK's code-point bound even when a title contains astral characters.
@@ -209,7 +210,8 @@ export function parseExtensions(raw: unknown): Extension[] {
     const source = items.find((entry): entry is SeriesEntry => entry.kind === "series-provider/1"
       && input.type === "series" && item.pluginId === entry.pluginId && entry.id === input.source
       && entry.instanceId === item.instanceId && entry.configuration.fields.some(f => f.id === input.field));
-    if (source?.configuration.timing !== "published" || (!!item.history !== !!source.archive?.approved))
+    if (source?.configuration.timing !== "published" || (!!item.history !== !!source.archive?.approved)
+        || (!item.modes.some(m => m === "alert") && !source.archive?.sharedFrom))
       throw new Error("Invalid release source");
     if (item.history && (item.history.length !== source.archive?.assets.length
       || new Set(item.history.map(p => p.asset)).size !== item.history.length

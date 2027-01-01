@@ -77,7 +77,9 @@ async def change_impact(runtime, plugin_id, *, automatic_version=None):
         for (pid, name), link in ext.services.links.items():
             if link.token and (pid in affected or link.details["request"]["provider"] in affected):
                 users.add(pid + "/" + name)
-        fields = {"ext:" + key for key, signal in ext._live.items() if signal.source.plugin_id in affected}
+        fields = {"ext:" + key for key, signal in ext._live.items()
+                  if signal.source.plugin_id in affected
+                  or (signal.link and signal.link.source.plugin_id in affected)}
         alerts = [str(rule["id"]) for rule in rules if fields.intersection(extension_fields(rule.get("expression")))]
         archives = [pid + "/" + name for pid, name in ext._approved if pid in affected]
         views = _saved_views(runtime, ext, affected)

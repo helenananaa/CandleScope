@@ -43,6 +43,8 @@ class ExtensionRuntime:
         self._persistent = set()
         self._denied = set()
         self._dependencies = {}
+        self._series_dependencies = {}
+        self._ledgers = {}
         self._invoke = invoke
         self._current = current
         self._snapshot = snapshot
@@ -72,25 +74,45 @@ class ExtensionRuntime:
         if package is not None:
             from .signals import _dependency_closure
 
-            signals, archives = compile_signals(contributions, package, packages)
-            if self.decisions and contributions:
-                self._dependencies[package["manifest"].id] = [
-                    d.to_wire() for d in _dependency_closure(package, packages)
-                ]
+            signals, archives, ledgers = compile_signals(contributions, package, packages)
+            pid = package["manifest"].id
+            self._ledgers.update(ledgers)
+            self._series_dependencies[pid] = _dependency_closure(package, packages)
+            self._dependencies[pid] = [d.to_wire() for d in self._series_dependencies[pid]]
             events, summaries, references = compile_presentations(contributions, package, packages)
             self.scanners.register(contributions, package)
             self._events.update(events)
             self._archives.update(summaries)
             self._references.update(references)
             self._archives.update(archives)
-            self._signals.update(signals)
-            for signal in signals.values():
-                self._live[signal.signal_id] = signal
-                for frozen in signal.frozen.values():
-                    self._pins[frozen.snapshot_id] = signal
+            self._publish(signals)
         for item in contributions:
             if item.kind in (SERIES_PROVIDER, INDICATOR) or item.kind in PRESENTATION_KINDS | SERVICE_KINDS:
                 self._items[item.plugin_id, item.id] = item
+
+    def _publish(self, signals):
+        self._signals.update(signals)
+        for signal in signals.values():
+            self._live[signal.signal_id] = signal
+            for frozen in signal.frozen.values():
+                self._pins[frozen.snapshot_id] = signal
+
+    def _unpublish(self, link):
+        for key, signal in list(self._signals.items()):
+            if signal.link is link:
+                del self._signals[key]
+                self._live.pop(signal.signal_id, None)
+                for frozen in signal.frozen.values():
+                    self._pins.pop(frozen.snapshot_id, None)
+
+    def _approval(self, signal):
+        source = signal.link.source if signal.link else signal.source
+        approval = self._approved.get((source.plugin_id, source.id))
+        if approval and signal.link:
+            from candlescope_plugin_sdk.platform_v2 import canonical_sha256
+
+            return canonical_sha256([approval, signal.grant]).split(":")[1][:32]
+        return approval
 
     async def remove(self, plugin_id):
         # Stop accepting work before the first await. No obsolete task may
@@ -100,13 +122,14 @@ class ExtensionRuntime:
                 self._live.pop(signal.signal_id, None)
                 for frozen in signal.frozen.values():
                     self._pins.pop(frozen.snapshot_id, None)
-        for table in (self._items, self._cache, self._reads, self._baselines, self._signals, self._archives, self._approved,
+        for table in (self._ledgers, self._items, self._cache, self._reads, self._baselines, self._signals, self._archives, self._approved,
                       self._events, self._references):
             for key in list(table):
                 if key[0] == plugin_id:
                     del table[key]
         self._persistent.difference_update({k for k in self._persistent if k[0] == plugin_id})
         self._dependencies.pop(plugin_id, None)
+        self._series_dependencies.pop(plugin_id, None)
         tasks = self.services.remove(plugin_id)
         tasks.extend(self.scanners.remove(plugin_id))
         tasks.extend(task for task, (owner, _) in self._running.items() if owner == plugin_id)
@@ -192,13 +215,13 @@ class ExtensionRuntime:
             signal = self._signals.get(key)
             if signal and self._valid(signal, snapshot):
                 extra["signalId"] = signal.signal_id
-                approval = self._approved.get((signal.source.plugin_id, signal.source.id))
+                approval = self._approval(signal)
                 if approval and signal.frozen:
                     extra["history"] = [
                         {"asset": asset, "snapshotId": frozen.snapshot_id, "approvalId": approval}
                         for asset, frozen in signal.frozen.items()
                     ]
-            modes = ["live", *(["alert"] if "signalId" in extra else []),
+            modes = ["live", *(["alert"] if "signalId" in extra and signal.alertable else []),
                      *(["replay", "backtest"] if "history" in extra else [])]
             if item.kind in PRESENTATION_KINDS:
                 source = item
@@ -222,6 +245,14 @@ class ExtensionRuntime:
         return ref is not None and all(self._dependency_current(dep, snapshot) for dep in ref[1])
 
     def _valid(self, signal, snapshot):
+        if signal.link:
+            link = signal.link
+            key = signal.source.plugin_id, signal.source.id
+            if (self.services.links.get(key) is not link or link.token != signal.grant
+                    or self._epoch(link.source) != link.epoch or self._current(link.source, snapshot) is None
+                    or any((snapshot.get(k) or {}).get("pluginId") in (key[0], link.source.plugin_id)
+                           for k in ("marketplaceTrial", "localTrial"))):
+                return False
         return (self._live.get(signal.signal_id) is signal
                 and self._current(signal.source, snapshot) is not None
                 and self._current(signal.indicator, snapshot) is not None
@@ -295,8 +326,7 @@ class ExtensionRuntime:
             raise ExtensionError("EVIDENCE_REQUIRED")
         if snapshot is None:
             snapshot = self._snapshot()
-        key = signal.source.plugin_id, signal.source.id
-        accepted = self._approved.get(key)
+        accepted = self._approval(signal)
         if not accepted or (approval is not None and accepted != approval):
             raise ExtensionError("EVIDENCE_REQUIRED")
         if not self._valid(signal, snapshot):
@@ -314,7 +344,7 @@ class ExtensionRuntime:
         provisional = {(snapshot.get(k) or {}).get("pluginId") for k in ("localTrial", "marketplaceTrial")}
         for field in fields:
             signal = self._live.get(field.removeprefix("ext:"))
-            if signal is None or signal.source.plugin_id in provisional or not self._valid(signal, snapshot):
+            if signal is None or not signal.alertable or signal.source.plugin_id in provisional or not self._valid(signal, snapshot):
                 raise ExtensionError("ACTIVATION_CHANGED")
 
     async def alert_read(self, signal_ids, market: dict, at_ms: int, prior_ms: int | None):
@@ -325,9 +355,9 @@ class ExtensionRuntime:
         batch = []
         for key in signal_ids:
             signal = self._live.get(key)
-            if signal is None or not self._valid(signal, snapshot):
+            if signal is None or not signal.alertable or not self._valid(signal, snapshot):
                 raise ExtensionError("ACTIVATION_CHANGED")
-            batch.append((signal, self._epoch(signal.source)))
+            batch.append((signal, signal.grant or self._epoch(signal.source)))
         try:
             results = await asyncio.gather(*(
                 self._series(signal.source, market, epoch) for signal, epoch in batch
@@ -339,7 +369,7 @@ class ExtensionRuntime:
         snapshot = await asyncio.to_thread(self._snapshot)
         current, previous, scope = {}, {}, []
         for (signal, epoch), result in zip(batch, results):
-            if not self._valid(signal, snapshot) or epoch != self._epoch(signal.source):
+            if not self._valid(signal, snapshot) or epoch != (signal.grant or self._epoch(signal.source)):
                 raise ExtensionError("ACTIVATION_CHANGED")
             if isinstance(result, ExtensionError):
                 raise result

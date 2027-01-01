@@ -74,7 +74,7 @@ async def test_browser_signed_studies(tmp_path, record_property):
 )
 @pytest.mark.usefixtures("signed_plugin_host")
 @pytest.mark.anyio
-@pytest.mark.parametrize("project", ["public-releases", "layered-releases"])
+@pytest.mark.parametrize("project", ["public-releases", "layered-releases", "shared-releases"])
 async def test_browser_release_history(tmp_path, monkeypatch, record_property, project):
     import hashlib
     from tests.test_extension_consumers import training_service
@@ -82,6 +82,13 @@ async def test_browser_release_history(tmp_path, monkeypatch, record_property, p
 
     async with owner(tmp_path) as runtime:
         approve(runtime.store, provider_package(tmp_path, project))
+        if project == "shared-releases":
+            from app.plugins.lifecycle import build_package
+            from tests.plugin_signing_testkit import sign_fixture
+
+            path = tmp_path / "consumer.cspkg"
+            build_package(EXAMPLES / "release-desk", path, signer=sign_fixture)
+            approve(runtime.store, path)
         await runtime.reconcile()
         assert not runtime.errors
         service = await training_service(tmp_path / "replay.db", monkeypatch)

@@ -40,8 +40,11 @@ def validate_scanners(trust, contributions) -> None:
                 or source.kind not in (SERIES_PROVIDER, SERIES_IMPORT)
                 or (source.kind == SERIES_PROVIDER and source.configuration["timing"] != "published")):
             raise ManifestError("scanner needs a published field on the same entry")
-        if "research" in c["modes"] and (source.kind == SERIES_IMPORT or "historyEntry" not in source.configuration):
-            raise ManifestError("research requires a local series archive")
+        if "research" in c["modes"] and (
+            "history" not in source.configuration.get("additionalModes", ()) if source.kind == SERIES_IMPORT
+            else "historyEntry" not in source.configuration
+        ):
+            raise ManifestError("research requires a local series archive or explicit history sharing")
         assets = [_label(value, "asset") for value in _list(c["assets"], "assets", MAX_SCAN_ASSETS)]
         allowed = {b["asset"] for b in source.configuration["bindings"]}
         if len(set(assets)) != len(assets) or not set(assets) <= allowed:

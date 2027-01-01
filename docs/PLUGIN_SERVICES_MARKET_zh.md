@@ -24,9 +24,9 @@
 | --- | --- | --- |
 | 导出 `series-export/1` | `restricted` 包，同一 sidecar 的 `series-provider/1`，`published` 时序，单个已声明字段 | 明确声明 `redistributable`、接收插件 ID 和资产。发布者自行核对数据许可。不能转发导入、档案、任意函数或执行句柄 |
 | 导入 `series-import/1` | `restricted` 包的数据入口，精确提供包 ID、版本、导出 ID、字段、单位和市场映射 | 只能取请求与发布范围相符的值。每一条映射必须完整匹配。没有通配、单位换算、自动联网或自动安装 |
-| 产品消费 | 实时预览、同数据入口的 [P2 指标](PLUGIN_LIVE_STUDIES_zh.md)、[P5 热力图](PLUGIN_PRESENTATIONS_zh.md) 和可选的 [P7 实时扫描](PLUGIN_SCANNERS_zh.md) | 不用于回放、研究历史、回测、告警和订单。[P4 档案授权](PLUGIN_RELEASE_HISTORY_zh.md) 不会传递给导入方 |
+| 产品消费 | 实时预览、同数据入口的 [P2 指标](PLUGIN_LIVE_STUDIES_zh.md)、[P5 热力图](PLUGIN_PRESENTATIONS_zh.md) 和可选的 [P7 实时扫描](PLUGIN_SCANNERS_zh.md) | 旧声明只支持实时用途。另行声明的警报或历史用途见下方 P16。禁止订单执行。[P4 档案授权](PLUGIN_RELEASE_HISTORY_zh.md) 不会传递给导入方 |
 | 市场发布 | 现有统一包验签、安装、观察、回滚、撤销。P6 支持无权限、无命令的受限序列、指标、面板、日历、图层、菜单与共享声明。[P13](PLUGIN_MARKET_UPDATES_zh.md) 增加独立审核的精确权限范围 | 仍需现有平台隔离。原有无贡献包的限制保留。共享本身不授予外网、密钥、交易权限、宿主启动入口或完全信任 |
-| P7 的 `scanner/1` | 已符合上述准入要求的受限包可以声明扫描器。导入方只能声明 `live` | `node-module` 不能通过市场安装。独立 TypeScript 演示另走[本机授权预览](PLUGIN_LOCAL_PUBLISHERS_zh.md) |
+| P7 的 `scanner/1` | 已符合上述准入要求的受限包可以声明扫描器。未申请跨包历史时导入方只能声明 `live` | `node-module` 不能通过市场安装。独立 TypeScript 演示另走[本机授权预览](PLUGIN_LOCAL_PUBLISHERS_zh.md) |
 | 有密钥的来源 | 可按[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)或 P13 市场审核单独批准具备受控网关的来源 | 共享不产生新网关主体。请求只消耗原来源的配额，源凭据变更使共享失效。市场授权与本机来源不共用凭据 |
 | 兼容 | `hostApiVersion: 2` 新增可选贡献，现有清单和强制依赖保持原义。旧宿主拒绝未知类型 | 继续保留旧用户数据。无新安装体系，不复活 Pyne 或旧版执行入口 |
 
@@ -161,3 +161,13 @@ python $tool market-verify withdrawn-2.json --roots roots.json --market-id $mark
 | `funding-board-0.1.1.cspkg` | `79a3999f4283c04275ae4a09eafb79074e68a493407c4bd44a7293f36d51b821` |
 | `funding-rates-0.1.1.cspkg` | `3c86b38fa60dd14314c530b7e729c91b71537a643dddf871a38702e656266bf9` |
 | `funding-board-0.1.2.cspkg` | `e388f036715f79d616d5201a2b27354e0e668fd1796f395f5a07907215679e67` |
+
+## 可选的警报与历史用途
+
+[提供方](../examples/unified-plugins/shared-releases/manifest.json)与[使用方](../examples/unified-plugins/release-desk/manifest.json)是两个独立项目。在 CLI 中按名称使用模板，分别传入对方的插件 ID 作为 `--peer-id`。两者都在字段的共享配置中声明 `"additionalModes": ["alert", "history"]`。只申请一项也可。省略这个字段时权限不变。使用方不能请求对方没有提供的用途。导入方须为具体的市场、资产、字段和单位声明绑定，不能转导出。
+
+1. 在插件中心分别核验签包。在使用方卡片确认该字段列出的实时、收盘警报和历史用途。旧客户端提交的仅实时决定不会启用新用途。
+2. 在提供方单独核对历史档案。确认后使用方才可选择回放、历史扫描和策略。宿主保留双方制品、依赖和档案的证据，给使用方单独签发本次读取标识。过程中不向使用方提供原始档案。
+3. 撤销档案批准后，已批准的实时和警报读取仍可继续。任一方停止共享会关闭整个连接。失效的读取标识不能在重新授权后继续使用。
+
+在单包实验室以外，可用 `lab-pair shared-releases release-desk` 验证当前实时读取。实验室决定不会给真实安装授予历史权限。

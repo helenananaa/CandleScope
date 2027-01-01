@@ -136,3 +136,9 @@ use separate trust paths. P6 market contributions require zero permissions
 and zero commands. A credentialed live source must use an independently
 approved path such as the local publisher preview. Earlier hosts reject
 unknown contributions. Existing manifests need no edits.
+
+## Additional modes (P16)
+
+A series export and import may add `additionalModes`. Accepted values are `["alert"]`, `["history"]` or `["alert", "history"]` in this order. Omission keeps the original live-only behavior. The requested modes must be a subset of the offer. An offer including history needs a published local archive. Only the named field, unit, mapped assets and declared consumers are eligible. Re-export remains forbidden.
+
+The host requires the user's explicit decision naming the requested modes. A legacy approval cannot silently enable them. Alert access permits a local closed-bar signal. History access permits only host projections of independently reviewed public data for replay, research and backtest. It cannot read future revisions, call the exporter for historical values or transfer the provider's archive approval. The scope binds both artifacts and both effective dependency sets. Active reads check both activations. Revoking the service retires the consumer's alert and history. Revoking the archive leaves live and separately granted alert use intact. A history-only request cannot create alerts.

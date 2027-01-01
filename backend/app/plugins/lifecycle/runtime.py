@@ -914,6 +914,11 @@ class UnifiedRuntime:
         self.ready = True
         self.revision = -1
         await self.reconcile()
+        # Recreate previously reviewed read scopes before a headless alert tick.
+        # Discovery is inert and never starts a request, command or subscription.
+        if (self._providers is not None and self.providers.extensions.decisions
+                and self.providers.extensions.decisions.path.exists() and not self.safe_mode):
+            await self.providers.extensions.discovery()
 
         async def watch():
             while self.ready:

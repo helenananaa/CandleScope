@@ -24,6 +24,7 @@ from app.plugins.lifecycle.remembered import scope
 
 from .contract import ExtensionError, market_asset
 from .methods import MethodState
+from .signals import compile_shared, shared_catalog
 
 if TYPE_CHECKING:
     from ...lifecycle.providers import ProviderContribution
@@ -90,6 +91,7 @@ class ServiceLinks:
     def _retire(self, key):
         link = self.links.pop(key, None)
         if link is not None:
+            self.owner._unpublish(link)
             link.revoke()
             return tuple(link.jobs)
         return ()
@@ -127,6 +129,10 @@ class ServiceLinks:
                 protocol, reason = resolve_offer(
                     item.plugin_id, c, provider["version"], offer.configuration, candidate.configuration,
                 )
+                if reason is None and "history" in c.get("additionalModes", ()):
+                    ledgers = host._ledgers.get((c["provider"], candidate.id), {})
+                    if not any(b["asset"] in ledgers for b in c["bindings"]):
+                        reason = "SERVICE_SCOPE"
                 if reason is None:
                     source = candidate
         # A trial may still roll back. It is never a party to a user grant.
@@ -169,7 +175,7 @@ class ServiceLinks:
         return list(rows.values())
 
     def project(self, links, item, wire):
-        """Expose a live-only native projection under the consumer's own stable ID."""
+        """Expose an approved native projection under the consumer's own stable ID."""
         if item.kind in (SERIES_EXPORT, METHOD, METHOD_USE):
             return None
         if item.kind == WORKSPACE:
@@ -181,8 +187,10 @@ class ServiceLinks:
         if not link or not link.token:
             return None
         wire["credentialRevision"] = link.token
-        wire["modes"] = ["live"]
         if item.kind == SERIES_IMPORT:
+            archive = shared_catalog(self.owner, link)
+            if archive:
+                wire["archive"] = archive
             wire["kind"] = SERIES_PROVIDER
             wire["configuration"] = {
                 **imported_series(item.configuration),
@@ -209,14 +217,17 @@ class ServiceLinks:
                     link.token = uuid.uuid4().hex
                     link.review_id = uuid.uuid4().hex
                     link.remembered = True
+                    self.owner._publish(compile_shared(self.owner, link))
             elif link.remembered:
+                self.owner._unpublish(link)
                 link.revoke()
             if choice and link.remembered is None:
                 link.remembered = False
 
-    def _checked(self, body, snapshot):
-        if (not isinstance(body, dict) or set(body) != {"pluginId", "id", "reviewId"}
-                or not all(isinstance(v, str) and 0 < len(v) <= 128 for v in body.values())):
+    def _checked(self, body, snapshot, approving):
+        keys = {"pluginId", "id", "reviewId"}
+        if (not isinstance(body, dict) or set(body) - {"additionalModes"} != keys
+                or not all(isinstance(body[k], str) and 0 < len(body[k]) <= 128 for k in keys)):
             raise ExtensionError("INVALID_TARGET")
         item = self.owner._items.get((body["pluginId"], body["id"]))
         if not item or item.kind not in (SERIES_IMPORT, METHOD_USE):
@@ -226,6 +237,8 @@ class ServiceLinks:
             raise ExtensionError("ACTIVATION_CHANGED")
         if link.details["reason"]:
             raise ExtensionError(link.details["reason"])
+        if approving and body.get("additionalModes") != item.configuration.get("additionalModes"):
+            raise ExtensionError("SERVICE_SCOPE")
         return link
 
     async def review(self, body):
@@ -242,7 +255,7 @@ class ServiceLinks:
         if group and (set(request) != {"items"} or not isinstance(entries, list) or not 1 <= len(entries) <= 16):
             raise ExtensionError("INVALID_TARGET")
         snapshot = await asyncio.to_thread(self.owner._snapshot)
-        links = [self._checked(entry, snapshot) for entry in entries]
+        links = [self._checked(entry, snapshot, approved) for entry in entries]
         if group and (len(set(links)) != len(links) or len({link.request.plugin_id for link in links}) != 1
                       or any(link.request.configuration["mode"] not in ("live", "query")
                              or bool(link.token) == approved for link in links)):
@@ -253,14 +266,16 @@ class ServiceLinks:
                 return {"approved": True}
             await self.owner.persist(choices, remember, snapshot)
             fresh = await asyncio.to_thread(self.owner._snapshot)
-            if [self._checked(entry, fresh) for entry in entries] != links:
+            if [self._checked(entry, fresh, True) for entry in entries] != links:
                 raise ExtensionError("ACTIVATION_CHANGED")
             for link in links:
                 link.token = uuid.uuid4().hex
                 link.review_id = uuid.uuid4().hex
                 link.remembered = remember if link.remembered is not None else None
+                self.owner._publish(compile_shared(self.owner, link))
         else:
             for link in links:
+                self.owner._unpublish(link)
                 link.revoke()
             jobs = [job for link in links for job in link.jobs]
             if jobs:

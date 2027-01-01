@@ -11,7 +11,7 @@ export type ServiceLink = {
   reason: null | "SERVICE_UNAVAILABLE" | "SERVICE_VERSION" | "SERVICE_SCOPE";
   consumer: Party; provider: Party | null;
   request: {
-    title: string; mode: "live"; provider: string; version: string; beforeVersion?: string; service: string;
+    title: string; mode: "live"; additionalModes?: ("alert" | "history")[]; provider: string; version: string; beforeVersion?: string; service: string;
     field: string; unit: string; bindings: (Market & { asset: string })[];
   };
 };
@@ -64,7 +64,9 @@ function valid(value: unknown): value is ServiceLink {
     || !(value.reason === null || value.reason === "SERVICE_VERSION" || value.reason === "SERVICE_SCOPE"
       || value.reason === "SERVICE_UNAVAILABLE") || (value.approved && value.reason !== null)) return false;
   const c = value.request;
-  return record(c) && label(c.title) && c.mode === "live" && name(c.service) && name(c.provider)
+  return record(c) && label(c.title)
+    && (c.additionalModes === undefined || ['["alert"]', '["history"]', '["alert","history"]'].includes(JSON.stringify(c.additionalModes)))
+    && c.mode === "live" && name(c.service) && name(c.provider)
     && c.provider !== value.pluginId && acceptsVersion(c) && name(c.field) && label(c.unit)
     && (value.provider === null || value.provider.pluginId === c.provider)
     && (value.reason !== null || (!!value.provider && acceptsVersion(c, value.provider.version)))

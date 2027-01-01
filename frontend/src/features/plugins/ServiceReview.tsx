@@ -35,6 +35,7 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
     try {
       await unifiedManagementRequest("/extensions/service", {
         pluginId: link.pluginId, id: link.id, reviewId: link.reviewId, approved: !approved,
+        ...(request.mode === "live" && request.additionalModes ? { additionalModes: request.additionalModes } : {}),
         ...(remember && !approved && link.remembered === false ? { remember: true } : {}),
       });
     } catch (cause) {
@@ -57,7 +58,10 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
       ? "unified.method.incompatible" : serviceStatus(link))}</p>
       : <div className="extension-series">
         {request.mode === "live" ? <>
-        <div><bdi>{request.field} · {request.unit}</bdi> · {t("unified.series.liveOnly")}</div>
+        <div><bdi>{request.field} · {request.unit}</bdi> · {request.additionalModes
+            ? [t("workbench.live"), ...(request.additionalModes.includes("alert") ? [t("shell.alerts")] : []),
+              ...(request.additionalModes.includes("history") ? [t("unified.history.title"), t("unified.history.strategy")] : [])].join(" + ")
+            : t("unified.series.liveOnly")}</div>
         <div className="extension-service-bindings">{request.bindings.map(binding =>
           <bdi key={JSON.stringify(binding)}>{binding.exchange} / {binding.marketType} / {binding.symbol} → {binding.asset}</bdi>)}</div>
         </> : <div className="extension-method-schema" dir="ltr">
@@ -72,7 +76,7 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
           <Party party={link.consumer} />
         </details>
         {awaiting && owner === link.pluginId && <Checkbox checked={checked} disabled={busy}
-          label={t(remember ? "unified.consent.read" : request.mode === "live" ? "unified.service.consent" : "unified.method.consent")}
+          label={t(remember || (request.mode === "live" && request.additionalModes) ? "unified.consent.read" : request.mode === "live" ? "unified.service.consent" : "unified.method.consent")}
           onChange={e => setChecked(e.target.checked)} />}
         {link.remembered && <small>{t("unified.consent.remember")}</small>}
         {awaiting && owner === link.pluginId && link.remembered === false &&

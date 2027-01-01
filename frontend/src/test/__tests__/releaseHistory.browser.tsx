@@ -46,6 +46,7 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
   let runtime: IndicatorRuntime;
   let selected = "";
   const layered = fixture.project === "layered-releases";
+  const shared = fixture.project === "shared-releases";
   const line = (index = 0) => runtime.view.subPanes[0]?.lines[index]?.data;
   function Cell({ end, picker }: { end: number; picker: boolean }) {
     const catalog = useExtensionCatalog(true);
@@ -60,6 +61,7 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     const { view, actions } = current;
     return <>
       <div id="preview" className="extension-manager"><ExtensionPreview pluginId={"example." + (fixture.project ?? "public-releases")} /></div>
+      {shared && <div id="shared"><ExtensionPreview pluginId="example.release-desk" /></div>}
       <section id="research">
         <ResearchReleaseInput symbol="BTCUSDT" busy={false} source={{
           kind: "IMPORTED_DATASET", datasetId: "sample", dataEpoch: "test", symbol: "BTCUSDT",
@@ -75,13 +77,25 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     </>;
   }
   const show = (end: number, picker = false) => flushSync(() => root.render(<Cell end={end} picker={picker} />));
-  const review = () => document.querySelector<HTMLButtonElement>(".extension-history button")!;
-  const add = () => document.querySelector<HTMLButtonElement>('[data-indicator-id$=":activity"] .indicator-add-btn');
+  const review = () => document.querySelector<HTMLButtonElement>("#preview .extension-history button")!;
+  const add = () => document.querySelector<HTMLButtonElement>(shared
+    ? '[data-indicator-id*="release-desk:activity"] .indicator-add-btn'
+    : '[data-indicator-id$=":activity"] .indicator-add-btn');
   try {
     const end = fixture.clock.cursorMs;
     show(end);
     await until(() => !!review(), "Archive review unavailable");
-    document.querySelector("summary")!.click();
+    if (shared) {
+      const link = () => document.querySelector<HTMLElement>("#shared [data-series-link]");
+      await until(() => !!link()?.querySelector("input"), "Missing cross-publisher review");
+      if (!link()!.innerText.includes("activity")) throw Error("Shared field missing");
+      link()!.querySelector<HTMLInputElement>("input")!.click();
+      await until(() => !!link()?.querySelector("button:enabled"), "Missing explicit sharing decision");
+      link()!.querySelector<HTMLButtonElement>("button:enabled")!.click();
+      await until(() => link()?.dataset.serviceState === "approved", "Sharing failed");
+      if (document.querySelector("#research select")) throw Error("Shared without historical consent");
+    }
+    document.querySelector("#preview summary")!.click();
     if (!review().disabled) throw new Error("Archive trusted without evidence");
     if (layered && (document.querySelectorAll('[data-history-approved="false"]').length !== 2
       || !document.querySelector('[data-numeric-output="mentions"]')?.textContent?.includes("posts")))
@@ -93,7 +107,8 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     if (layered && document.querySelectorAll('[data-history-approved="true"]').length !== 2)
       throw new Error("Approved output modes not refreshed");
     const selector = document.querySelector<HTMLSelectElement>("#research select")!;
-    selector.selectedIndex = 1;
+    selector.selectedIndex = shared ? Array.from(selector.options).findIndex(o => o.text.includes("example.release-desk")) : 1;
+    if (selector.selectedIndex < 1) throw Error("Shared research source missing");
     selector.dispatchEvent(new Event("change", { bubbles: true }));
     fill(document.querySelector("#research textarea")!, "signal - 55");
     const runButton = document.querySelector<HTMLButtonElement>("#research button")!;

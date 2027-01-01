@@ -21,6 +21,8 @@ TEMPLATES = {
     "paged-activity-ts": ("source.mts",),
     "range-channel": ("channel.py",),
     "metrics-service": ("engine.py",),
+    "shared-releases": ("source.py", "releases.json"),
+    "release-desk": ("data.json",),
     "metrics-desk": ("desk.json",),
     "public-releases": ("source.py", "releases.json"),
     "layered-releases": ("source.py", "releases.json"),
@@ -140,10 +142,10 @@ def run_command(args):
         entry = next(e for e in manifest["entries"] if e["kind"] == "sidecar")
         entry.update(runtime="node-module", path="source.mts")
     if args.peer_id:
-        if args.template == "funding-board":
+        if args.template in ("funding-board", "release-desk"):
             manifest["contributions"][0]["configuration"]["provider"] = args.peer_id
-        elif args.template == "funding-rates":
-            manifest["contributions"][1]["configuration"]["consumers"] = [args.peer_id]
+        elif args.template in ("funding-rates", "shared-releases"):
+            next(c for c in manifest["contributions"] if c["kind"] == "series-export/1")["configuration"]["consumers"] = [args.peer_id]
         elif args.template in ("metrics-service", "metrics-desk"):
             for item in manifest["contributions"]:
                 if item["kind"] == "service-method/1":

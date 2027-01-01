@@ -238,7 +238,7 @@ async def test_only_a_user_reveal_maps_a_shifted_session_to_release_utc(tmp_path
         await service.shutdown(step_timeout=2)
 
 
-async def _replay_product(path, runtime, source, monkeypatch):
+async def _replay_product(path, runtime, source, monkeypatch, *, consumer=None):
     service = await training_service(path, monkeypatch)
     try:
         run = (await service.training.create_run(await training_fixture._request(
@@ -262,7 +262,8 @@ async def _replay_product(path, runtime, source, monkeypatch):
             result = await client.post(url + "/history", json=review(source), headers=headers)
             assert result.status_code == 200, result.text
             indicator = next(row for row in await runtime.providers.extensions.catalog()
-                             if row["id"] in ("score", "activity") and "history" in row)
+                             if row["id"] in ("score", "activity") and "history" in row
+                             and (consumer is None or row["pluginId"] == consumer))
             body = {
                 **{k: indicator["history"][0][k] for k in ("snapshotId", "approvalId")}, "runId": run["run_id"], "sessionId": session,
                 "trackId": "track-1", "dataEpoch": binding["session_data_epoch"], "market": MARKET,

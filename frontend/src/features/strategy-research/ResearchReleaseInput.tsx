@@ -14,7 +14,7 @@ export function ResearchReleaseInput({ symbol, busy, source, onRun }: {
   const [snapshotId, setSnapshotId] = useState("");
   const [expression, setExpression] = useState("");
   const market = { exchange: "local", marketType: "spot", symbol };
-  const signals = marketSignals(catalog.items, market).flatMap(item => catalog.items.flatMap(provider => {
+  const signals = marketSignals(catalog.items, market, "backtest").flatMap(item => catalog.items.flatMap(provider => {
     const resolved = provider.kind === "series-provider/1" ? releaseForMarket(item, provider, market) : null;
     return resolved ? [{ item, ...resolved }] : [];
   }));

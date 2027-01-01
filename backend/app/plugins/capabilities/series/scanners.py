@@ -130,6 +130,10 @@ class Scanners:
             raise ExtensionError("ACTIVATION_CHANGED")
         if source.kind == SERIES_IMPORT:
             host.services.require(source, snapshot, body["credentialRevision"])
+            if body["mode"] == "research":
+                signal = host._signals.get((pid, screen.indicator.id))
+                if not signal or not host._valid(signal, snapshot) or host._approval(signal) != body["approvalId"]:
+                    raise ExtensionError("EVIDENCE_REQUIRED")
         else:
             signal = host._signals.get((pid, screen.indicator.id))
             if (signal is None or not host._valid(signal, snapshot)
@@ -236,7 +240,9 @@ class Scanners:
                 }
                 if research:
                     receipt["fromMs"] = body["fromMs"]
-                    receipt["archiveSha256"] = self.owner._archives[source.plugin_id, source.id]["sha256"]
+                    provider = (self.owner._signals[screen.item.plugin_id, screen.indicator.id].link.source
+                                if source.kind == SERIES_IMPORT else source)
+                    receipt["archiveSha256"] = self.owner._archives[provider.plugin_id, provider.id]["sha256"]
                 # Reproducibility is independent of an approval or restart.
                 # Bind delivery to this instance outside the stable digest.
                 return {**receipt, "receiptId": canonical_sha256(receipt),

@@ -55,6 +55,8 @@ def policy():
         + [f"example.{name}" for name in examples]
         + [
             "example.layered-releases",
+            "example.shared-releases",
+            "example.release-desk",
             "candlescope.aho-corasick",
             "candlescope.hello-command",
             "candlescope.keyed-fx-provider",

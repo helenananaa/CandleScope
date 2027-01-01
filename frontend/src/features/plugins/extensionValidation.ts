@@ -2,7 +2,7 @@ type ReleaseLedger = {
   asset: string; authority: string; basis: "publication" | "observation"; tier: "public"; license: "redistributable";
   count: number; startMs: number; throughMs: number; firstEvidence: string; lastEvidence: string;
 };
-export type ReleaseArchive = { sha256: string; approved: boolean; remembered?: boolean; assets: ReleaseLedger[] };
+export type ReleaseArchive = { sha256: string; approved: boolean; remembered?: boolean; sharedFrom?: string; assets: ReleaseLedger[] };
 
 export const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
@@ -24,6 +24,7 @@ function validLedger(value: unknown): value is ReleaseLedger {
 
 export function validArchive(value: unknown): value is ReleaseArchive {
   return record(value) && typeof value.sha256 === "string" && /^[a-f0-9]{64}$/.test(value.sha256)
+    && (value.sharedFrom === undefined || (name(value.sharedFrom) && value.remembered === undefined))
     && typeof value.approved === "boolean"
     && (value.remembered === undefined || (typeof value.remembered === "boolean" && (!value.remembered || value.approved)))
     && Array.isArray(value.assets)

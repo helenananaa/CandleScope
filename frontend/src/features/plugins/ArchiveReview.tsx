@@ -15,6 +15,9 @@ export function ArchiveReview({ source, time }: { source: SeriesEntry | EventSou
   const [error, setError] = useState("");
   const a = source.archive;
   if (!a) return null;
+  if (a.sharedFrom) return <div className="extension-history">
+    {t("unified.history.title")} · <bdi>{a.sharedFrom}</bdi> · {t(a.approved ? "unified.history.ready" : "unified.history.required")}
+  </div>;
   const matches = digest.trim().toLowerCase() === a.sha256;
   return <details className="extension-history">
     <summary>{t("unified.history.title")} · {a.assets.map(entry => entry.asset).join(", ")}

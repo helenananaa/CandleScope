@@ -28,6 +28,12 @@ class Signal:
     signal_id: str
     dependencies: tuple
     frozen: dict[str, FrozenSignal]
+    link: Any = None
+    grant: str = ""
+
+    @property
+    def alertable(self):
+        return not self.link or "alert" in self.source.configuration["additionalModes"]
 
 
 def _dependency_closure(package, packages):
@@ -67,7 +73,7 @@ def compile_signals(contributions, package, packages):
     sources = {item.id: item for item in contributions
                if item.kind == SERIES_PROVIDER and item.configuration["timing"] == "published"}
     if not sources:
-        return {}, {}
+        return {}, {}, {}
     deps = _dependency_closure(package, packages)
     archives = {}
     ledgers = {}
@@ -108,4 +114,62 @@ def compile_signals(contributions, package, packages):
                     Timeline.build(data["revisions"], spec, archive=data),
                 )
         signals[item.plugin_id, item.id] = Signal(item, source, signal_id, deps, frozen)
-    return signals, archives
+    return signals, archives, {(package["manifest"].id, source): ledgers[source] for source in ledgers}
+
+
+def shared_catalog(host, link):
+    """Metadata for only the assets covered by both signed parties."""
+    request = link.request.configuration
+    if "history" not in request.get("additionalModes", ()):
+        return None
+    provider = link.source
+    key = provider.plugin_id, provider.id
+    archived = host._archives.get(key)
+    if archived:
+        assets = {b["asset"] for b in request["bindings"]}
+        summary = [row for row in archived["assets"] if row["asset"] in assets]
+        if summary:
+            return {"sha256": archived["sha256"], "assets": summary, "approved": key in host._approved,
+                    "sharedFrom": provider.plugin_id}
+    return None
+
+
+def compile_shared(host, link):
+    """No provider invocation. Keep raw evidence in the source owner only."""
+    source = link.request
+    provider = link.source
+    config = source.configuration
+    if not config.get("additionalModes") or not link.token:
+        return {}
+    summary = shared_catalog(host, link)
+    deps = (*host._series_dependencies[source.plugin_id], *host._series_dependencies[provider.plugin_id])
+    artifacts = {key: {k: v for k, v in link.details[key].items() if k != "generation"}
+                 for key in ("provider", "consumer")}
+    signals = {}
+    for key, plot in host._items.items():
+        if plot.plugin_id != source.plugin_id or plot.kind != INDICATOR or "layers" in plot.configuration:
+            continue
+        spec = plot.configuration["input"]
+        if spec.get("source") != source.id or plot.entrypoint_id != source.entrypoint_id:
+            continue
+        profile = {
+            "evaluator": "candlescope.as-of/1", "decision": "bar-open", "timeZone": "UTC",
+            "plugin": artifacts["consumer"], "import": source.id, "export": config["service"],
+            "provider": artifacts["provider"], "source": provider.id,
+            "dependencies": [_artifact(dep) for dep in deps],
+            "indicator": plot.id, "input": spec, "unit": config["unit"], "bindings": config["bindings"],
+        }
+        alert_id = canonical_sha256({**profile, "isolation": [source.isolation_id, provider.isolation_id]}).split(":")[1]
+        frozen = {}
+        if summary:
+            ledgers = host._ledgers[provider.plugin_id, provider.id]
+            for meta in summary["assets"]:
+                asset = meta["asset"]
+                receipt = {**profile, "archive": {**meta, "sha256": summary["sha256"]}}
+                data = ledgers[asset]
+                frozen[asset] = FrozenSignal(
+                    canonical_sha256(receipt), receipt,
+                    Timeline.build(data["revisions"], spec, archive=data),
+                )
+        signals[key] = Signal(plot, source, alert_id, deps, frozen, link, link.token)
+    return signals
