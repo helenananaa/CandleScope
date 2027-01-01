@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { datasetIdentityChanged, defaultExecutionDraft, executionSettingsChanged, restoreExecutionDraft, sameExecutionData } from "./nativeExecutionSettings.js";
+import { datasetIdentityChanged, defaultExecutionDraft, executionSettingsChanged, restoreExecutionDraft, sameExecutionData, sameJson } from "./nativeExecutionSettings.js";
+
+test("draft parameter order and default tape metadata are immaterial, actual changes are not", () => {
+  assert.equal(sameJson({ ZWeight: 2, Window: 12 }, { Window: 12, ZWeight: 2 }), true);
+  assert.equal(sameJson({ x: { b: 2, a: 1 } }, { x: { a: 1, b: 2 } }), true);
+  assert.equal(sameJson({ Window: 12 }, { Window: "12" }), false);
+  assert.equal(sameJson({ Window: 12 }, { Window: 13 }), false);
+  const data = { symbol: "BTCUSDT", events: [{ time_ms: 1 }, { time_ms: 2 }] };
+  const saved = { ...data, provenance: {}, exchange: null, market_type: null };
+  assert.equal(sameExecutionData(data, saved), true);
+  assert.equal(sameExecutionData(data, { ...saved, exchange: "binance" }), false);
+  assert.equal(sameExecutionData(data, { ...saved, market_type: "spot" }), false);
+  assert.equal(sameExecutionData(data, { ...saved, events: data.events.slice().reverse() }), false);
+});
 
 test("cost selection survives drafts and changes mark a prior report stale", () => {
   const draft = { ...defaultExecutionDraft(), costSensitivityMode: "SKIP" as const };
@@ -38,7 +51,7 @@ test("each changed execution setting invalidates the old host report", () => {
   assert.equal(executionSettingsChanged(config, current, true), false);
   for (const field of ["initial_balance", "slippage_bps", "taker_fee_bps", "price_tick"] as const) {
     assert.equal(executionSettingsChanged(config, { ...current,
-      hostSettings: { ...current.hostSettings, [field]: current.hostSettings[field] + 1 } }, true), true, field);
+      hostSettings: { ...current.hostSettings, [field]: (current.hostSettings[field] ?? 0) + 1 } }, true), true, field);
   }
   assert.equal(executionSettingsChanged(config, { ...current, fidelity: "BAR_APPROX" }, true), true);
   assert.equal(executionSettingsChanged(config, { ...current, fillRecalculation: false }, true), true);

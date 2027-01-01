@@ -9,7 +9,7 @@ import { performanceDisplay, sideName, tone, type PerformanceDisplay } from "./p
 import { DrawdownChart, ProfitDistribution } from "./PerformanceCharts.js";
 import { MonthlyReturns } from "./MonthlyReturns.js";
 import type { RunResult } from "./runResult.js";
-import { tradeDuration } from "./tradeReviewModel.js";
+import { tradeDuration, tradeFee } from "./tradeReviewModel.js";
 import type { ReportNavigation } from "./useReportNavigation.js";
 
 type Stats = ReturnType<typeof compareSides>;
@@ -53,7 +53,7 @@ function TradeComparison({ stats, nav, fmt }: { stats: Stats; nav: ReportNavigat
           const numeric = typeof value === "number" ? value : extreme?.net ?? null;
           const signed = ["total", "gain", "loss", "average", "best", "worst"].includes(key);
           const text = key === "duration" ? tradeDuration(s.duration, fmt.locale) : key === "winRate" ? fmt.pct(numeric)
-            : fmt.number(numeric, signed);
+            : key === "fees" ? tradeFee(numeric, fmt.locale) : fmt.number(numeric, signed);
           return <td key={side} className={signed ? tone(numeric) : undefined} data-selected={side === nav.selection.side} title={text}>
             {linked.length ? <Button size="sm" variant="ghost" title={t("strategyPanel.viewTrades", { count: linked.length })}
               aria-label={sideName(side) + " · " + label + " · " + text}

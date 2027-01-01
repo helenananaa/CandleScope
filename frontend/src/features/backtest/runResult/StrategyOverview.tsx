@@ -5,7 +5,7 @@ import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
 import { NativePerformanceChart } from "../native/NativePerformanceChart.js";
 import { formatReportPercent, type reportAnalytics } from "../native/nativeReportAnalytics.js";
-import { tradeDuration, tradeQuantity } from "./tradeReviewModel.js";
+import { tradeDuration, tradeFee, tradeQuantity } from "./tradeReviewModel.js";
 import type { RunResult } from "./runResult.js";
 
 export function OverviewDetails({ data }: { data: ReturnType<typeof reportAnalytics> }) {
@@ -15,7 +15,7 @@ export function OverviewDetails({ data }: { data: ReturnType<typeof reportAnalyt
   return <div className="native-overview-details">
     <div><span>{t("strategyPanel.win")}</span><strong className="positive">{display(data.grossProfit)}</strong></div>
     <div><span>{t("strategyPanel.loss")}</span><strong className="negative">{display(data.grossLoss == null ? null : -data.grossLoss)}</strong></div>
-    <div><span>{t("native.cost.fees")}</span><strong>{display(data.fees)}</strong></div>
+    <div><span>{t("native.cost.fees")}</span><strong>{tradeFee(data.fees, locale)}</strong></div>
     <div><span>{t("replay.results.avgHold")}</span><strong>{tradeDuration(data.averageDuration, locale)}</strong></div>
     <div><span>{t("native.cost.equity")}</span><strong>{display(data.equity.at(-1)?.value ?? null)}</strong></div>
   </div>;

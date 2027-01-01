@@ -6,7 +6,10 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
-.trade-review > .chart-strategy-trade-viewport { overflow-anchor: none; overscroll-behavior: contain; }
+.trade-review > .chart-strategy-trade-viewport {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
 .trade-review-tools {
   display: flex;
   flex: none;
@@ -88,6 +91,11 @@
   text-overflow: ellipsis;
 }
 .trade-legs {
+  /* A wide trade table may scroll horizontally. Keep both fees in view. */
+  position: sticky;
+  inset-inline-start: 0;
+  /* The query container includes the 6px desktop scrollbar (reset.css). */
+  inline-size: min(100%, calc(100cqi - 6px));
   box-sizing: border-box;
   padding: 8px 16px;
   background: var(--surface-1);
@@ -95,11 +103,12 @@
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--font-size-sm);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: repeat(3, 1fr);
 }
 .trade-leg {
   display: grid;
-  grid-template-columns: 1fr 1.3fr 1.4fr 1fr 1fr .8fr;
+  grid-template-columns: 1fr 1.45fr 1.35fr 1fr 1fr minmax(70px, .9fr);
   align-items: center;
   text-align: end;
   gap: var(--space-2);
@@ -122,9 +131,15 @@
   .trade-review-head .ui-btn { gap: 1px; }
   .trade-review-head .ui-btn svg { width: 11px; }
   .trade-leg { padding-inline: 6px; }
+  .trade-legs { font-size: var(--font-size-xs); padding-inline: 10px 18px; }
 }
 @container (max-width: 730px) {
   .trade-review-tools { gap: var(--space-1); }
+  .trade-leg { gap: var(--space-1); }
+  .trade-leg .ui-btn { font-size: inherit; }
   .trade-review-position { display: none; }
+}
+@container (max-width: 560px) {
+  .trade-legs { position: static; inline-size: 100%; min-inline-size: 560px; }
 }
 }

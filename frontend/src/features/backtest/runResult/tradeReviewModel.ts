@@ -70,6 +70,13 @@ function displayFormat(key: string, locale: string, options: Intl.NumberFormatOp
   return format;
 }
 
+export function tradeFee(raw: string | number | null | undefined, locale: string) {
+  if (raw == null || (typeof raw === "string" && !raw.trim()) || !Number.isFinite(Number(raw))) return "—";
+  const value = Number(raw);
+  if (value !== 0 && Math.abs(value) < .00001) return tradeQuantity(String(raw), locale);
+  return displayFormat("fee", locale, { minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value);
+}
+
 export function tradeQuantity(qty: string, locale: string) {
   const value = Number(qty);
   if (!Number.isFinite(value)) return qty;
@@ -95,10 +102,13 @@ export function tradeDuration(ms: number | null, locale: string) {
 
 /** Export the visible order. Only typed numeric values and fixed enum strings enter the file. */
 export function tradeReviewCsv(rows: readonly TradeRow[]) {
-  const lines = ["trade,side,entry_utc,exit_utc,entry_price,exit_price,qty,fees,net_pnl,return_on_entry_percent"];
+  const hasLegs = rows.some(({ trade }) => trade.entry_fee != null || trade.exit_fee != null);
+  const lines = ["trade,side,entry_utc,exit_utc,entry_price,exit_price,qty,fees,net_pnl,return_on_entry_percent"
+    + (hasLegs ? ",entry_fee,exit_fee" : "")];
   for (const { trade, number, returnPercent } of rows) {
     lines.push([number, trade.side, new Date(trade.entry_time_ms).toISOString(), new Date(trade.exit_time_ms).toISOString(),
-      trade.entry_price, trade.exit_price, trade.qty, trade.fees, trade.net_pnl, returnPercent?.toFixed(8)].join(","));
+      trade.entry_price, trade.exit_price, trade.qty, trade.fees, trade.net_pnl, returnPercent?.toFixed(8),
+      ...(hasLegs ? [trade.entry_fee, trade.exit_fee] : [])].join(","));
   }
   return lines.join("\r\n") + "\r\n";
 }

@@ -11,6 +11,7 @@ export const DESKTOP_IPC = Object.freeze({
   backendStatusGet: "candlescope:desktop:backend-status:get",
   backendRestart: "candlescope:desktop:backend-restart",
   replayPortfolioDownload: "candlescope:desktop:replay-portfolio-download",
+  strategyReportSave: "candlescope:desktop:strategy-report-save",
   strategyStorageRead: "candlescope:strategy-storage:read",
   strategyStorageWrite: "candlescope:strategy-storage:write",
   controlRequest: "candlescope:control:request",

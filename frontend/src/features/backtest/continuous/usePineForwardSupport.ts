@@ -7,7 +7,7 @@ import type { PineForwardSupport } from "./continuousTypes.js";
 export type PineForwardCheck =
   | { state: "checking" }
   | { state: "ready"; support: PineForwardSupport }
-  | { state: "failed"; message: string };
+  | { state: "failed"; message: string; code?: string };
 
 /**
  * Whether this Pine code stays in the forward subset (close-bar ORDER_INTENT, B-333b), compiled by the
@@ -25,7 +25,9 @@ export function usePineForwardSupport(manager: ContinuousStrategyDataManager | u
       void manager.pineSupport(source, libraries, abort.signal).then(
         (support) => { if (!abort.signal.aborted) setChecked({ key, check: { state: "ready", support } }); },
         (failure: unknown) => {
-          if (!abort.signal.aborted) setChecked({ key, check: { state: "failed", message: failure instanceof Error ? failure.message : String(failure) } });
+          if (!abort.signal.aborted) setChecked({ key, check: { state: "failed",
+            ...(failure instanceof Error && "code" in failure && typeof failure.code === "string" ? { code: failure.code } : {}),
+            message: failure instanceof Error ? failure.message : String(failure) } });
         },
       );
     }, 500);
@@ -38,6 +40,11 @@ export function usePineForwardSupport(manager: ContinuousStrategyDataManager | u
 /** Why the native list cannot track this Pine strategy forward yet, or null when it can. */
 export function pineForwardRefusal(check: PineForwardCheck | null): string | null {
   if (!check || check.state === "checking") return t("strategyForward.pineChecking");
+  if (check.state === "failed" && check.code === "FIDELITY_UNSUPPORTED") {
+    return check.message.replace(/^(?:FIDELITY_UNSUPPORTED:\s*)+/, "");
+  }
   if (check.state === "failed") return `${t("strategyForward.pineCheckFailed")} ${check.message}`.trim();
-  return check.support.supported ? null : t("strategyForward.pineUnsupported", { uses: check.support.uses.join(", ") });
+  if (check.support.supported) return null;
+  const costs = check.support.uses.some(name => ["commission_type", "commission_value", "slippage"].includes(name));
+  return t(costs ? "strategyForward.pineCosts" : "strategyForward.pineUnsupported", { uses: check.support.uses.join(", ") });
 }

@@ -17,7 +17,7 @@ import { runResultTradeFocus } from "./runResultViewModel.js";
 import type { ReportNavigation } from "./useReportNavigation.js";
 import type { RunResult, RunResultTrade } from "./runResult.js";
 import {
-  exportTradeRows, matchedTradeFill, orderTrades, recentTrades, tradeDuration, tradeQuantity, tradeRow,
+  exportTradeRows, matchedTradeFill, orderTrades, recentTrades, tradeDuration, tradeFee, tradeQuantity, tradeRow,
   type TradeFilter, type TradeOrder, type TradeRow, type TradeSort,
 } from "./tradeReviewModel.js";
 
@@ -50,6 +50,7 @@ function TradeLegs({ result, trade, locale, precision, onLocate, detailRows, utc
     {(["entry", "exit"] as const).map(leg => {
       const buy = (leg === "entry") === (trade.side === "LONG");
       const fill = matchedTradeFill(result.fills ?? [], trade, leg);
+      const fee = trade[`${leg}_fee`] ?? fill?.fee;
       const signal = fill?.tag || fill?.order_id || "—";
       const at = trade[`${leg}_time_ms`], price = trade[`${leg}_price`];
       const anchor = trade[`${leg}_bar_time_ms`] ?? at;
@@ -62,7 +63,7 @@ function TradeLegs({ result, trade, locale, precision, onLocate, detailRows, utc
         <span title={signal}>{signal}</span>
         <span title={price}>{formatChartStrategyNumber(price, "price", precision)}</span>
         <span title={trade.qty}>{tradeQuantity(trade.qty, locale)}</span>
-        <span title={fill?.fee ?? "—"}>{fill?.fee == null ? "—" : formatChartStrategyNumber(fill.fee)}</span>
+        <span title={fee ?? "—"}>{tradeFee(fee, locale)}</span>
       </div>;
     })}
   </div>;
@@ -164,14 +165,14 @@ export function RunResultTradeList({
   const position = result.open_position;
   // Minimums are shared by the header and every row. Below this width only
   // the table scrolls horizontally, keeping the filter/navigation visible.
-  const tracks: Array<[number, number]> = [[68, .79], [40, .5], [44, .56]];
-  if (columns.time) tracks.push([92, 1.36], [92, 1.36]);
-  if (columns.duration) tracks.push([70, .82]);
-  if (columns.prices) tracks.push([68, .98], [68, .98]);
-  if (columns.qty) tracks.push([72, .96]);
-  if (columns.fees) tracks.push([62, .78]);
-  tracks.push([74, 1.1]);
-  if (columns.return) tracks.push([66, .84]);
+  const tracks: Array<[number, number]> = [[68, .79], [39, .5], [42, .56]];
+  if (columns.time) tracks.push([74, 1.36], [74, 1.36]);
+  if (columns.duration) tracks.push([61, .82]);
+  if (columns.prices) tracks.push([65, .98], [65, .98]);
+  if (columns.qty) tracks.push([68, .96]);
+  if (columns.fees) tracks.push([64, .82]);
+  tracks.push([66, 1.1]);
+  if (columns.return) tracks.push([58, .84]);
   const gridStyle = {
     gridTemplateColumns: tracks.map(([min, fr]) => `minmax(${min}px,${fr}fr)`).join(" "),
   };
@@ -285,7 +286,7 @@ export function RunResultTradeList({
                   {columns.duration && <span>{tradeDuration(row.duration, locale)}</span>}
                   {columns.prices && <>{price(trade.entry_price)}{price(trade.exit_price)}</>}
                   {columns.qty && <span title={trade.qty}>{tradeQuantity(trade.qty, locale)}</span>}
-                  {columns.fees && <span title={trade.fees ?? "—"}>{trade.fees === null ? "—" : formatChartStrategyNumber(trade.fees)}</span>}
+                  {columns.fees && <span title={trade.fees ?? "—"}>{tradeFee(trade.fees, locale)}</span>}
                   <span className={tone} title={trade.net_pnl ?? "—"}>
                     {net != null && net > 0 && "+"}{net == null ? "—" : formatChartStrategyNumber(trade.net_pnl)}
                   </span>

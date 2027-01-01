@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
+import { saveStrategyReport } from "./strategy-report-export.mjs";
 import { downloadReplayPortfolio } from "./replay-portfolio-download.mjs";
 import { resolvePythonCommand } from "./python-runtime.mjs";
 import { resolvePineChartTransport } from "./runtime-config.mjs";
@@ -352,6 +353,8 @@ async function boot() {
     event.returnValue = strategyStorage.getItem(key);
   });
   trustedIpc.handle(DESKTOP_IPC.strategyStorageWrite, (_event, key, value) => strategyStorage.setItem(key, value));
+  trustedIpc.handle(DESKTOP_IPC.strategyReportSave, (event, kind, id) =>
+    saveStrategyReport({ owner: BrowserWindow.fromWebContents(event.sender), dialog, port: backendPort }, kind, id));
   trustedIpc.handle(DESKTOP_IPC.replayPortfolioDownload, (event, runId) => downloadReplayPortfolio(event.sender, backendPort, runId));
   trustedIpc.handle(DESKTOP_IPC.openAppPage, (_event, url) => manager.openAppPage(url));
 

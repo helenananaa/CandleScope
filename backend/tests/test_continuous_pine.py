@@ -45,6 +45,19 @@ def spec(**overrides):
     return {"language": "pine", "source_text": SOURCE, "output_mode": "ORDER_INTENT", **overrides}
 
 
+def test_forward_new_runs_enforce_compiled_input_limits(analyzed):
+    analyzed["analysis"]["analysis"]["inputs"] = [
+        {"callSiteId": 3, "title": "Weight", "min": 0.0, "max": 1.25},
+        {"callSiteId": 4, "title": "Side", "options": ["Long", "Short"]},
+    ]
+    for key, value in (("3", -0.1), ("Weight", 1.26), ("Side", "Both")):
+        with pytest.raises(BacktestError, match="PINE_INPUT_"):
+            prepare_provider(spec(parameters={key: value}))
+    for value in (0, 1.25):
+        params = {"Weight": value, "Side": "Long"}
+        assert prepare_provider(spec(parameters=params))["parameters"] == params
+
+
 def test_creation_compiles_the_envelope_a_pine_revision_holds(analyzed):
     prepared = prepare_provider(spec(parameters={"length": 3}))
     assert prepared["language"] == "pine" and prepared["libraries"] == {} and prepared["parameters"] == {"length": 3}
@@ -99,6 +112,20 @@ def test_support_check_names_what_a_forward_run_would_refuse(analyzed):
     assert checked["supported"] is False and checked["uses"] == ["calc_on_order_fills", "request.* datasets"]
     assert checked["reason"].startswith("Forward runs place close-bar Pine orders; this script uses calc_on_order_fills")
     assert analyzed["calls"] == [SOURCE, SOURCE]
+
+
+def test_forward_costs_are_explained_only_for_a_rejected_profile(analyzed, monkeypatch):
+    code = SOURCE.replace('"Forward"', '"commission_value=9", initial_capital=12500.25, slippage=0')
+    assert forward_support(code, {})["initial_balance"] == "12500.25"
+
+    def unsupported(*_args):
+        raise StrategyProviderError("FIDELITY_UNSUPPORTED", "unsupported broker profile")
+    monkeypatch.setattr(pine_engine, "analyze", unsupported)
+    with pytest.raises(BacktestError, match="unsupported broker profile"):
+        forward_support(code + "// commission_value=1", {})
+    refused = forward_support(code.replace("slippage=0", "slippage=2, commission_value=0.02"), {})
+    assert refused["supported"] is False
+    assert refused["uses"] == ["commission_value", "slippage"]
 
 
 def test_support_check_reports_editor_and_compile_failures(analyzed, monkeypatch):

@@ -1,6 +1,8 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "../../../components/icons/Icon.js";
 import { Button, Field, IconButton, Input, Menu, OptionButton, Popover, SegmentedControl, type MenuItem } from "../../../components/ui/index.js";
+import { ConditionField } from "../conditions/ConditionParts.js";
+import { bpsToPercent, percentToBps } from "../conditions/costUnits.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
 import { formatIntervalLabel } from "../../../utils/intervals.js";
@@ -8,7 +10,8 @@ import type { FollowRange } from "../follow/scriptFollow.js";
 import { exportTradeRows, orderTrades, recentTrades, tradeRow } from "../runResult/tradeReviewModel.js";
 import type { RunResultTrade } from "../runResult/runResult.js";
 import type { ReportNavigation } from "../runResult/useReportNavigation.js";
-import { nativeExportUrl, type NativeExecutionMode, type NativeRun } from "./nativeBacktestApi.js";
+import { exportStrategyReport } from "./nativeReportDownload.js";
+import type { NativeExecutionMode, NativeRun } from "./nativeBacktestApi.js";
 import type { NativeHostSettings } from "./nativeExecutionSettings.js";
 import { manualBounds, readSma, recentDates, smaSource, type DateSelection, type QuickChange, type SmaSettings } from "./nativeQuickSettings.js";
 
@@ -34,7 +37,9 @@ export function StrategyActions({ navigate, trades, forward, refusal, run, navig
     { id: "history", label: t("ux.history"), icon: <Icon name="calendar" size={15} />, onSelect: () => navigate("history") },
     { id: "settings", label: t("replay.hub.sectionAdvanced"), icon: <Icon name="sliders" size={15} />, onSelect: () => navigate("settings") },
   ];
-  if (forward) items.push({ id: "forward", label: <span data-testid="native-strategy-forward" title={refusal ?? undefined}>{t("strategyForward.title")}</span>,
+  if (forward) items.push({ id: "forward", label: <span data-testid="native-strategy-forward" title={refusal ?? undefined}>
+    {t("strategyForward.title")}{refusal && <small className="native-forward-refusal">{refusal}</small>}
+  </span>,
     disabled: refusal !== null, icon: <Icon name="chart-line" size={15} />, onSelect: forward });
   if (run?.result) {
     items.push({ id: "performance", label: t("strategyPanel.performance"), separatorBefore: true,
@@ -46,12 +51,8 @@ export function StrategyActions({ navigate, trades, forward, refusal, run, navig
     items.push({ id: "diagnostics", label: t("strategyDock.diagnostics"), icon: <Icon name="info" size={15} />,
       onSelect: () => navigation.open("diagnostics") },
     { id: "report", label: t(run.execution_mode === "CANDLESCOPE" ? "native.external.export" : "native.export"),
-      icon: <Icon name="external" size={15} />, onSelect: () => {
-        const link = document.createElement("a");
-        link.href = nativeExportUrl(run.run_id, run.execution_mode);
-        link.download = "";
-        link.click();
-      } });
+      icon: <Icon name="external" size={15} />,
+      onSelect: () => { void exportStrategyReport({ kind: run.execution_mode ?? "NATIVE", id: run.run_id }); } });
   }
   items.push({ id: "export", label: t("replay.integrity.exportCsv") + " · " + t("trade.all") + (trades ? ` (${trades.length})` : ""),
     separatorBefore: true, disabled: !trades?.length, icon: <Icon name="external" size={15} />,
@@ -63,6 +64,21 @@ export function StrategyActions({ navigate, trades, forward, refusal, run, navig
   </>;
 }
 
+export function DiagnosticAdjustment({ navigate, ...form }: QuickFormProps & { navigate(tab: "script" | "settings"): void }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  if (!form.host && !form.sma) return <Button size="sm" onClick={() => navigate("script")}>{t("native.source")}</Button>;
+  return <>
+    <Button ref={anchor} size="sm" aria-haspopup="dialog" aria-expanded={open} disabled={form.runDisabled}
+      icon={<Icon name="sliders" size={14} />} onClick={() => setOpen(!open)}>{t("chartTester.tab.settings")}</Button>
+    <Popover className="native-quick-popover" placement="bottom-end" label={t("chartTester.tab.settings")}
+      open={open} anchorRef={anchor} onClose={() => setOpen(false)}>
+      <NativeParameterForm {...form} apply={change => { setOpen(false); form.apply(change); }} />
+      <Button size="sm" variant="ghost" onClick={() => navigate("settings")}>{t("replay.hub.sectionAdvanced")}</Button>
+    </Popover>
+  </>;
+}
+
 interface QuickBarProps extends QuickFormProps {
   session: { symbol: string; interval: string; exchange: string };
   range: DateSelection | null;
@@ -70,7 +86,6 @@ interface QuickBarProps extends QuickFormProps {
   allowLoaded: boolean;
   blockRun: boolean;
   busy: boolean;
-  settingsOpen: boolean;
   allowNative: boolean;
   onMode(mode: NativeExecutionMode): void;
   navigate(tab: "script" | "settings" | "overview"): void;
@@ -157,11 +172,11 @@ export function NativeParameterForm({ sma, host, runDisabled, apply }: QuickForm
     event.preventDefault();
     if (!valid || runDisabled) return;
     const fields = new FormData(event.currentTarget);
-    const fee = Number(fields.get("fee"));
+    const fee = String(fields.get("fee"));
     const change: QuickChange = {};
     if (sma) change.source = smaSource({ capital: host?.initial_balance ?? sma.capital,
-      fast: +fast, slow: +slow, size: Number(fields.get("size")), fee: host ? 0 : fee });
-    if (host) change.hostSettings = { ...host, taker_fee_bps: fee, slippage_bps: Number(fields.get("slippage")) };
+      fast: +fast, slow: +slow, size: Number(fields.get("size")), fee: host ? 0 : Number(fee) });
+    if (host) change.hostSettings = { ...host, taker_fee_bps: Number(percentToBps(fee)), slippage_bps: Number(percentToBps(String(fields.get("slippage")))) };
     apply(change);
   }}>
     {sma && <>
@@ -172,13 +187,13 @@ export function NativeParameterForm({ sma, host, runDisabled, apply }: QuickForm
           value={slow} onChange={event => setSlow(event.target.value)} /></Field>
       </div>
       {!valid && <small role="alert">{t("strategyPanel.badLength")}</small>}
-      <Field label={t("strategyPanel.size")}><Input type="number" required size="sm" name="size" min="0.000001" max="100" step="any" defaultValue={sma.size} /></Field>
+      <ConditionField label={t("conditions.size")} help={t("conditions.sizeHelp")}><Input type="number" required size="sm" name="size" min="0.000001" max="100" step="any" defaultValue={sma.size} /></ConditionField>
     </>}
-    <Field label={t(host ? "native.external.taker_fee_bps" : "strategyPanel.fee")}>
-      <Input type="number" required size="sm" name="fee" min="0" max={host ? 1000 : 10} step="any" defaultValue={host?.taker_fee_bps ?? sma?.fee} />
-    </Field>
-    {host && <Field label={t("native.external.slippage_bps")}><Input type="number" required size="sm"
-      name="slippage" min="0" max="1000" step="any" defaultValue={host.slippage_bps} /></Field>}
+    <ConditionField label={t("strategyPanel.fee")} help={t("conditions.feeHelp")}>
+      <Input type="number" required size="sm" name="fee" min="0" max={10} step="any" defaultValue={host ? bpsToPercent(host.taker_fee_bps) : sma?.fee} />
+    </ConditionField>
+    {host && <ConditionField label={t("ux.slippage") + " (%)"} help={t("conditions.slipHelp")}><Input type="number" required size="sm"
+      name="slippage" min="0" max={10} step="any" defaultValue={bpsToPercent(host.slippage_bps)} /></ConditionField>}
     <RunButton disabled={!valid || runDisabled} script={!!sma} />
   </form>;
 }
@@ -238,8 +253,8 @@ export function NativeQuickControls(props: QuickBarProps) {
         {(sma || host) && <NativeParameterForm {...form(close)} />}
         {!sma && editor(close)}
         <Button size="sm" variant="ghost" icon={<Icon name="sliders" size={14} />}
-          onClick={() => { close(); navigate(props.settingsOpen ? "overview" : "settings"); }}>
-          {t(props.settingsOpen ? "report.analysis" : "replay.hub.sectionAdvanced")}
+          onClick={() => { close(); navigate("settings"); }}>
+          {t("replay.hub.sectionAdvanced")}
         </Button>
       </>}
     </QuickButton>

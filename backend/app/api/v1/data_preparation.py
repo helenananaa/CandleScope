@@ -241,13 +241,24 @@ async def prepare_native_strategy(request: Request, payload: NativePreparationPa
     if payload.language == "pine":
         from app.indicator.pine_host import compiled_contexts, pine_timeframe
         from app.backtest.errors import BacktestError
+        from app.backtest.pine_parameters import validate_pine_parameters
         try:
             analysis = await call_storage(request, runtime.native.analyze_source, payload.source, payload.libraries)
+            validate_pine_parameters(analysis.get("inputs"), payload.parameters)
             discovered = compiled_contexts(analysis["requirements"],
                 f"{context['exchange'].upper()}:{context['symbol']}",
                 pine_timeframe(context["interval"]), dependencies)
-        except (BacktestError, ValueError) as exc:
-            raise HTTPException(409, detail={"code": getattr(exc, "code", "PINE_DEPENDENCY_INVALID"), "message": str(exc)}) from exc
+        except BacktestError as exc:
+            # This preflight runs before a report exists. Preserve the compiler's
+            # line and column in the same error channel used by the script editor.
+            diagnostics = exc.details.get("diagnostics")
+            messages = [item["message"] for item in diagnostics
+                        if isinstance(item, dict) and isinstance(item.get("message"), str) and item["message"].strip()
+                        ] if isinstance(diagnostics, list) else []
+            message = "\n".join(messages[:8])[:4096] or exc.message
+            raise HTTPException(409, detail={"code": exc.code, "message": message}) from exc
+        except ValueError as exc:
+            raise HTTPException(409, detail={"code": "PINE_DEPENDENCY_INVALID", "message": str(exc)}) from exc
     else:
         discovered = invoke(lambda: requested_contexts(source,
             symbol=f"{context['exchange'].upper()}:{context['symbol']}", interval=context["interval"], explicit=bool(dependencies)))

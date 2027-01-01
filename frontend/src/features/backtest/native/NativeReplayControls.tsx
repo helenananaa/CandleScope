@@ -21,8 +21,8 @@ export interface NativeReplayRecord {
   error: { message: string } | null;
 }
 
-export function NativeReplayControls({ runId, replay, onChange, hostAccount = false }: {
-  runId: string; replay: NativeReplayRecord | null; onChange: (value: NativeReplayRecord | null) => void; hostAccount?: boolean;
+export function NativeReplayControls({ runId, replay, onChange, onBatch, hostAccount = false }: {
+  runId: string; replay: NativeReplayRecord | null; onChange: (value: NativeReplayRecord | null) => void; onBatch?(): void; hostAccount?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +67,7 @@ export function NativeReplayControls({ runId, replay, onChange, hostAccount = fa
     finally { setBusy(false); }
   };
   const running = replay?.state === "RUNNING";
+  const returnToBatch = () => { onChange(null); onBatch?.(); };
   const controlId = useId();
   useControlCommands(() => ({ id: `native-replay:${controlId}`, title: "Native strategy incremental replay", context: () => ({ runId, replayId: replay?.replay_id, revision: replay?.revision, busy }),
     snapshot: () => ({ runId, replay: replay ? { ...replay, result: undefined } : null, history: history.map(({ result, ...item }) => { void result; return item; }), busy, error, target }), commands: [
@@ -76,7 +77,7 @@ export function NativeReplayControls({ runId, replay, onChange, hostAccount = fa
       controlCommand("snapshot", "Create a domain snapshot while paused.", empty, () => command("snapshot"), { available: () => !!replay && !busy && !running }),
       controlCommand("seek", "Seek within this replay's visible total.", object({ target: number(0, 1e9, true) }), ({ target }) => { if (!replay || target > replay.total) throw new Error("REPLAY_TARGET_INVALID"); setTarget(String(target)); return command("seek", { target }); }, { available: () => !!replay && !busy && !running }),
       controlCommand("restore", "Restore a listed replay snapshot.", object({ snapshotId: text(128) }), ({ snapshotId }) => { if (!replay?.snapshots.some((item) => item.snapshot_id === snapshotId)) throw new Error("SNAPSHOT_UNAVAILABLE"); return command("restore", { snapshot_id: snapshotId }); }, { available: () => !!replay && !busy && !running }),
-      controlCommand("batch", "Return to the completed batch report.", empty, () => onChange(null), { available: () => !running && !busy }),
+      controlCommand("batch", "Return to the completed batch report.", empty, returnToBatch, { available: () => !running && !busy }),
       controlCommand("resume", "Open a listed replay of this run.", object({ replayId: text(128) }), async ({ replayId }) => { if (!history.some((item) => item.replay_id === replayId)) throw new Error("REPLAY_UNAVAILABLE"); onChange(await nativeApi<NativeReplayRecord>(`/native/replays/${replayId}`)); }, { available: () => !replay && !busy }),
     ] }));
   const title = t(hostAccount || replay?.method === "HOST_ACCOUNT_CHECKPOINT" ? "report.replay" : "native.replay.title");
@@ -92,7 +93,7 @@ export function NativeReplayControls({ runId, replay, onChange, hostAccount = fa
         <Button size="sm" disabled={busy || running} onClick={() => void command("snapshot")}>{t("native.replay.snapshot")}</Button>
         <Input size="sm" className="native-replay-target" type="number" min="0" max={replay.total} value={target} aria-label={t("native.replay.cursor")} onChange={(event) => setTarget(event.target.value)} />
         <Button size="sm" disabled={busy || running || !Number.isInteger(Number(target)) || Number(target) < 0 || Number(target) > replay.total} onClick={() => void command("seek", { target: Number(target) })}>{t("native.replay.seek")}</Button>
-        <Button size="sm" variant="ghost" disabled={running || busy} onClick={() => onChange(null)}>{t("native.replay.batch")}</Button>
+        <Button size="sm" variant="ghost" disabled={running || busy} onClick={returnToBatch}>{t("native.replay.batch")}</Button>
       </div>
       {replay.snapshots.length > 0 && <div className="native-toolbar">{replay.snapshots.map((item) => <Button size="sm" variant="ghost" key={item.snapshot_id} disabled={running || busy} onClick={() => void command("restore", { snapshot_id: item.snapshot_id })}>
         {t("native.replay.restore")} · {item.cursor}

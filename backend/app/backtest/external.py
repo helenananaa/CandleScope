@@ -166,7 +166,9 @@ def _run_external_host(plugin, wire, runner, cancelled, *, resume=None, target=N
                               account_model=wire.get("account_model", "LINEAR_PERP_ONE_WAY_V1"),
                               initial_balance=Decimal(str(settings["initial_balance"])),
                               slippage_bps=Decimal(str(settings["slippage_bps"])),
-                              taker_fee_bps=Decimal(str(settings["taker_fee_bps"])))
+                              taker_fee_bps=Decimal(str(settings["taker_fee_bps"])),
+                              # Pre-unification replay inputs charged zero on LIMIT_TOUCH.
+                              maker_fee_bps=Decimal(str(settings.get("maker_fee_bps", 0))))
     from .pine_contract_metadata import configure_legacy_account
     configure_legacy_account(kernel, wire)
     capture=target is not None

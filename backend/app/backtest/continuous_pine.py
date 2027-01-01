@@ -23,6 +23,7 @@ from collections.abc import Mapping
 
 from .errors import BacktestError
 from .pine_host_config import forward_pine_refusals
+from .pine_declaration import PINE_NUMBER, strategy_declaration
 
 PINE_FIELDS = frozenset({"execution_source", "dependency_hash"})
 
@@ -45,7 +46,22 @@ def _refuse(refused):
         _unsupported(refusal_message(refused))
 
 
-def _compile(source, libraries):
+def _unsupported_settings(source):
+    """Explain a rejected broker profile without changing the compiled script."""
+    fields = strategy_declaration(source) or {}
+    names = [key for key in ("commission_type", "commission_value") if key in fields]
+    if "slippage" in fields and fields["slippage"] not in {"0", "0.0"}:
+        names.append("slippage")
+    if fields.get("currency", "currency.NONE") not in ("currency.NONE", '"NONE"', "'NONE'"):
+        names.append("currency")
+    for name in ("use_bar_magnifier", "calc_on_order_fills", "calc_on_every_tick",
+                 "calc_on_every_history_tick", "process_orders_on_close"):
+        if fields.get(name) == "true":
+            names.append(name)
+    return names
+
+
+def _compile(source, libraries, parameters=None):
     """Analyze Pine code on the installed runtime: its execution source, identity and forward refusals."""
     from .strategy.pine_engine import analyze
     from .strategy.protocol import StrategyProviderError
@@ -53,10 +69,16 @@ def _compile(source, libraries):
     try:
         analysis = analyze(source, libraries)
     except StrategyProviderError as failure:
-        raise BacktestError(failure.code, str(failure)) from failure
+        if failure.code == "FIDELITY_UNSUPPORTED":
+            settings = _unsupported_settings(source)
+            if settings:
+                raise BacktestError(failure.code, refusal_message(settings), details={"uses": settings}) from failure
+        raise BacktestError(failure.code, str(failure).removeprefix(failure.code + ": ")) from failure
+    from .pine_parameters import validate_pine_parameters
+    validate_pine_parameters(analysis.get("analysis", {}).get("inputs"), parameters)
     execution_source = pine_execution_source(source, libraries, analysis)
     refused = forward_pine_refusals(json.loads(execution_source), (analysis.get("requirements") or {}).get("requests"))
-    return execution_source, pine_dependency_hash(analysis, libraries), refused
+    return execution_source, pine_dependency_hash(analysis, libraries), refused, analysis["identity"].get("engine")
 
 
 def forward_support(source: str, libraries: object) -> dict[str, object]:
@@ -72,8 +94,27 @@ def forward_support(source: str, libraries: object) -> dict[str, object]:
         checked = validate_libraries(libraries if libraries is not None else {})
     except StrategyProviderError as failure:
         raise BacktestError(failure.code, str(failure)) from failure
-    _source, _identity, refused = _compile(source, checked)
-    return {"supported": not refused, "uses": refused, "reason": refusal_message(refused) if refused else None}
+    try:
+        _source, _identity, refused, engine = _compile(source, checked)
+    except BacktestError as failure:
+        if failure.code != "FIDELITY_UNSUPPORTED" or not failure.details.get("uses"):
+            raise
+        return {"supported": False, "uses": failure.details["uses"], "reason": failure.message}
+    if refused:
+        return {"supported": False, "uses": refused, "reason": refusal_message(refused)}
+    # Before the first history run, a custom script may declare a literal
+    # balance. Never evaluate an expression to infer its account settings.
+    fields = strategy_declaration(source)
+    capital = (fields or {}).get("initial_capital", "")
+    # The qualified 0.4.0 engine supplies this default only when the field
+    # was omitted. Never substitute it for an opaque user expression.
+    if (fields is not None and "initial_capital" not in fields and engine
+            and engine.get("package") == "pine-compat-runtime" and engine.get("version") == "0.4.0"):
+        capital = "1000000"
+    result: dict[str, object] = {"supported": True, "uses": [], "reason": None}
+    if len(capital) <= 64 and PINE_NUMBER.fullmatch(capital):
+        result["initial_balance"] = capital
+    return result
 
 
 def prepare_pine(payload: Mapping[str, object], source: str, mode: str, *, stored: bool) -> dict[str, object]:
@@ -106,7 +147,7 @@ def prepare_pine(payload: Mapping[str, object], source: str, mode: str, *, store
             _invalid("A stored Pine compilation must match its source, libraries and runtime")
         _refuse(forward_pine_refusals(envelope))
         return {"libraries": libraries, "pine": dict(compiled)}
-    execution_source, dependency_hash, refused = _compile(source, libraries)
+    execution_source, dependency_hash, refused, _engine = _compile(source, libraries, payload.get("parameters"))
     _refuse(refused)
     return {"libraries": libraries, "pine": {"execution_source": execution_source, "dependency_hash": dependency_hash}}
 

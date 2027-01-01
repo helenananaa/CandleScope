@@ -8,6 +8,7 @@ import { publishControlFile } from "../../app-control/controlFiles.js";
 import { Button, Disclosure, InlineAlert, Input, SegmentedControl, buttonClassName } from "../../../components/ui/index.js";
 import { t } from "../../../i18n/index.js";
 import { useLocale } from "../../../i18n/useLocale.js";
+import { exportStrategyReport, type ReportExport } from "./nativeReportDownload.js";
 import { nativeExportUrl, type NativeRun } from "./nativeBacktestApi.js";
 import { NativeReplayControls, type NativeReplayRecord } from "./NativeReplayControls.js";
 import { NativeDrawingScene } from "./NativeDrawingScene.js";
@@ -15,7 +16,10 @@ import { NativeSeriesScene } from "./NativeSeriesScene.js";
 
 import { finishedAnalytics, reportTrade, reportInitialCapital, formatReportPercent } from "./nativeReportAnalytics.js";
 import { fillBarLookup } from "./nativeReportTimeline.js";
-import { StrategyPerformance, BackToOverview } from "../runResult/StrategyPerformance.js";
+import { BacktestDiagnostics, DiagnosticNotice } from "../runResult/BacktestDiagnostics.js";
+import { tradeFee } from "../runResult/tradeReviewModel.js";
+import { nativeDiagnostics } from "../runResult/diagnosticsModel.js";
+import { StrategyPerformance } from "../runResult/StrategyPerformance.js";
 import type { ReportNavigation } from "../runResult/useReportNavigation.js";
 import { readSma } from "./nativeQuickSettings.js";
 import { StrategyOverview, OverviewDetails } from "../runResult/StrategyOverview.js";
@@ -105,12 +109,66 @@ function RawOutput({ run }: { run: NativeRun }) {
   </Disclosure>;
 }
 
+function DiagnosticLog({ rows }: { rows: unknown[] }) {
+  const [open, setOpen] = useState(false);
+  const content = useMemo(() => open ? JSON.stringify(rows, null, 2) : null, [open, rows]);
+  return rows.length ? <Disclosure className="native-report-diagnostics" open={open} onToggle={setOpen}
+    summary={t("strategyDock.diagnostics") + " (" + rows.length + ")"}>
+    {open && <pre className="native-source">{content}</pre>}
+  </Disclosure> : null;
+}
+
+function NativeOutputs({ run, onLocate }: { run: NativeRun; onLocate?: ((ms: number) => void) | undefined }) {
+  const result = run.result!;
+  const { markers, graphics, prices } = useMemo(() => {
+    const findBar = run.execution_mode === "CANDLESCOPE" ? fillBarLookup(result.bars) : null;
+    const markers = result.trades.flatMap((trade): NativeMarker[] => {
+      if (run.execution_mode === "CANDLESCOPE") {
+        const fillTime = Number(trade.event_time_ms) / 1000;
+        const bar = findBar?.(fillTime);
+        const price = Number(trade.price);
+        return bar && Number.isFinite(price) ? [{ time: bar.time, value: price, kind: "fill" }] : [];
+      }
+      const entry = { time: Number(trade.entryTime ?? trade.entry_time), value: Number(trade.entryPrice ?? trade.entry_price), kind: "entry" as const };
+      const exit = { time: Number(trade.exitTime ?? trade.exit_time), value: Number(trade.exitPrice ?? trade.exit_price), kind: "exit" as const };
+      return [entry, exit].filter((marker) => Number.isFinite(marker.time) && Number.isFinite(marker.value));
+    });
+    const graphics = result.graphics.map((plot, index) => {
+      const values = Array.isArray(plot.values) ? plot.values : null;
+      const data = Array.isArray(plot.data) ? plot.data : null;
+      const points = values ? values.map((value, i) => ({ time: result.bars[i]?.time ?? 0, value: typeof value === "number" ? value : null }))
+        : data ? data.map((value: { time: number; value?: number }) => ({ time: value.time, value: value.value ?? null })) : [];
+      return { title: String(plot.title ?? plot.name ?? `Plot ${index + 1}`), points };
+    });
+    return { markers, graphics,
+      prices: result.bars.map(bar => ({ time: bar.time, value: bar.close })) };
+  }, [result, run.execution_mode]);
+  const messages = run.execution_mode === "CANDLESCOPE" ? [] : result.diagnostics.filter(row =>
+    !(row && typeof row === "object" && "code" in row && row.code === "E_STRATEGY_MARGIN"));
+  return <>
+    {messages.slice(0, 5).map((row, i) => <p key={i}>{row && typeof row === "object" && "message" in row
+      ? String(row.message) : JSON.stringify(row)}</p>)}
+    <NativeCurve points={prices} title={t("native.price")} markers={markers} onLocate={onLocate} />
+    {graphics.map((graphic, index) => <NativeCurve key={index} {...graphic} />)}
+    <NativeDrawingScene result={result} />
+    <NativeSeriesScene result={result} />
+  </>;
+}
+
+function NativeReportExport({ target, label }: { target: ReportExport; label: string }) {
+  return globalThis.window?.candlescopeDesktop
+    ? <Button size="sm" onClick={() => void exportStrategyReport(target)}>{label}</Button>
+    : <a className={buttonClassName({ size: "sm" })} href={nativeExportUrl(target.id, target.kind)} download>{label}</a>;
+}
+
 interface DockReportProps {
+  adjustment?: ReactNode;
+  onTrades?: (() => void) | undefined;
   navigation?: ReportNavigation | undefined;
   shared?: RunResult | undefined;
 }
 
-export function NativeStrategyReport({ run, navigation, shared, position, onLocate, onReviewTrade, active = true, view = "all", stale = false }: DockReportProps & { position?: RunResult["open_position"] | undefined; stale?: boolean; active?: boolean; onReviewTrade?: ((trade: StrategyTradeFocus | null) => void) | undefined; view?: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined }) {
+export function NativeStrategyReport({ run, navigation, shared, adjustment, onTrades, position, onLocate, onReviewTrade, active = true, view = "all", stale = false }: DockReportProps & { position?: RunResult["open_position"] | undefined; stale?: boolean; active?: boolean; onReviewTrade?: ((trade: StrategyTradeFocus | null) => void) | undefined; view?: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined }) {
   const [replay, setReplay] = useState<NativeReplayRecord | null>(null);
   const [localReplay, setLocalReplay] = useState(!run.result);
   const replayView = navigation ? navigation.screen === "replay" : localReplay;
@@ -125,15 +183,19 @@ export function NativeStrategyReport({ run, navigation, shared, position, onLoca
   return <>
     {stale && <InlineAlert tone="warning" title={t("chartTester.result.stale")}>{t("chartTester.result.staleGuidanceTitle")}</InlineAlert>}
     {canReplay && !overview && <div className="native-report-view-switch">{replayButton}{replayView && <span>{t(run.execution_mode === "CANDLESCOPE" ? "report.replay" : "native.replay.title")}</span>}</div>}
-    <NativeResultBody navigation={navigation} shared={shared} overview={overview} replayButton={replayButton} position={position} key={`${replayView ? replay?.replay_id ?? "replay" : "analysis"}:${run.run_id}`} run={replayView ? { ...run, result: replay?.result ?? null } : run} onLocate={stale ? undefined : onLocate} view={view} onReviewTrade={stale ? undefined : onReviewTrade} active={active && !stale}
-      controls={replayView && canReplay ? <NativeReplayControls runId={run.run_id} replay={replay} onChange={setReplay} hostAccount={run.execution_mode === "CANDLESCOPE"} /> : null}
-      exportUrl={replayView && replay ? nativeExportUrl(run.run_id).replace(`/runs/${run.run_id}/`, `/replays/${replay.replay_id}/`) : nativeExportUrl(run.run_id, run.execution_mode)} /></>
+    <NativeResultBody adjustment={adjustment} onTrades={onTrades} navigation={navigation} shared={shared} overview={overview} replayButton={replayButton} position={position} key={`${replayView ? replay?.replay_id ?? "replay" : "analysis"}:${run.run_id}`} run={replayView ? { ...run, commission: null, result: replay?.result ?? null } : run} onLocate={stale ? undefined : onLocate} view={view} onReviewTrade={stale ? undefined : onReviewTrade} active={active && !stale}
+      controls={replayView && canReplay ? <NativeReplayControls runId={run.run_id} replay={replay} onChange={setReplay}
+        onBatch={() => setReplayView(false)} hostAccount={run.execution_mode === "CANDLESCOPE"} /> : null}
+      exportTarget={replayView && replay ? { kind: "REPLAY", id: replay.replay_id }
+        : { kind: run.execution_mode ?? "NATIVE", id: run.run_id }} /></>
 }
 
-function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, controls, onReviewTrade, active, overview, replayButton, position }: DockReportProps & { overview: boolean; replayButton: ReactNode; position: RunResult["open_position"] | undefined; active: boolean; onReviewTrade: ((trade: StrategyTradeFocus | null) => void) | undefined; controls: ReactNode; view: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined; exportUrl: string }) {
+function NativeResultBody({ run, navigation, shared, adjustment, onTrades, onLocate, exportTarget, view, controls, onReviewTrade, active, overview, replayButton, position }: DockReportProps & { overview: boolean; replayButton: ReactNode; position: RunResult["open_position"] | undefined; active: boolean; onReviewTrade: ((trade: StrategyTradeFocus | null) => void) | undefined; controls: ReactNode; view: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined; exportTarget: ReportExport }) {
   const locale = useLocale();
   const [localDetails, setDetails] = useState(false);
   const details = navigation ? navigation.screen === "diagnostics" : localDetails;
+  const docked = !!navigation;
+  const diagnostic = useMemo(() => overview && docked ? nativeDiagnostics(run) : null, [overview, docked, run]);
   const detailArea = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!localDetails) return;
@@ -181,34 +243,13 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
       command("section", "Select the report table.", object({ section: choice(["trades", "orders"]) }), ({ section }) => setSection(section), { available: () => active && !!result && view !== "overview" }),
       command("page", "Select an existing report page.", object({ page: numeric(0, 1e9, true) }), ({ page }) => { if (!result || page >= Math.max(1, Math.ceil((result[section]?.length ?? 0) / 50))) throw new Error("REPORT_PAGE_INVALID"); setPage(page); }, { available: () => active && !!result && view !== "overview" }),
       command("selectRow", "Select a row and focus it through the existing chart review callback.", object({ index: numeric(0, 1e9, true) }), ({ index }) => { if (!result?.[section]?.[index]) throw new Error("REPORT_ROW_UNAVAILABLE"); selectRow(index); }, { available: () => active && !!result && view !== "overview" }),
-      command("export", "Export the active analysis/replay report to a window-bound file.", empty, async () => { const response = await fetch(exportUrl); if (!response.ok) throw new Error(`REPORT_EXPORT_${response.status}`); return publishControlFile(await response.blob(), `${run.run_id}.report.json`); }, { available: () => !!result }),
+      command("export", "Export the active analysis/replay report to a window-bound file.", empty, async () => { const response = await fetch(nativeExportUrl(exportTarget.id, exportTarget.kind)); if (!response.ok) throw new Error(`REPORT_EXPORT_${response.status}`); return publishControlFile(await response.blob(), `${run.run_id}.report.json`); }, { available: () => !!result }),
     ] }));
-  const model = useMemo(() => {
+  const analytics = useMemo(() => {
     if (!result) return null;
-    const analytics = finishedAnalytics(result, run.execution_mode === "CANDLESCOPE");
-    if (overview && !details) return { analytics, markers: [], graphics: [], prices: [] };
-    const findBar = run.execution_mode === "CANDLESCOPE" ? fillBarLookup(result.bars) : null;
-    const markers = result.trades.flatMap((trade): NativeMarker[] => {
-      if (run.execution_mode === "CANDLESCOPE") {
-        const fillTime = Number(trade.event_time_ms) / 1000;
-        const bar = findBar?.(fillTime);
-        const price = Number(trade.price);
-        return bar && Number.isFinite(price) ? [{ time: bar.time, value: price, kind: "fill" }] : [];
-      }
-      const entry = { time: Number(trade.entryTime ?? trade.entry_time), value: Number(trade.entryPrice ?? trade.entry_price), kind: "entry" as const };
-      const exit = { time: Number(trade.exitTime ?? trade.exit_time), value: Number(trade.exitPrice ?? trade.exit_price), kind: "exit" as const };
-      return [entry, exit].filter((marker) => Number.isFinite(marker.time) && Number.isFinite(marker.value));
-    });
-    const graphics = result.graphics.map((plot, index) => {
-      const values = Array.isArray(plot.values) ? plot.values : null;
-      const data = Array.isArray(plot.data) ? plot.data : null;
-      const points = values ? values.map((value, i) => ({ time: result.bars[i]?.time ?? 0, value: typeof value === "number" ? value : null }))
-        : data ? data.map((value: { time: number; value?: number }) => ({ time: value.time, value: value.value ?? null })) : [];
-      return { title: String(plot.title ?? plot.name ?? `Plot ${index + 1}`), points };
-    });
-    return { analytics, markers, graphics,
-      prices: result.bars.map(bar => ({ time: bar.time, value: bar.close })) };
-  }, [result, run.execution_mode, overview, details]);
+    const data = finishedAnalytics(result, run.execution_mode === "CANDLESCOPE");
+    return run.commission ? { ...data, fees: Number(run.commission.total) } : data;
+  }, [result, run.execution_mode, run.commission]);
   const grouped = section === "closed_trades" || (section === "trades" && run.execution_mode !== "CANDLESCOPE");
   const rows = result?.[section] ?? NO_ROWS;
   const columns = useMemo(() => {
@@ -217,11 +258,13 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
     const preferred = ["side", "direction", "entryTime", "entry_time", "entry_time_ms", "entryPrice", "entry_price", "exitTime", "exit_time", "exit_time_ms", "exitPrice", "exit_price", "qty", "quantity", "profit", "net_pnl"];
     return [...preferred.filter((key) => sourceColumns.includes(key)), ...sourceColumns.filter((key) => !preferred.includes(key))];
   }, [grouped, rows]);
-  if (!result || !model) return <section className="native-report" data-view={view}>
+  const exportButton = <NativeReportExport target={exportTarget}
+    label={t(run.execution_mode === "CANDLESCOPE" ? "native.external.export" : "native.export")} />;
+  const withFees = !!run.commission && (grouped || (section === "orders" && run.execution_mode !== "CANDLESCOPE" && !columns.includes("fee")));
+  if (!result || !analytics) return <section className="native-report" data-view={view}>
     <div className="native-report-toolbar">{controls}</div>
     <p className="native-report-caption" role="status">{t("native.replay.empty")}</p>
   </section>;
-  const { analytics, markers, graphics, prices } = model;
   const sma = run.config && readSma(run.config.source);
   const initial = reportInitialCapital(run);
   const meta = run.config?.context?.metadata;
@@ -231,7 +274,7 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
   const display = (value: number | null) => value == null ? "—" : value === Infinity ? "∞" : number.format(value);
   const percent = (value: number | null) => formatReportPercent(value, locale);
   const labels: Record<string, string> = {
-    pine_comment: t("native.orderComment"), pine_alert_message: t("native.orderAlertMessage"),
+    fee: t("chartTester.result.fees"), pine_comment: t("native.orderComment"), pine_alert_message: t("native.orderAlertMessage"),
     pine_alert_enabled: t("native.orderAlertEnabled"), pine_fill_role: t("native.orderFillRole"),
     side: t("chartTester.result.side"), direction: t("chartTester.result.side"), entry_time_ms: t("backtest.openTime"), exit_time_ms: t("backtest.closeTime"),
     entry_price: t("chartTester.result.entry"), exit_price: t("chartTester.result.exit"), net_pnl: t("strategyDock.pnl"),
@@ -243,6 +286,7 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
   };
   const formatCell = (column: string, value: unknown): string => {
     if (value == null) return "—";
+    if (column === "fee") return tradeFee(String(value), locale);
     if (["entryTime", "entry_time", "exitTime", "exit_time", "time", "event_time_ms", "entry_time_ms", "exit_time_ms"].includes(column)) {
       const date = new Date(Number(value) * (column.endsWith("_ms") ? 1 : 1000));
       return Number.isFinite(date.getTime()) ? date.toLocaleString(locale) : String(value);
@@ -254,7 +298,8 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
   return <section className="native-report" data-view={view} data-overview={overview}>
     {!overview && context}
     <ContractPriceNotice market={nativeReportMarket(run)} />
-    <NativeMarginNotice run={run} />
+    {diagnostic && navigation?.screen === "overview" ? <DiagnosticNotice report={diagnostic} nav={navigation} />
+      : !diagnostic || navigation?.screen === "performance" ? <NativeMarginNotice run={run} /> : null}
     {controls && <div className="native-report-toolbar">{controls}</div>}
     {result.account_model === "SPOT_CASH_V1" && <p className="native-report-caption">{t("ux.spotCashHint")}</p>}
 
@@ -262,14 +307,32 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
       <BacktestSuspensions suspensions={run.suspensions} />
       {navigation?.screen === "performance"
         ? <StrategyPerformance nav={navigation} result={shared} initial={initial} currency={currency} symbol={run.config?.context?.symbol} />
-        : navigation && details
-          ? <div className="performance-return"><BackToOverview nav={navigation} /><strong>{t("strategyDock.diagnostics")}</strong></div>
+        : navigation && details && diagnostic
+          ? <BacktestDiagnostics report={diagnostic} nav={navigation} canAnalyze={!!shared}
+            onLocate={onLocate} onTrades={onTrades} adjustment={adjustment}
+            environment={<p>{t(run.execution_mode === "CANDLESCOPE" ? "native.external.authority" : "native.authority")}</p>}
+            output={<NativeOutputs run={run} onLocate={onLocate} />}
+            technical={<>
+              <div className="native-report-toolbar">
+                <strong>{result.account_authority}</strong>
+                <span>{run.runtime_identity.engine.package} · {run.runtime_identity.engine.version}</span>
+                {exportButton}
+              </div>
+              <p>{result.fill_model} · {result.evaluation_contract} {result.fidelity && researchFidelityLabel(result.fidelity)}</p>
+              {run.config && <code>{JSON.stringify(run.config.parameters)}</code>}
+              {result.fidelity === "BOOK_DEPTH" && <p>{t("native.external.depthHint")}</p>}
+              {result.fidelity === "BOOK_SAMPLED" && <p>{t("native.external.sampledHint")}</p>}
+              {run.execution_mode === "CANDLESCOPE" && result.raw_output.entry_allocation != null && <p>{t("native.external.allocationHint")}</p>}
+              <DiagnosticLog rows={result.diagnostics} />
+              {run.execution_mode === "CANDLESCOPE" && <NativeCostSensitivity matrix={result.cost_sensitivity} />}
+              <RawOutput run={run} />
+            </>} />
           : <StrategyOverview data={analytics} position={position} initial={initial}
             onPerformance={shared && navigation ? () => navigation.open("performance") : undefined}
             action={!navigation && <>{replayButton}<Button size="sm" variant="ghost" aria-expanded={details}
               onClick={() => setDetails(!details)}>{t("strategyDock.diagnostics")}</Button></>} />}
     </>}
-    {(!navigation || !overview || details) && <div className="native-report-extra" ref={detailArea} hidden={overview && !details}>
+    {(!navigation || !overview) && <div className="native-report-extra" ref={detailArea} hidden={overview && !details}>
     {overview && <>
       {context}
       <OverviewDetails data={analytics} />
@@ -287,12 +350,7 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
     </>}
     {run.execution_mode === "CANDLESCOPE" && <NativeCostSensitivity matrix={result.cost_sensitivity} />}
     <Disclosure className="native-report-disclosure" defaultOpen={view === "all"} summary={t("native.price")}>
-    {(!overview || details) && <>
-    <NativeCurve points={prices} title={t("native.price")} markers={markers} onLocate={onLocate} />
-    {graphics.map((graphic, index) => <NativeCurve key={index} {...graphic} />)}
-    <NativeDrawingScene result={result} />
-    <NativeSeriesScene result={result} />
-    </>}
+    {(!overview || details) && <NativeOutputs run={run} onLocate={onLocate} />}
     </Disclosure>
     </div>
     {view !== "overview" && <div className="native-trade-view">
@@ -325,9 +383,11 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
       <Button size="sm" variant="ghost" aria-label={t("strategyReview.nextPage")} disabled={(page + 1) * 50 >= rows.length} onClick={() => setPage(page + 1)}>→</Button>
     </div>
     </div>
-    <div className="native-table" ref={table} onScroll={(event) => { if (active) scrollPositions.current[section] = event.currentTarget.scrollTop; }}><table><thead><tr>{grouped ? <><th>{t("report.trade")}</th><th>{t("report.entryExit")}</th><th>{t("trade.price")}</th><th>{t("plugin.live.quantity")}</th><th>{t("report.pnl")}</th><th>{t("report.duration")}</th></> : columns.map((column) => <th key={column}>{labels[column] ?? column}</th>)}</tr></thead>
+    <div className="native-table" ref={table} onScroll={(event) => { if (active) scrollPositions.current[section] = event.currentTarget.scrollTop; }}><table><thead><tr>{grouped ? <><th>{t("report.trade")}</th><th>{t("report.entryExit")}</th><th>{t("trade.price")}</th><th>{t("plugin.live.quantity")}</th><th>{t("report.pnl")}</th><th>{t("report.duration")}</th></> : columns.map((column) => <th key={column}>{labels[column] ?? column}</th>)}
+      {withFees && <th>{t("chartTester.result.fees")}</th>}</tr></thead>
       <tbody>{rows.slice(page * 50, page * 50 + 50).map((row, index) => {
         const absolute = page * 50 + index;
+        const fee = grouped ? run.commission?.trades[absolute]?.fees : run.commission?.fills[absolute];
         const trade = reportTrade(row, grouped && result.account_authority === "pine-compat-runtime" ? result.orders : []);
         const date = (time: number | null | undefined) => time == null ? "—" : new Date(time).toLocaleString(locale);
         const duration = trade.duration == null ? "—" : `${number.format(trade.duration / 3600000)} h`;
@@ -342,7 +402,8 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
             <td>{formatCell("qty", trade.quantity)}</td>
             <td className={trade.profit == null ? undefined : trade.profit < 0 ? "negative" : "positive"}><strong>{display(trade.profit)}</strong><small title={trade.derivedReturn ? t("report.notionalReturn") : undefined}>{percent(trade.returnPercent)}{trade.derivedReturn && "*"}</small></td>
             <td>{duration}</td>
-          </> : columns.map((column) => <td key={column} className={["profit", "net_pnl"].includes(column) ? Number(row[column]) < 0 ? "negative" : "positive" : undefined}>{formatCell(column, row[column])}</td>)}</tr>;
+          </> : columns.map((column) => <td key={column} className={["profit", "net_pnl"].includes(column) ? Number(row[column]) < 0 ? "negative" : "positive" : undefined}>{formatCell(column, row[column])}</td>)}
+          {withFees && <td title={fee}>{tradeFee(fee, locale)}</td>}</tr>;
       })}</tbody></table></div>
     </div>}
     <Disclosure className="native-report-disclosure" defaultOpen={overview} summary={t(overview ? "strategyDock.diagnostics" : "report.details")}><div className="native-report-toolbar">
@@ -355,7 +416,7 @@ function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, 
     {result.fidelity === "BOOK_SAMPLED" && <p>{t("native.external.sampledHint")}</p>}
     {run.execution_mode === "CANDLESCOPE" && result.raw_output.entry_allocation != null && <p>{t("native.external.allocationHint")}</p>}
     </Disclosure>
-    <a className={buttonClassName({ size: "sm" })} href={exportUrl} download>{t(run.execution_mode === "CANDLESCOPE" ? "native.external.export" : "native.export")}</a>
+    {exportButton}
     {result.diagnostics.length > 0 && <Disclosure className="native-report-diagnostics" summary={`${t("strategyDock.diagnostics")} (${result.diagnostics.length})`}><pre className="native-source">{JSON.stringify(result.diagnostics, null, 2)}</pre></Disclosure>}
     </div></Disclosure>
     {view !== "trades" && <RawOutput run={run} />}
