@@ -19,6 +19,8 @@ TERMS = {
 }
 MAX_POSITIONS = 32
 MAX_FILLS = 20
+# Eight places each for quantity and price, plus three for the fee rate.
+CASH_UNIT = Decimal("1e-19")
 
 
 def _reject(code: str):
@@ -102,11 +104,45 @@ class Rehearsal:
                 or self.store.orders(self.account_id, status="working", limit=1)):
             _reject("PRACTICE_ACCOUNT_CHANGED")
 
+    def _settled_cash(self) -> Decimal:
+        """Sum cash, never a rounded average cost, for this fully paid spot book."""
+        deposits = self.store.cash_flows(self.account_id)
+        if (len(deposits) != 1 or deposits[0]["kind"] != "initial"
+                or deposits[0]["amount"] != Decimal(TERMS["initialBalance"])):
+            _reject("PRACTICE_ACCOUNT_CHANGED")
+        cash = deposits[0]["amount"]
+        fills = self.store.all(
+            "SELECT side,price,qty,fee,fee_currency FROM fills WHERE account_id=? ORDER BY seq",
+            (self.account_id,),
+        )
+        rate = Decimal(TERMS["takerFeeRate"])
+        for row in fills:
+            gross = row["price"] * row["qty"]
+            if (row["side"] not in ("buy", "sell") or row["fee_currency"] != "USDT"
+                    or row["fee"] != gross * rate or row["fee"] != row["fee"].quantize(CASH_UNIT)):
+                _reject("PRACTICE_MATCH_CHANGED")
+            cash += (gross if row["side"] == "sell" else -gross) - row["fee"]
+        return cash
+
+    @staticmethod
+    def _reconcile(funds, cash: Decimal) -> None:
+        # The general engine splits realized cost pro rata on partial sells.
+        # Check its derived estimate at the *finest* representable cash unit.
+        # Never round actual quantities, fees or the settlement used for risk.
+        equity = cash + Decimal(funds["usedMargin"])
+        if (Decimal(funds["available"]).quantize(CASH_UNIT) != cash
+                or Decimal(funds["equity"]).quantize(CASH_UNIT) != equity):
+            _reject("PRACTICE_MATCH_CHANGED")
+        funds.update(available=dec_str(cash), equity=dec_str(equity))
+
     def snapshot(self, sections: list[str], now_ms: int) -> dict:
         with self.store.read_snapshot(), localcontext() as ctx:
             ctx.prec = 48
             self._validate()
-            return projection(self._service(now_ms), self.account_id, sections)
+            view = projection(self._service(now_ms), self.account_id, sections)
+            if "funds" in view:
+                self._reconcile(view["funds"], self._settled_cash())
+            return view
 
     def match(self, conn, *, client_id: str, base: str, side: str,
               quantity: Decimal, price: Decimal, now_ms: int) -> dict:
@@ -124,9 +160,11 @@ class Rehearsal:
             # Reuse the cursor and matching path. No external feed runs for this store.
             service._seed_cursor(conn, instrument, None, price, now_ms)
             before = service.account_summary(self.account_id)
+            cash = self._settled_cash()
+            self._reconcile(before, cash)
             gross = price * quantity
             fee = gross * Decimal(TERMS["takerFeeRate"])
-            if side == "buy" and gross + fee > Decimal(before["available"]):
+            if side == "buy" and gross + fee > cash:
                 _reject("TRADING_INSUFFICIENT_BALANCE")
             result = service._place_order(conn, self.account_id, {
                 "clientOrderId": client_id, "exchange": instrument[0], "marketType": instrument[1],
@@ -140,7 +178,10 @@ class Rehearsal:
                     or fills[0]["fee_currency"] != "USDT" or fills[0]["symbol"] != instrument[2]):
                 _reject("PRACTICE_MATCH_CHANGED")
             after = service.account_summary(self.account_id)
-            if Decimal(after["available"]) < 0 or len(after["positions"]) > MAX_POSITIONS:
+            net = gross + fee if side == "buy" else gross - fee
+            settled = cash + (-net if side == "buy" else net)
+            self._reconcile(after, settled)
+            if settled < 0 or len(after["positions"]) > MAX_POSITIONS:
                 _reject("PRACTICE_EXPOSURE")
             # A cash spot fill cannot mint credit or leave a short position.
             # Check the native result independently before it becomes a quote.
@@ -148,9 +189,7 @@ class Rehearsal:
                 return next((Decimal(p["openQty"]) for p in view["positions"] if p["symbol"] == instrument[2]),
                             Decimal(0))
 
-            net = gross + fee if side == "buy" else gross - fee
-            if (Decimal(after["available"]) != Decimal(before["available"]) + (-net if side == "buy" else net)
-                    or holding(after) != holding(before) + (quantity if side == "buy" else -quantity)
+            if (holding(after) != holding(before) + (quantity if side == "buy" else -quantity)
                     or any(p["direction"] != "long" for p in after["positions"])):
                 _reject("PRACTICE_MATCH_CHANGED")
             return {

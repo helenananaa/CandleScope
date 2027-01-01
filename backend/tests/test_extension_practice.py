@@ -641,3 +641,133 @@ async def test_cancelled_waiter_keeps_ownership_until_the_transaction_releases(t
                 await task
         assert not desk.waiters and not runtime.lock.locked()
         assert not (await portfolio(desk, selected))["fills"]
+
+
+@pytest.mark.asyncio
+async def test_repricing_after_partial_sale_preserves_exact_cash_despite_repeating_average_cost(tmp_path):
+    # A 301 USDT cost split across three units has a repeating average.
+    # After the first sale, a 61 USDT mark carries equity below 10000
+    # while realized balance stays above it. Their Decimal exponents differ.
+    async with session(tmp_path) as (_, desk):
+        selected = await grant(desk.dispatch)
+        trading = await arm(desk.dispatch, selected)
+        for qty, px, side in [("1", "97", "buy"), ("2", "102", "buy"), ("1", "102", "sell")]:
+            await native(desk, await preview(desk.dispatch, trading, quantity=qty, price=px, side=side))
+        quote = await preview(desk.dispatch, trading, quantity="1", price="61", side="sell")
+        assert quote["terms"]["availableBefore"] == "9800.597"
+        assert quote["terms"]["availableAfter"] == "9861.536"
+        assert (await portfolio(desk, selected))["funds"]["available"] == "9800.597"
+        await native(desk, quote)
+        funds = (await portfolio(desk, selected))["funds"]
+        assert funds["available"] == "9861.536" and funds["equity"] == "9922.536"
+
+
+@pytest.mark.asyncio
+async def test_even_one_cash_unit_of_actual_disagreement_rolls_back(tmp_path, monkeypatch):
+    from app.trading_accounts.service import TradingAccountService
+
+    async with session(tmp_path) as (_, desk):
+        selected = await grant(desk.dispatch)
+        quote = await preview(desk.dispatch, await arm(desk.dispatch, selected))
+        original = TradingAccountService.account_summary
+
+        def wrong_summary(*args, **kwargs):
+            summary = original(*args, **kwargs)
+            if summary["positions"]:
+                summary["available"] = "9699.7000000000000000001"
+            return summary
+
+        with monkeypatch.context() as context:
+            context.setattr(TradingAccountService, "account_summary", wrong_summary)
+            with pytest.raises(Refused, match="PRACTICE_MATCH_CHANGED"):
+                await native(desk, quote)
+        actual = await portfolio(desk, selected)
+        assert not actual["fills"] and actual["cursor"] == quote["cursor"]
+        assert actual["funds"]["available"] == "10000"
+
+
+@pytest.mark.asyncio
+async def test_multi_day_mixed_asset_cash_and_receipts_match_an_independent_reference(tmp_path):
+    import random
+    from decimal import Decimal, localcontext
+
+    rng = random.Random(1053)
+    now = 1_767_225_600_000
+    scale = 10**8
+    # Reference quantities are integers in 1e-8 units and cash is in 1e-19
+    # units. This model does not use the matcher's cost allocation or rounding.
+    unit = 10**19
+    cash = 10_000 * unit
+    amounts = {name: 0 for name in ("BTC", "ETH", "SOL")}
+    orders = set()
+
+    def wire(n):
+        return str(n // scale) + "." + str(n % scale).zfill(8)
+
+    def scaled(value, factor=unit):
+        with localcontext() as ctx:
+            ctx.prec = 80
+            return Decimal(value) * factor
+
+    async with session(tmp_path) as (runtime, desk):
+        desk.clock = lambda: now
+        for _ in range(18):
+            now += 86_400_000
+            quota = 5000 * unit
+            selected = await grant(desk.dispatch)
+            trading = await arm(desk.dispatch, selected)
+            for index in range(14):
+                now += 250
+                base = rng.choice(list(amounts))
+                price = rng.randint(50 * scale, 190 * scale)
+                sell = amounts[base] > scale // 10 and (rng.randrange(2) == 1 or cash < 1000 * unit)
+                qty = rng.randint(scale // 10, min(amounts[base], scale) if sell else scale)
+                fee = price * qty
+                gross = fee * 1000
+                order = await preview(desk.dispatch, trading, base=base, price=wire(price), quantity=wire(qty),
+                                      side="sell" if sell else "buy")
+                terms = order["terms"]
+                assert scaled(terms["availableBefore"]) == cash
+                assert scaled(terms["fee"]) == fee and scaled(terms["notional"]) == gross
+                assert scaled(terms["remainingAfter"]) == quota - gross
+                if index == 0:
+                    assert (await native(desk, order, "decline"))["status"] == "cancelled"
+                    with pytest.raises(Refused):
+                        await native(desk, order)
+                else:
+                    reply = await native(desk, order)
+                    assert reply["orderId"] not in orders
+                    orders.add(reply["orderId"])
+                    assert (await native(desk, order)) == reply
+                    amounts[base] += -qty if sell else qty
+                    cash += (gross if sell else -gross) - fee
+                    quota -= gross
+                    assert scaled(terms["availableAfter"]) == cash
+                    assert scaled(terms["holdingAfter"], scale) == amounts[base]
+                state = await portfolio(desk, selected)
+                assert scaled(state["funds"]["available"]) == cash
+                observed = {p["symbol"][:-4]: scaled(p["openQty"], scale) for p in state["positions"]}
+                assert observed == {k: v for k, v in amounts.items() if v}
+                assert len(state["fills"]) == min(20, len(orders))
+            assert scaled((await desk.dispatch({"action": "open"}))["limits"]["remaining"]) == quota
+        assert len(desk.journal.store.fills(desk.journal.book.account_id)) == len(orders) == 234
+        assert cash == 93_891_395_771_092_815_402_568
+        store = runtime.store
+    async with session(tmp_path, store=store) as (_, desk):
+        desk.clock = lambda: now
+        access = await grant(desk.dispatch)
+        assert scaled((await portfolio(desk, access))["funds"]["available"]) == cash
+        before = cancelled = pages = 0
+        seen = set()
+        while True:
+            page = await desk.dispatch({"action": "history", "before": before})
+            pages += 1
+            for row in page["records"]:
+                if row["event"] == "filled":
+                    assert row["orderId"] not in seen
+                    seen.add(row["orderId"])
+                cancelled += int(row["event"] == "cancelled")
+            if not page["next"]:
+                break
+            before = page["next"]
+        assert seen == orders and cancelled == 18 and pages == 15

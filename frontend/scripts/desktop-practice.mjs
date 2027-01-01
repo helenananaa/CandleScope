@@ -3,7 +3,8 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { unlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -11,10 +12,26 @@ import { promisify } from "node:util";
 const invoke = promisify(execFile);
 const helper = fileURLToPath(new URL("./desktop-practice-prompt.ps1", import.meta.url));
 
+// A second build may verify the exact same signed artifacts after the
+// throwaway author keys were removed. Pin the previous test receipt separately.
+async function reviewedSamples() {
+  const saved = process.argv.indexOf("--practice-receipt");
+  const pin = process.argv.indexOf("--practice-receipt-sha256");
+  if (saved < 0 && pin < 0) return null;
+  assert.ok(saved > 0 && pin > 0);
+  const file = path.resolve(process.argv[saved + 1]);
+  const bytes = await readFile(file);
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), process.argv[pin + 1]);
+  const report = JSON.parse(bytes.toString("utf8"));
+  assert.ok(report.result === "passed" && report.packages?.length === 2);
+  return { directory: path.dirname(file), packages: report.packages };
+}
+
 export async function exercisePractice({
   executable, output, report, testAuthors, launch, stage, authorize, running, installed, cli, generate, pythonCheck, close, step, pass,
 }) {
   assert.equal(process.platform, "win32");
+  const prior = await reviewedSamples();
   async function author(template, name, publisher) {
     const pluginId = "example." + template;
     const version = "0.1.0";
@@ -22,20 +39,26 @@ export async function exercisePractice({
     const dir = path.join(output, template);
     const file = path.join(output, template + "-" + version + ".cspkg");
     cli("scaffold", dir, "--template", template, "--name", name, "--plugin-id", pluginId);
-    const { key, fingerprint } = generate(template);
+    const sample = prior?.packages.find(pkg => pkg.pluginId === pluginId && pkg.publisher === publisher);
+    if (prior) {
+      assert.ok(sample && sample.version === version && sample.name === name);
+      await copyFile(path.join(prior.directory, path.basename(file)), file);
+    }
+    const { key, fingerprint } = prior ? { fingerprint: sample.fingerprint } : generate(template);
     try {
-      const signed = cli("build", dir, file, "--publisher", publisher, "--key", key);
+      const signed = prior ? sample : cli("build", dir, file, "--publisher", publisher, "--key", key);
       const checked = cli("verify-local", file, "--publisher", publisher, "--plugin-id", pluginId, "--fingerprint", fingerprint);
       assert.ok(checked.fingerprintMatched && !checked.executorsAttached);
       assert.equal(signed.packageSha256, checked.packageSha256);
+      assert.equal(signed.contentSha256, checked.contentSha256);
       const pkg = { name, pluginId, version, publisher, fingerprint,
         packageSha256: signed.packageSha256, contentSha256: signed.contentSha256 };
       report.packages.push(pkg);
       return { ...pkg, file };
-    } finally { await unlink(key); }
+    } finally { if (key) await unlink(key); }
   }
 
-  step("scaffold two independent data-only authors");
+  step(prior ? "reverify the same two independently signed packages" : "scaffold two independent data-only authors");
   const view = await author("practice-balance", "Practice balance", "demo.reader");
   const ticket = await author("practice-ticket", "Spot rehearsal", "demo.exercise");
   assert.notEqual(view.fingerprint, ticket.fingerprint);
