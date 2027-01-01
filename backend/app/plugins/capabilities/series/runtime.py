@@ -232,6 +232,15 @@ class ExtensionRuntime:
         frozen.timeline.require_coverage(start, end)
         return frozen
 
+    async def validate_alert_pins(self, fields):
+        """Check a save without fetching data or binding a provisional activation."""
+        snapshot = await asyncio.to_thread(self._snapshot)
+        provisional = {(snapshot.get(k) or {}).get("pluginId") for k in ("localTrial", "marketplaceTrial")}
+        for field in fields:
+            signal = self._live.get(field.removeprefix("ext:"))
+            if signal is None or signal.source.plugin_id in provisional or not self._valid(signal, snapshot):
+                raise ExtensionError("ACTIVATION_CHANGED")
+
     async def alert_read(self, signal_ids, market: dict, at_ms: int, prior_ms: int | None):
         """Resolve one rule against a consistent set of activations and credential epochs."""
         if not 1 <= len(signal_ids) <= 3:

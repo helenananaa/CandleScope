@@ -1,3 +1,4 @@
+import type { ChangeImpact } from "./changeImpact.js";
 import type { ExternalMarkerSource } from "../../chart-adapter/externalMarkerSource.js";
 import type { PluginChartLayerSource } from "./pluginChartLayerSource.js";
 
@@ -868,7 +869,7 @@ export interface PluginMarketplaceCatalog {
 }
 
 export interface PluginUpdatePolicy {
-  impact?: import("./changeImpact.js").ChangeImpact;
+  impact?: ChangeImpact;
   pluginId: string;
   installedVersion: string;
   marketplaceId: string;

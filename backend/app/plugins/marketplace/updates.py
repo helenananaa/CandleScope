@@ -223,16 +223,19 @@ class AutomaticUpdates:
             self._write(pid, _permission(pid, current, root))
             self._reviews.pop(pid, None)
 
-    async def check_impact(self, pid):
+    async def check_impact(self, pid, version=None):
         from app.plugins.lifecycle.impact import change_impact
 
-        impact = await change_impact(self.market.unified, pid)
+        runtime = self.market.unified
+        if pid not in runtime.packages or pid in runtime.errors or not runtime.packages[pid]["coreReady"]:
+            refuse()
+        impact = await change_impact(runtime, pid, automatic_version=version)
         self._impact.pop(pid, None)
         if impact:
             self._impact[pid] = impact
             refuse()
 
-    def _candidate(self, pid, review, *, inspect_only=False):
+    def _candidate(self, pid, review, *, inspect_only=False, expected_version=None):
         from .service import _version_key
 
         current = self.check_grant(pid, review)
@@ -253,6 +256,8 @@ class AutomaticUpdates:
             refuse()
         if inspect_only:
             return release.version
+        if expected_version is not None and expected_version != release.version:
+            refuse("UPDATE_CHANGED")
         return self.market.prepare(pid, version=release.version, automatic=review)["unifiedApproval"]
 
     def _enrolled(self):
@@ -298,14 +303,14 @@ class AutomaticUpdates:
                             self._impact.pop(pid, None)
                             outcome = "current"
                         else:
-                            await self.check_impact(pid)
-                            approval = await asyncio.to_thread(self._candidate, pid, review)
+                            await self.check_impact(pid, version)
+                            approval = await asyncio.to_thread(self._candidate, pid, review, expected_version=version)
                             if approval is None:
                                 refuse("UPDATE_CHANGED")
                             # Once a registry transition starts, let observation
                             # finish or compensate even on a UI disconnect.
                             task = asyncio.create_task(observe_unified_release(
-                                center, pid, approval, automatic=review,
+                                center, pid, approval, automatic=review, automatic_version=version,
                             ))
                             try:
                                 await asyncio.shield(task)

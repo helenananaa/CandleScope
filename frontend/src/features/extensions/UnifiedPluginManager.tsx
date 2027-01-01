@@ -1,6 +1,6 @@
-import { ArchiveCleanup } from "./ArchiveCleanup.js";
+import { ArchiveCleanup, ArchiveHistory } from "./ArchiveCleanup.js";
 import { describeImpact, readImpact, type ChangeImpact } from "../plugins/changeImpact.js";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
 import { approval, describeContribution, describePermission, type UnifiedReview } from "./unifiedApproval.js";
 import { Badge, Button, Checkbox, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
@@ -13,15 +13,10 @@ import type { PluginMarketplaceCatalog } from "../plugins/pluginPlatformTypes.js
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 import { AccessSummary, PublisherReview, PublisherStatus } from "./LocalPublisher.js";
-import { fingerprintReady, localProblem, type LocalApproval, type LocalReview } from "./localPublisherModel.js";
+import { enabled, fingerprintReady, localProblem, type LocalApproval, type LocalReview } from "./localPublisherModel.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
 
 const PLUGIN_SIGNATURE_ALGORITHMS = "Ed25519 + ML-DSA-65";
-
-/** The first 8 hex digits of a package digest, without its algorithm prefix. */
-function shortDigest(digest: string): string {
-  return digest.replace(/^sha256:/, "").slice(0, 8);
-}
 
 interface Review extends UnifiedReview {
   manifest: UnifiedManifest;
@@ -80,10 +75,6 @@ interface Catalog {
     entries: {id:string;kind:string; observed:{state:string;identity:UnifiedIdentity;instanceId:string}[]}[] }[];
 }
 
-export function enabled(desired: Catalog["plugins"][number]["desired"]) {
-  return desired.enabled && (!desired.localPublisher || desired.localPublisher.status === "active");
-}
-
 function SandboxView({ item }: {item: UnifiedItem}) {
   useEffect(() => () => reportUnifiedView(item, "ready"), [item]);
   return <OpaquePluginFrame title={item.manifest.name} src={`${unifiedAssetBase(item.assetBase)}${item.entry.path}`}
@@ -118,6 +109,13 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   const [fingerprint, setFingerprint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [restart, setRestart] = useState(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The confirmation button disappears after a failed trial. Return
+    // keyboard focus to the explanation so Escape stays in the installer.
+    if (installOnly && error && !busy && !review) feedback.current?.focus();
+  }, [busy, error, installOnly, review]);
   const state = useSyncExternalStore(subscribeUnified, getUnifiedState, getUnifiedState);
   const available = pluginManagementAvailable();
   const desktop = typeof window === "undefined" ? undefined : window.candlescopeDesktop;
@@ -144,10 +142,11 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     return () => { mounted = false; };
   }, [available, showAppearance]);
   async function run(action: () => Promise<unknown>) {
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setRestart(false);
     try { await action(); await refreshUnified(); if (!installOnly) await reload(); }
     catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
+      await refreshUnified().catch(() => undefined);
       if (!installOnly) await reload().catch(() => undefined);
     }
     finally { setBusy(false); }
@@ -185,7 +184,13 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         data-exercise-center onClick={() => setExercise("")}>{t("unified.practice.title")}</Button>}
       {!installOnly && <Button size="sm" disabled={!available || busy} onClick={() => void run(reload)}>{t("extensions.refresh")}</Button>}</header>
     {catalog?.practicePreview && exercise !== null && <PracticeDesk initial={exercise || undefined} onClose={() => setExercise(null)} />}
-    {error && <InlineAlert tone="danger">{problem(error)}</InlineAlert>}
+    {restart && <InlineAlert tone="warning">{t("unified.restart")}</InlineAlert>}
+    {error && <div ref={feedback} tabIndex={-1}>
+      <InlineAlert tone="danger" action={installOnly && !review && onInstalled
+        ? <Button size="sm" disabled={busy} onClick={onInstalled}>{t("pc.installed")}</Button> : undefined}>
+        {problem(error)}
+      </InlineAlert>
+    </div>}
     {Object.entries(catalog?.errors ?? {}).filter(([id, message]) =>
       !catalog?.plugins.some(plugin => plugin.id === id && plugin.error === message)
     ).map(([id, message]) => <InlineAlert key={id} tone="danger">{problem(message)}</InlineAlert>)}
@@ -259,7 +264,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           }
           if (outcome?.status === "pending-restart") {
             setReview(null); setAccepted(false);
-            setError(t("unified.restart"));
+            setRestart(true);
             return;
           }
           setFingerprint("");
@@ -280,7 +285,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         {plugin.desired.development && <Badge tone="warning">{t("unified.development")}</Badge>}</header>
       {plugin.error && <InlineAlert tone="danger">{plugin.error === "signed marketplace release is unavailable or revoked"
         ? marketplaceProblem(plugin, marketplace) : problem(plugin.error)}</InlineAlert>}
-      {plugin.desired.localPublisher && <PublisherStatus key={catalog!.revision} approval={plugin.desired.localPublisher}
+      {plugin.desired.localPublisher && <PublisherStatus key={"publisher-" + catalog!.revision} approval={plugin.desired.localPublisher}
         busy={busy} revoke={() => void run(async () => {
           setReview(null); setAccepted(false); setFingerprint("");
           await unifiedManagementRequest("/change", { action: "revoke-local", id: plugin.id, revision: catalog!.revision });
@@ -311,12 +316,10 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           ? remove(plugin, "disable")
           : openReview(plugin.desired.packageSha256))}>{t(enabled(plugin.desired) ? "extensions.disable" : "extensions.enable")}</Button>}
         <Button size="sm" disabled={busy} onClick={() => void run(() => remove(plugin, "uninstall"))}>{t("extensions.uninstall")}</Button>
-        {/* Newest first. The catalog keeps only digests, so the digest tells the links apart;
-            the review it opens shows the version. */}
-        {!plugin.desired.marketplace && plugin.desired.history.map((digest) => <Button key={digest} size="sm" variant="ghost" disabled={busy}
-          title={digest} onClick={() => void run(() => openReview(digest))}>
-          {t("extensions.reviewPrevious")} · <code>{shortDigest(digest)}</code></Button>)}
       </div>
+      {!plugin.desired.marketplace && plugin.desired.history.length > 0 &&
+        <ArchiveHistory key={"history-" + catalog!.revision} id={plugin.id} revision={catalog!.revision}
+          disabled={busy} review={digest => void run(() => openReview(digest))} />}
     </article>)}
     {!installOnly && state.views.map((item) => <SandboxView key={item.instanceId} item={item} />)}
   </section>;

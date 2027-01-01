@@ -1,4 +1,4 @@
-import { describeImpact } from "./changeImpact.js";
+import { describeImpact, readImpact } from "./changeImpact.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
 import { Button } from "../../components/ui/Button.js";
 import { FileDrop } from "../../components/ui/Inputs.js";
@@ -7,7 +7,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { PluginMarketplaceStatus, PluginPlatformRuntime, PluginRuntimeRegistryStatus } from "./pluginPlatformTypes.js";
 import { releaseChannelLabel, releaseChannelOrder, runtimeVerificationLabel } from "./pluginLabels.js";
-import { checkMarketplaceUpdates, importMarketplaceFile, setMarketplaceSession, setMarketplaceUpdates } from "./pluginPlatformApi.js";
+import { checkMarketplaceUpdates, importMarketplaceFile, setMarketplaceSession, setMarketplaceUpdates, unifiedManagementRequest } from "./pluginPlatformApi.js";
 
 const outcomeKeys = {
   verifying: "unified.update.verifying",
@@ -282,7 +282,9 @@ export function MarketplacePanel({
                   <Button size="sm"
                     data-marketplace-activate={entry.pluginId}
                     disabled={!runtime.view.managementAvailable || busy !== null}
-                    onClick={() => void (async () => {
+                    onClick={() => void run(`activate:${entry.pluginId}`, async () => {
+                      const impact = approval.previousGeneration == null ? undefined :
+                        readImpact(await unifiedManagementRequest("/impact", { id: entry.pluginId }));
                       if (!(await confirmAction({
                         title: t("plugin.market.activateConfirm", { plugin: entry.pluginId, version: candidate.version }),
                         message: [
@@ -295,15 +297,12 @@ export function MarketplacePanel({
                           }),
                           approval.contributions?.map(c => c.id + " · " + c.kind).join(", ") ?? "",
                           approval.legacy ? t("plugin.market.copyLegacyData") : "",
-                          describeImpact(status?.updatePolicies?.find(row => row.pluginId === entry.pluginId)?.impact),
+                          describeImpact(impact),
                         ].filter(Boolean).join(" "),
                         confirmLabel: t("plugin.market.activateObserve"),
                       }))) return;
-                      void run(
-                        `activate:${entry.pluginId}`,
-                        () => runtime.actions.activateMarketplaceRelease(entry.pluginId, approval),
-                      );
-                    })()}
+                      await runtime.actions.activateMarketplaceRelease(entry.pluginId, approval);
+                    })}
                   >
                     {busy === `activate:${entry.pluginId}` ? t("plugin.market.activating") : t("plugin.market.activateObserve")}
                   </Button>

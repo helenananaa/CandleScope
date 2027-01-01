@@ -30,19 +30,26 @@ async def restore_marketplace_predecessor(
     # The restored v2 predecessor is listed again but never runs.
     return {"restoredVersion": record.version, "runtimeReady": False}
 
-async def observe_unified_release(platform, plugin_id, approval, *, automatic=None):
+async def observe_unified_release(platform, plugin_id, approval, *, automatic=None, automatic_version=None):
     marketplace = platform.marketplace
     async with marketplace.cutover_lock:
         if automatic is not None:
-            await marketplace.auto.check_impact(plugin_id)
+            await marketplace.auto.check_impact(plugin_id, automatic_version)
             await asyncio.to_thread(marketplace.auto.stage, plugin_id, automatic, approval)
-        activation = await asyncio.to_thread(
-            marketplace.begin_unified_activation, plugin_id, approval
-        )
+        runtime = marketplace.unified
+        # Staging verifies and copies an archive on a worker. A rule, view
+        # or service may have been saved in the meantime. Commit under the
+        # same owner lock as new references, without any download inside it.
+        async with runtime.lock:
+            if automatic is not None:
+                await marketplace.auto.check_impact(plugin_id, automatic_version)
+                await asyncio.to_thread(marketplace.auto.check_grant, plugin_id, automatic)
+            activation = await asyncio.to_thread(
+                marketplace.begin_unified_activation, plugin_id, approval
+            )
         generation = activation["generation"]
         digest = approval["packageSha256"]
         migration = activation["migration"]
-        runtime = marketplace.unified
         health_error = None
         try:
             if migration is not None:

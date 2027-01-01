@@ -1,15 +1,15 @@
 """Regressions spanning the unified store, execution owner and signed updates."""
 import pytest
-
 from app.plugins.lifecycle import LifecycleError
-from tests.test_unified_plugin_runtime import bundle, owner, install
+
+from tests.test_unified_plugin_runtime import bundle, install, owner
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("signed_plugin_host")]
 
 
 async def test_expired_windows_do_not_use_live_capacity(tmp_path):
     async with owner(tmp_path) as (runtime, _):
-        entries = [dict(id=f"ui{i}", kind="frontend", path=f"ui{i}.mjs") for i in range(4)]
+        entries = [{"id": f"ui{i}", "kind": "frontend", "path": f"ui{i}.mjs"} for i in range(4)]
         install(runtime.store, bundle(tmp_path, entries=entries,
                                       assets={e["path"]: "export function activate() {}" for e in entries}))
         for i in range(66):
@@ -32,7 +32,7 @@ async def test_failed_dependency_recovers_without_retrying_failing_code(tmp_path
     async with owner(tmp_path) as (rt, _):
         def data(pid, value="{}", dep=None):
             install(rt.store, bundle(tmp_path, plugin_id=pid,
-                entries=[dict(id="info", kind="data", path="info.json")],
+                entries=[{"id": "info", "kind": "data", "path": "info.json"}],
                 dependencies={dep: "1.0.0"} if dep else {}, assets={"info.json": value}))
 
         data("example.dep", "not json")
@@ -55,6 +55,11 @@ async def test_explicit_cleanup_rechecks_leases_installs_history_and_unknown_byt
         old = install(store, bundle(tmp_path))
         new = install(store, bundle(tmp_path, version="1.0.1"))
         assert store.archive_action({})["items"] == []
+        history, = store.archive_action({"history": "example.multi", "revision": 2})["history"]
+        assert history["digest"] == old.sha256 and history["version"] == old.manifest.version
+        assert history["diff"]["from"] == "1.0.1" and history["diff"]["to"] == old.manifest.version
+        with pytest.raises(ValueError, match="CHANGED"):
+            store.archive_action({"history": "example.multi", "revision": 1})
         store.uninstall("example.multi", expected_revision=2)
         with pytest.raises(LifecycleError, match="budget exhausted"):
             store.stage(bundle(tmp_path, plugin_id="example.good"))

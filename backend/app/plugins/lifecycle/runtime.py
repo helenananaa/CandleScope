@@ -9,22 +9,24 @@ import os
 import secrets
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, normalize_json
 from candlescope_plugin_sdk.unified import ActivationIdentity, Entry
-from candlescope_plugin_sdk.unified.manifest import PRACTICE_KINDS
 from candlescope_plugin_sdk.unified.chart import (
     validate_chart_frame,
     validate_chart_result,
 )
+from candlescope_plugin_sdk.unified.manifest import PRACTICE_KINDS
 
 from app.plugins.host.errors import PlatformHostRemoteError
 from app.plugins.security.sandbox import restricted_runtime_profile
 from app.plugins.security.storage import security_lock
 
+from . import restricted_node
+from . import store as store_module
 from .appearance import APPEARANCE_KINDS
-from .host_capabilities import HOST_PERMISSIONS
 from .composition import StartupComposition
 from .executors import (
     BackendEntry,
@@ -33,9 +35,9 @@ from .executors import (
     bounded,
     default_executables,
 )
+from .host_capabilities import HOST_PERMISSIONS
 from .paths import is_link
 from .script_bundle import PINE_ENTRY, PINE_ID, SCRIPT_BUNDLES
-from . import restricted_node, store as store_module
 from .store import CHART_PERMISSION, LifecycleError, PackageStore
 
 
@@ -369,6 +371,15 @@ class UnifiedRuntime:
                     entry.runtime
                 ):
                     raise LifecycleError(f"runtime unavailable: {entry.runtime}")
+
+    @asynccontextmanager
+    async def pin_alert_fields(self, fields):
+        """Serialize saving new signal references with the final update decision."""
+        async with self.lock:
+            if self._providers is None:
+                raise LifecycleError("ACTIVATION_CHANGED")
+            await self.providers.extensions.validate_alert_pins(fields)
+            yield
 
     def validate_activation(self, manifest):
         # The store refuses a commit whose plan would exceed the entry budget.
@@ -1203,9 +1214,13 @@ class UnifiedRuntime:
                 result[kind] = package["data"].get(kind)
         return result
 
-    async def realm_plan(self, client_id, realm):
+    async def realm_plan(self, client_id, realm, *, references=None):
         await self.reconcile()
         session = self._session(client_id, realm)
+        if references is not None:
+            session["references"] = references
+        else:
+            session.pop("references", None)
         entries = []
         for plugin_id, package in self.packages.items():
             if plugin_id in self.errors:

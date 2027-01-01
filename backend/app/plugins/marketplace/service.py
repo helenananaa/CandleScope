@@ -2147,6 +2147,13 @@ class PluginMarketplaceService:
         state["candidates"].append(replacement)
         self._commit_state(state)
 
+    def archive_action(self, body):
+        """Use the same market → store lock order as staging and activation."""
+        with security_lock(self.lock_path):
+            pending = {r["bundleSha256"] for r in self._state()["candidates"]
+                       if r["phase"] in {"verified-staged", "activation-staged", "observing", "quarantined"}}
+            return self.unified.store.archive_action(body, pending=pending)
+
     def apply(self, plugin_id: str, *, expected_sha256: str | None = None) -> dict[str, Any]:
         with security_lock(self.lock_path):
             candidate, _release, publisher, path = self._verified_candidate(plugin_id)

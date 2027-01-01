@@ -34,7 +34,8 @@ export function ArchiveCleanup({ disabled }: { disabled: boolean }) {
     </Button>
     {error && <InlineAlert tone="danger">{error}</InlineAlert>}
     {inventory && <>
-      <small>{inventory.items.length} / {inventory.count} · {(inventory.bytes / 1048576).toFixed(2)} MiB</small>
+      <small>{t("unified.reclaimable")} · {inventory.items.length} / {inventory.count} · {(inventory.items.reduce(
+        (total, item) => total + item.size, 0) / 1048576).toFixed(2)} / {(inventory.bytes / 1048576).toFixed(2)} MiB</small>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => setInventory(undefined)}>{t("common.cancel")}</Button>
       {inventory.items.map(item => <div className="extension-actions" key={item.digest}>
         <bdi>{item.id} · {item.version} · {item.publisher} · {item.size} B</bdi>
@@ -43,4 +44,50 @@ export function ArchiveCleanup({ disabled }: { disabled: boolean }) {
       </div>)}
     </>}
   </div>;
+}
+
+
+interface Previous {
+  digest: string; version?: string; publisher?: string; unavailable?: boolean;
+  diff?: { from: string; to: string; added: string[]; removed: string[]; changed: string[]; scopeChanged: boolean };
+}
+
+export function ArchiveHistory({ id, revision, disabled, review }: {
+  id: string; revision: number; disabled: boolean; review(digest: string): void;
+}) {
+  const [rows, setRows] = useState<Previous[]>();
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  async function inspect() {
+    if (rows || loading) return;
+    setLoading(true);
+    setError(false);
+    try {
+      const result = await unifiedManagementRequest("/archives", { history: id, revision }) as { history: Previous[] };
+      setRows(result.history);
+    } catch { setError(true); }
+    finally { setLoading(false); }
+  }
+  // Verify the retained packages only when the user asks, outside the
+  // recurring catalog reads. Review and activation both recheck the digest.
+  return <details data-extension-history={id} onToggle={e => { if (e.currentTarget.open) void inspect(); }}>
+    <summary>{t("extensions.reviewPrevious")}</summary>
+    {loading && <small role="status">{t("plugin.market.verifying")}</small>}
+    {error && <InlineAlert tone="warning">{t("unified.local.stale")}</InlineAlert>}
+    {rows?.map(({ digest, version, publisher, unavailable, diff }) => <div key={digest} className="extension-ledger">
+      <div className="extension-actions">
+        <Button size="sm" variant="ghost" disabled={disabled || unavailable} onClick={() => review(digest)}>
+          {t("extensions.reviewPrevious")} · <bdi>{version ?? t("plugin.unavailable")}</bdi>
+        </Button>
+        <bdi>{publisher ?? (unavailable ? "" : t("plugin.market.unverified"))}</bdi>
+      </div>
+      {diff && <small dir="ltr">{diff.from} → {diff.to}
+        {diff.added.length > 0 && " · + " + diff.added.join(", ")}
+        {diff.removed.length > 0 && " · − " + diff.removed.join(", ")}
+        {diff.changed.length > 0 && " · Δ " + diff.changed.join(", ")}
+      </small>}
+      {diff?.scopeChanged && <small>{t("unified.local.changed")}</small>}
+      <code dir="ltr" className="extension-detail">{digest}</code>
+    </div>)}
+  </details>;
 }

@@ -82,7 +82,7 @@ test("window results need an owner acknowledgement even when locally current",as
 });
 
 test("enabled filter includes a ready data-only plugin and excludes revoked approvals", async () => {
-  const { enabled } = await import("../UnifiedPluginManager.js");
+  const { enabled } = await import("../localPublisherModel.js");
   const desired = { enabled: true, packageSha256: "sha256:" + "a".repeat(64), history: [] };
   assert.equal(enabled(desired), true);
   assert.equal(enabled({ ...desired, enabled: false }), false);

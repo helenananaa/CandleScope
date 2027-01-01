@@ -27,9 +27,11 @@ class ArchiveReviews:
     def release(self, token):
         self._leases.pop(token, None)
 
-    def pinned(self, state):
+    def pinned(self, state, pending):
         self._expire()
-        used = set(state.get("marketplacePackages", []))
+        # Reservation digests remain in the registry even after their bytes
+        # are removed. Without the distribution owner's lock retain them all.
+        used = set(state.get("marketplacePackages", []) if pending is None else pending)
         used.update(digest for _, digest in self._leases.values())
         records = list(state["plugins"].values())
         for key in ("localTrial", "marketplaceTrial"):
@@ -40,8 +42,31 @@ class ArchiveReviews:
             used.update(record["history"])
         return used
 
-    def preview(self, store, state):
-        used = self.pinned(state)
+    @staticmethod
+    def history(store, state, plugin_id, revision):
+        from candlescope_plugin_sdk.unified.diagnostics import compare_manifests
+
+        from .local_publishers import _scope
+
+        record = state["plugins"].get(plugin_id)
+        if not record or "marketplace" in record or state["revision"] != revision:
+            raise ValueError("LOCAL_REVIEW_CHANGED")
+        current = store._verified(record["packageSha256"], {})
+        rows = []
+        for digest in record["history"]:
+            old = store._verified(digest, {})
+            if isinstance(old, Exception) or old.manifest.id != plugin_id:
+                rows.append({"digest": digest, "unavailable": True})
+                continue
+            row = {"digest": digest, "version": old.manifest.version, "publisher": old.publisher_id}
+            if not isinstance(current, Exception) and current.manifest.id == plugin_id:
+                row["diff"] = {**compare_manifests(current.manifest, old.manifest),
+                               "scopeChanged": _scope(current.manifest) != _scope(old.manifest)}
+            rows.append(row)
+        return {"history": rows}
+
+    def preview(self, store, state, pending):
+        used = self.pinned(state, pending)
         items = []
         total = count = 0
         for path in store.packages.iterdir() if store.packages.exists() else ():
@@ -67,8 +92,8 @@ class ArchiveReviews:
         self._previews[token] = time.monotonic() + 300, (state["revision"], {i["digest"] for i in items})
         return {"token": token, "items": items, "count": count, "bytes": total}
 
-    def remove(self, store, state, token, digest):
-        used = self.pinned(state)
+    def remove(self, store, state, token, digest, pending):
+        used = self.pinned(state, pending)
         preview = self._previews.get(token)
         if (not preview or preview[1][0] != state["revision"] or digest not in preview[1][1]
                 or digest in used):

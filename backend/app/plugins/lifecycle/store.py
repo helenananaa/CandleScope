@@ -836,16 +836,19 @@ class PackageStore:
         with self._locked() as state:
             return self._review(self._package(digest), state)
 
-    def archive_action(self, body):
+    def archive_action(self, body, *, pending=None):
         with self._locked() as state:
             if not body:
-                return self.archives.preview(self, state)
+                return self.archives.preview(self, state, pending)
+            if (set(body) == {"history", "revision"} and isinstance(body["history"], str)
+                    and _safe_integer(body["revision"])):
+                return self.archives.history(self, state, body["history"], body["revision"])
             if set(body) == {"release"} and isinstance(body["release"], str):
                 self.archives.release(body["release"])
                 return {}
             if (set(body) == {"token", "digest"} and isinstance(body["token"], str)
                     and _sha256(body["digest"])):
-                return self.archives.remove(self, state, body["token"], body["digest"])
+                return self.archives.remove(self, state, body["token"], body["digest"], pending)
             raise LifecycleError("Invalid archive request")
 
     def review_package(self, package: VerifiedPackage, *, reserve=False) -> dict:

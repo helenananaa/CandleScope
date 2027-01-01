@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from app.plugins.security.management import LocalManagementGuard
 
+from .activation import activate_observed as _activate
 from .bundle import MAX_PACKAGE_BYTES
 from .legacy_extensions import legacy_extensions
 from .runtime import CommandInputError
@@ -75,58 +76,6 @@ async def _review(runtime, review: dict) -> JSONResponse:
     if review["manifest"]["id"] in runtime.packages:
         review["impact"] = await change_impact(runtime, review["manifest"]["id"])
     return JSONResponse(review)
-
-
-async def _activate(runtime, body, cutover):
-    """Commit under the same observation fence used by marketplace activations."""
-    from candlescope_plugin_sdk.unified import Manifest
-
-    async with cutover:
-        review = await asyncio.to_thread(runtime.store.review, body["digest"])
-        manifest = Manifest.from_wire(review["manifest"])
-        pid = manifest.id
-        await asyncio.to_thread(runtime.validate_activation, manifest)
-        result = await asyncio.to_thread(
-            runtime.store.activate, body["digest"], expected_revision=body["revision"],
-            acknowledgement=body["acknowledgement"], local_decision=body.get("decision"),
-            fingerprint=body.get("fingerprint"), preflight_data=True,
-            observe_local=runtime.ready and not runtime.safe_mode,
-        )
-        trial = result.get("localTrial")
-        failure = None
-        healthy = False
-        try:
-            await runtime.reconcile()
-            if trial and any(e.kind == "sidecar" for e in manifest.entries):
-                await asyncio.sleep(0.5)
-                await runtime.reconcile()
-            package = runtime.packages.get(pid)
-            healthy = bool(package and package["coreReady"] and pid not in runtime.errors
-                           and package["identity"].generation == result["generation"])
-            failure = runtime.errors.get(pid)
-        finally:
-            if trial:
-                result = await asyncio.to_thread(
-                    runtime.store.finish_local, pid, result["generation"], healthy=healthy
-                )
-                if not healthy:
-                    await runtime.reconcile()
-        async with runtime.lock:
-            catalog = await asyncio.to_thread(runtime.catalog)
-            current = runtime.packages.get(pid)
-            if trial and not healthy:
-                restored = bool(current and current["coreReady"] and pid not in runtime.errors
-                                and current["identity"].package_sha256 == trial["previous"]["packageSha256"])
-                status = "restored" if restored else "failed"
-            elif healthy:
-                status = "pending" if any(e.kind in ("frontend", "desktop", "sandbox-view")
-                                          for e in manifest.entries) else "active"
-            elif runtime.safe_mode or not runtime.ready or "restart required" in (failure or ""):
-                status = "pending-restart"
-            else:
-                status = "failed"
-        return {"revision": result["revision"], "catalog": catalog,
-                "activation": {"status": status, "error": failure}}
 
 
 def create_unified_router():
@@ -219,8 +168,14 @@ def create_unified_router():
         runtime = await _runtime(request)
         body = await _body(request)
         try:
+            platform = getattr(request.app.state, "plugin_platform_v2", None)
+            market = getattr(platform, "marketplace", None)
+            # A closed review must release its hold even if a separate
+            # marketplace state is unreadable.
+            owner = market if (getattr(market, "unified", None) is runtime
+                               and "release" not in body and "history" not in body) else runtime.store
             async with runtime.lock:
-                return await asyncio.to_thread(runtime.store.archive_action, body)
+                return await asyncio.to_thread(owner.archive_action, body)
         except (ValueError, OSError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -312,7 +267,13 @@ def create_unified_router():
         runtime = await _runtime(request, background=True)
         body = await _body(request)
         try:
-            if set(body) != {"clientId", "realm"}:
+            from .impact import view_references
+
+            fields = {"clientId", "realm"}
+            if set(body) == fields | {"references"} and body["realm"] == "frontend":
+                references = view_references(body["references"])
+                return await runtime.realm_plan(body["clientId"], body["realm"], references=references)
+            if set(body) != fields:
                 raise LifecycleError("Invalid realm request")
             return await runtime.realm_plan(body["clientId"], body["realm"])
         except ValueError as exc:
@@ -491,7 +452,9 @@ def create_unified_router():
 
         runtime = await _runtime(request)
         try:
-            return await runtime.providers.extensions.services.review(await _body(request))
+            body = await _body(request)
+            async with runtime.lock if body.get("approved") is True else nullcontext():
+                return await runtime.providers.extensions.services.review(body)
         except ExtensionError as exc:
             raise HTTPException(409, {"code": str(exc)}) from exc
 
@@ -501,7 +464,9 @@ def create_unified_router():
 
         runtime = await _runtime(request)
         try:
-            return await runtime.providers.extensions.review_history(await _body(request))
+            body = await _body(request)
+            async with runtime.lock if body.get("approved") is True else nullcontext():
+                return await runtime.providers.extensions.review_history(body)
         except ExtensionError as exc:
             raise HTTPException(409, {"code": str(exc)}) from exc
 

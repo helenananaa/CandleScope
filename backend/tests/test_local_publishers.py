@@ -601,8 +601,9 @@ def test_local_trial_keeps_exact_receipt_until_settlement(tmp_path, end):
 
 @pytest.mark.anyio
 async def test_failed_runtime_update_restores_prior_instance(tmp_path, monkeypatch):
-    from app.plugins.lifecycle.api import _activate
     from contextlib import nullcontext
+
+    from app.plugins.lifecycle.api import _activate
 
     key, vault = SigningKey.generate(), _Vault()
     store = independent(tmp_path / "store", vault)

@@ -260,7 +260,7 @@ async def test_patch_does_not_break_funding_board(tmp_path):
 
 @windows
 async def test_saved_alert_prevents_automatic_signal_replacement(tmp_path):
-    from tests.test_extension_consumers import AlertFacade, _rule, _real_alert
+    from tests.test_extension_consumers import AlertFacade, _real_alert, _rule
     async with enrolled(tmp_path, template="public-releases") as (center, rt, post, vendor, remote, _):
         ext = rt.providers.extensions
         item = next(i for i in await ext.catalog() if i["id"] == "activity")
@@ -276,7 +276,7 @@ async def test_saved_alert_prevents_automatic_signal_replacement(tmp_path):
 async def test_auto_update_waits_for_complete_history_without_using_stale_candidates(tmp_path, monkeypatch):
     from app.plugins.marketplace import history
 
-    async with enrolled(tmp_path) as (center, runtime, post, vendor, static, vault):
+    async with enrolled(tmp_path) as (center, runtime, post, vendor, static, _):
         data_release(tmp_path, vendor, static, "1.1.0")
         installed = center.marketplace.status()["candidates"]
         for _ in range(3):
@@ -287,3 +287,118 @@ async def test_auto_update_waits_for_complete_history_without_using_stale_candid
         assert policy(center)["outcome"] == "verifying" and center.marketplace.status()["candidates"] == installed
         await check(post, "updated")
         assert runtime.packages[PLUGIN_ID]["identity"].plugin_version == "1.1.0"
+
+
+@windows
+async def test_optional_compatible_link_can_update_until_it_has_an_approval(tmp_path):
+    def pin_range(raw):
+        raw["contributions"][0]["configuration"]["beforeVersion"] = "0.2.0"
+
+    vendor, remote = SignedMarketplaceBuilder.create(), Static()
+    src = publish(tmp_path, vendor, remote, "funding-rates", "0.1.0").manifest.id
+    dst = publish(tmp_path, vendor, remote, "funding-board", "0.1.0", pin_range).manifest.id
+    remote.append(vendor)
+    async with shop(tmp_path, vendor, remote) as (center, runtime, post):
+        for pid in (src, dst):
+            await install(post, pid, "0.1.0")
+        ext = runtime.providers.extensions
+        _, (link,) = await ext.discovery()
+        row = next(r for r in center.marketplace.status()["updatePolicies"] if r["pluginId"] == src)
+        await post(src + "/updates", {"enabled": True, "reviewId": row["reviewId"]})
+        publish(tmp_path, vendor, remote, "funding-rates", "0.1.1")
+        remote.append(vendor)
+        await check(post, "updated", src)
+        _, (new,) = await ext.discovery()
+        assert new["reviewId"] != link["reviewId"] and not new["approved"] and not new["reason"]
+        assert new["provider"]["version"] == "0.1.1"
+        await ext.services.review({k: new[k] for k in ("id", "pluginId", "reviewId")} | {"approved": True})
+        publish(tmp_path, vendor, remote, "funding-rates", "0.1.2")
+        remote.append(vendor)
+        await check(post, "review", src)
+        _, (unchanged,) = await ext.discovery()
+        assert unchanged["approved"] and unchanged["provider"]["version"] == "0.1.1"
+
+
+async def test_saved_panel_pins_are_not_inherited_or_silently_discarded(tmp_path):
+    from app.plugins.lifecycle.impact import view_references
+
+    async with enrolled(tmp_path, template="economic-calendar") as (center, rt, post, vendor, remote, _):
+        schedule = next(item for item in await rt.providers.extensions.catalog() if item["id"] == "schedule")
+        pid = schedule["pluginId"]
+        publish(tmp_path, vendor, remote, "economic-calendar", "1.0.1")
+        remote.append(vendor)
+        await check(post, "review", pid)  # renderer still starting
+        await rt.realm_plan("chart", "frontend", references=view_references([schedule["viewKey"]]))
+        await rt.realm_plan("other", "frontend", references=view_references([]))
+        await check(post, "review", pid)
+        assert policy(center)["impact"]["views"] == [pid + "/schedule"]
+        await rt.realm_plan("chart", "frontend", references=view_references([]))
+        await check(post, "updated", pid)
+        replaced = next(item for item in await rt.providers.extensions.catalog() if item["id"] == "schedule")
+        assert schedule["viewKey"] != replaced["viewKey"]
+        with pytest.raises(ValueError):
+            view_references([{"query": "must never reach the host"}])
+
+
+async def test_marketplace_can_release_uninstalled_bytes_but_not_a_staged_release_or_ownership(tmp_path):
+    async with enrolled(tmp_path) as (center, rt, post, vendor, static, _):
+        market, store = center.marketplace, rt.store
+        original = store.snapshot()["plugins"][PLUGIN_ID]["packageSha256"]
+        data_release(tmp_path, vendor, static, "1.1.0")
+        static.append(vendor)
+        await post(MARKETPLACE_ID + "/refresh")
+        await post(PLUGIN_ID + "/prepare", {"version": "1.1.0"})
+        await post(PLUGIN_ID + "/apply")
+        assert market.archive_action({})["items"] == []
+        store.uninstall(PLUGIN_ID, expected_revision=store.snapshot()["revision"])
+        await rt.reconcile()
+        assert not store.archive_action({})["items"]
+        preview = market.archive_action({})
+        assert [item["digest"] for item in preview["items"]] == [original]
+        market.archive_action({"token": preview["token"], "digest": original})
+        assert not store._archive(original).exists()
+        assert original in store.snapshot()["marketplacePackages"]
+        assert not market.archive_action({})["items"]
+
+
+@windows
+async def test_rule_created_during_staging_keeps_the_authorized_activation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api.v1.alerts import AlertRulePayload, create_alert_rule
+    from fastapi import HTTPException
+
+    from tests.test_extension_consumers import AlertFacade, _rule
+
+    async with enrolled(tmp_path, template="public-releases") as (center, rt, post, vendor, remote, _):
+        rt.app.state.unified_plugin_runtime = rt
+        rt.app.state.alert_facade = AlertFacade(store_path=tmp_path / "race.json")
+        request = SimpleNamespace(app=rt.app)
+        item = next(i for i in await rt.providers.extensions.catalog() if i["id"] == "activity")
+        pid = item["pluginId"]
+        published = publish(tmp_path, vendor, remote, "public-releases", "1.0.1")
+        remote.append(vendor)
+        auto = center.marketplace.auto
+        stage = auto.stage
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(*args):
+            stage(*args)
+            entered.set()
+            assert release.wait(15)
+
+        monkeypatch.setattr(auto, "stage", hold)
+        task = asyncio.create_task(post("updates/check"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 12)
+            rule = await create_alert_rule(request, AlertRulePayload(**_rule(item["signalId"])))
+        finally:
+            release.set()
+            result = await task
+        assert result["results"] == [{"pluginId": pid, "outcome": "review"}]
+        assert policy(center)["impact"]["alerts"] == [rule["id"]]
+        assert rt.packages[pid]["identity"].package_sha256 != published.sha256
+        with pytest.raises(HTTPException) as error:
+            await create_alert_rule(request, AlertRulePayload(**_rule("f" * 64)))
+        assert error.value.status_code == 400 and error.value.detail == "ACTIVATION_CHANGED"
+        assert len(rt.app.state.alert_facade.list_rules()) == 1

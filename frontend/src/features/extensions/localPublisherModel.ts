@@ -9,6 +9,10 @@ export type LocalApproval = {
   expiresAtMs: number;
 };
 
+export function enabled(desired: { enabled: boolean; localPublisher?: LocalApproval }) {
+  return desired.enabled && (!desired.localPublisher || desired.localPublisher.status === "active");
+}
+
 export type LocalReview = {
   status: LocalApproval["status"] | "new";
   requiresFingerprint: boolean;
