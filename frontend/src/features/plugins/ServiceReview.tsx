@@ -4,7 +4,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { extensionError, extensionMessage } from "./extensionCatalog.js";
 import { unifiedManagementRequest } from "./pluginPlatformApi.js";
-import type { ServiceLink } from "./serviceLinks.js";
+import { serviceStatus, type ServiceLink } from "./serviceLinks.js";
 
 function Party({ party }: { party: ServiceLink["consumer"] }) {
   return <div className="extension-ledger">
@@ -43,8 +43,7 @@ export function ServiceReview({ link, owner }: { link: ServiceLink; owner: strin
     <div dir="ltr" className="extension-service-path">
       <bdi>{request.provider}@{request.version} / {request.service}</bdi> → <bdi>{link.pluginId} / {link.id}</bdi>
     </div>
-    {reason ? <p role="status">{t(reason === "SERVICE_UNAVAILABLE" ? "unified.service.unavailable"
-      : reason === "SERVICE_VERSION" ? "unified.service.version" : "unified.service.scope")}</p>
+    {reason ? <p role="status">{t(serviceStatus(link))}</p>
       : <div className="extension-series">
         <div><bdi>{request.field} · {request.unit}</bdi> · {t("unified.series.liveOnly")}</div>
         <div className="extension-service-bindings">{request.bindings.map(binding =>

@@ -145,7 +145,31 @@ async def test_browser_public_presentations(tmp_path, monkeypatch, record_proper
             await service.shutdown(step_timeout=2)
 
 
-async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None):
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.usefixtures("signed_plugin_host")
+@pytest.mark.anyio
+async def test_browser_shared_series(tmp_path, record_property):
+    from tests.test_extension_services import board
+    from tests.test_unified_providers import provider_package
+
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, board(tmp_path))
+        approve(runtime.store, provider_package(tmp_path, "funding-rates"))
+        await runtime.reconcile()
+        assert not runtime.errors
+        result = await _run_browser(tmp_path / "browser", runtime, services=True)
+        assert result["reads"] == 4 and result["points"] == 42 and result["ticks"] == 1000
+        ext = runtime.providers.extensions
+        assert not ext.services.waiters and not ext._reads and not ext._running
+        assert not any(link.token for link in ext.services.links.values())
+        for name, value in result.items():
+            record_property(name, value)
+
+
+async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, services=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -159,7 +183,8 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
             if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
-                              base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events"}:
+                              base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
+                              base + "/extensions/service"}:
                 app.router.routes.append(route)
         app.mount("/", StaticFiles(directory=dist))
         headers = guard.trusted_headers()
@@ -171,6 +196,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 "revision": runtime.store.snapshot()["revision"],
                 **({"release": release} if release else {}),
                 **({"presentations": presentations} if presentations else {}),
+                **({"services": True} if services else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

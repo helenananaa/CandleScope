@@ -174,6 +174,8 @@ export async function readExtension(item: Extension, input: object, signal: Abor
 const numeric = (value: unknown): value is number | null => value === null || Number.isFinite(value);
 
 export async function fetchSeries(item: SeriesEntry, market: Market, signal: AbortSignal): Promise<SeriesRead> {
+  if (!supportsMarket(item, market))
+    throw new PluginPlatformApiError("Market is outside the declared series bindings", 409, "NO_COVERAGE");
   const result = await readExtension(item, { market }, signal);
   return parseSeries(item, market, result);
 }

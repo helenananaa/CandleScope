@@ -857,6 +857,24 @@ test("marketplace catalog and status preserve only verified distribution metadat
     },
   };
   const unifiedStatus = { ...status, candidates: [unifiedCandidate] };
+  const offline = structuredClone(unifiedCatalog);
+  Object.assign(offline.marketplaces[0]!, { offlineOnly: true });
+  Object.assign(offline.plugins[0]!, { marketplaceId: "candlescope.community" });
+  assert.equal(parsePluginMarketplaceCatalog(offline).marketplaces[0]?.offlineOnly, true);
+  Object.assign(offline.plugins[0]!, { marketplaceId: "other.authority" });
+  assert.throws(() => parsePluginMarketplaceCatalog(offline), /invalid/);
+  const declaration = { id: "field", entryId: "inputs", kind: "series-import/1" };
+  const shared = { ...unifiedStatus, accessId: "f".repeat(32), candidates: [{
+    ...unifiedCandidate,
+    permissionDiff: { ...unifiedCandidate.permissionDiff, permissions: [], authorizationIdentityChanged: true },
+    unifiedApproval: { ...unifiedCandidate.unifiedApproval, permissions: [], contributions: [declaration] },
+  }] };
+  assert.deepEqual(parsePluginMarketplaceStatus(shared).candidates[0]?.unifiedApproval?.contributions, [declaration]);
+  assert.throws(() => parsePluginMarketplaceStatus({ ...shared, accessId: "stale" }), /invalid/);
+  shared.candidates[0]!.unifiedApproval.contributions.push(declaration);
+  assert.throws(() => parsePluginMarketplaceStatus(shared), /invalid/);
+  shared.candidates[0]!.unifiedApproval.contributions = [{ ...declaration, kind: "unknown/1" }];
+  assert.throws(() => parsePluginMarketplaceStatus(shared), /invalid/);
   assert.deepEqual(parsePluginMarketplaceStatus(unifiedStatus).candidates[0]?.unifiedApproval, unifiedCandidate.unifiedApproval);
   unifiedCandidate.unifiedApproval.permissions = [];
   assert.throws(() => parsePluginMarketplaceStatus(unifiedStatus), /invalid/);

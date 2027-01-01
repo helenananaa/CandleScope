@@ -79,7 +79,7 @@ export function MarketplacePanel({
         {catalog.marketplaces.map((marketplace) => (
           <article key={marketplace.marketplaceId} data-marketplace-source={marketplace.marketplaceId}>
             <div>
-              <strong>{marketplace.marketplaceId}</strong>
+              <strong>{marketplace.marketplaceId}{marketplace.offlineOnly && " · " + t("status.ws.offline")}</strong>
               <small className="extension-detail" dir="ltr">{marketplace.indexUrl}</small>
               <small className="extension-detail" dir="ltr">{marketplace.keyId}</small>
               {catalog.enabled && <small>
@@ -92,7 +92,7 @@ export function MarketplacePanel({
               <FileDrop compact label={t("unified.market.index")} accept=".json" disabled={busy !== null}
                 onFiles={files => { const file = files[0]; if (file) void change("marketplace-index",
                   () => importMarketplaceFile({ marketplaceId: marketplace.marketplaceId }, file)); }} />}
-            <Button size="sm"
+            {!marketplace.offlineOnly && <Button size="sm"
               data-marketplace-refresh={marketplace.marketplaceId}
               disabled={!runtime.view.managementAvailable || !catalog.enabled || !marketplace.enabled || busy !== null}
               onClick={() => void run(
@@ -101,12 +101,13 @@ export function MarketplacePanel({
               )}
             >
               {busy === `refresh:${marketplace.marketplaceId}` ? t("plugin.market.verifying") : t("plugin.market.refreshIndex")}
-            </Button>
+            </Button>}
           </article>
         ))}
       </div>
       <div className="plugin-marketplace-list">
         {entries.map((entry) => {
+          const source = catalog.marketplaces.find(m => m.marketplaceId === entry.marketplaceId);
           const candidate = status?.candidates.find((item) => item.pluginId === entry.pluginId) ?? null;
           const approval = candidate?.unifiedApproval;
           const rollback = entry.legacyRollback;
@@ -158,7 +159,9 @@ export function MarketplacePanel({
                   </details>
                 </div>
               )}
-              <details className="plugin-technical-details"><summary>{t("plugin.techDetails")}</summary><p>{t("plugin.market.artifact", {
+              <details className="plugin-technical-details"><summary>{t("plugin.techDetails")}</summary>
+              <p dir="ltr">{source?.marketplaceId} · {entry.publisher.publisherId} · {entry.publisher.keyId}</p>
+              <p>{t("plugin.market.artifact", {
                 sha: selectedArtifact.sha256,
                 size: selectedArtifact.size,
                 index: entry.latest.transparency.logIndex,
@@ -199,12 +202,13 @@ export function MarketplacePanel({
                 </div>
               )}
               <div className="plugin-action-row">
-                {catalog.enabled && entry.installable && unifiedRelease && runtime.view.managementAvailable &&
+                {catalog.enabled && entry.installable && unifiedRelease && selectedArtifact.size <= 16 * 1024 * 1024
+                  && runtime.view.managementAvailable &&
                   <FileDrop compact label={t("unified.market.artifact")} accept=".cspkg" disabled={busy !== null}
                     onFiles={files => { const file = files[0]; if (file) void change("marketplace-artifact",
                       () => importMarketplaceFile({ pluginId: entry.pluginId, version: entry.latest.version,
                         sha256: selectedArtifact.sha256 }, file)); }} />}
-                <Button size="sm"
+                {!source?.offlineOnly && <Button size="sm"
                   data-marketplace-prepare={entry.pluginId}
                   disabled={!runtime.view.managementAvailable || !catalog.enabled || !entry.installable || !unifiedRelease || busy !== null}
                   onClick={() => void run(
@@ -213,7 +217,7 @@ export function MarketplacePanel({
                   )}
                 >
                   {busy === `prepare:${entry.pluginId}` ? t("plugin.market.downloading") : t("plugin.market.downloadStage")}
-                </Button>
+                </Button>}
                 {approval && candidate?.phase === "verified-staged" && (
                   <Button size="sm"
                     data-marketplace-apply={entry.pluginId}

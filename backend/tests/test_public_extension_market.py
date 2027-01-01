@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -35,7 +36,7 @@ def distribution(tmp_path, monkeypatch):
     config = tmp_path / "roots.json"
     common = {"market_id": MARKET, "roots": config}
     plugin_market.run_command(SimpleNamespace(command="market-root", public=public, index_url=ORIGIN + "/index.json",
-                                              output=config, market_id=MARKET))
+                                              output=config, market_id=MARKET, offline_only=True))
     roots = load_marketplace_roots_bytes(config.read_bytes())
     path = tmp_path / "board.cspkg"
     proposal = tmp_path / "proposal.json"
@@ -57,6 +58,25 @@ def distribution(tmp_path, monkeypatch):
     return roots, index, revoked, release, pkg
 
 
+def test_read_only_release_lookups_still_apply_scheduled_revocations(tmp_path, monkeypatch):
+    roots, index, revoked, _, pkg = distribution(tmp_path, monkeypatch)
+    verify = plugin_market.models.verify_marketplace_index
+    first = verify(index.output.read_bytes(), root=roots[0])
+    second = verify(revoked.output.read_bytes(), root=roots[0])
+    release = first.release_by_identity()[BOARD, "0.1.0"]
+    assert release.artifact.sha256 == pkg.sha256
+    assert first.release_by_identity() is first.release_by_identity()
+    with pytest.raises(TypeError):
+        first.publisher_by_id()[PUBLISHER] = None
+    with pytest.raises(TypeError):
+        first.release_by_identity()[release.identity] = None
+    assert not first.is_revoked(release)
+    effective = second.revocations[0].effective_datetime
+    assert not second.is_revoked(release, now=effective - timedelta(microseconds=1))
+    assert second.is_revoked(release, now=effective)
+    assert replace(first, host_revocations=frozenset([release.leaf_sha256])).is_revoked(release)
+
+
 def test_two_roles_verified_before_writing_any_index(tmp_path, monkeypatch):
     roots, index, revoke, release, pkg = distribution(tmp_path, monkeypatch)
     fresh = tmp_path / "new.json"
@@ -72,6 +92,18 @@ def test_two_roles_verified_before_writing_any_index(tmp_path, monkeypatch):
         plugin_market.run_command(index)
     assert index.output.read_bytes() == data
     raw = json.loads(release.output.read_bytes())
+    malformed = json.loads(release.output.read_bytes())
+    del malformed["statement"]["artifact"]["sha256"]
+    release.output.write_text(json.dumps(malformed), encoding="utf8")
+    with pytest.raises(ValueError, match="reviewed"):
+        plugin_market.run_command(SimpleNamespace(**{**vars(index), "output": fresh, "revoke_release": [pkg.sha256]}))
+    assert not fresh.exists()
+    release.output.write_text(json.dumps(raw), encoding="utf8")
+    with monkeypatch.context() as guard:
+        guard.setattr(plugin_market.models, "MAX_INDEX_BYTES", 100)
+        with pytest.raises(ValueError, match="too large"):
+            plugin_market.run_command(SimpleNamespace(**{**vars(index), "output": fresh}))
+        assert not fresh.exists()
     raw["statement"]["version"] = "0.2.0"
     release.output.write_text(json.dumps(raw), encoding="utf8")
     with pytest.raises(MarketplaceError):
@@ -118,6 +150,11 @@ async def test_session_switch_does_not_grant_a_package_or_allow_cached_execution
             assert (await upload(index.output)).is_success
             assert not runtime.packages
             assert market.public_catalog()["plugins"][0]["installable"]
+            assert market.public_catalog()["plugins"][0]["marketplaceId"] == MARKET
+            assert market.public_catalog()["marketplaces"][0]["offlineOnly"]
+            for route, body in ((MARKET + "/refresh", {}), (BOARD + "/prepare", {"version": "0.1.0"})):
+                result = await post(route, json=body)
+                assert result.json()["detail"]["code"] == "PLUGIN_MARKETPLACE_OFFLINE_ONLY"
             artifact = await post(BOARD + "/0.1.0/artifact", content=release.package.read_bytes(), headers={
                 "X-CandleScope-Bundle-SHA256": pkg.sha256, "Content-Type": "application/octet-stream"})
             assert artifact.is_success, artifact.text
@@ -133,6 +170,20 @@ async def test_session_switch_does_not_grant_a_package_or_allow_cached_execution
             items, links = await ext.discovery()
             assert not items and links[0]["reason"] == "SERVICE_UNAVAILABLE"
             assert links[0]["consumer"]["publisherId"] == PUBLISHER
+            snapshot = runtime.store.snapshot()
+            identity = runtime.packages[BOARD]["identity"]
+            with monkeypatch.context() as check:
+                check.setattr(runtime.store, "snapshot", lambda: pytest.fail("re-read registry on the event loop"))
+                assert runtime.providers._dependency_current(identity, snapshot)
+                assert not runtime.providers._dependency_current(identity, {
+                    **snapshot, "marketplaceMigrations": {BOARD: {"generation": "pending"}},
+                })
+                # A multi-platform release may now require a newer host.
+                def incompatible(_release):
+                    raise MarketplaceError("PLUGIN_MARKETPLACE_HOST_VERSION_UNSUPPORTED", "update required")
+
+                check.setattr(market, "_assert_minimum_host", incompatible)
+                assert not runtime.providers._dependency_current(identity, snapshot)
             original = links[0]["reviewId"]
             off = await post("session", json=decision(False))
             assert off.json()["disabledPlugins"] == [BOARD]

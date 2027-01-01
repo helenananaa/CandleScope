@@ -831,6 +831,7 @@ export interface PluginMarketplaceCatalog {
   };
   marketplaces: Array<{
     marketplaceId: string;
+    offlineOnly?: boolean;
     indexUrl: string;
     keyId: string;
     enabled: boolean;
@@ -847,6 +848,7 @@ export interface PluginMarketplaceCatalog {
   }>;
   plugins: Array<{
     pluginId: string;
+    marketplaceId?: string;
     publisher: {
       publisherId: string;
       displayName: string;

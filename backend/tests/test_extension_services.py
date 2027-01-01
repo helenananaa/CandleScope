@@ -9,13 +9,17 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from app.data_sources import credentials
 from app.plugins.capabilities.series.contract import ExtensionError
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.lifecycle.store import LifecycleError
 from app.plugins.lifecycle import build_package
 from app.plugins.lifecycle.api import create_unified_router
 from app.plugins.security.management import LocalManagementGuard
 from tests.plugin_signing_testkit import sign_fixture
-from tests.test_unified_extensions import windows
-from tests.test_unified_providers import EXAMPLES, approve, owner, provider_package
+from tests.test_plugin_provider_credentials import KEY, _Transport, _key_store
+from tests.test_unified_extensions import SOURCE, response, windows
+from tests.test_unified_providers import EXAMPLES, SDK, approve, owner, provider_package
 
 pytestmark = pytest.mark.usefixtures("signed_plugin_host")
 PROVIDER = "example.funding-rates"
@@ -195,3 +199,121 @@ async def test_revoking_an_import_releases_its_waiter_but_preserves_other_reader
         await runtime.reconcile()
         assert not ext.services.links
         assert (await ext.query(read(await ext.catalog(), PROVIDER)))["result"]["asset"] == "BTC"
+
+
+@windows
+@pytest.mark.anyio
+async def test_shared_reader_budgets_and_client_cancellation(tmp_path, monkeypatch):
+    from app.plugins.capabilities.series import services
+
+    async with owner(tmp_path) as runtime:
+        approve(runtime.store, provider_package(tmp_path, "funding-rates"))
+        approve(runtime.store, board(tmp_path))
+        await runtime.reconcile()
+        ext = runtime.providers.extensions
+        _, links = await ext.discovery()
+        await ext.services.review(decision(links[0]))
+        via = read(await ext.catalog())
+        release = asyncio.Event()
+        invoke = ext._invoke
+        calls = []
+
+        async def delayed(item, body):
+            calls.append(item.id)
+            await release.wait()
+            return await invoke(item, body)
+
+        monkeypatch.setattr(ext, "_invoke", delayed)
+        assert services.MAX_SHARED_WAITERS == 64 and services.MAX_LINK_WAITERS == 8
+        async with asyncio.timeout(12):
+            readers = [asyncio.create_task(ext.query(via)) for _ in range(services.MAX_LINK_WAITERS)]
+            try:
+                while not any(r.waiters == len(readers) for r in ext._reads.values()):
+                    await asyncio.sleep(0.01)
+                with pytest.raises(ExtensionError, match="BUSY"):
+                    await ext.query(via)
+                leaving = readers.pop()
+                leaving.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await leaving
+                assert ext.services.waiters == len(readers)
+                with monkeypatch.context() as guard:
+                    guard.setattr(services, "MAX_SHARED_WAITERS", len(readers))
+                    with pytest.raises(ExtensionError, match="BUSY"):
+                        await ext.query(via)
+                release.set()
+                replies = await asyncio.gather(*readers)
+                assert len(calls) == 1
+                assert all(r["result"]["observations"][-1]["values"] == {"rate": 0.012} for r in replies)
+                assert not ext.services.waiters and not ext._reads and not ext._running
+                assert not next(iter(ext.services.links.values())).jobs
+            finally:
+                release.set()
+                await asyncio.gather(*readers, return_exceptions=True)
+
+
+@windows
+@pytest.mark.anyio
+async def test_consumer_of_networked_data_is_never_a_credential_or_network_principal(tmp_path):
+    """Use the existing P1 credential path, no new handle, credential store or vendor adapter."""
+    producer = tmp_path / "social"
+    shutil.copytree(EXAMPLES / "social-data", producer)
+    spec = json.loads((producer / "manifest.json").read_bytes())
+    spec["contributions"].append({
+        "kind": "series-export/1", "entryId": "source", "id": "activity",
+        "configuration": {"source": "social", "consumers": [BOARD], "assets": ["bitcoin"],
+                          "mode": "live", "title": "Public activity", "field": "mentions", "license": "redistributable"},
+    })
+    (producer / "manifest.json").write_text(json.dumps(spec), encoding="utf8")
+    package = build_package(producer, tmp_path / "social.cspkg", signer=sign_fixture, python_sdk=SDK)
+    with pytest.raises(LifecycleError, match="permission-free"):
+        UnifiedRuntime.validate_marketplace_scope(package.manifest)
+    customer = tmp_path / "consumer"
+    shutil.copytree(EXAMPLES / "funding-board", customer)
+    spec = json.loads((customer / "manifest.json").read_bytes())
+    spec["contributions"] = spec["contributions"][:2]
+    spec["contributions"][0]["configuration"].update(
+        provider="example.social-data", service="activity", version="1.0.0",
+        field="mentions", unit="posts", bindings=[{**MARKET, "asset": "bitcoin"}])
+    spec["contributions"][1]["configuration"]["input"]["field"] = "mentions"
+    (customer / "manifest.json").write_text(json.dumps(spec), encoding="utf8")
+    build_package(customer, tmp_path / "customer.cspkg", signer=sign_fixture)
+    transport = _Transport(response(), response(42))
+    try:
+        async with owner(tmp_path, transport) as runtime:
+            approve(runtime.store, tmp_path / "customer.cspkg")
+            approve(runtime.store, tmp_path / "social.cspkg")
+            await runtime.reconcile()
+            assert not runtime.errors
+            assert set(runtime.running) == {("example.social-data", "source")}
+            ext = runtime.providers.extensions
+            vault, _ = _key_store(tmp_path)
+            vault.save(SOURCE, "apiKey", KEY)
+            _, links = await ext.discovery()
+            await ext.services.review(decision(links[0]))
+            items, links = await ext.discovery()
+            direct, via = read(items, "example.social-data"), read(items)
+            raw, public = await asyncio.gather(ext.query(direct), ext.query(via))
+            assert raw["result"]["observedAtMs"] == public["result"]["observedAtMs"]
+            assert public["result"]["observations"][0]["values"] == {"mentions": 0}
+            assert len(transport.requests) == 1
+            assert dict(transport.requests[0].headers)["authorization"] == "Bearer " + KEY
+            wire = json.dumps([links, public, [r for r in items if r["pluginId"] == BOARD]])
+            assert all(token not in wire for token in (KEY, "apiKey", "sentiment", "ethereum", "authorization"))
+            vault.save("twelvedata", "apiKey", "other")
+            assert await ext.query(via) == public
+            vault.save(SOURCE, "apiKey", KEY + "-rotated")
+            with pytest.raises(ExtensionError, match="SERVICE_APPROVAL"):
+                await ext.query(via)
+            assert len(transport.requests) == 1
+            items, fresh = await ext.discovery()
+            assert not fresh[0]["approved"] and all(item["pluginId"] != BOARD for item in items)
+            with pytest.raises(ExtensionError, match="ACTIVATION_CHANGED"):
+                await ext.services.review(decision(links[0]))
+            await ext.services.review(decision(fresh[0]))
+            new = await ext.query(read(await ext.catalog()))
+            assert new["result"]["observations"][0]["values"] == {"mentions": 42}
+            assert len(transport.requests) == 2
+            assert dict(transport.requests[-1].headers)["authorization"] == "Bearer " + KEY + "-rotated"
+    finally:
+        credentials.activate(None)

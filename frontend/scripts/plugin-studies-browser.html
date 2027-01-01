@@ -11,6 +11,8 @@
 import { checkPluginStudies } from "/src/test/__tests__/pluginStudies.browser.tsx";
 import { checkReleaseHistory } from "/src/test/__tests__/releaseHistory.browser.tsx";
 import { checkPresentations } from "/src/test/__tests__/presentations.browser.tsx";
-window.__frontendScriptCheck = host => host?.presentations ? checkPresentations(host, host.presentations)
+import { checkSharedSeries } from "/src/test/__tests__/services.browser.tsx";
+window.__frontendScriptCheck = host => host?.services ? checkSharedSeries(host)
+  : host?.presentations ? checkPresentations(host, host.presentations)
   : host?.release ? checkReleaseHistory(host, host.release) : checkPluginStudies(host);
 </script></body></html>

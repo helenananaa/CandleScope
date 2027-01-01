@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { t, type LocaleId } from "../../i18n/index.js";
+import { serviceStatus } from "../plugins/serviceLinks.js";
 import {
   computeClose, extensionError, extensionMessage, fetchSeries, releaseForMarket, useExtensionCatalog,
   type Market, type SeriesRead,
@@ -181,6 +182,12 @@ export function useExtensionStudies(
       const key = requestKey(slot);
       const result = key ? values.get(key) : undefined;
       if (!binding) {
+        const link = catalog.services.find(s => !s.approved && s.pluginId === item.extension?.pluginId
+          && s.indicators.some(id => id === item.extension?.id));
+        if (link && enabled) {
+          const pin = link.request.provider + "@" + link.request.version;
+          return projectExtension(item, undefined, [], pin + " · " + t(serviceStatus(link), {}, locale), rows);
+        }
         const reason = t(!enabled && !replay ? "unified.series.liveOnly"
           : catalog.state === "loading" ? "indicator.loading"
           : catalog.state === "unavailable" ? "plugin.unavailable" : "unified.series.inactive", {}, locale);

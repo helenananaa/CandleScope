@@ -27,6 +27,7 @@ def register_commands(commands):
     root.add_argument("--market-id", required=True)
     root.add_argument("--index-url", required=True)
     root.add_argument("--public", type=Path, required=True)
+    root.add_argument("--offline-only", action="store_true", help="require local index and package imports")
     release = commands.add_parser("market-release", help="sign a proposal for a signed unified package with a CycloneDX SBOM")
     release.add_argument("package", type=Path)
     release.add_argument("--url", required=True)
@@ -161,8 +162,10 @@ def _index(args, root, now):
         raise ValueError("invalid marketplace validity period")
     previous = None
     old = {}
+    remaining = models.MAX_INDEX_BYTES
     if args.previous:
         raw = _read(args.previous)
+        remaining -= len(raw)
         previous = models.verify_marketplace_index(raw, root=root, allow_expired=True, now=now)
         if previous.schema_version != models.INDEX_SCHEMA_VERSION:
             raise ValueError("this tool appends single-artifact indexes only")
@@ -170,27 +173,38 @@ def _index(args, root, now):
     publishers = {p["publisherId"]: p for p in old.get("publishers", [])}
     releases = old.get("releases", [])
     revocations = old.get("revocations", [])
+    if (len(releases) + len(args.add) > models.MAX_RELEASES
+            or len(revocations) + len(args.revoke_release) > models.MAX_REVOCATIONS):
+        raise ValueError("too many marketplace entries")
     for path, plugin_id, publisher_id, fingerprint in args.add:
+        # Publisher pins can repeat across proposals. Charge the retained
+        # records, not repeated copies of an existing public key.
         proposal = loads_strict(_read(Path(path), 1024 * 1024), limits=JsonLimits(max_message_bytes=1024 * 1024))
         if (not isinstance(proposal, dict) or set(proposal) != {"schema", "publisher", "statement", "signature"}
                 or proposal["schema"] != PROPOSAL or not isinstance(proposal["publisher"], dict)
                 or not isinstance(proposal["statement"], dict)):
             raise ValueError("invalid release proposal")
         p, statement = proposal["publisher"], proposal["statement"]
+        if publisher_id not in publishers:
+            remaining -= len(_bytes(p))
         if (p.get("publisherId") != publisher_id or p.get("keyId") != fingerprint
                 or statement.get("publisherId") != publisher_id or statement.get("pluginId") != plugin_id
                 or publishers.setdefault(publisher_id, p) != p
                 or not isinstance(statement.get("artifact"), dict)
+                or not isinstance(statement["artifact"].get("sha256"), str)
                 or statement["artifact"].get("packageFormat") != BUNDLE_SCHEMA
                 or set(statement) & {"signature", "transparency"}):
             raise ValueError("proposal does not match reviewed plugin and publisher")
         _append(releases, statement, proposal["signature"])
-        if len(releases) > models.MAX_RELEASES:
-            raise ValueError("too many marketplace releases")
+        remaining -= len(_bytes(releases[-1]))
+        if remaining < 0:
+            raise ValueError("marketplace index too large")
+    digests = {release["artifact"]["sha256"] for release in releases}
+    revoked = {r["subject"] for r in revocations if r["scope"] == "release"}
     for digest in args.revoke_release:
-        if (not any(release["artifact"]["sha256"] == digest for release in releases)
-                or any(r["scope"] == "release" and r["subject"] == digest for r in revocations)):
+        if digest not in digests or digest in revoked:
             raise ValueError("the release digest must exist and must not be revoked already")
+        revoked.add(digest)
         revocations.append({"scope": "release", "subject": digest, "reasonCode": args.reason, "effectiveAt": _utc(now)})
     body = {
         "schemaVersion": models.INDEX_SCHEMA_VERSION,
@@ -220,7 +234,8 @@ def run_command(args):
         if not isinstance(pin, dict) or set(pin) != {"keyId", "publicKey"}:
             raise ValueError("market-root requires a public pin")
         data = _bytes({"schemaVersion": models.ROOTS_SCHEMA_VERSION, "marketplaces": [
-            {"marketplaceId": args.market_id, "indexUrl": args.index_url, "enabled": True, **pin}
+            {"marketplaceId": args.market_id, "indexUrl": args.index_url, "enabled": True,
+             **({"offlineOnly": True} if args.offline_only else {}), **pin}
         ]})
         root, = models.load_marketplace_roots_bytes(data)
         _write(args.output, data)

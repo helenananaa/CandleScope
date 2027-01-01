@@ -7,6 +7,7 @@ type Party = {
 };
 export type ServiceLink = {
   pluginId: string; id: string; reviewId: string; approved: boolean;
+  indicators: string[];
   reason: null | "SERVICE_UNAVAILABLE" | "SERVICE_VERSION" | "SERVICE_SCOPE";
   consumer: Party; provider: Party | null;
   request: {
@@ -30,6 +31,8 @@ function party(x: unknown): x is Party {
 
 function valid(value: unknown): value is ServiceLink {
   if (!record(value) || !name(value.pluginId) || !name(value.id) || typeof value.approved !== "boolean"
+    || !Array.isArray(value.indicators) || value.indicators.length > 16 || !value.indicators.every(name)
+    || new Set(value.indicators).size !== value.indicators.length
     || typeof value.reviewId !== "string" || !/^[0-9a-f]{32}$/.test(value.reviewId)
     || !party(value.consumer) || value.consumer.pluginId !== value.pluginId
     || !(value.provider === null || party(value.provider))
@@ -56,4 +59,11 @@ export function serviceLinks(raw: unknown): ServiceLink[] {
     seen.add(id);
   }
   return checked.filter(link => !duplicate.has(link.pluginId + ":" + link.id));
+}
+
+export function serviceStatus(link: ServiceLink) {
+  if (link.reason === "SERVICE_UNAVAILABLE") return "unified.service.unavailable";
+  if (link.reason === "SERVICE_VERSION") return "unified.service.version";
+  if (link.reason === "SERVICE_SCOPE") return "unified.service.scope";
+  return link.approved ? "unified.service.active" : "unified.service.required";
 }

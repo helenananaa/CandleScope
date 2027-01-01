@@ -2,9 +2,11 @@
  * independent author, and drives only the shipped plugin center for approvals.
  * Use the same playwright-core installation as desktop-package-smoke.mjs.
  * Pass --release-history to check P4 approval and an offline strategy.
- * Pass --presentations to check P5 data-only events and concurrent panels. */
+ * Pass --presentations to check P5 data-only events and concurrent panels.
+ * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
 import assert from "node:assert/strict";
 import { exercisePresentations } from "./desktop-presentations.mjs";
+import { exerciseServices } from "./desktop-services.mjs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -28,7 +30,8 @@ const historyMode = process.argv.includes("--release-history");
 const id = historyMode ? "independent.public-releases" : "independent.close-average";
 const publisher = "independent.studies";
 const presentationMode = process.argv.includes("--presentations");
-assert.ok(!(historyMode && presentationMode), "Choose one desktop exercise");
+const distribution = process.argv.includes("--service-market") ? arg("--service-market") : null;
+assert.ok([historyMode, presentationMode, distribution].filter(Boolean).length <= 1, "Choose one desktop exercise");
 const testAuthors = presentationMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
@@ -45,6 +48,10 @@ for (const key of ["ELECTRON_RUN_AS_NODE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_
   "CANDLESCOPE_DESKTOP_URL", "CANDLESCOPE_DESKTOP_SKIP_SIDECAR", "CANDLESCOPE_PLUGIN_DEVELOPMENT",
   "CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON", "CANDLESCOPE_PYTHON", "CANDLESCOPE_EXTENSIONS_SAFE_MODE",
   "CANDLESCOPE_DISABLE_UNIFIED_PLUGIN"]) delete env[key];
+if (distribution) {
+  delete env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED;
+  env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS = path.join(distribution, "roots.json");
+}
 
 function cli(...args) {
   const result = spawnSync(python, ["-B", tool, ...args], {
@@ -436,10 +443,24 @@ try {
     output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
     launch: async () => { await launch(); return { page, center }; }, importLibrary,
   });
+  else if (distribution) await exerciseServices({
+    output, distribution, report, step, pass, installed, close, readJson, cli,
+    launch: async () => { await launch(); return { page, center }; },
+    async installLocal() {
+      cli("scaffold", source, "--name", "Independent average", "--plugin-id", id);
+      const author = generate("local");
+      try {
+        const pkg = await build("0.1.0", 64, author);
+        await stage(pkg);
+        await authorize(author.fingerprint);
+        await running(pkg);
+      } finally { await unlink(author.key); }
+    },
+  });
   else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, presentationMode ? 2 : historyMode ? 1 : 6);
+  assert.equal(receipts.size, presentationMode ? 2 : historyMode || distribution ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path

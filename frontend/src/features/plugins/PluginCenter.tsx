@@ -114,7 +114,7 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
     </div>}
     {sectionBody(<>
       {section === "installed" && <UnifiedPluginManager onCountChange={setUnifiedCount} query={query} filter={filter}
-        onDiscover={() => navigate("discover")} />}
+        marketplace={runtime.view.marketplaceCatalog} onDiscover={() => navigate("discover")} />}
       {runtime.view.loading && !runtime.view.catalog && <p role="status">{t("plugin.loadingDetail")}</p>}
       {section === "installed" && runtime.view.catalog && <>
         <div className={`pc-library ${mobileDetail ? "pc-show-detail" : ""} ${visible.length ? "" : "pc-library-empty"}`}>

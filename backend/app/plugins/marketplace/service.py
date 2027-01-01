@@ -75,6 +75,7 @@ MARKETPLACE_TELEMETRY_ENV = "CANDLESCOPE_PLUGIN_MARKETPLACE_TELEMETRY_ENABLED"
 ROLLOUT_STAGES = ("internal", "opted-in-local", "preview", "stable")
 MAX_STATE_BYTES = 4 * 1024 * 1024
 MAX_REMOTE_ARTIFACT_BYTES = min(MAX_BUNDLE_BYTES, 128 * 1024 * 1024)
+MAX_OFFLINE_ARTIFACT_BYTES = 16 * 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 30.0
 
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -791,12 +792,12 @@ class PluginMarketplaceService:
                 status_code=410,
             )
 
-    def unified_execution_allowed(self, plugin_id: str, record: dict) -> bool:
-        migration = (
-            self.unified.store.snapshot()
-            .get("marketplaceMigrations", {})
-            .get(plugin_id)
-        )
+    def unified_execution_allowed(self, plugin_id: str, record: dict, *, snapshot=None) -> bool:
+        # An extension read checks all participants before and after the call.
+        # Use one registry revision per check, with no disk I/O on the event loop.
+        if snapshot is None:
+            snapshot = self.unified.store.snapshot()
+        migration = snapshot.get("marketplaceMigrations", {}).get(plugin_id)
         return (
             migration is None
             or (plugin_id, migration["generation"]) in self.migration_ready
@@ -810,13 +811,15 @@ class PluginMarketplaceService:
             return False
         release = index.release_by_identity().get((plugin_id, record["version"]))
         publisher = index.publisher_by_id().get(grant["publisherId"])
+        if release is None:
+            return False
         try:
-            artifact = self._artifact_for_host(release) if release is not None else None
+            self._assert_minimum_host(release)
+            artifact = self._artifact_for_host(release)
         except MarketplaceError:
             return False
         return bool(
-            release is not None
-            and publisher is not None
+            publisher is not None
             and publisher.key_id == grant["publisherKeyId"]
             and release.publisher_id == grant["publisherId"]
             and self._is_unified(artifact)
@@ -1760,6 +1763,8 @@ class PluginMarketplaceService:
                 "marketplace root is unavailable",
                 status_code=404,
             )
+        if root.offline_only:
+            raise MarketplaceError("PLUGIN_MARKETPLACE_OFFLINE_ONLY", "import a signed index for this offline source")
         try:
             data = self.fetcher.get(root.index_url, maximum=MAX_INDEX_BYTES)
             result = self.import_index(data, marketplace_id=marketplace_id)
@@ -1891,6 +1896,9 @@ class PluginMarketplaceService:
     ) -> dict[str, Any]:
         index, release, publisher = self._release(plugin_id, version)
         artifact = self._artifact_for_host(release)
+        offline_only = self.roots[index.marketplace_id].offline_only
+        if offline_only and artifact.size > MAX_OFFLINE_ARTIFACT_BYTES:
+            raise MarketplaceError("PLUGIN_MARKETPLACE_OFFLINE_SIZE", "the package exceeds the offline upload budget")
         self._require_current_install_format(artifact)
         self._assert_minimum_host(release)
         self._unified_owner(plugin_id, release, index, publisher)
@@ -1913,6 +1921,8 @@ class PluginMarketplaceService:
                     artifact=artifact,
                     reason="CACHE_CORRUPT",
                 )
+            if artifact_bytes is None and offline_only:
+                raise MarketplaceError("PLUGIN_MARKETPLACE_OFFLINE_ONLY", "import the signed package for this source")
             if artifact_bytes is None and artifact.size > MAX_REMOTE_ARTIFACT_BYTES:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_REMOTE_ARTIFACT_TOO_LARGE",
@@ -2583,8 +2593,10 @@ class PluginMarketplaceService:
             publisher_wire = publisher.to_public_wire()
             if not isinstance(latest, MultiRuntimeReleaseRecord):
                 publisher_wire.pop("verificationTier", None)
+            offline_only = self.roots[latest_index.marketplace_id].offline_only
             entry = {
                 "pluginId": plugin_id,
+                "marketplaceId": latest_index.marketplace_id,
                 "publisher": publisher_wire,
                 "latest": latest.to_public_wire(
                     revoked=latest_index.is_revoked(latest, now=self._now())
@@ -2600,7 +2612,7 @@ class PluginMarketplaceService:
                 "installable": (
                     installable_release is not None
                     and host_artifact is not None
-                    and host_artifact.size <= MAX_REMOTE_ARTIFACT_BYTES
+                    and host_artifact.size <= (MAX_OFFLINE_ARTIFACT_BYTES if offline_only else MAX_REMOTE_ARTIFACT_BYTES)
                     and self._release_available_on_host(latest)
                     and (
                         unified_installable

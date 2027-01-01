@@ -1,5 +1,7 @@
 export const unifiedMessages = {
   "en": {
+    "unified.market.order": "Import signed indexes in order, without skipping a version.",
+    "unified.market.blocked": "This release is unavailable. Check the index expiry and any revocations in Discover.",
     "unified.service.title": "Shared series",
     "unified.service.active": "Sharing enabled",
     "unified.service.unavailable": "Install or enable the provider shown above.",
@@ -81,6 +83,8 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.market.order": "请按顺序导入签名索引，不能跳过中间版本。",
+    "unified.market.blocked": "此版本不可用，请到「发现插件」查看索引有效期和撤销状态。",
     "unified.service.title": "共享序列",
     "unified.service.active": "已允许共享",
     "unified.service.unavailable": "请安装或启用上方列出的提供包。",
@@ -162,6 +166,8 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.market.order": "استورد الفهارس الموقّعة بالترتيب دون تخطي أي إصدار.",
+    "unified.market.blocked": "هذا الإصدار غير متاح. تحقّق من انتهاء صلاحية الفهرس وعمليات الإلغاء في قسم الاكتشاف.",
     "unified.service.title": "السلاسل المشتركة",
     "unified.service.active": "المشاركة مفعّلة",
     "unified.service.unavailable": "ثبّت المزوّد أعلاه أو فعّله.",
@@ -243,6 +249,8 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.market.order": "Importujte podepsané indexy v pořadí bez přeskakování verzí.",
+    "unified.market.blocked": "Tato verze není dostupná. V části Objevovat zkontrolujte platnost indexu a odvolané verze.",
     "unified.service.title": "Sdílená řada",
     "unified.service.active": "Sdílení povoleno",
     "unified.service.unavailable": "Nainstalujte nebo povolte uvedeného poskytovatele.",
@@ -324,6 +332,8 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.market.order": "Importieren Sie die signierten Indizes der Reihe nach, ohne eine Version zu überspringen.",
+    "unified.market.blocked": "Diese Version ist nicht verfügbar. Prüfen Sie unter „Entdecken“ die Gültigkeit des Index und etwaige Widerrufe.",
     "unified.service.title": "Geteilte Datenreihe",
     "unified.service.active": "Freigabe aktiv",
     "unified.service.unavailable": "Den oben genannten Anbieter installieren oder aktivieren.",
@@ -405,6 +415,8 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.market.order": "Importa los índices firmados en orden, sin omitir versiones.",
+    "unified.market.blocked": "Esta versión no está disponible. Consulta la caducidad del índice y las revocaciones en Descubrir.",
     "unified.service.title": "Serie compartida",
     "unified.service.active": "Uso compartido activo",
     "unified.service.unavailable": "Instala o activa el proveedor indicado.",
@@ -486,6 +498,8 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.market.order": "Importez les index signés dans l’ordre, sans sauter de version.",
+    "unified.market.blocked": "Cette version est indisponible. Vérifiez la validité de l’index et les révocations dans Découvrir.",
     "unified.service.title": "Série partagée",
     "unified.service.active": "Partage autorisé",
     "unified.service.unavailable": "Installez ou activez le fournisseur indiqué.",
@@ -567,6 +581,8 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.market.order": "יש לייבא את האינדקסים החתומים לפי הסדר, בלי לדלג על גרסאות.",
+    "unified.market.blocked": "גרסה זו אינה זמינה. יש לבדוק את תוקף האינדקס ואת הביטולים באזור הגילוי.",
     "unified.service.title": "סדרה משותפת",
     "unified.service.active": "השיתוף פעיל",
     "unified.service.unavailable": "יש להתקין או להפעיל את הספק שלמעלה.",
@@ -648,6 +664,8 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.market.order": "हस्ताक्षरित इंडेक्स क्रम में आयात करें। कोई भी संस्करण न छोड़ें।",
+    "unified.market.blocked": "यह संस्करण उपलब्ध नहीं है। खोजें में इंडेक्स की समाप्ति और रद्द किए गए संस्करण देखें।",
     "unified.service.title": "साझा श्रृंखला",
     "unified.service.active": "साझाकरण चालू",
     "unified.service.unavailable": "ऊपर दिए प्रदाता को इंस्टॉल या चालू करें।",
@@ -729,6 +747,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.market.order": "A hitelesített indexeket sorrendben importálja, ne hagyjon ki verziót.",
+    "unified.market.blocked": "Ez a verzió nem érhető el. Ellenőrizze az index lejáratát és a visszavonásokat a Felfedezés lapon.",
     "unified.service.title": "Megosztott adatsor",
     "unified.service.active": "Megosztás engedélyezve",
     "unified.service.unavailable": "Telepítse vagy engedélyezze a fenti szolgáltatót.",
@@ -810,6 +830,8 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.market.order": "Impor indeks bertanda tangan secara berurutan tanpa melewati versi.",
+    "unified.market.blocked": "Versi ini tidak tersedia. Periksa masa berlaku indeks dan pencabutan di bagian Jelajahi.",
     "unified.service.title": "Seri bersama",
     "unified.service.active": "Berbagi aktif",
     "unified.service.unavailable": "Instal atau aktifkan penyedia di atas.",
@@ -891,6 +913,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.market.order": "Importa gli indici firmati in ordine, senza saltare versioni.",
+    "unified.market.blocked": "Questa versione non è disponibile. Verifica la scadenza dell’indice e le revoche in Scopri.",
     "unified.service.title": "Serie condivisa",
     "unified.service.active": "Condivisione attiva",
     "unified.service.unavailable": "Installa o attiva il fornitore indicato.",
@@ -972,6 +996,8 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.market.order": "署名済みインデックスをバージョンを飛ばさずに順番にインポートしてください。",
+    "unified.market.blocked": "このバージョンは利用できません。プラグインの検索画面でインデックスの有効期限と失効状況を確認してください。",
     "unified.service.title": "共有系列",
     "unified.service.active": "共有を許可済み",
     "unified.service.unavailable": "上記の提供元をインストールまたは有効化してください。",
@@ -1053,6 +1079,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.market.order": "버전을 건너뛰지 말고 서명된 색인을 순서대로 가져오세요.",
+    "unified.market.blocked": "이 버전을 사용할 수 없습니다. 플러그인 찾기에서 색인 만료일과 취소 상태를 확인하세요.",
     "unified.service.title": "공유 시계열",
     "unified.service.active": "공유 허용됨",
     "unified.service.unavailable": "위의 제공자를 설치하거나 활성화하세요.",
@@ -1134,6 +1162,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.market.order": "Import indeks bertandatangan mengikut urutan tanpa melangkau versi.",
+    "unified.market.blocked": "Versi ini tidak tersedia. Semak tarikh luput indeks dan pembatalan dalam Teroka.",
     "unified.service.title": "Siri dikongsi",
     "unified.service.active": "Perkongsian dibenarkan",
     "unified.service.unavailable": "Pasang atau dayakan penyedia di atas.",
@@ -1215,6 +1245,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.market.order": "Importeer de ondertekende indexen op volgorde, zonder versies over te slaan.",
+    "unified.market.blocked": "Deze versie is niet beschikbaar. Controleer de vervaldatum van de index en eventuele intrekkingen in Ontdekken.",
     "unified.service.title": "Gedeelde reeks",
     "unified.service.active": "Delen toegestaan",
     "unified.service.unavailable": "Installeer of activeer de bovenstaande aanbieder.",
@@ -1296,6 +1328,8 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.market.order": "Importuj podpisane indeksy po kolei, bez pomijania wersji.",
+    "unified.market.blocked": "Ta wersja jest niedostępna. W sekcji Odkrywaj sprawdź datę ważności indeksu i wycofane wersje.",
     "unified.service.title": "Udostępniana seria",
     "unified.service.active": "Udostępnianie włączone",
     "unified.service.unavailable": "Zainstaluj lub włącz wskazanego dostawcę.",
@@ -1377,6 +1411,8 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.market.order": "Importe os índices assinados em ordem, sem pular versões.",
+    "unified.market.blocked": "Esta versão está indisponível. Confira a validade do índice e as revogações em Descobrir.",
     "unified.service.title": "Série compartilhada",
     "unified.service.active": "Compartilhamento ativado",
     "unified.service.unavailable": "Instale ou ative o provedor indicado.",
@@ -1458,6 +1494,8 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.market.order": "Importe os índices assinados por ordem, sem saltar versões.",
+    "unified.market.blocked": "Esta versão não está disponível. Verifique a validade do índice e as revogações em Descobrir.",
     "unified.service.title": "Série partilhada",
     "unified.service.active": "Partilha ativada",
     "unified.service.unavailable": "Instale ou ative o fornecedor indicado.",
@@ -1539,6 +1577,8 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.market.order": "Importă indexurile semnate în ordine, fără a omite versiuni.",
+    "unified.market.blocked": "Această versiune nu este disponibilă. Verifică valabilitatea indexului și revocările în Descoperă.",
     "unified.service.title": "Serie partajată",
     "unified.service.active": "Partajare activă",
     "unified.service.unavailable": "Instalează sau activează furnizorul de mai sus.",
@@ -1620,6 +1660,8 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.market.order": "Импортируйте подписанные индексы по порядку, не пропуская версии.",
+    "unified.market.blocked": "Эта версия недоступна. Проверьте срок действия индекса и отозванные версии на вкладке поиска плагинов.",
     "unified.service.title": "Общий ряд",
     "unified.service.active": "Общий доступ разрешён",
     "unified.service.unavailable": "Установите или включите указанного поставщика.",
@@ -1701,6 +1743,8 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.market.order": "Importera signerade index i ordning utan att hoppa över någon version.",
+    "unified.market.blocked": "Den här versionen är inte tillgänglig. Kontrollera indexets giltighetstid och återkallelser under Upptäck.",
     "unified.service.title": "Delad serie",
     "unified.service.active": "Delning aktiverad",
     "unified.service.unavailable": "Installera eller aktivera leverantören ovan.",
@@ -1782,6 +1826,8 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.market.order": "นำเข้าดัชนีที่ลงนามตามลำดับโดยไม่ข้ามเวอร์ชัน",
+    "unified.market.blocked": "เวอร์ชันนี้ไม่พร้อมใช้งาน ตรวจสอบวันหมดอายุของดัชนีและการเพิกถอนในหน้าค้นหาปลั๊กอิน",
     "unified.service.title": "ชุดข้อมูลที่แชร์",
     "unified.service.active": "เปิดการแชร์แล้ว",
     "unified.service.unavailable": "ติดตั้งหรือเปิดใช้ผู้ให้บริการข้างต้น",
@@ -1863,6 +1909,8 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.market.order": "İmzalı dizinleri sürüm atlamadan sırayla içe aktarın.",
+    "unified.market.blocked": "Bu sürüm kullanılamıyor. Keşfet bölümünde dizinin geçerlilik süresini ve iptalleri kontrol edin.",
     "unified.service.title": "Paylaşılan seri",
     "unified.service.active": "Paylaşım açık",
     "unified.service.unavailable": "Yukarıdaki sağlayıcıyı yükleyin veya etkinleştirin.",
@@ -1944,6 +1992,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.market.order": "Імпортуйте підписані індекси по черзі, не пропускаючи версій.",
+    "unified.market.blocked": "Ця версія недоступна. Перевірте термін дії індексу й відкликані версії на вкладці пошуку плагінів.",
     "unified.service.title": "Спільний ряд",
     "unified.service.active": "Спільний доступ надано",
     "unified.service.unavailable": "Установіть або ввімкніть зазначеного постачальника.",
@@ -2025,6 +2075,8 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.market.order": "Nhập các chỉ mục đã ký theo thứ tự, không bỏ qua phiên bản nào.",
+    "unified.market.blocked": "Phiên bản này không khả dụng. Hãy kiểm tra hạn dùng của chỉ mục và các phiên bản bị thu hồi trong Khám phá.",
     "unified.service.title": "Chuỗi chia sẻ",
     "unified.service.active": "Đã cho phép chia sẻ",
     "unified.service.unavailable": "Cài đặt hoặc bật nhà cung cấp ở trên.",
@@ -2106,6 +2158,8 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.market.order": "請依序匯入簽署過的索引，不能跳過中間版本。",
+    "unified.market.blocked": "此版本無法使用，請到探索外掛頁面查看索引期限與撤銷狀態。",
     "unified.service.title": "共享序列",
     "unified.service.active": "已允許共享",
     "unified.service.unavailable": "請安裝或啟用上方列出的提供套件。",
@@ -2187,6 +2241,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.market.order": "請依序匯入簽署過的索引，不能跳過中間版本。",
+    "unified.market.blocked": "此版本無法使用，請到探索外掛頁面查看索引期限與撤銷狀態。",
     "unified.service.title": "共享序列",
     "unified.service.active": "已允許共享",
     "unified.service.unavailable": "請安裝或啟用上方列出的提供套件。",
@@ -2268,6 +2324,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.market.order": "請依序匯入簽署過的索引，不能跳過中間版本。",
+    "unified.market.blocked": "此版本無法使用，請到探索外掛頁面查看索引期限與撤銷狀態。",
     "unified.service.title": "共享序列",
     "unified.service.active": "已允許共享",
     "unified.service.unavailable": "請安裝或啟用上方列出的提供套件。",
@@ -2349,6 +2407,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.market.order": "請依序匯入簽署過的索引，不能跳過中間版本。",
+    "unified.market.blocked": "此版本無法使用，請到探索外掛頁面查看索引期限與撤銷狀態。",
     "unified.service.title": "共享序列",
     "unified.service.active": "已允許共享",
     "unified.service.unavailable": "請安裝或啟用上方列出的提供套件。",

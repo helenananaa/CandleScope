@@ -146,7 +146,7 @@ class ExtensionRuntime:
             })
             if visible is not None:
                 result.append(visible)
-        return result, [link.wire() for link in links.values()]
+        return result, self.services.reviews(links)
 
     def _reference_current(self, item, snapshot):
         ref = self._references.get((item.plugin_id, item.id))

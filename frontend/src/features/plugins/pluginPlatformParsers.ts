@@ -2420,7 +2420,9 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
   const marketplaces = array(data.marketplaces, "marketplaceCatalog.marketplaces", 32).map((raw, index) => {
     const path = `marketplaceCatalog.marketplaces[${index}]`;
     const item = record(raw, path);
-    exact(item, ["marketplaceId", "indexUrl", "keyId", "enabled", "cache"], [], path);
+    exact(item, ["marketplaceId", "indexUrl", "keyId", "enabled", "cache"], ["offlineOnly"], path);
+    const transport = item.offlineOnly === undefined ? {}
+      : { offlineOnly: boolean(item.offlineOnly, `${path}.offlineOnly`) };
     const marketplaceId = string(item.marketplaceId, `${path}.marketplaceId`, 128);
     if (!MARKETPLACE_LOCAL_ID.test(marketplaceId)) fail(`${path}.marketplaceId`);
     const cache = record(item.cache, `${path}.cache`);
@@ -2429,6 +2431,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       exact(cache, ["status", "sequence", "expiresAt"], [], `${path}.cache`);
       return {
         marketplaceId,
+        ...transport,
         indexUrl: httpsUrl(item.indexUrl, `${path}.indexUrl`),
         keyId: keyId(item.keyId, `${path}.keyId`),
         enabled: boolean(item.enabled, `${path}.enabled`),
@@ -2442,6 +2445,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
     exact(cache, ["status", "reason"], [], `${path}.cache`);
     return {
       marketplaceId,
+      ...transport,
       indexUrl: httpsUrl(item.indexUrl, `${path}.indexUrl`),
       keyId: keyId(item.keyId, `${path}.keyId`),
       enabled: boolean(item.enabled, `${path}.enabled`),
@@ -2462,11 +2466,13 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       multiRuntime
         ? ["pluginId", "publisher", "latest", "assurances", "releaseCount", "installedVersion", "installable"]
         : ["pluginId", "publisher", "latest", "releaseCount", "installedVersion", "installable"],
-      ["legacyRollback"],
+      ["legacyRollback", "marketplaceId"],
       path,
     );
     const pluginId = string(item.pluginId, `${path}.pluginId`, 128);
     if (!PLUGIN_ID.test(pluginId)) fail(`${path}.pluginId`);
+    const source = item.marketplaceId === undefined ? null : marketplaces.find(m => m.marketplaceId === item.marketplaceId);
+    if (item.marketplaceId !== undefined && !source) fail(`${path}.marketplaceId`);
     const publisher = record(item.publisher, `${path}.publisher`);
     exact(
       publisher,
@@ -2548,6 +2554,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
     if (rollback) exact(rollback, ["version", "migrationGeneration", "registryRevision"], [], `${path}.legacyRollback`);
     return {
       pluginId,
+      ...(source ? { marketplaceId: source.marketplaceId } : {}),
       publisher: {
         publisherId,
         displayName: string(publisher.displayName, `${path}.publisher.displayName`, 128),

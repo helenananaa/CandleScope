@@ -6,6 +6,7 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
 import { ExtensionPreview } from "../plugins/ExtensionPreview.js";
+import type { PluginMarketplaceCatalog } from "../plugins/pluginPlatformTypes.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 import { AccessSummary, PublisherReview, PublisherStatus } from "./LocalPublisher.js";
@@ -82,10 +83,18 @@ function SandboxView({ item }: {item: UnifiedItem}) {
     onLoad={() => reportUnifiedView(item, "running")} />;
 }
 
-export default function UnifiedPluginManager({ onCountChange, query = "", filter = "all", showAppearance = false, installOnly = false, onPendingChange, onInstalled, onDiscover }: {
+function marketplaceProblem(plugin: Catalog["plugins"][number], market?: PluginMarketplaceCatalog | null) {
+  if (market && !market.enabled) return t("unified.market.stopped");
+  const revoked = market?.plugins.some((row) => row.marketplaceId === plugin.desired.marketplace?.marketplaceId
+    && row.pluginId === plugin.id && row.latest.artifact.sha256 === plugin.desired.packageSha256 && row.latest.revoked);
+  return t(revoked ? "plugin.market.revoked" : "unified.market.blocked");
+}
+
+export default function UnifiedPluginManager({ onCountChange, query = "", filter = "all", showAppearance = false, installOnly = false, onPendingChange, onInstalled, onDiscover, marketplace }: {
   onCountChange?: (count: number) => void; query?: string; filter?: string; showAppearance?: boolean;
   installOnly?: boolean; onPendingChange?: (pending: boolean) => void; onInstalled?: () => void;
   onDiscover?: () => void;
+  marketplace?: PluginMarketplaceCatalog | null;
 }) {
   useLocale();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -218,7 +227,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           : <Badge tone={enabled(plugin.desired) ? "success" : "neutral"}>{t(enabled(plugin.desired) ? "extensions.enabled" : "extensions.disabled")}</Badge>}
         {plugin.desired.development && <Badge tone="warning">{t("unified.development")}</Badge>}</header>
       {plugin.error && <InlineAlert tone="danger">{plugin.error === "signed marketplace release is unavailable or revoked"
-        ? t("unified.market.stopped") : problem(plugin.error)}</InlineAlert>}
+        ? marketplaceProblem(plugin, marketplace) : problem(plugin.error)}</InlineAlert>}
       {plugin.desired.localPublisher && <PublisherStatus key={catalog!.revision} approval={plugin.desired.localPublisher}
         busy={busy} revoke={() => void run(async () => {
           setReview(null); setAccepted(false); setFingerprint("");

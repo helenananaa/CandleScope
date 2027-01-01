@@ -229,7 +229,7 @@ class UnifiedRuntime:
         return bool(
             record
             and record["enabled"]
-            and self._marketplace_allowed(run.identity.plugin_id, record)
+            and self._marketplace_allowed(run.identity.plugin_id, record, snapshot)
             and self._local_allowed(run.identity.plugin_id, record)
             and (
                 permission is None
@@ -253,10 +253,10 @@ class UnifiedRuntime:
             and self.store.local_publishers.in_time(grant)
         )
 
-    def _marketplace_allowed(self, plugin_id, record):
+    def _marketplace_allowed(self, plugin_id, record, snapshot):
         return "marketplace" not in record or (
             self.marketplace_policy is not None
-            and self.marketplace_policy(plugin_id, record)
+            and self.marketplace_policy(plugin_id, record, snapshot=snapshot)
         )
 
     @staticmethod
@@ -488,7 +488,7 @@ class UnifiedRuntime:
                 plugin_id
                 for plugin_id, record in snapshot["plugins"].items()
                 if record["enabled"]
-                and (not self._marketplace_allowed(plugin_id, record)
+                and (not self._marketplace_allowed(plugin_id, record, snapshot)
                      or self.local_statuses.get(plugin_id, "active") != "active")
             )
             if (
@@ -583,7 +583,7 @@ class UnifiedRuntime:
                 self.errors.pop(plugin_id, None)
                 try:
                     record = snapshot["plugins"][plugin_id]
-                    if not self._marketplace_allowed(plugin_id, record):
+                    if not self._marketplace_allowed(plugin_id, record, snapshot):
                         raise LifecycleError(
                             "signed marketplace release is unavailable"
                         )
@@ -844,7 +844,8 @@ class UnifiedRuntime:
             await self.reconcile()
             async with self.lock:
                 package = self.packages.get(plugin_id)
-                record = self.store.snapshot()["plugins"].get(plugin_id)
+                snapshot = await asyncio.to_thread(self.store.snapshot)
+                record = snapshot["plugins"].get(plugin_id)
                 if (
                     package is None
                     or not package["coreReady"]
@@ -853,7 +854,7 @@ class UnifiedRuntime:
                     or not record
                     or not record["enabled"]
                     or record["generation"] != generation
-                    or not self._marketplace_allowed(plugin_id, record)
+                    or not self._marketplace_allowed(plugin_id, record, snapshot)
                     or plugin_id in self.errors
                 ):
                     raise LifecycleError(
@@ -865,7 +866,7 @@ class UnifiedRuntime:
                 for entry in package["manifest"].entries:
                     if entry.kind == "sidecar":
                         run = self.running.get((plugin_id, entry.id))
-                        if run is None or not self._current(run):
+                        if run is None or not self._current(run, snapshot=snapshot):
                             raise LifecycleError(
                                 f"sidecar failed observation: {entry.id}"
                             )
@@ -1166,7 +1167,7 @@ class UnifiedRuntime:
             identity = package["identity"]
             if (
                 record["enabled"]
-                and self._marketplace_allowed(plugin_id, record)
+                and self._marketplace_allowed(plugin_id, record, snapshot)
                 and self._local_allowed(plugin_id, record)
                 and record["generation"] == identity.generation
                 and record["packageSha256"] == identity.package_sha256
@@ -1416,7 +1417,7 @@ class UnifiedRuntime:
                     "error": blocked or (
                         "signed marketplace release is unavailable or revoked"
                         if desired["enabled"]
-                        and not self._marketplace_allowed(plugin_id, desired)
+                        and not self._marketplace_allowed(plugin_id, desired, snapshot)
                         else self.errors.get(plugin_id)
                     ),
                 }

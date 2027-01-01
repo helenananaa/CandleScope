@@ -38,8 +38,9 @@
 .extension-service-path { color: var(--text-secondary); font-size: var(--font-size-sm); }
 .extension-service-bindings {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: var(--space-1);
-  max-height: 8em;
+  max-height: 12em;
   overflow: auto;
   font-size: var(--font-size-xs);
   color: var(--text-secondary);

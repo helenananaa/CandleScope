@@ -229,7 +229,7 @@ class UnifiedProviders:
                     and plugin not in self.runtime.errors and record and record["enabled"]
                     and record["generation"] == identity.generation
                     and record["packageSha256"] == identity.package_sha256
-                    and self.runtime._marketplace_allowed(plugin, record)
+                    and self.runtime._marketplace_allowed(plugin, record, snapshot)
                     and self.runtime._local_allowed(plugin, record))
 
     async def _invoke(self, contribution, payload: dict[str, Any]) -> dict[str, Any]:

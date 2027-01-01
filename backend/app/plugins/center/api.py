@@ -22,6 +22,7 @@ from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
 from app.plugins.lifecycle.predecessor import PredecessorError
 from app.plugins.marketplace import MarketplaceError
 from app.plugins.marketplace.models import MAX_INDEX_BYTES
+from app.plugins.marketplace.service import MAX_OFFLINE_ARTIFACT_BYTES
 from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.management import LocalManagementGuard
 
@@ -32,7 +33,7 @@ from .marketplace_migration import export_marketplace_data
 
 
 MAX_CORE_API_BODY_BYTES = 256 * 1024
-MAX_PLUGIN_BUNDLE_BYTES = 16 * 1024 * 1024
+MAX_PLUGIN_BUNDLE_BYTES = MAX_OFFLINE_ARTIFACT_BYTES
 _BUNDLE_SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 # Management routes of the retired v2 lifecycle. They stay registered so a caller

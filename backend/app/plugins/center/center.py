@@ -67,6 +67,7 @@ class PluginCenter(DisabledCorePluginPlatform):
         host_version: str,
         marketplace_enabled: bool = False,
         marketplace_switchable: bool = True,
+        marketplace_host_version: str | None = None,
         marketplace_roots: Iterable[MarketplaceRoot] = (),
         notices: Iterable[dict[str, Any]] = (),
         marketplace_fetcher: Any | None = None,
@@ -79,7 +80,9 @@ class PluginCenter(DisabledCorePluginPlatform):
         self.marketplace = PluginMarketplaceService(
             root=self.root,
             predecessor=self.predecessor,
-            host_version=host_version,
+            # The legacy reader retains its own compatibility version. Unified
+            # release minimum versions are measured against the running app.
+            host_version=marketplace_host_version or host_version,
             roots=tuple(marketplace_roots),
             enabled=marketplace_enabled,
             switchable=marketplace_switchable,

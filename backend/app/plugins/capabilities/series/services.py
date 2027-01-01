@@ -136,6 +136,18 @@ class ServiceLinks:
                 links[key] = link
         return links
 
+    def reviews(self, links):
+        """Keep a saved indicator diagnosable without publishing a callable source."""
+        if not links:
+            return []
+        rows = {key: {**link.wire(), "indicators": []} for key, link in links.items()}
+        for item in self.owner._items.values():
+            if item.kind == INDICATOR:
+                row = rows.get(_local_import(item, self.owner._items))
+                if row is not None:
+                    row["indicators"].append(item.id)
+        return list(rows.values())
+
     def project(self, links, item, wire):
         """Expose a live-only native projection under the consumer's own stable ID."""
         if item.kind == SERIES_EXPORT:
