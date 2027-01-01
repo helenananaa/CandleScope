@@ -4,7 +4,7 @@
 
 ## 安装人快速开始
 
-安装人只需要包含本功能的桌面应用。Windows 下在可执行文件所在目录运行以下命令，或给单独的快捷方式加上同一参数。
+安装人需要包含本功能的桌面应用。[P7 TypeScript 序列入口](PLUGIN_SCANNERS_zh.md)还需由宿主提供核验过的 Windows x64 Node。Python 样例无需安装 Node。Windows 下在可执行文件所在目录运行以下命令，或给单独的快捷方式加上同一参数。
 
 ```powershell
 .\CandleScope.exe --publisher-preview
@@ -35,6 +35,7 @@ python $tool inspect $package
 ```
 
 - `scaffold` 默认生成 `close-average`，也可传入 `--template social-data`。后者只用于模拟，切勿向示例域名发送真实密钥。替换实现时同步更新清单、版本、授权范围、展示信息和许可声明。详见 [SDK 契约](../packages/candlescope-plugin-sdk/docs/live-studies.md)。
+- 多资产示例选 `--template activity-scan` 或 `--template activity-scan-ts`。后者自动带上 TypeScript 适配器，构建时省略 `--include-python-sdk`。用 `python $tool scan-support` 可预检本机运行环境。
 - `keygen` 只需执行一次。用同一发布者密钥签发后续版本。请按[签名说明](plugin-signing_zh.md)保护未加密私钥。构建会携带作者目录中的全部文件，密钥、缓存、虚拟环境及本地配置均应留在目录外。构建器会拒绝直接放在源码内的签名密钥路径。
 - 发布 `.cspkg`，经独立可信渠道提供发布者 ID、插件 ID 和生成时的 `result.keyId`。发布者轮换密钥时，经独立渠道重新发出新指纹。已经泄露的密钥不应再次使用。
 - 收到制品的开发者可以执行以下检查。将变量设为**独立取得**的值，不要从刚下载的制品里提取后回填。

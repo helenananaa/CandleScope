@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+**多资产扫描和历史对比**　使用 [Python 和 TypeScript 脚手架](docs/scanners.md)实现相同的字段契约，参阅[示例、时点规则与支持矩阵](../../docs/PLUGIN_SCANNERS_zh.md)。
+
 **事件与面板**　参阅[图表菜单、经济日历与市场热力图](../../docs/PLUGIN_PRESENTATIONS_zh.md)和[SDK 字段规范](docs/presentations.md)。
 
 **跨插件共享**　参阅[成对声明、权限与降级规则](docs/services.md)和[独立发布者、市场签名及撤销演示](../../docs/PLUGIN_SERVICES_MARKET_zh.md)。
@@ -14,10 +16,12 @@
 统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器。
 `candlescope_plugin_sdk.unified.study` 提供受限序列与指标入口，清单和依赖检查不执行插件代码。
 使用方法和本批限制见 [运行指南](../../backend/app/plugins/lifecycle/README_zh.md)。
-以下旧 API 的消费者由 #351 迁移，构建前接管与原生恢复由 #350 交付。
+[受限 TypeScript 适配器](typescript/series.mts)使用 `candlescope.unified-entry/1`。
+[ADR-PLUGIN-002](../../docs/adr/ADR-PLUGIN-002-v2-language-sdks.md) 退役的旧 SDK 保持退役。
 
-`candlescope-plugin-sdk` 是社区开发 CandleScope sidecar 插件时使用的零运行时依赖
-Python 契约。现在公开两个互相隔离的命名空间：
+## 历史协议参考
+
+下文保留早期 Python 命名空间的协议记录。新开发的公共扩展使用上面的统一入口。
 
 - 顶层继续冻结 `candlescope.script-runtime/1`，服务脚本/指标 runtime；
 - `candlescope_plugin_sdk.platform_v2` 新增通用 manifest、贡献点、权限、生命周期、

@@ -1,7 +1,9 @@
 """Public, host-independent scanner examples and schema boundaries."""
+import hashlib
 import json
 from pathlib import Path
 
+import jsonschema
 import pytest
 
 from candlescope_plugin_sdk.unified import Manifest, ManifestError
@@ -21,9 +23,16 @@ def test_published_scanner_example_and_schema_are_consistent():
     validated = Manifest.from_wire(raw)
     assert Manifest.from_json(json.dumps(validated.to_wire())) == validated
     scores, _, scan = validated.contributions
-    ledger = json.loads((EXAMPLES / "activity-scan" / "releases.json").read_bytes())
+    data = (EXAMPLES / "activity-scan" / "releases.json").read_bytes()
+    assert hashlib.sha256(data).hexdigest() == "8cfd53d18f19b3a45c2757a4e442ead40fc7431097e7ed7c38bea1107afa5d1e"
+    ledger = json.loads(data)
     assert list(validate_history(ledger, scores.id, scores.configuration)) == scan.configuration["assets"]
     schema = json.loads((ROOT / "schemas/scanner-1.json").read_bytes())
+    jsonschema.Draft202012Validator.check_schema(schema)
+    validator = jsonschema.Draft202012Validator(schema)
+    validator.validate(scan.to_wire())
+    for invalid in ({"assets": ["A", "A"]}, {"threshold": 2**53}, {"modes": ["replay"]}):
+        assert not validator.is_valid({**scan.to_wire(), "configuration": {**scan.configuration, **invalid}})
     config = schema["properties"]["configuration"]
     assert set(config["required"]) == set(scan.configuration)
     assert config["properties"]["assets"]["maxItems"] == MAX_SCAN_ASSETS

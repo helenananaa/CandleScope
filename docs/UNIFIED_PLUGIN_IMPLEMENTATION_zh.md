@@ -2,6 +2,8 @@
 
 公共扩展的历史证据、回放、警报及策略消费见 [ADR-PLUGIN-003 P4 说明与验证](PLUGIN_RELEASE_HISTORY_zh.md)。
 公共扩展的事件标记、菜单与多面板共存见 [ADR-PLUGIN-003 P5 说明与验证](PLUGIN_PRESENTATIONS_zh.md)。
+公共扩展的服务授权与离线市场见 [P6 说明与验证](PLUGIN_SERVICES_MARKET_zh.md)。
+多资产扫描、时点研究和受限 TypeScript 入口见 [P7 支持矩阵及验收](PLUGIN_SCANNERS_zh.md)。
 
 独立发布者的受限包安装、升级、撤销与恢复见 [P3 本机授权说明](PLUGIN_LOCAL_PUBLISHERS_zh.md)。该预览共用统一生命周期，与下文原有插件层合并计划的阶段编号分开。
 
@@ -58,7 +60,7 @@ v1 脚本运行时和 Platform v2 生命周期已删除，结果见 §8。
 | `entries` | 1–32 个入口，入口 ID 在包内唯一，共用包版本与安装状态 |
 | `dependencies` | 其他插件 ID → 精确版本；最多 32 个，不允许自依赖 |
 | `permissions` | 最多 64 个唯一的版本化 capability ID；仅为声明，不产生权限句柄。版本 2 里可写成 `{"id", "scope"}` 带范围 |
-| `contributions` | 仅版本 2，最多 16 个 `{id, kind, entryId, configuration}`。类型决定可用的同包入口。包括 `symbol-provider/2`、`market-data-provider/2`、[实时序列与指标](PLUGIN_LIVE_STUDIES_zh.md)、[事件与面板](PLUGIN_PRESENTATIONS_zh.md)和[跨包共享](PLUGIN_SERVICES_MARKET_zh.md) |
+| `contributions` | 仅版本 2，最多 16 个 `{id, kind, entryId, configuration}`。类型决定可用的同包入口。包括 `symbol-provider/2`、`market-data-provider/2`、[实时序列与指标](PLUGIN_LIVE_STUDIES_zh.md)、[事件与面板](PLUGIN_PRESENTATIONS_zh.md)、[跨包共享](PLUGIN_SERVICES_MARKET_zh.md)和[多资产扫描](PLUGIN_SCANNERS_zh.md) |
 
 版本 2 的包在审核里列出请求的权限和提供的贡献。激活确认要写出它们的摘要
 （`<trust>:<包摘要>:capabilities:<摘要>`），所以没有展示过它们的客户端无法授予。
@@ -117,7 +119,8 @@ v1 脚本运行时和 Platform v2 生命周期已删除，结果见 §8。
 data 为 `.json`。sidecar 必须显式声明受支持的 runtime kind：
 `python-module`、`native-executable`、`java-jar`、`node-module` 或 `wasm-component`。
 **这些枚举不表示所有平台已经取得运行资格。** 第 3 批为这些类型提供执行接线，
-只实测 Python worker；其他运行时必须在宿主可用并完成目标平台验收后发布。
+只实测 Python worker。后续 [ADR-PLUGIN-004](adr/ADR-PLUGIN-004-restricted-typescript.md)
+在 Windows x64 限定了受限 Node 序列入口。其他平台、权限和执行类型须分别验收。
 
 受限模式拒绝 frontend/backend/desktop 宿主代码；sandbox-view、sidecar、
 data 在通过各自内容验证和权限/隔离检查后才能使用。未知字段、执行模式、

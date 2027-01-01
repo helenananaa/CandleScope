@@ -74,6 +74,7 @@ Use a **data** entry and a local id. Here `rates` is local to the consumer.
 | Field | The export field and source unit must match exactly. No implicit conversion between percentages, fractions or basis points. |
 | Output | The local series receives `asset`, `observedAtMs` and observations with `eventTimeMs`, `availableAtMs`, `revision` and `values` containing just the approved field. Times use UTC epoch milliseconds. A missing value remains distinct from zero. |
 | Use | An `indicator/1` with `input.type: "series"` or a [heatmap](presentations.md) on the same data entry can name `rates` as its `source`. No consumer process, network permission, secret, provider handle or custom renderer is required. |
+| Scan | A [`scanner/1`](scanners.md) on the same data entry can target that indicator with `modes: ["live"]`. The same approved asset and field limits apply. The import conveys no archive rights. |
 | Modes | Live display only. The import grants no historical archive, replay, offline strategy, alert, order, or other invocation capability. |
 
 A chart projection for that import can use the following contribution.

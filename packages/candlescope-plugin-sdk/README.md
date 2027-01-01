@@ -2,6 +2,8 @@
 
 [简体中文](README_zh.md)
 
+**Scan published indicators** · [Build the same live screen and historical comparison in Python and TypeScript](docs/scanners.md). See the [qualified environments](../../docs/PLUGIN_SCANNERS_zh.md) before packaging.
+
 **Chart extensions** · [Add a public event calendar, host-drawn markers, menus and multi-asset heatmaps](docs/presentations.md).
 
 **Shared live fields** · [Declare an export and a pinned request](docs/services.md). The user reviews a link between two installed packages. See the [signed market walkthrough](../../docs/PLUGIN_SERVICES_MARKET_zh.md) for publishing and withdrawal.
@@ -20,13 +22,15 @@ The [unified plugin implementation](../../docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.
 is in progress under #349/#350/#351. The dependency-free
 `candlescope_plugin_sdk.unified` namespace provides metadata validation and
 dependency preflight. The unified host now consumes these contracts through its
-common store, lifecycle, management UI and entry executors; see the
-[host guide](../../backend/app/plugins/lifecycle/README_zh.md). The older APIs
-described below remain for consumers pending migration and retirement in #351.
-Native product qualification and pre-construction takeover remain separate gates.
+common store, lifecycle, management UI and entry executors. See the
+[host guide](../../backend/app/plugins/lifecycle/README_zh.md). The new
+[TypeScript series adapter](typescript/series.mts) speaks `candlescope.unified-entry/1`.
+The [retired SDKs](../../docs/adr/ADR-PLUGIN-002-v2-language-sdks.md) remain retired.
 
-`candlescope-plugin-sdk` is the dependency-free Python contract for building
-CandleScope sidecar plugins. It now exposes two isolated public namespaces:
+## Earlier protocol references
+
+The following sections document the earlier Python namespaces. New public
+extensions use the unified entry points above.
 
 - the frozen top-level `candlescope.script-runtime/1` API for script/indicator
   runtimes;
