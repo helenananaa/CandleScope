@@ -210,6 +210,37 @@ test("heatmap pool leaves room for other panels and drops both queued and inflig
   assert.ok(!seen.includes("2"));
 });
 
+test("a saturated heatmap queue returns BUSY and cancellation releases all 48 queued slots", async () => {
+  let pending = 0;
+  const pool = createHeatPool(async (panel, asset, signal) => {
+    if (panel.id !== "reopened") {
+      pending++;
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      pending--;
+    }
+    return cell(asset);
+  });
+  const owners = Array.from({ length: 26 }, () => new AbortController());
+  const replies: string[] = [];
+  const batches = owners.map((c, i) => pool({ ...heat, id: String(i) }, c.signal, result =>
+    replies.push([i, result.asset, "error" in result ? result.error : "value"].join("/"))));
+  await setImmediate();
+  // The first 25 panels have two workers each. Only the 51st worker can
+  // still enter the pool with three running and 48 waiting.
+  assert.equal(pending, 3);
+  assert.deepEqual(replies, ["25/b/BUSY", "25/c/BUSY", "25/d/BUSY", "25/e/BUSY"]);
+  for (const owner of owners) owner.abort();
+  await Promise.all(batches);
+  assert.equal(pending, 0);
+  assert.equal(replies.length, 4);
+  const fresh: string[] = [];
+  await pool({ ...heat, id: "reopened" }, new AbortController().signal, result => {
+    assert.ok("value" in result);
+    fresh.push(result.asset);
+  });
+  assert.deepEqual(fresh.sort(), heat.assets);
+});
+
 test("heatmap refresh never overlaps and stops on quota or repeated transport failure", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   for (const [code, rounds] of [["RATE_LIMITED", 1], ["TIMEOUT", 3]] as const) {
