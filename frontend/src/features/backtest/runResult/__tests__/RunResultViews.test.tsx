@@ -46,8 +46,11 @@ test("the trade list renders one row per round trip with the family's own costs"
   assert.match(host, /data-trade-count="4"/);
   assert.match(native, /data-trade-count="4"/);
   assert.equal((host.match(/role="row"/g) ?? []).length, 4);
-  assert.ok(host.includes(`${t("report.long")} 1`));
-  assert.match(native, /<span title="—">—<\/span>/, "native runs report no per-trade fees");
+  assert.ok(host.includes(`<span>${t("report.long")}</span>`));
+  assert.ok(host.includes(t("chartTester.result.fees")));
+  assert.ok(!native.includes(t("chartTester.result.fees")), "hide the fee column when the engine reports no per-trade fees");
+  assert.match(host, /aria-sort="descending"/);
+  assert.ok(host.indexOf('title="trade-4"') < host.indexOf('title="trade-1"'));
 });
 
 test("each trade shows when it was entered and left; daily bars show their date in every time zone", () => {
@@ -56,10 +59,10 @@ test("each trade shows when it was entered and left; daily bars show their date 
   const result = { ...base, interval: "1d", trades: base.trades.slice(0, 1).map((trade) => ({ ...trade,
     entry_time_ms: day("2024-01-05"), exit_time_ms: day("2024-02-07") })) };
   const html = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" onLocateTrade={() => undefined} />);
-  assert.match(html, /<small>01\/05\/2024<\/small>/);
-  assert.match(html, /<small>02\/07\/2024<\/small>/);
+  assert.match(html, /title="2024-01-05T23:59:59\.999Z">01\/05\/2024<\/span>/);
+  assert.match(html, /title="2024-02-07T23:59:59\.999Z">02\/07\/2024<\/span>/);
   const exact = renderToStaticMarkup(<RunResultTradeList result={{ ...result, fidelity: "AGG_TRADE_EXECUTION" }} locale="en-US" onLocateTrade={() => undefined} />);
-  assert.doesNotMatch(exact, /<small>\d\d\/\d\d\/\d{4}<\/small>/, "a fill matched on single trades keeps its time");
+  assert.doesNotMatch(exact, /class="trade-review-date"[^>]+>\d\d\/\d\d\/\d{4}<\/span>/, "a fill matched on single trades keeps its time");
 });
 
 test("a run without trades explains why, naming rejections when there were any", () => {
@@ -78,8 +81,8 @@ test("given the chart's precision, prices drop slippage digits and only net prof
     open_position: base.open_position && { ...base.open_position, avg_price: "11.271127" },
     summary: { ...base.summary, net_profit: "14538.08", trade_count: 1 } };
   const list = renderToStaticMarkup(<RunResultTradeList result={result} locale="en-US" pricePrecision={2} onLocateTrade={() => undefined} />);
-  assert.match(list, />9\.23<small>/);
-  assert.match(list, />10\.65<small>/);
+  assert.match(list, /title="9\.230923">9\.23<\/span>/);
+  assert.match(list, /title="10\.648935">10\.65<\/span>/);
   const summary = renderToStaticMarkup(<RunResultSummary result={result} locale="en-US" pricePrecision={2} />);
   assert.match(summary, /title="14538.08" class="positive">/);
   assert.match(summary, /<strong title="1">1<\/strong>/);

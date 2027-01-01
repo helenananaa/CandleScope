@@ -12,8 +12,8 @@ function load(scope: string) {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(`candlescope.strategy-dock.v1.${scope}`) ?? "null");
     const value = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-    return { height: typeof value.height === "number" && Number.isFinite(value.height) ? value.height : 280, collapsed: value.collapsed === true };
-  } catch { return { height: 280, collapsed: false }; }
+    return { height: typeof value.height === "number" && Number.isFinite(value.height) ? value.height : null, collapsed: value.collapsed === true };
+  } catch { return { height: null, collapsed: false }; }
 }
 
 function assignSlot(name: StrategyDockSlotName, element: HTMLElement | null) {
@@ -39,7 +39,7 @@ export default function StrategyDock({ scope, identity, onClose, children }: {
   const noticeRef = useCallback((element: HTMLElement | null) => setSlots(assignSlot("notice", element)), []);
   const drag = useRef<{ y: number; height: number } | null>(null);
   const collapsed = preferences.collapsed;
-  const height = collapsed ? BAR_HEIGHT : strategyDockHeight(preferences.height, available, maximized);
+  const height = collapsed ? BAR_HEIGHT : strategyDockHeight(preferences.height ?? available * 0.53, available, maximized);
   useLayoutEffect(() => {
     const workspace = root.current?.closest(".market-workspace-content");
     if (!workspace) return;
@@ -61,7 +61,7 @@ export default function StrategyDock({ scope, identity, onClose, children }: {
     style={{ height, flexBasis: height }} aria-label={t("chartTester.title")}>
     <div className="strategy-dock-divider" role="separator" tabIndex={0} aria-orientation="horizontal"
       aria-label={t("chartTester.resize")} aria-valuemin={BAR_HEIGHT} aria-valuemax={Math.round(available)} aria-valuenow={height}
-      onDoubleClick={() => { setMaximized(false); setPreferences({ height: 280, collapsed: false }); }}
+      onDoubleClick={() => { setMaximized(false); setPreferences({ height: null, collapsed: false }); }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
         event.preventDefault();

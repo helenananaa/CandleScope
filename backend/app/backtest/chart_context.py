@@ -148,6 +148,7 @@ class ChartBacktestContextResolver:
         *,
         host_data_manager: Any | None = None,
         automatic_preparation: bool = False,
+        prepared_dataset_id: str | None = None,
     ) -> dict[str, Any]:
         request = ChartContextRequest.from_mapping(values)
         base_hash = self._hash({"request": request.wire()})
@@ -177,9 +178,11 @@ class ChartBacktestContextResolver:
         ):
             return self._unsupported_fidelity(request, base_hash)
 
+        candidates = (self.local_data.list_datasets() if prepared_dataset_id is None
+                      else [self.local_data.get_manifest(prepared_dataset_id)])
         manifests = [
             item
-            for item in self.local_data.list_datasets()
+            for item in candidates
             if str(item.get("symbol") or "").upper() == request.symbol
         ]
         exact = [item for item in manifests if self._manifest_matches(item, request)]

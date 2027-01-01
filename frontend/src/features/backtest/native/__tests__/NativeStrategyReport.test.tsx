@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { NativeStrategyReport } from "../NativeStrategyReport.js";
+import { NativeMarginNotice, NativeStrategyReport } from "../NativeStrategyReport.js";
+import { t } from "../../../../i18n/index.js";
 import type { NativeRun } from "../nativeBacktestApi.js";
 
 function report(values: number[], tradeCount = 0, view: "overview" | "trades" = "overview", stale = false, annotation = false) {
@@ -16,6 +17,32 @@ function report(values: number[], tradeCount = 0, view: "overview" | "trades" = 
   if (annotation) run.result!.trades = [{time: 0, qty: "7", pine_comment: "开仓 <script>", pine_alert_message: "literal {{strategy.order.id}}", pine_alert_enabled: false, pine_fill_role: "entry"}];
   return renderToStaticMarkup(<NativeStrategyReport run={run} view={view} stale={stale} />);
 }
+
+test("native margin rejections are visible outside diagnostics, even with partial fills", () => {
+  const rejection = { code: "E_STRATEGY_MARGIN", message: "margin" };
+  const run: NativeRun = {
+    execution_mode: "NATIVE", run_id: "sma", state: "COMPLETED", created_at_ms: 0,
+    runtime_identity: { engine: { package: "pine-compat-runtime", version: "0.4.0", code_sha256: "test" } },
+    result: { account_authority: "pine-compat-runtime", fill_model: "ohlcv", report_hash: "hash",
+      trades: [], orders: [], bars: [], graphics: [], raw_output: {}, equity: [],
+      diagnostics: Array.from({ length: 76 }, () => rejection) },
+  };
+  for (const view of ["overview", "trades", "all"] as const) {
+    const html = renderToStaticMarkup(<NativeStrategyReport run={run} view={view} />);
+    const warning = t("native.marginRejections", { count: 76 });
+    assert.equal(html.split(warning).length, 2);
+    assert.ok(html.indexOf(warning) < html.indexOf("native-report-diagnostics"));
+    assert.match(html, /E_STRATEGY_MARGIN/);
+  }
+  const notice = () => renderToStaticMarkup(<NativeMarginNotice run={run} />);
+  run.result!.trades = [{ id: "L", profit: 5 }];
+  run.result!.diagnostics = [rejection, null, { code: "OTHER" }, rejection];
+  assert.ok(notice().includes(t("native.marginRejections", { count: 2 })));
+  run.result!.diagnostics = [{ message: "E_STRATEGY_MARGIN" }];
+  assert.equal(notice(), "");
+  run.result!.diagnostics = [];
+  assert.equal(notice(), "");
+});
 
 test("Host fill annotations render as escaped text and remain visible when alerts are disabled", () => {
   const html = report([100, 99],1,"trades",false,true);

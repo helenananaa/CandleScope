@@ -108,8 +108,24 @@ def context_grids(context, dependencies):
     return grids
 
 
-def plan_inputs(context, dependencies):
-    """Deduplicate physical minute-bar acquisition across logical intervals."""
+def _physical_interval(market, spec):
+    from app.data_engine.interval_resolution import IntervalPurpose, IntervalResolutionError, IntervalResolver
+    if spec.timezone or spec.canonical == "1m":
+        return "1m"
+    try:
+        route = IntervalResolver().resolve(exchange=market.exchange, market_type=market.market_type,
+                                           interval=spec.canonical, purpose=IntervalPurpose.HISTORY)
+        if route.required_identity is not None and route.required_identity != market.identity:
+            return "1m"
+        if route.is_native and route.source_interval == spec.canonical:
+            return spec.canonical
+    except (IntervalResolutionError, ValueError):
+        pass
+    return "1m"
+
+
+def plan_inputs(context, dependencies, *, prefer_native=False):
+    """Use the chart grid for ordinary runs. Shared dependency grids still use minute bars."""
     from app.backtest.chart_context import ChartContextRequest
     bindings, physical = [], {}
     primary_start, primary_end = context["start_time_ms"], context["end_time_ms"] + 1
@@ -141,17 +157,18 @@ def plan_inputs(context, dependencies):
         identity = (binding["exchange"], binding["market_type"], binding["symbol"],
                     tuple(sorted(series.items())) if series is not None else None)
         previous = physical.get(identity)
+        interval = _physical_interval(market, spec) if prefer_native and not dependencies else "1m"
         physical[identity] = Requirement(exchange=identity[0], market_type=identity[1], symbol=identity[2],
-            start_ms=min(start, previous.start_ms) if previous else start,
+            interval=interval, start_ms=min(start, previous.start_ms) if previous else start,
             end_ms=max(end, previous.end_ms) if previous else end, identity=series)
     return list(physical.values()), bindings
 
 
-def freeze_bindings(runtime, bindings):
+def freeze_bindings(runtime, bindings, *, prepared_dataset_id=None):
     inputs = []
     for binding in bindings:
         context = {key: value for key, value in binding.items() if key != "binding_symbol"}
-        resolved = runtime.chart_context.resolve(context)
+        resolved = runtime.chart_context.resolve(context, prepared_dataset_id=prepared_dataset_id)
         if resolved["status"] != "READY":
             raise PreparationError("DEPENDENCY_NOT_READY", f"History is incomplete for {binding['binding_symbol']} {binding['interval']}")
         inputs.append({"dataset_id": resolved["dataset_id"], "data_epoch": resolved["data_epoch"],

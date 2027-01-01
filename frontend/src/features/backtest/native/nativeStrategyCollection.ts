@@ -86,13 +86,13 @@ export function copyNativeStrategy(item: NativeStrategyInstance, id: string, nam
 
 export function recordStrategyRun(item: NativeStrategyInstance, context: string, id: string): Partial<NativeStrategyInstance> {
   return { runs: { ...item.runs, [context]: id }, runHistory: { ...item.runHistory,
-    [context]: [...new Set([id, ...(item.runHistory?.[context] ?? []), ...(item.runs[context] ? [item.runs[context]!] : [])])] } };
+    [context]: [...new Set([id, ...(item.runHistory?.[context] ?? (item.runs[context] ? [item.runs[context]!] : []))])] } };
 }
 export function strategyRunIds(item: NativeStrategyInstance, mode: string): Set<string> {
   const ids = new Set<string>();
   for (const key of new Set([...Object.keys(item.runs), ...Object.keys(item.runHistory ?? {})])) {
     try { const context: unknown = JSON.parse(key); if (!Array.isArray(context) || context[0] !== mode) continue; } catch { continue; }
-    if (item.runs[key]) ids.add(item.runs[key]!);
+    if (!item.runHistory?.[key] && item.runs[key]) ids.add(item.runs[key]!);
     for (const id of item.runHistory?.[key] ?? []) ids.add(id);
   }
   return ids;

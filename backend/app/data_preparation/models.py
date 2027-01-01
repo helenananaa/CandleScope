@@ -6,13 +6,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
+from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
 from app.data_engine.series_identity import (
     KlineSeriesIdentity,
     identity_from_mapping,
     requested_series_identity,
 )
 
-# Strategy preparation acquires one-minute BAR rows; one strategy input holds at most this many.
+# Limit physical input rows, including any lower-interval dependencies.
 STRATEGY_BAR_INPUT_LIMIT = 200_000
 
 
@@ -29,6 +30,13 @@ class PreparationError(ValueError):
         self.code, self.retryable = code, retryable
         self.retry_at_ms = retry_at_ms
         super().__init__(message)
+
+
+def check_strategy_bar_count(count: int) -> None:
+    if count > STRATEGY_BAR_INPUT_LIMIT:
+        raise PreparationError("STRATEGY_INPUT_LIMIT",
+            f"Strategy BAR input requires {count} rows (limit {STRATEGY_BAR_INPUT_LIMIT}). "
+            "Shorten the date range or choose a coarser native interval.")
 
 
 class Requirement(BaseModel):
@@ -66,11 +74,25 @@ class Requirement(BaseModel):
     def series_identity(self) -> KlineSeriesIdentity | None:
         return identity_from_mapping(self.exchange, self.identity) if self.identity is not None else None
 
+    def bar_spec(self):
+        spec = parse_interval_spec(self.interval)
+        if spec is None or spec.nominal_ms < 60_000 or spec.timezone:
+            raise PreparationError("INPUT_UNSUPPORTED", "Unsupported BAR source interval")
+        return spec
+
+    def bar_count(self) -> int:
+        spec = self.bar_spec()
+        if spec.alignment is not IntervalAlignment.CALENDAR_MONTH:
+            return (self.end_ms - self.start_ms) // spec.nominal_ms
+        from datetime import datetime, timezone
+        start, end = (datetime.fromtimestamp(ms / 1000, timezone.utc) for ms in (self.start_ms, self.end_ms))
+        return ((end.year - start.year) * 12 + end.month - start.month) // spec.count
+
     @model_validator(mode="after")
     def valid_range(self):
         if self.end_ms <= self.start_ms:
             raise ValueError("end_ms must be later than start_ms")
-        if self.end_ms - self.start_ms > 366 * 86_400_000:
+        if self.end_ms - self.start_ms > 366 * 86_400_000 and self.role != "BARS":
             raise ValueError("a requirement may span at most 366 days")
         return self
 
@@ -87,6 +109,9 @@ class PreparationRequest(BaseModel):
 
     @model_validator(mode="after")
     def bounded_intent(self):
+        if (self.consumer != "STRATEGY" or "native_strategy" not in self.intent) and any(
+                item.end_ms - item.start_ms > 366 * 86_400_000 for item in self.requirements):
+            raise ValueError("a requirement may span at most 366 days")
         if len(canonical(self.intent)) > 256_000:
             raise ValueError("intent exceeds 256 KB")
         return self
@@ -108,8 +133,17 @@ def split_requirement(requirement: Requirement) -> list[Requirement]:
     """
     result = []
     start = requirement.start_ms
+    step = 86_400_000
+    anchor = 0
+    if requirement.role == "BARS" and requirement.interval != "1m":
+        spec = requirement.bar_spec()
+        if spec.alignment is IntervalAlignment.CALENDAR_MONTH:
+            return [requirement]
+        # Stable blocks of 1,000 native candles, including Monday-anchored weeks.
+        step = 1000 * spec.nominal_ms
+        anchor = spec.floor_ms(0)
     while start < requirement.end_ms:
-        end = min(requirement.end_ms, (start // 86_400_000 + 1) * 86_400_000)
+        end = min(requirement.end_ms, anchor + ((start - anchor) // step + 1) * step)
         result.append(requirement.model_copy(update={"start_ms": start, "end_ms": end}))
         start = end
     return result

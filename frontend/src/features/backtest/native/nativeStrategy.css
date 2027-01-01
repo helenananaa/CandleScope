@@ -1,3 +1,7 @@
+@import "./nativeOverview.css";
+@import "../runResult/performance.css";
+@import "./nativeQuickControls.css";
+
 @layer features {
 /* The native Pine panel (Phase 5g7): controls come from the kit; these rules lay out the
    panel, its code view, settings, report, history and comparison. */
@@ -51,14 +55,43 @@
 /* Run history */
 .native-history { padding-top: 10px; }
 .native-history-head { padding-bottom: var(--space-2); }
-.native-history-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--border-subtle); }
-/* Kit option rows laid out as the list's columns; the run shown is marked at its edge. */
-.native-history-row { display: grid; grid-template-columns: minmax(150px, auto) minmax(0, 1fr) auto; gap: var(--space-4); padding: var(--space-2) 6px; border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; background: transparent; font: inherit; }
+.native-history-list { margin: 0; padding: 0; list-style: none; min-width: 788px; font-variant-numeric: tabular-nums; }
+.native-history-columns, .native-history-row {
+  display: grid;
+  grid-template-columns: 1.7fr 1.26fr 1.14fr .63fr .84fr .87fr .84fr .73fr .8fr 14px;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2);
+  border: 0;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: end;
+  font-size: var(--font-size-sm);
+}
+.native-history-columns {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: var(--text-secondary);
+  background: var(--surface-1);
+  font-size: var(--font-size-xs);
+}
+.native-history-row { background: transparent; }
+.native-history-list :is(.native-history-columns,.native-history-row) > :nth-child(-n+2) { text-align: start; }
+.native-history-list .ui-badge { justify-self: end; }
+.native-history-list .positive { color: var(--text-up); }
+.native-history-list .negative { color: var(--text-down); }
 .native-history-row:hover:not(:disabled) { background: var(--surface-2); }
 .native-history-row:focus-visible { outline-offset: -2px; }
 .native-history-row[aria-current=true] { box-shadow: inset 2px 0 0 var(--accent-blue); }
-.native-history-list time { font: var(--font-size-sm)/1.4 var(--font-mono); font-variant-numeric: tabular-nums; }
-.native-history-list span:not(.ui-badge) { overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
+.native-history-list time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.native-history-list span:not(.ui-badge) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@container strategy-dock (width < 1040px) {
+  .native-history-columns, .native-history-row { padding-inline: var(--space-1); gap: var(--space-1); font-size: var(--font-size-xs); }
+}
 
 /* Report */
 .native-report .positive { color: var(--text-up); }
@@ -89,22 +122,6 @@
 .native-strategy-docked .native-curve { border: 0; border-radius: 0; padding: 10px 0; margin: var(--space-2) 0; }
 .native-strategy-docked .native-curve svg { display: block; height: 120px; }
 .native-strategy-docked .native-report-toolbar { padding: 6px 0; }
-
-/* Performance chart */
-.native-performance { min-width: 0; margin: var(--space-3) 0 10px; }
-.native-performance-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.native-performance-heading .ui-check { font-size: var(--font-size-xs); color: var(--text-secondary); }
-.native-performance-readout { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); min-height: 28px; color: var(--text-secondary); font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; }
-.native-performance-readout strong { color: var(--text-primary); }
-.native-performance svg { display: block; width: 100%; height: auto; min-height: 150px; color: var(--text-primary); }
-.native-performance svg text { fill: var(--text-secondary); font: var(--font-size-xs) var(--font-sans); }
-.native-chart-grid { stroke: var(--border-subtle); stroke-width: .6; stroke-dasharray: 3 4; }
-.native-performance-line, .native-drawdown-line, .native-benchmark-line { fill: none; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
-.native-performance-line { stroke: var(--candle-up); }
-.native-drawdown-line { stroke: var(--candle-down); }
-.native-benchmark-line { stroke: var(--text-muted); stroke-dasharray: 5 3; stroke-width: 1.3; }
-.native-benchmark-value { color: var(--text-muted); }
-.native-chart-cursor { stroke: var(--text-secondary); stroke-dasharray: 3 3; }
 
 /* Trades and orders */
 .native-table { overflow: auto; max-height: 350px; margin: var(--space-3) 0; }
@@ -168,11 +185,10 @@
   .native-report-context { gap: 6px 14px; }
   .native-trade-controls { gap: 4px 10px; }
   .native-report-toolbar { gap: 4px 10px; }
-  .native-performance { margin-top: 14px; }
 }
 
 /* Short windows take precedence over the normal report minimum. Keep all actions reachable. */
 .strategy-dock[data-compact=true] .native-dock-scroll:has(> .native-dock-report[data-view=trades]:not([hidden])) { overflow: auto; }
-.strategy-dock[data-compact=true] .native-dock-report[data-view=trades]:not([hidden]) { flex: none; }
+.strategy-dock[data-compact=true] .native-dock-report[data-view=trades]:not([hidden]):not(:has(> .chart-strategy-trade-report)) { flex: none; }
 .strategy-dock[data-compact=true] .native-table { flex: none; min-height: 90px; max-height: 180px; }
 }
