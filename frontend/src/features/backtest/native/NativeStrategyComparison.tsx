@@ -121,7 +121,10 @@ export default function NativeStrategyComparison({ items, context, onOpen, saved
     })}
     {ready.length > 0 && <>
       <div className="native-comparison-table"><table><thead><tr><th>{t("strategyCompare.metric")}</th>{ready.map(({ item, index }) => <th key={item.id}><span style={{ color: COLORS[index] }}>━</span> {item.name}</th>)}</tr></thead>
-        <tbody>{(["returns", "maxDrawdown", "trades", "winRate"] as const).map((key) => <tr key={key}><th>{t(`strategyCompare.${key}`)}</th>{ready.map(({ item, metrics }) => <td key={item.id}>{key === "trades" ? metrics.trades : format(metrics[key])}</td>)}</tr>)}</tbody></table></div>
+        <tbody>{(["returns", "maxDrawdown", "trades", "winRate"] as const).map((key) => <tr key={key}>
+          <th>{t(key === "trades" ? "chartTester.result.trades" : key === "winRate" ? "chartTester.result.winRate" : `strategyCompare.${key}`)}</th>
+          {ready.map(({ item, metrics }) => <td key={item.id}>{key === "trades" ? metrics.trades ?? "—" : format(metrics[key])}</td>)}
+        </tr>)}</tbody></table></div>
       <SegmentedControl className="native-comparison-chart-actions" size="sm" label={t("strategyCompare.title")} value={metric} onChange={setMetric}
         options={(["returnPct", "drawdownPct"] as const).map((key) => ({ value: key, label: t(`strategyCompare.${key}`) }))} />
       {points.length > 1 && <svg className="native-comparison-chart" viewBox="0 0 940 205" role="img" aria-label={t(`strategyCompare.${metric}`)}>

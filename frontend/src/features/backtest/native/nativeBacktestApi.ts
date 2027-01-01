@@ -20,7 +20,17 @@ export interface NativeResult {
   raw_output: Record<string, unknown>;
   diagnostics: unknown[];
 }
+export interface NativeCommission {
+  basis: string;
+  rate: string | null;
+  total: string;
+  closed_total: string;
+  fills: string[];
+  additional_fills?: Array<{ fee: string; direction: string; time: number; qty: string; price: number }>;
+  trades: Array<{ fees: string; entry_fee: string; exit_fee: string }>;
+}
 export interface NativeRun {
+  commission?: NativeCommission | null;
   replay_contract?: string;
   execution_mode?: "NATIVE" | "CANDLESCOPE";
   run_id: string;
@@ -46,6 +56,31 @@ export interface NativeRun {
 export interface NativeCapabilities {
   engines: Array<{ language: string; available: boolean; external_available?: boolean; external_replay?: string; reason?: string }>;
 }
+
+// Direct execution (for example a user-supplied tape) returns the backtest
+// error envelope, while automatic preparation returns an HTTP detail.
+export function nativeResponseError(status: string, value: unknown): Error {
+  const error = value && typeof value === "object" && "error" in value ? value.error : null;
+  if (error && typeof error === "object" && "code" in error && "message" in error
+      && typeof error.message === "string" && (error.code === "PINE_INPUT_OUT_OF_RANGE"
+        || error.code === "PINE_INPUT_OPTION_INVALID" || error.code === "NATIVE_EXECUTION_FAILED")) {
+    const details = "details" in error ? error.details : null;
+    const diagnostics = details && typeof details === "object" && "diagnostics" in details ? details.diagnostics : null;
+    const messages: string[] = [];
+    if (Array.isArray(diagnostics)) {
+      for (const item of diagnostics as unknown[]) {
+        if (item && typeof item === "object" && "message" in item && typeof item.message === "string" && item.message.trim()) {
+          messages.push(item.message);
+          if (messages.length === 8) break;
+        }
+      }
+    }
+    const reason = messages.join("\n").slice(0, 4096) || error.message;
+    return Object.assign(new Error(reason), { name: error.code });
+  }
+  return new Error(`${status}\n${JSON.stringify(value)}`);
+}
+
 export async function nativeApi<T>(path: string, body?: unknown, key?: string, signal?: AbortSignal,
   headers: Record<string, string> = {}): Promise<T> {
   const response = await fetch(`${API_BASE}/backtests${path}`, {
@@ -54,7 +89,7 @@ export async function nativeApi<T>(path: string, body?: unknown, key?: string, s
     ...(signal ? { signal } : {}),
   });
   const value: unknown = await response.json();
-  if (!response.ok) throw new Error(`${response.statusText}\n${JSON.stringify(value)}`);
+  if (!response.ok) throw nativeResponseError(response.statusText, value);
   return value as T;
 }
 export type NativeExecutionMode = "NATIVE" | "CANDLESCOPE";
@@ -119,7 +154,8 @@ export function nativeTimeframe(interval: string): string {
     default: return `${amount}M`;
   }
 }
-export function nativeExportUrl(id: string, mode = "NATIVE"): string {
+export function nativeExportUrl(id: string, mode: NativeExecutionMode | "REPLAY" = "NATIVE"): string {
+  if (mode === "REPLAY") return `${API_BASE}/backtests/native/replays/${encodeURIComponent(id)}/export`;
   return `${API_BASE}/backtests/${mode === "CANDLESCOPE" ? "external" : "native"}/runs/${encodeURIComponent(id)}/export`;
 }
 export const nativeTerminal = (state: string) => ["COMPLETED", "FAILED", "CANCELLED", "INTERRUPTED"].includes(state);

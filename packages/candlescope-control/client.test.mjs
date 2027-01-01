@@ -72,7 +72,10 @@ async function profiles(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "candlescope-profiles-"));
   t.after(async () => { assert.ok(root.startsWith(path.join(os.tmpdir(), "candlescope-profiles-"))); await rm(root, { recursive: true, force: true }); });
   return { root, installed: path.join(root, "CandleScope Replay", "control"), development: path.join(root, "CandleScope", "control"),
-    discovery: { platform: "linux", env: { XDG_CONFIG_HOME: root }, home: root } };
+    // The files above use the host's path separators, so discovery must do the same.
+    discovery: process.platform === "win32"
+      ? { platform: "win32", env: { APPDATA: root }, home: root }
+      : { platform: "linux", env: { XDG_CONFIG_HOME: root }, home: root } };
 }
 
 test("a stale newer descriptor falls back to the running app's older one", async (t) => {

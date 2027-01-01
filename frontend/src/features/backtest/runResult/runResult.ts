@@ -50,6 +50,9 @@ export interface RunResultTrade {
   exit_bar_time_ms: number | null;
   exit_price: string;
   fees: string | null;
+  /** Prorated amounts for this trade, including fills shared by several trades. */
+  entry_fee?: string | null;
+  exit_fee?: string | null;
   net_pnl: string | null;
   /** Decision-time evidence for the entry and exit, when the run recorded it. */
   entry_explanation: Record<string, unknown> | null;
@@ -221,6 +224,8 @@ export function parseRunResult(value: unknown): RunResult {
       exit_time_ms: time(trade.exit_time_ms, `${at}.exit_time_ms`),
       exit_bar_time_ms: optionalTime(trade.exit_bar_time_ms, `${at}.exit_bar_time_ms`),
       exit_price: decimal(trade.exit_price, `${at}.exit_price`),
+      ...(trade.entry_fee === undefined ? {} : { entry_fee: optionalDecimal(trade.entry_fee, `${at}.entry_fee`) }),
+      ...(trade.exit_fee === undefined ? {} : { exit_fee: optionalDecimal(trade.exit_fee, `${at}.exit_fee`) }),
       fees: optionalDecimal(trade.fees, `${at}.fees`), net_pnl: optionalDecimal(trade.net_pnl, `${at}.net_pnl`),
       entry_explanation: optionalObject(trade.entry_explanation, `${at}.entry_explanation`),
       exit_explanation: optionalObject(trade.exit_explanation, `${at}.exit_explanation`),

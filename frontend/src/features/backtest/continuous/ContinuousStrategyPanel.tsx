@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button } from "../../../components/ui/index.js";
+import { Button, Disclosure, Input, Select } from "../../../components/ui/index.js";
+import { DecimalInput } from "../conditions/ConditionParts.js";
+import { bpsToPercent, percentToBps } from "../conditions/costUnits.js";
 import { t } from "../../../i18n/index.js";
 import { floorIntervalTime } from "../../../utils/intervalTimeline.js";
 import { useLocale } from "../../../i18n/useLocale.js";
@@ -77,11 +79,13 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
   const references = useMemo(() => strategyManager ? backendContinuousReferences(strategyManager, browserStorage()) : null, [strategyManager]);
   const [caps, setCaps] = useState<ContinuousCapabilities | null>(null);
   const [reference, setReference] = useState<ContinuousRunReference | null>(null);
+  const [showSource, setShowSource] = useState(false);
   const [savedRuns, setSavedRuns] = useState<ContinuousRunReference[]>([]);
   const [creation, setCreation] = useState<ContinuousCreation | null>(null);
   const [state, setState] = useState<ContinuousObservation & { rows: ReturnType<typeof readContinuousAccountRows> }>(empty);
   const [error, setError] = useState<string | null>(null);
   const [storageFailed, setStorageFailed] = useState(false);
+  const [restoredScope, setRestoredScope] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
   const mounted = useRef(false);
@@ -107,6 +111,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
   const venueRoles = useVenueRoles();
   const scope = JSON.stringify([props.scope, props.mode, props.session.exchange, props.session.marketType,
     props.session.symbol, props.session.interval, identity]);
+  const restoring = restoredScope !== scope;
   const inputRevision = useMemo(() => String(strategyDraftContentRevision(JSON.stringify([props.source, props.parameters, props.signalChart, balance, percent, fee, slippage, output, props.initialization, props.mode === "HISTORY_LIVE" ? from : null,
     ...(executionModel === "PRACTICE" ? [executionModel, accountLeverage] : [])]))),
     [props.source, props.parameters, props.signalChart, props.mode, props.initialization, balance, percent, fee, slippage, output, from, executionModel, accountLeverage]);
@@ -130,7 +135,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
         const saved = await references.read(scope);
         const listed = await references.list(scope);
         if (cancelled) return;
-        setReference(saved); setStorageFailed(false); setSavedRuns(listed);
+        setReference(saved); setStorageFailed(false); setSavedRuns(listed); setRestoredScope(scope);
         if (saved) {
           setFrom(saved.settings.from); setBalance(saved.settings.balance); setPercent(saved.settings.percent);
           setFee(saved.settings.fee); setSlippage(saved.settings.slippage); setOutput(saved.settings.output);
@@ -192,7 +197,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
   const matchingPending = savedRuns.find((item) => !item.runId && item.inputRevision === inputRevision);
   const changedInputs = !!reference?.runId && reference.inputRevision !== inputRevision;
   async function initialize() {
-    if (submitting.current || busy || storageFailed || !manager || !caps?.execution_enabled || !languageReady || !qualified) return;
+    if (submitting.current || busy || restoring || storageFailed || !manager || !caps?.execution_enabled || !languageReady || !qualified) return;
     submitting.current = true;
     setBusy(true); setError(null);
     let submitted: ContinuousRunReference | undefined;
@@ -298,9 +303,12 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
   const phase = view?.run.phase ?? observed?.phase;
   const failure = object(view?.run.error ?? observed?.error);
   const notice = forwardRunNotice({ phase, error: failure });
+  const preset = props.initialExecution;
+  const canRestore = preset && (balance !== preset.initialBalance || fee !== preset.feeBps || slippage !== preset.slippageBps);
+  const guidance = <><p>{t("continuous.hint")}</p><p>{t("continuous.scopeHint")}</p><p>{t("continuous.support")}</p></>;
   return <div className="continuous-strategy" data-continuous-strategy>
-    <p>{t("continuous.hint")}</p><p>{t("continuous.scopeHint")}</p><p>{t("continuous.support")}</p>
-    {savedRuns.length > 0 && <label>{t("continuous.savedRuns")}<select disabled={busy || storageFailed} value={reference?.requestKey ?? ""} onChange={(event) => {
+    {pine ? <div className="continuous-pine-note">{t("strategyForward.pineAccount")}</div> : guidance}
+    {savedRuns.length > 0 && <label className="continuous-saved">{t("continuous.savedRuns")}<Select size="sm" disabled={busy || storageFailed} value={reference?.requestKey ?? ""} onChange={(event) => {
       const selected = savedRuns.find((value) => value.requestKey === event.target.value);
       if (!selected) return;
       void save(selected).then(() => {
@@ -311,17 +319,27 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
       }, (failure: unknown) => setError(String(failure)));
     }}><option value="" disabled>{t("continuous.savedRuns")}</option>{savedRuns.map((saved) => <option key={saved.requestKey} value={saved.requestKey}>
       {time(saved.createdAtMs)} · {saved.runId?.slice(-8) ?? t("continuous.pendingRun")}
-    </option>)}</select></label>}
-    <div className="continuous-settings">
-      {props.mode === "HISTORY_LIVE" && <label>{t("continuous.from")}<input type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} /></label>}
-      {([["continuous.balance", balance, setBalance], ...(pine ? [] : [["continuous.percent", percent, setPercent] as const]), ["continuous.fee", fee, setFee], ["continuous.slippage", slippage, setSlippage]] as const).map(([label, value, change]) =>
-        <label key={label}>{t(label)}<input type="number" min="0" step="any" value={value} onChange={(event) => change(event.target.value)} /></label>)}
-      {executionModel === "PRACTICE" && !spot && <label>{t("continuous.leverage")}<input type="number" min="1" max="125" step="1"
+    </option>)}</Select></label>}
+    <fieldset className="continuous-settings" disabled={busy || restoring}>
+      {props.mode === "HISTORY_LIVE" && <label>{t("continuous.from")}<Input size="sm" type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} /></label>}
+      <label>{t("continuous.balance")}<Input size="sm" name="initialBalance" type="number" min="0" step="any"
+        value={balance} onChange={event => setBalance(event.target.value)} /></label>
+      {!pine && <label>{t("continuous.percent")}<Input size="sm" type="number" min="0" step="any"
+        value={percent} onChange={event => setPercent(event.target.value)} /></label>}
+      <label>{t("strategyPanel.fee")}<DecimalInput size="sm" name="feePercent" min="0" step="any"
+        value={bpsToPercent(fee)} onChange={event => setFee(percentToBps(event.target.value))} /></label>
+      <label>{t("ux.slippage")} (%)<DecimalInput size="sm" name="slippagePercent" min="0" step="any"
+        value={bpsToPercent(slippage)} onChange={event => setSlippage(percentToBps(event.target.value))} /></label>
+      {executionModel === "PRACTICE" && !spot && <label>{t("continuous.leverage")}<Input size="sm" type="number" min="1" max="125" step="1"
         value={leverage} onChange={(event) => setLeverage(event.target.value)} /></label>}
-      <label>{t("continuous.output")}<select aria-label={t("continuous.output")} value={output} disabled={pine} onChange={(event) => setOutput(event.target.value as typeof output)}>
+      {!pine && <label>{t("continuous.output")}<Select size="sm" aria-label={t("continuous.output")} value={output} disabled={busy || restoring} onChange={(event) => setOutput(event.target.value as typeof output)}>
         <option value="SIGNAL">{t("continuous.signal")}</option><option value="TARGET_POSITION">{t("continuous.target")}</option><option value="ORDER_INTENT">{t("continuous.order")}</option>
-      </select></label>
-    </div>
+      </Select></label>}
+      {preset && canRestore && <Button size="sm" variant="ghost" disabled={!!reference && !reference.runId}
+        onClick={() => { setBalance(preset.initialBalance); setFee(preset.feeBps); setSlippage(preset.slippageBps); }}>
+        {t("strategyForward.applyConditions")}
+      </Button>}
+    </fieldset>
     {executionModel === "PRACTICE" && <p className="continuous-account-rules" data-account-rules={PRACTICE_ACCOUNT_RULES}>{t("continuous.practiceRules")}</p>}
     {props.onParameterChange && <ContinuousParameterEditor
       manager={manager} source={props.source} parameters={props.parameters}
@@ -329,7 +347,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
       disabled={busy} onChange={props.onParameterChange}
       fallback={props.literalParameters?.(busy)}
     />}
-    {props.editor(() => { void initialize(); })}
+    {!pine && props.editor(() => { void initialize(); })}
     {!qualified && <p role="status">{liveBarsUnavailable
       ? t("continuous.liveBarsUnavailable", { symbol: props.session.symbol })
       : !support.supported && support.reason === "PINE_SIGNAL_CHART" ? t("strategyForward.pineSignalChart")
@@ -337,7 +355,7 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     {reference && reference.inputRevision !== inputRevision && <p role="status">{t("continuous.edited")}</p>}
     {reference && !reference.runId && <p role="status">{t("continuous.pending")}</p>}
     <div className="continuous-actions">
-      <Button size="sm" variant="primary" disabled={busy || storageFailed || !qualified || !languageReady || !caps?.execution_enabled || (!!reference && !reference.runId && reference.inputRevision !== inputRevision)} onClick={() => { void initialize(); }}>{t((reference && !reference.runId) || matchingPending ? "continuous.resubmit" : changedInputs ? "continuous.recalculate" : "continuous.start")}</Button>
+      <Button size="sm" variant="primary" disabled={busy || restoring || storageFailed || !qualified || !languageReady || !caps?.execution_enabled || (!!reference && !reference.runId && reference.inputRevision !== inputRevision)} onClick={() => { void initialize(); }}>{t((reference && !reference.runId) || matchingPending ? "continuous.resubmit" : changedInputs ? "continuous.recalculate" : "continuous.start")}</Button>
       {props.onDetach && <Button size="sm" disabled={busy || !props.language} onClick={() => { void detach(); }}>{t("continuous.detach")}</Button>}
       {reference && <Button size="sm" disabled={busy} onClick={() => { void recover(); }}>{t(reference.runId ? "continuous.observe" : "continuous.recover")}</Button>}
       {observed && (["pause", "resume", "retry", "cancel"] as const).map((action) => <Button size="sm" key={action} disabled={busy || !caps?.execution_enabled}
@@ -355,11 +373,17 @@ export default function ContinuousStrategyPanel(props: ContinuousStrategyPanelPr
     {reference?.runId && <p role="status">{t(connectionMessages[state.connection])} · {t("continuous.phase", { phase: phase ?? "…" })}</p>}
     {reference?.runId && !state.initialReady && <p role="status">{t("continuous.initializing")}</p>}
     {(view?.stale || phase === "REPAIR_REQUIRED") && <p role="alert">{t("continuous.stale")}</p>}
+    {pine && <div className="continuous-more">
+      <Disclosure className="continuous-forward-info" summary={t("native.source")} open={showSource} onToggle={setShowSource}>
+        {showSource && props.editor(() => { void initialize(); })}
+      </Disclosure>
+      <Disclosure className="continuous-forward-info" summary={t("strategyForward.rules")}>{guidance}</Disclosure>
+    </div>}
     {manager && view && props.active && reference?.runId === view.identity.id
       && caps?.automatic_repair_available && caps.python_editor_authorized
-      && <ContinuousAutoRepairSetting key={scope+":"+view.identity.id} manager={manager} runId={view.identity.id}
+      && <ContinuousAutoRepairSetting key={"auto:"+scope+":"+view.identity.id} manager={manager} runId={view.identity.id}
         canEnable={["PAUSED", "LIVE", "CATCHING_UP"].includes(view.run.phase)} />}
-    {manager && view && reference?.runId === view.identity.id && <ContinuousRepairPanel key={scope+":"+view.identity.id}
+    {manager && view && reference?.runId === view.identity.id && <ContinuousRepairPanel key={"repair:"+scope+":"+view.identity.id}
       manager={manager} view={view} repair={state.repair} active={props.active}
       available={!!caps?.execution_enabled && !!caps.repair_available && !!caps.python_editor_authorized} />}
     {qualified && <ContinuousBarBoundary marketWindow={props.chartActive ? props.marketWindow ?? null : null} view={view} />}

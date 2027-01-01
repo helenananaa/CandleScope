@@ -269,7 +269,7 @@ class PreparationRepository:
                     AND start_ms<=? AND end_ms>=? LIMIT 1""", (self.series_key(requirement.model_dump()),
                     requirement.start_ms, requirement.end_ms)).fetchone()
                 if covered is None:
-                    reserved += ((requirement.end_ms - requirement.start_ms) // 60_000 * 1024
+                    reserved += (requirement.bar_count() * 1024
                                  if requirement.role == "BARS" else request.max_bytes)
             used = db.execute("SELECT COALESCE(SUM(bytes),0) FROM preparation_storage").fetchone()[0]
             active_reserved = db.execute("SELECT COALESCE(SUM(reserved_bytes),0) FROM preparation_jobs WHERE state IN ('QUEUED','RUNNING')").fetchone()[0]

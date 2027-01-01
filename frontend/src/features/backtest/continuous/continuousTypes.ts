@@ -88,7 +88,7 @@ export type ContinuousParameterField = {
   | { type: "integer" | "number"; default: number });
 
 /** Whether Pine code can run forward (backend `continuous_pine.forward_support`); `uses` names what it refuses. */
-export type PineForwardSupport = { supported: boolean; uses: string[]; reason: string | null };
+export type PineForwardSupport = { supported: boolean; uses: string[]; reason: string | null; initial_balance?: string };
 
 export interface ContinuousApi {
   editorParameters(source: string, signal: AbortSignal): Promise<{ fields: ContinuousParameterField[] }>;

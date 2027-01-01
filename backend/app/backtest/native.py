@@ -365,6 +365,12 @@ class NativeBacktests:
             if self.closed or len(self.cancel_events) + len(self.replay.jobs) >= 2:
                 raise BacktestError("RUN_CAPACITY_EXCEEDED", "two native runs are already active")
             external = payload.get("execution_mode") == "CANDLESCOPE"
+            if payload["language"] == "pine" and payload.get("parameters"):
+                # Direct runs (including uploaded execution tapes) can bypass
+                # automatic history preparation. Check only new requests here.
+                from .pine_parameters import validate_pine_parameters
+                analysis = self.analyze_source(payload["source"], payload.get("libraries"))
+                validate_pine_parameters(analysis.get("inputs"), payload["parameters"])
             plugin = self.resolver(payload["language"])
             if external:
                 if payload.get("magnifier"):
@@ -544,7 +550,11 @@ class NativeBacktests:
                 from .external_market import freeze_execution
                 wire.update(fill_recalculation=payload.get("fill_recalculation", False), execution_fidelity=payload.get("execution_fidelity", "BAR_APPROX"))
                 wire["execution_provenance"] = (payload.get("execution_data") or {}).get("provenance", {})
-                wire.update(host_settings=payload["host_settings"], interval=payload["interval"], host_runtime_identity=host_identity(),
+                # The chart has one per-fill fee. Freeze both sides in new execution
+                # inputs only, so saved runs keep the pricing they actually used.
+                settings = payload["host_settings"]
+                wire.update(host_settings={**settings, "maker_fee_bps": settings["taker_fee_bps"]},
+                            interval=payload["interval"], host_runtime_identity=host_identity(),
                             account_model="SPOT_CASH_V1" if payload.get("market_type", "usdm") == "spot" else "LINEAR_PERP_ONE_WAY_V1",
                             context_intervals=[item["interval"] for item in payload.get("contexts", [])])
                 if payload["language"] == "pine":
@@ -612,7 +622,24 @@ class NativeBacktests:
             row = self.db.execute("SELECT record FROM runs WHERE id=?", (run_id,)).fetchone()
             if not row:
                 raise BacktestError("RUN_NOT_FOUND", "native run not found")
-            return json.loads(row[0])
+            record = json.loads(row[0])
+            result = record.get("result")
+            if ("commission" in record or not isinstance(result, dict)
+                    or not (result.get("orders") or result.get("trades"))):
+                return record
+            # Old reports predate the separate commission view. Read only the
+            # two metadata objects the Pine adapter merged at execution time.
+            metadata = None
+            if record.get("execution_mode") == "NATIVE":
+                meta = self.db.execute("""SELECT json_extract(wire,'$.context.metadata','$.host_inputs.chartMetadata')
+                    FROM native_inputs WHERE id=? AND json_valid(wire)""", (run_id,)).fetchone()
+                if meta:
+                    metadata = json.loads(meta[0])
+        from .native_fees import fee_breakdown
+        commission = fee_breakdown(record, frozen_metadata=metadata)
+        if commission is not None:
+            record["commission"] = commission
+        return record
 
     def _record_version(self, record):
         """Link the new run to the version of its code (ADR-BACKTEST-015 P3b); best effort, like the host."""
@@ -639,7 +666,7 @@ class NativeBacktests:
                 # Preserve the ordinary reader's malformed-record exception.
                 record = self.get(run_id)
                 config = record.get("config") or {}
-                return {**{key: value for key, value in record.items() if key not in {"result", "config"}},
+                return {**{key: value for key, value in record.items() if key not in {"result", "config", "commission"}},
                         "language": config.get("language"), "execution_fidelity": config.get("execution_fidelity"),
                         "result_present": isinstance(record.get("result"), dict)}
         if row is None:
@@ -681,7 +708,7 @@ class NativeBacktests:
         """Read the original seal and settings without expanding the batch report."""
         with self.lock:
             try:
-                row = self.db.execute("""SELECT json_remove(record,'$.config','$.result'),
+                row = self.db.execute("""SELECT json_remove(record,'$.config','$.result','$.commission'),
                     json_extract(record,'$.config.language','$.config.interval','$.config.contexts'),
                     json_type(record,'$.config.language'),json_type(record,'$.config.interval'),json_type(record,'$.config.contexts'),
                     json_extract(record,'$.result.account_authority','$.result.report_hash'),
@@ -705,7 +732,7 @@ class NativeBacktests:
             return origin
 
     def _save_summary(self, record):
-        summary = {key: value for key, value in record.items() if key not in {"result", "config"}}
+        summary = {key: value for key, value in record.items() if key not in {"result", "config", "commission"}}
         self.db.execute("INSERT OR REPLACE INTO native_run_summaries VALUES (?,?)", (record["run_id"], encoded(summary)))
 
     def _update(self, run_id, **values):
@@ -764,16 +791,19 @@ class NativeBacktests:
             result["bars"] = wire["bars"]
             from .native_checkpoint import checkpoint_digest
             result["report_hash"] = checkpoint_digest(result)
+            # Keep derived display fields outside the sealed engine payload.
+            from .native_fees import fee_breakdown
+            commission = fee_breakdown({"execution_mode": result["execution_mode"], "result": result, "config": wire})
             with self.lock:
                 if not cancel.is_set():
-                    self._update(run_id, state="COMPLETED", result=result,
+                    self._update(run_id, state="COMPLETED", result=result, commission=commission,
                                  **({"follow": {"extendable": extendable}} if follow_of is not None and not external else {}))
                     if self.follows.is_rebuild(run_id):
                         self._collect_follows()
                 # The committed row owns the result now. Release the job's
                 # complete graph before a reader can acquire this lock and
                 # materialize its independent public copy.
-                result = None
+                result = commission = None
         except Exception as exc:
             with self.lock:
                 if not cancel.is_set():

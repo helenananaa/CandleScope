@@ -18,11 +18,11 @@ from app.data_engine.series_identity import SERIES_IDENTITY_METADATA_KEY
 from app.data_engine.storage.klines_repo import query_klines
 
 from .models import (
-    STRATEGY_BAR_INPUT_LIMIT,
     PreparationError,
     PreparationRequest,
     Requirement,
     canonical,
+    check_strategy_bar_count,
     fingerprint,
 )
 from .storage import storage_call
@@ -125,15 +125,17 @@ class BarPreparationAdapter:
                             or consumer_archive.root.resolve() != self.trades.archive.root.resolve()):
                         raise PreparationError("TRADE_ARCHIVE_MISMATCH", "Strategy and preparation must use the same verified trade archive")
                 continue
-            if requirement.role != "BARS" or requirement.interval != "1m":
-                raise PreparationError("INPUT_UNSUPPORTED", "This acquisition adapter supplies one-minute BAR inputs only")
-            if requirement.start_ms % 60_000 or requirement.end_ms % 60_000:
-                raise PreparationError("INVALID_TIME_GRID", "BAR boundaries must align to complete minutes")
+            native = request.consumer == "STRATEGY" and "native_strategy" in request.intent
+            if requirement.role != "BARS" or (requirement.interval != "1m" and not native):
+                raise PreparationError("INPUT_UNSUPPORTED", "Unsupported BAR acquisition profile")
+            spec = requirement.bar_spec()
+            if any(spec.floor_ms(t) != t for t in (requirement.start_ms, requirement.end_ms)):
+                raise PreparationError("INVALID_TIME_GRID", "BAR boundaries must align to the source interval")
             if requirement.end_ms > self.now_ms() // 60_000 * 60_000:
                 raise PreparationError("FUTURE_INPUT", "Only closed historical bars may be prepared")
-            estimate += (requirement.end_ms - requirement.start_ms) // 60_000 * 1024
-        if request.consumer == "STRATEGY" and estimate // 1024 > STRATEGY_BAR_INPUT_LIMIT:
-            raise PreparationError("STRATEGY_INPUT_LIMIT", f"Strategy BAR input exceeds {STRATEGY_BAR_INPUT_LIMIT} rows")
+            estimate += requirement.bar_count() * 1024
+        if request.consumer == "STRATEGY":
+            check_strategy_bar_count(estimate // 1024)
         if estimate > request.max_bytes:
             raise PreparationError("STORAGE_BUDGET", "Requested range exceeds the estimated input budget")
 
@@ -141,7 +143,7 @@ class BarPreparationAdapter:
         identity = requirement.series_identity()
         return self.query(requirement.symbol, requirement.interval,
                           start_ms=requirement.start_ms, end_ms=requirement.end_ms - 1,
-                          limit=(requirement.end_ms - requirement.start_ms) // 60_000 + 1,
+                          limit=requirement.bar_count() + 1,
                           order="ASC", exchange=requirement.exchange, market_type=requirement.market_type,
                           **({"series_identity": identity} if identity is not None else {}))
 
@@ -150,7 +152,7 @@ class BarPreparationAdapter:
         return self._calendar(requirement)
 
     def _calendar(self, requirement):
-        """The requirement's session calendar, or None for the plain minute grid."""
+        """The requirement's session calendar, or None for the continuous grid."""
         if self.calendar_for is None:
             return None
         try:
@@ -162,13 +164,17 @@ class BarPreparationAdapter:
 
     @staticmethod
     def _complete(rows, requirement, *, calendar=None, require_trusted_source=True):
-        """Every expected 1m bar of ``[start_ms, end_ms)``; a closed market expects none."""
+        """Every expected bar of ``[start_ms, end_ms)``; a closed market expects none."""
         if calendar is None:
-            return len(rows) == (requirement.end_ms - requirement.start_ms) // 60_000 and all(
-                int(row["open_time"]) == requirement.start_ms + i * 60_000
-                and int(row["close_time"]) == requirement.start_ms + (i + 1) * 60_000 - 1
-                and (not require_trusted_source or source_is_trusted_final(row.get("source")))
-                for i, row in enumerate(rows))
+            spec = requirement.bar_spec()
+            expected_open = requirement.start_ms
+            for row in rows:
+                next_open = spec.next_ms(expected_open)
+                if (int(row["open_time"]) != expected_open or int(row["close_time"]) != next_open - 1
+                        or (require_trusted_source and not source_is_trusted_final(row.get("source")))):
+                    return False
+                expected_open = next_open
+            return expected_open == requirement.end_ms
         expected = list(calendar.expected_opens(requirement.start_ms, requirement.end_ms - 1, requirement.interval))
         return len(rows) == len(expected) and all(
             int(row["open_time"]) == open_ms
@@ -182,14 +188,14 @@ class BarPreparationAdapter:
         # Reserve enough free disk for a bounded day and its publication copies.
         if shutil.disk_usage(self.root).free < 64 * 1024**2:
             raise PreparationError("STORAGE_BUDGET", "Insufficient free space to prepare history")
-        archived = await storage_call(self._archive_rows, requirement)
+        archived = await storage_call(self._archive_rows, requirement) if requirement.interval == "1m" else None
         if archived is not None:
             return await storage_call(self._write, archived, requirement, "replay_archive")
         rows = await self.complete_host_bars(requirement, key)
         return await storage_call(self._write, rows, requirement)
 
     async def complete_host_bars(self, requirement, key):
-        """Read the requested closed 1m bars through the shared repair coordinator."""
+        """Read the requested closed bars through the shared repair coordinator."""
         rows = await storage_call(self._rows, requirement)
         calendar = self._calendar(requirement)
         if not self._complete(rows, requirement, calendar=calendar):
@@ -197,7 +203,7 @@ class BarPreparationAdapter:
                 raise PreparationError("DOWNLOAD_UNAVAILABLE", "Historical download service is unavailable")
             repair = RepairRequest(
                 symbol=requirement.symbol, interval=requirement.interval,
-                start_ms=requirement.start_ms, end_ms=requirement.end_ms - 60_000,
+                start_ms=requirement.start_ms, end_ms=requirement.bar_spec().previous_ms(requirement.end_ms),
                 exchange=requirement.exchange, market_type=requirement.market_type,
                 reason="data_preparation", priority=40, requester=f"preparation:{key}",
                 wait_policy="wait", metadata={"requires_trusted_finality": True,
@@ -256,7 +262,7 @@ class BarPreparationAdapter:
         try:
             rows = repository.query_bars(requirement.symbol, requirement.interval,
                 start_ms=requirement.start_ms, end_ms=requirement.end_ms - 1,
-                limit=(requirement.end_ms - requirement.start_ms) // 60_000 + 1,
+                limit=requirement.bar_count() + 1,
                 exchange=requirement.exchange, market_type=requirement.market_type)
         except ReplayHistoryArchiveError as exc:
             if "series is unavailable" in str(exc):
@@ -750,8 +756,7 @@ class BarPreparationAdapter:
                                          "interval": interval, "source_revision": manifest.catalog_epoch})
             else:
                 count = sum(c["receipt"]["rows"] for c in fragments)
-                if count > STRATEGY_BAR_INPUT_LIMIT:
-                    raise PreparationError("STRATEGY_INPUT_LIMIT", f"Strategy BAR input exceeds {STRATEGY_BAR_INPUT_LIMIT} rows")
+                check_strategy_bar_count(count)
                 rows_by_time = {row["open_time"]: row for c in fragments for row in self.read(c)}
                 if not rows_by_time:
                     raise PreparationError("NO_TRADING_IN_RANGE", "Requested range has no trading")
@@ -786,7 +791,11 @@ class BarPreparationAdapter:
                 result["native_inputs"] = [{key: item[key] for key in FrozenNativeData.model_fields}
                     for item in [payload, *payload["contexts"]]]
             else:
-                result["native_inputs"] = freeze_bindings(self.backtest_runtime, intent["bindings"])
+                # A previous minute dataset may also cover this range. Bind the native
+                # chart to the exact candles just published, regardless of catalog order.
+                direct = len(result["inputs"]) == 1 and result["inputs"][0].get("interval") != "1m"
+                result["native_inputs"] = freeze_bindings(self.backtest_runtime, intent["bindings"],
+                    prepared_dataset_id=result["inputs"][0]["dataset_id"] if direct else None)
             for item in result["native_inputs"]:
                 self._record_dataset(item["dataset_id"])
         if self.publication_repository is not None:

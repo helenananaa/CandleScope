@@ -21,8 +21,15 @@ function validFile(file, max) {
     && typeof file.sha256 === "string" && /^[0-9a-f]{64}$/.test(file.sha256);
 }
 
-const plain = (text, limit) => typeof text === "string" && text.length <= limit
-  && !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(text);
+function plain(text, limit) {
+  if (typeof text !== "string" || text.length > limit) return false;
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    if (code < 0x20 || code === 0x7f || (code >= 0x202a && code <= 0x202e)
+      || (code >= 0x2066 && code <= 0x2069)) return false;
+  }
+  return true;
+}
 
 export function checkPolicy(policy, version) {
   if (!stable(version) || policy?.version !== version || !stable(policy.minimum)

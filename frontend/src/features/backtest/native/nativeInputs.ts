@@ -54,6 +54,7 @@ export function restoreAdvancedInputs(value: unknown, strictContexts = false): A
     libraries: typeof raw.libraries === "string" ? raw.libraries : "{}",
     ...(typeof raw.priceTickSize === "string" ? { priceTickSize: raw.priceTickSize } : {}),
     ...(typeof raw.currency === "string" ? { currency: raw.currency } : {}),
+    ...(typeof raw.hostInputs === "string" ? { hostInputs: raw.hostInputs } : {}),
     ...(typeof raw.currencyRates === "string" ? { currencyRates: raw.currencyRates } : {}),
     ...(typeof raw.quantityPrecision === "string" ? { quantityPrecision: raw.quantityPrecision } : {}),
     ...Object.fromEntries(["pointValue", "quantityStep", "minContract"].filter(key => typeof raw[key] === "string").map(key => [key, raw[key]])),

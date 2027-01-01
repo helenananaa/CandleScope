@@ -1,3 +1,12 @@
+import { StrategyPerformance, BackToOverview } from "../runResult/StrategyPerformance.js";
+import type { ReportNavigation } from "../runResult/useReportNavigation.js";
+import { reportNumber } from "../native/nativeReportAnalytics.js";
+import { BacktestDiagnostics, DiagnosticNotice } from "../runResult/BacktestDiagnostics.js";
+import { hostDiagnostics } from "../runResult/diagnosticsModel.js";
+import { StrategyOverview } from "../runResult/StrategyOverview.js";
+import type { RunResult } from "../runResult/runResult.js";
+import { hostOverview } from "./hostOverview.js";
+import { useTradeViewport } from "./useTradeViewport.js";
 import { Button, Dialog, Disclosure, InlineAlert, OptionButton, buttonClassName } from "../../../components/ui/index.js";
 import { strategyResearchModeHref } from "../research/backtestResearchModes.js";
 import { researchStateLabel } from "../research/researchLabels.js";
@@ -10,9 +19,7 @@ import {
   useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
-  type UIEvent,
 } from "react";
 
 import ResultRejections from "../BacktestRejections.js";
@@ -33,7 +40,6 @@ import {
   chartStrategyMetricValue,
   formatChartStrategyNumber,
   chartStrategyTradeFocusTimeMs,
-  chartStrategyVirtualTradeWindow,
   chartStrategyWinRate,
   dateTime,
   signedClass,
@@ -201,6 +207,12 @@ export function ResultMetric({ label, value, detail = "", detailTitle = detail, 
 }
 
 export function ChartStrategyResultOverview({
+  docked = false,
+  onLocate,
+  onSettings,
+  navigation,
+  shared,
+  position,
   result,
   stale,
   comparison,
@@ -212,6 +224,12 @@ export function ChartStrategyResultOverview({
   result: ChartStrategyResultBundle;
   stale: boolean;
   comparison?: RecentRunCompareV1 | null;
+  docked?: boolean;
+  onLocate?: ((ms: number) => void) | undefined;
+  onSettings?: () => void;
+  navigation?: ReportNavigation;
+  shared?: RunResult | undefined;
+  position?: RunResult["open_position"] | undefined;
   onOpenTrades(): void;
   onOpenAdvanced?: () => void;
   /** What the advanced action opens, where it is not the research tool (the research workspace's run details). */
@@ -220,9 +238,14 @@ export function ChartStrategyResultOverview({
   onOpenCompare?: () => void;
 }) {
   const { report, chart, run } = result;
+  const projection = useMemo(() => docked ? hostOverview(report, chart) : null, [docked, report, chart]);
+  const details = navigation?.screen === "diagnostics";
+  const diagnostic = useMemo(() => docked ? hostDiagnostics(result, shared) : null, [docked, result, shared]);
+  const initial = reportNumber(report.account?.initial_balance);
   const reportedQuote = report.data_quality?.quote_asset;
-  const quote = typeof reportedQuote === "string" && /^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(reportedQuote)
-    ? reportedQuote : "USDT";
+  const currency = typeof reportedQuote === "string" && /^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(reportedQuote)
+    ? reportedQuote : undefined;
+  const quote = currency ?? "USDT";
   const locale = useLocale();
   const trades = report.trades ?? [];
   const latest = trades.at(-1) ?? null;
@@ -236,38 +259,8 @@ export function ChartStrategyResultOverview({
   const maxDrawdownDelta = directComparison?.tradeDiff.maxDrawdown?.delta ?? null;
   const tradeCountDelta = directComparison?.tradeDiff.tradeCount?.delta ?? null;
   const advancedHref = strategyResearchModeHref("precise", { run: run.run_id, compare: comparison?.baselineRunId });
-  return (
-    <div className="chart-strategy-result-overview" data-testid="chart-strategy-result-overview">
-      {stale && (
-        <InlineAlert tone="warning" title={t("chartTester.result.staleGuidanceTitle")}>{t("chartTester.result.staleGuidance")}</InlineAlert>
-      )}
-      <div className="chart-strategy-result-metrics">
-        <ResultMetric
-          label={t("chartTester.result.realizedPnl")}
-          value={`${formatChartStrategyNumber(report.metrics.realized_net_pnl)} ${quote}`}
-          rawValue={chartStrategyMetricValue(report.metrics.realized_net_pnl)}
-          signed
-          detail={report.report_label === "APPROXIMATE" ? t("chartTester.result.fidelityFast") : report.report_label}
-        />
-        <ResultMetric
-          label={t("chartTester.result.maxDrawdown")}
-          value={chartStrategyMaxDrawdown(report)}
-          detail={t(chartStrategyDrawdownDetailKey(report))}
-        />
-        <ResultMetric
-          label={t("chartTester.result.trades")}
-          value={String(report.metrics.trade_count ?? trades.length)}
-          detail={t("chartTester.result.fills", { count: report.metrics.fill_count ?? chart.fills.length })}
-        />
-        <ResultMetric
-          label={t("chartTester.result.winRate")}
-          value={Number(report.metrics.trade_count ?? trades.length) === 0 ? "—" : chartStrategyWinRate(report.metrics.win_rate, locale)}
-          rawValue={chartStrategyMetricValue(report.metrics.win_rate)}
-          detail={t("chartTester.result.runShort", { run: run.run_id.slice(-8) })}
-        />
-      </div>
-      <ResultRejections report={report} wholeLots={result.config.market_rules === "CN_A_SHARE_V1"} />
-      <ResultSuspensions suspensions={report.data_quality?.suspensions} />
+  const showMore = !projection || details;
+  const output = showMore && <>
       {comparison && (
         <section className="chart-strategy-run-comparison" data-testid="chart-strategy-run-comparison">
           <div className="chart-strategy-run-comparison-head">
@@ -301,14 +294,14 @@ export function ChartStrategyResultOverview({
           )}
         </section>
       )}
-      <div className="chart-strategy-result-lower">
-        <section className="chart-strategy-equity-card">
+      <div className="chart-strategy-result-lower" data-interactive={!!projection}>
+        {!projection && <section className="chart-strategy-equity-card">
           <div>
             <strong>{t("chartTester.result.equity")}</strong>
             <span>{t("chartTester.result.equityDetail")}</span>
           </div>
           <BacktestEquityCurve data={equity} drawdown={drawdown} compact />
-        </section>
+        </section>}
         <aside className="chart-strategy-latest-trade">
           <strong>{latest ? t("chartTester.result.latestTrade", {
             side: tradeSideLabel(latest.side),
@@ -322,6 +315,8 @@ export function ChartStrategyResultOverview({
           </Button>
         </aside>
       </div>
+  </>;
+  const technical = showMore && <>
       <Disclosure className="chart-strategy-credibility-details" summary={t("chartTester.result.credibilityDetails")}>
         <dl>
           <div><dt>{t("chartTester.result.credibilityLevel")}</dt><dd>{credibility?.level ?? "—"}</dd></div>
@@ -333,6 +328,52 @@ export function ChartStrategyResultOverview({
           ? <Button size="sm" variant="ghost" onClick={onOpenAdvanced}>{advancedLabel ?? t("chartTester.openAdvanced")}</Button>
           : <a className={buttonClassName({ variant: "ghost", size: "sm" })} href={advancedHref}>{t("chartTester.openAdvanced")}</a>}
       </Disclosure>
+  </>;
+  return (
+    <div className="chart-strategy-result-overview" data-interactive={!!projection || navigation?.screen === "performance"} data-testid="chart-strategy-result-overview">
+      {stale && (
+        <InlineAlert tone="warning" title={t("chartTester.result.staleGuidanceTitle")}>{t("chartTester.result.staleGuidance")}</InlineAlert>
+      )}
+      {navigation?.screen === "overview" && diagnostic && <DiagnosticNotice report={diagnostic} nav={navigation} />}
+      {navigation?.screen === "performance"
+        ? <StrategyPerformance nav={navigation} result={shared} initial={initial} currency={currency} symbol={chart.symbol} />
+        : navigation && details && diagnostic ? <BacktestDiagnostics report={diagnostic} nav={navigation} canAnalyze={!!shared}
+          onLocate={stale ? undefined : onLocate} onTrades={onOpenTrades}
+          adjustment={onSettings && !stale && <Button size="sm" onClick={onSettings}>{t("chartTester.tab.settings")}</Button>}
+          output={output} technical={technical} environment={<p>{report.report_label}</p>} />
+        : projection ? <StrategyOverview data={projection} position={position} initial={initial}
+          onPerformance={navigation && shared ? () => navigation.open("performance") : undefined} />
+        : <div className="chart-strategy-result-metrics">
+        <ResultMetric
+          label={t("chartTester.result.realizedPnl")}
+          value={`${formatChartStrategyNumber(report.metrics.realized_net_pnl)} ${quote}`}
+          rawValue={chartStrategyMetricValue(report.metrics.realized_net_pnl)}
+          signed
+          detail={report.report_label === "APPROXIMATE" ? t("chartTester.result.fidelityFast") : report.report_label}
+        />
+        <ResultMetric
+          label={t("chartTester.result.maxDrawdown")}
+          value={chartStrategyMaxDrawdown(report)}
+          detail={t(chartStrategyDrawdownDetailKey(report))}
+        />
+        <ResultMetric
+          label={t("chartTester.result.trades")}
+          value={String(report.metrics.trade_count ?? trades.length)}
+          detail={t("chartTester.result.fills", { count: report.metrics.fill_count ?? chart.fills.length })}
+        />
+        <ResultMetric
+          label={t("chartTester.result.winRate")}
+          value={Number(report.metrics.trade_count ?? trades.length) === 0 ? "—" : chartStrategyWinRate(report.metrics.win_rate, locale)}
+          rawValue={chartStrategyMetricValue(report.metrics.win_rate)}
+          detail={t("chartTester.result.runShort", { run: run.run_id.slice(-8) })}
+        />
+      </div>}
+      {(!navigation || navigation.screen === "performance") && <ResultRejections report={report} wholeLots={result.config.market_rules === "CN_A_SHARE_V1"} />}
+      <ResultSuspensions suspensions={report.data_quality?.suspensions} />
+      {!projection && !details && navigation?.screen !== "performance" && <>
+      {output}
+      {technical}
+      </>}
     </div>
   );
 }
@@ -360,9 +401,7 @@ export function ChartStrategyTradeList({
   const { report } = result;
   const trades = report.trades ?? [];
   const pricePrecision = chartStrategyPricePrecision(result.chart);
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(224);
+  const { viewportRef, window, onScroll, revealTrade } = useTradeViewport(trades.length);
   const [selectedTradeId, setSelectedTradeId] = useState<string | null>(null);
   const selectedIndex = trades.findIndex((trade, index) => (trade.trade_id ?? `trade-${index + 1}`) === selectedTradeId);
   const selectedTrade = trades[selectedIndex];
@@ -379,19 +418,8 @@ export function ChartStrategyTradeList({
     if (focusRow) requestAnimationFrame(() => viewportRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }));
     const time = chartStrategyTradeFocusTimeMs(trade);
     if (!onReviewTrade && time !== null) onLocateTrade(time);
-    if (viewportRef.current) {
-      const top = index * CHART_STRATEGY_TRADE_ROW_HEIGHT;
-      if (top < viewportRef.current.scrollTop || top + CHART_STRATEGY_TRADE_ROW_HEIGHT > viewportRef.current.scrollTop + viewportRef.current.clientHeight) {
-        viewportRef.current.scrollTop = top;
-        setScrollTop(top);
-      }
-    }
+    revealTrade(index);
   };
-  const window = useMemo(() => chartStrategyVirtualTradeWindow({
-    count: trades.length,
-    scrollTop,
-    viewportHeight,
-  }), [scrollTop, trades.length, viewportHeight]);
   const visible = trades.slice(window.start, window.end);
   const controlId = useId();
   useControlCommands(() => ({ id: `host-trade-review:${controlId}`, title: "Host strategy trade review", context: () => ({ runId: result.report.runId, selectedTradeId, active }), snapshot: () => ({ count: trades.length, selectedTradeId, selectedIndex, active }), commands: [
@@ -401,10 +429,6 @@ export function ChartStrategyTradeList({
   const timeLabel = (value: string | number | undefined) => {
     const time = Number(value ?? Number.NaN);
     return Number.isFinite(time) ? dateTime(time, locale, result.run.fidelity_mode === "AGG_TRADE_EXECUTION" ? undefined : result.chart.interval) : null;
-  };
-  const onScroll = (event: UIEvent<HTMLDivElement>) => {
-    setScrollTop(event.currentTarget.scrollTop);
-    setViewportHeight(event.currentTarget.clientHeight);
   };
   if (trades.length === 0) {
     return (

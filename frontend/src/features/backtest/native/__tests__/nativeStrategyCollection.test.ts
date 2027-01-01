@@ -43,4 +43,7 @@ test("successive runs preserve ownership and copies cannot inherit execution his
   assert.equal(strategyRunIds(recorded, "CANDLESCOPE").size, 0);
   assert.equal(strategyRunIds(copyNativeStrategy(recorded, "b", "B"), "NATIVE").size, 0);
   assert.deepEqual(recordStrategyRun(recorded, context, "new").runHistory?.[context], ["new", "old"]);
+  const followed = { ...recorded, runs: { [context]: "auto" } };
+  assert.equal(strategyRunIds(followed, "NATIVE").has("auto"), false);
+  assert.deepEqual(recordStrategyRun(followed, context, "again").runHistory?.[context], ["again", "new", "old"]);
 });

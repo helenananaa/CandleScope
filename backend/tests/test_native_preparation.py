@@ -8,6 +8,97 @@ from app.data_preparation.native_lookback import expression_lookback
 from tests.test_data_preparation import async_test, bars, terminal, START
 
 
+def test_native_input_limit_reports_physical_rows_and_keeps_dependency_grid(tmp_path):
+    from app.data_preparation.bar_adapter import BarPreparationAdapter
+    from app.data_preparation.models import PreparationRequest
+    context = dict(exchange="binance", market_type="spot", symbol="BTCUSDT", interval="1d",
+                   start_time_ms=START, end_time_ms=START + 190 * 86_400_000 - 1)
+    requirements, _ = plan_inputs(context, [], prefer_native=False)
+    assert requirements[0].interval == "1m"
+    request = PreparationRequest(consumer="STRATEGY", requirements=requirements, idempotency_key="over-limit")
+    with pytest.raises(PreparationError, match="273600.*200000") as raised:
+        BarPreparationAdapter(tmp_path, coordinator=None, local_data=object()).validate(request)
+    assert raised.value.code == "STRATEGY_INPUT_LIMIT"
+    requirements, _ = plan_inputs(context, [{**context, "interval": "1h"}], prefer_native=True)
+    assert requirements[0].interval == "1m"
+
+
+@async_test
+async def test_daily_range_and_prepend_use_native_bars_without_extra_history(tmp_path):
+    import asyncio
+    import httpx
+    from fastapi import FastAPI
+    from app.api.v1.data_preparation import router
+    from app.data_preparation.bar_adapter import BarPreparationAdapter
+    from app.data_preparation.repository import PreparationRepository
+    from app.data_preparation.service import PreparationService
+    from tests.test_backtest_chart_context import _runtime
+
+    day = 86_400_000
+    runtime = _runtime(tmp_path)
+    inventory, launched = {}, []
+    identity = {"protocol": "candlescope.native-strategy/1", "adapter": "pine-native/3",
+                "engine": {"package": "test-pine", "version": "test"}}
+
+    class Coordinator:
+        async def request_and_wait(self, repair):
+            assert repair.interval == "1d"
+            for timestamp in range(repair.start_ms, repair.end_ms + 1, day):
+                inventory[timestamp] = {**bars()[0], "open_time": timestamp, "close_time": timestamp + day - 1}
+
+    def runner(plugin, wire, **kwargs):
+        if wire.get("operation") == "describe":
+            return {"identity": identity}
+        if wire.get("operation") == "analyze":
+            return {"requirements": {"requests": []}}
+        launched.append(wire)
+        return {"identity": identity, "execution_mode": "NATIVE", "account_authority": "pine-compat-runtime"}
+
+    def query(symbol, interval, **kw):
+        assert interval == "1d"
+        return [inventory[t] for t in sorted(inventory) if kw["start_ms"] <= t <= kw["end_ms"]]
+
+    runtime.native.resolver = lambda language: {"plugin_id": "candlescope.pine-compat", "command": ["fixture"]}
+    runtime.native.runner = runner
+    adapter = BarPreparationAdapter(tmp_path / "chunks", coordinator=Coordinator(),
+        local_data=runtime.local_data, backtest_runtime=runtime, query=query)
+    service = PreparationService(PreparationRepository(tmp_path / "jobs.db"), adapter)
+    app = FastAPI()
+    app.state.data_preparation_service, app.state.backtest_runtime = service, runtime
+    app.include_router(router)
+    await service.start()
+    try:
+        base_id = None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for days in (190, 500):
+                start = START + (190 - days) * day
+                body = {"idempotency_key": f"daily-test-{days}", "language": "pine", "parameters": {},
+                        "source": 'strategy("Test")\nplot(close)',
+                        "context": {"exchange": "binance", "market_type": "spot", "symbol": "BTCUSDT",
+                                    "interval": "1d", "range_mode": "CUSTOM", "fidelity_preference": "FAST",
+                                    "start_time_ms": start, "end_time_ms": START + 190 * day - 1}}
+                response = await client.post("/data-preparations/native-strategy", json=body,
+                    headers={"Strategy-Follow-Of": base_id} if base_id else {})
+                assert response.status_code == 202, response.text
+                job = await terminal(service, response.json()["id"])
+                assert job["state"] == "READY", job["error"]
+                run_id = job["result"]["native_run"]["run_id"]
+                for _ in range(100):
+                    run = runtime.native.get(run_id)
+                    if run["state"] in {"COMPLETED", "FAILED"}:
+                        break
+                    await asyncio.sleep(0.01)
+                assert run["state"] == "COMPLETED", run
+                assert len(launched[-1]["bars"]) == days
+                assert launched[-1]["bars"][0]["time"] * 1000 == start
+                if base_id is None:
+                    base_id = run_id
+                assert [item["run_id"] for item in runtime.native.list()] == [base_id]
+    finally:
+        await service.shutdown()
+        runtime.shutdown()
+
+
 def test_security_discovery_ignores_comments_and_string_contents():
     source = '''// request.security("FAKE", "1", close)
 text = 'request.security("ALSO_FAKE", "1", close)'

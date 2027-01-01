@@ -44,6 +44,13 @@ test("portfolio export exposes only a run-id native download command", async () 
   assert.deepEqual(calls, [["candlescope:desktop:replay-portfolio-download", "run-a"]]);
 });
 
+test("report export forwards only a report kind and identifier to the trusted command", async () => {
+  const calls = [];
+  const bridge = load([], { port: 29123 }, { invoke: async (...args) => { calls.push(args); return { status: "cancelled" }; } });
+  assert.deepEqual(await bridge.saveStrategyReport("CANDLESCOPE", "native_run", "ignored"), { status: "cancelled" });
+  assert.deepEqual(calls, [["candlescope:desktop:strategy-report-save", "CANDLESCOPE", "native_run"]]);
+});
+
 test("workspace link registration uses its own native channel without a layout snapshot", async () => {
   const calls = [];
   const bridge = load([], { port: 29123 }, { invoke: async (...args) => { calls.push(args); return { ok: true, windowId: "window-2" }; } });

@@ -1,6 +1,8 @@
+@import "../conditions/conditions.css";
 @import "../native/nativeStrategy.css";
 @import "./chartStrategyEntry.css";
 @import "./strategyDock.css";
+@import "../runResult/tradeReview.css";
 @layer features {
 
 /* Keep both modes in the workspace's column layout, including the resizable tester. */
@@ -168,6 +170,16 @@
 .chart-strategy-run-overview > p { max-width: 620px; color: var(--text-secondary); font-size: 11px; line-height: 1.6; }
 
 .chart-strategy-result-overview { display: grid; gap: 10px; min-width: 0; }
+.chart-strategy-tester-body:has(> .chart-strategy-result-overview[data-interactive=true]) {
+  display: flex;
+  flex-direction: column;
+  container: strategy-overview / size;
+  padding-block: 0;
+}
+.chart-strategy-result-overview[data-interactive=true] { display: flex; flex-direction: column; flex: 1 0 auto; gap: 0; }
+.chart-strategy-result-overview[data-interactive=true] .positive { color: var(--text-up); }
+.chart-strategy-result-overview[data-interactive=true] .negative { color: var(--text-down); }
+.chart-strategy-result-overview .chart-strategy-result-lower[data-interactive=true] { display: block; }
 .chart-strategy-result-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -266,7 +278,22 @@
 .chart-strategy-credibility-details dt { color: var(--text-muted); }
 .chart-strategy-credibility-details dd { margin: 3px 0 0; overflow: hidden; color: var(--text-primary); text-overflow: ellipsis; white-space: nowrap; }
 
+/* The spacer represents all trades. Only the grid viewport may grow its scroll
+   range with the trade count, never the summary or its dock. */
+.chart-strategy-trade-tab { height: 100%; }
+.chart-strategy-trade-report {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.chart-strategy-trade-report > :not(.chart-strategy-trades) { flex-shrink: 0; }
 .chart-strategy-trades { display: flex; height: 100%; min-height: 205px; flex-direction: column; }
+/* Leave room for navigation, column headings and one full 38px row at minimum dock height. */
+.chart-strategy-trade-report > .chart-strategy-trades { flex: 1 0 110px; min-height: 0; height: auto; }
 .chart-strategy-trade-head,
 .chart-strategy-trade-row {
   display: grid;

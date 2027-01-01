@@ -5,6 +5,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { hostOverview } from "../hostOverview.js";
 import ChartStrategyTesterPanel from "../ChartStrategyTesterPanel.js";
 import { StrategyDraftStore, createMemoryStrategyDraftAdapter } from "../StrategyDraftStore.js";
 import { createChartStrategyTesterState } from "../chartStrategyTesterState.js";
@@ -17,6 +18,32 @@ import {
   TradeExplanationPopover,
   ChartStrategyTradeList,
 } from "../ChartStrategyResultViews.js";
+
+test("the chart dock shares a curve but respects host account metrics and time units", () => {
+  const { report, chart } = structuredClone(result);
+  report.equity_curve = [{ event_time_ms: 10000, equity: "100" }, { event_time_ms: 20000, equity: "110" }];
+  chart.bars = [10, 20].map(time => ({ time, open: time, high: time, low: time, close: time, volume: 100 }));
+  report.metrics = { ...report.metrics, realized_net_pnl: "6.75", trade_count: 3, winning_trade_count: 2, win_rate: "0.6667" };
+  const metric = (value: string | null = null) => ({ value, reason: null });
+  report.performance = {
+    metrics_version: "v2", metrics_hash: "test", returns: {}, risk: { max_drawdown: metric("0.18") },
+    trading: { trade_count: 3, win_rate: metric("0.6667"), profit_factor: metric("1.4"), expectancy: metric(), average_mae: metric(), average_mfe: metric() },
+    execution: { fees: metric("0.6"), funding: metric(), slippage: metric(), turnover: metric(), exposure_time: metric(),
+      rejected_order_count: 0, partial_order_count: 0, unfilled_order_count: 0 },
+    quality: {}, reconciliation: { passed: true, checks: {} }, equity_daily: [], drawdown_daily: [], monthly_returns: [],
+  };
+  const data = hostOverview(report, chart)!;
+  assert.equal(data.equityChange, 10);
+  assert.equal(data.netProfit, 6.75);
+  assert.equal(data.closedCount, 3);
+  assert.equal(data.maxDrawdownPercent, 18);
+  assert.equal(data.profitFactor, 1.4);
+  assert.deepEqual(data.benchmark, [{ time: 10, value: 0 }, { time: 20, value: 100 }]);
+  const html = renderToStaticMarkup(<ChartStrategyResultOverview result={{ ...result, chart, report }} docked stale={false} onOpenTrades={() => undefined} />);
+  assert.match(html, /native-report-front/);
+  assert.match(html, /18%/);
+  assert.doesNotMatch(html, /chart-strategy-result-metrics|NaN/);
+});
 
 const result: ChartStrategyResultBundle = {
   cacheKey: "bt_result_12345678|sha256:report|sha256:chart",

@@ -16,7 +16,7 @@ import {
 import { StrategyDraftStore, createMemoryStrategyDraftAdapter } from "../StrategyDraftStore.js";
 import { createChartStrategyTesterState } from "../chartStrategyTesterState.js";
 import { CHART_STRATEGY_TEMPLATES } from "../chartStrategyTesterUiModel.js";
-import { t, type MessageKey } from "../../../../i18n/index.js";
+import { t } from "../../../../i18n/index.js";
 import type { ChartStrategyAttachmentRecord } from "../../../chart-workspace/chartWorkspaceTypes.js";
 
 const attachment = {
@@ -93,7 +93,7 @@ test("an attached strategy offers the same four views in result-first order", ()
     />,
   );
   const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)</g)].map((match) => match[1]);
-  assert.deepEqual(tabs, ["overview", "trades", "script", "settings"].map((tab) => t(`chartTester.tab.${tab}` as MessageKey)));
+  assert.deepEqual(tabs, [t("chartTester.tab.overview"), t("strategyPanel.trades"), t("chartTester.tab.script"), t("chartTester.tab.settings")]);
   assert.match(html, /chart-strategy-run-button/);
 });
 
