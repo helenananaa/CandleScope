@@ -11,7 +11,10 @@ class ExtensionError(ValueError):
 
 
 def number(value) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _clock(value) -> bool:
@@ -33,6 +36,10 @@ def calculation(config: dict, closes, params) -> dict:
     if (not isinstance(closes, list) or not 1 <= len(closes) <= config["input"]["window"]
             or not all(number(value) for value in closes)):
         raise ExtensionError("INVALID_CLOSE_WINDOW")
+    return {"operation": "indicator.compute", "close": closes, "params": _parameters(config, params)}
+
+
+def _parameters(config, params):
     schema = {item["key"]: item for item in config.get("parameters", ())}
     if not isinstance(params, dict) or set(params) - schema.keys():
         raise ExtensionError("INVALID_PARAMETERS")
@@ -42,16 +49,53 @@ def calculation(config: dict, closes, params) -> dict:
         if type(value) is not int or not item["min"] <= value <= item["max"]:
             raise ExtensionError("INVALID_PARAMETERS")
         values[key] = value
-    return {"operation": "indicator.compute", "close": closes, "params": values}
+    return values
 
 
-def _checked(result, field: str) -> list:
+def bar_request(config, bars, params):
+    spec = config["input"]
+    if not isinstance(bars, list) or not 1 <= len(bars) <= spec["window"]:
+        raise ExtensionError("INVALID_INPUT")
+    fields = set(spec["fields"])
+    previous = -1
+    for bar in bars:
+        if not isinstance(bar, dict) or set(bar) != fields:
+            raise ExtensionError("INVALID_INPUT")
+        if "timeMs" in fields:
+            if not _clock(bar["timeMs"]) or bar["timeMs"] <= previous:
+                raise ExtensionError("INVALID_INPUT")
+            previous = bar["timeMs"]
+        if "closed" in fields and type(bar["closed"]) is not bool:
+            raise ExtensionError("INVALID_INPUT")
+        if (not all(number(bar[k]) for k in fields - {"timeMs", "closed"}) or bar.get("volume", 0) < 0
+                or any(not bar.get("low", -math.inf) <= bar[k] <= bar.get("high", math.inf)
+                       for k in ("open", "high", "low", "close") if k in fields)):
+            raise ExtensionError("INVALID_INPUT")
+    return {"operation": "indicator.bars", "bars": bars, "params": _parameters(config, params)}
+
+
+def bar_outputs(config, payload, result):
+    from candlescope_plugin_sdk.unified.layers import output_ids
+
+    outputs = _checked(result, "outputs", dict)
+    if set(outputs) != output_ids(config):
+        raise ExtensionError("INVALID_DATA")
+    initial = config["input"]["warmup"]
+    count = payload["params"][initial] if isinstance(initial, str) else initial
+    for samples in outputs.values():
+        values({"values": samples}, len(payload["bars"]))
+        if any(value is not None for value in samples[:count]):
+            raise ExtensionError("INVALID_DATA")
+    return result
+
+
+def _checked(result, field: str, shape=list):
     if isinstance(result, dict) and set(result) == {"error"} and result["error"] in (
         "NO_COVERAGE", "CREDENTIAL_MISSING", "AUTH_REFUSED", "RATE_LIMITED",
         "SERVICE_UNAVAILABLE", "INVALID_DATA", "BUSY",
     ):
         raise ExtensionError(result["error"])
-    if not isinstance(result, dict) or set(result) != {field} or not isinstance(result[field], list):
+    if not isinstance(result, dict) or set(result) != {field} or not isinstance(result[field], shape):
         raise ExtensionError("INVALID_DATA")
     return result[field]
 

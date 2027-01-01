@@ -80,8 +80,10 @@ def _source(config: dict, data_entries: set[str]) -> set[str]:
 
 
 def _indicator(config: dict, entry: str, sources: dict) -> bool:
-    """Whether the calculation needs an explicit live close input grant."""
-    _object(config, {"title", "plot", "color", "input"}, {"parameters"}, INDICATOR)
+    """Whether the calculation needs an explicit live chart input grant."""
+    from .layers import validate_bars, validate_layers
+
+    _object(config, {"title", "plot", "color", "input"}, {"parameters", "layers"}, INDICATOR)
     _label(config["title"], "indicator title")
     if config["plot"] not in ("line", "histogram"):
         raise ManifestError("indicator plot must be line or histogram")
@@ -99,11 +101,14 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
             raise ManifestError("indicator needs a declared series field on the same entry")
         if "parameters" in config:
             raise ManifestError("field projections do not accept parameters")
+        if "layers" in config:
+            validate_layers(config, source[1])
         return False
-    if spec.get("type") != "close":
+    if spec.get("type") == "close" and "layers" not in config:
+        _object(spec, {"type", "window"}, set(), "close input")
+        _integer(spec["window"], "indicator window", 1, MAX_WINDOW)
+    elif spec.get("type") != "bars":
         raise ManifestError("unsupported indicator input")
-    _object(spec, {"type", "window"}, set(), "close input")
-    _integer(spec["window"], "indicator window", 1, MAX_WINDOW)
     if "parameters" in config:
         names = set()
         for param in _list(config["parameters"], "parameters", 8):
@@ -118,6 +123,8 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
             low = _integer(param["min"], "parameter minimum", -1_000_000, 1_000_000)
             high = _integer(param["max"], "parameter maximum", low, 1_000_000)
             _integer(param["default"], "parameter default", low, high)
+    if spec["type"] == "bars":
+        validate_bars(config)
     return True
 
 
@@ -130,23 +137,36 @@ def validate_extensions(contributions, permissions, permission_scope, entries) -
     sources.update({item.id: (item.entry_id, {identifier(item.configuration.get("field"), "service field")})
                     for item in contributions if item.kind == SERIES_IMPORT})
     calculations = set()
+    inputs = []
     acquisition = set()
     for item in contributions:
         if item.kind != INDICATOR:
             acquisition.add(item.entry_id)
         elif _indicator(item.configuration, item.entry_id, sources):
             calculations.add(item.entry_id)
+            inputs.append(item.configuration["input"])
     if calculations & acquisition:
         raise ManifestError("close calculations require a separate entry")
     if calculations:
-        if CLOSE_PERMISSION not in permissions or permission_scope(CLOSE_PERMISSION) != CLOSE_SCOPE:
-            raise ManifestError("close indicators require indicator.input/1 scoped to live-close")
+        from .layers import BAR_FIELDS
+
+        expected = CLOSE_SCOPE
+        if any(spec["type"] == "bars" for spec in inputs):
+            if acquisition or any(spec["type"] != "bars" for spec in inputs):
+                raise ManifestError("bar indicators require a dedicated package")
+            expected = {
+                "data": "live-bars", "maxBars": max(spec["window"] for spec in inputs),
+                "fields": [f for f in BAR_FIELDS if any(f in spec["fields"] for spec in inputs)],
+            }
+        scope = permission_scope(CLOSE_PERMISSION) if CLOSE_PERMISSION in permissions else None
+        if (scope != expected or ("maxBars" in expected and type(scope["maxBars"]) is not int)):
+            raise ManifestError("indicators require indicator.input/1 scoped to " + expected["data"])
         # Sidecars of one package share a private directory. Until the host
         # can isolate that storage, do not mix chart inputs with network access.
         if set(permissions) != {CLOSE_PERMISSION}:
-            raise ManifestError("live-close cannot be combined with other permissions")
+            raise ManifestError(expected["data"] + " cannot be combined with other permissions")
     elif CLOSE_PERMISSION in permissions:
-        raise ManifestError("indicator.input/1 requires a close calculation")
+        raise ManifestError("indicator.input/1 requires a chart calculation")
     if sources and "network.connect/1" in permissions:
         # The v2 gateway scopes credentials and destinations to a package.
         # Never implicitly grant a second provider access to its sibling's key.

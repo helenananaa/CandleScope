@@ -65,6 +65,10 @@ export function accessRows(manifest?: UnifiedManifest): Map<string, string> {
       continue;
     }
     const { id, scope } = permission;
+    if (id === "indicator.input/1" && scope.data === "live-bars" && typeof scope.maxBars === "number") {
+      rows.set(id, [strings(scope.fields), t("settings.cache.bars", { count: scope.maxBars })].join(" · "));
+      continue;
+    }
     if (id === "indicator.input/1" && scope.data === "live-close") {
       const windows = manifest?.contributions?.flatMap(item => {
         const input = item.configuration.input;

@@ -69,6 +69,7 @@ export function studyBars(rows: readonly KlineBar[], through?: number | null): S
     const close = Number(bar.close);
     if (!Number.isFinite(close)) continue;
     const volume = bar.volume ?? NaN;
+    const incomplete = bar.open == null || bar.high == null || bar.low == null || bar.volume == null || bar.is_closed == null;
     const delta =
       bar.order_flow?.volume_delta_base ?? (bar.taker_buy_base == null ? NaN : 2 * bar.taker_buy_base - volume);
     result.push({
@@ -79,6 +80,8 @@ export function studyBars(rows: readonly KlineBar[], through?: number | null): S
       close,
       volume,
       closed: bar.is_closed !== false,
+      ...(incomplete ? { missingFields: ["open", "high", "low", "volume", "closed"].filter(
+        k => (k === "closed" ? bar.is_closed : bar[k]) == null) } : {}),
       ...(Number.isFinite(delta) ? { delta } : {}),
       ...(typeof bar.sourceTime === "number" ? { sourceTime: bar.sourceTime } : {}),
     });
@@ -322,8 +325,8 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
       activeIndicators: combined,
       mainOverlayLines: [...base.mainOverlayLines, ...extra.mainOverlayLines],
       subPanes: panes,
-      markers: [...base.markers, ...projected.flatMap((p) => p.markers)],
-      fills: [...base.fills, ...projected.flatMap((p) => p.fills)],
+      markers: [...base.markers, ...projected.flatMap((p) => p.markers), ...extensions.markers],
+      fills: [...base.fills, ...projected.flatMap((p) => p.fills), ...extensions.fills],
       bgcolors: [...base.bgcolors, ...projected.flatMap((p) => p.bgcolors)],
       studyOverlays: extras.filter(
         (item) => item.visible !== false && !item.error && studySpec(item)?.display === "overlay",

@@ -86,6 +86,34 @@
           "maxAgeMs": 172800000
         }
       }
+    },
+    {
+      "id": "activity-combined",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity · posts + score",
+        "plot": "histogram",
+        "color": "#28b296",
+        "input": {
+          "type": "series",
+          "source": "activity",
+          "field": "count",
+          "maxAgeMs": 172800000
+        },
+        "layers": {
+          "pane": "sub",
+          "plots": [
+            {
+              "id": "score",
+              "field": "score",
+              "title": "Score (pts)",
+              "plot": "line",
+              "color": "#e8a33f"
+            }
+          ]
+        }
+      }
     }
   ]
 }

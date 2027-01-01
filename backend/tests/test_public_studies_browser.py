@@ -213,8 +213,33 @@ async def test_browser_practice(tmp_path, record_property):
             record_property(name, value)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.usefixtures("signed_plugin_host")
+@pytest.mark.anyio
+async def test_browser_chart_layers(tmp_path, record_property):
+    async with owner(tmp_path) as runtime:
+        for name in ("range-channel", "paged-activity"):
+            output = tmp_path / f"{name}.cspkg"
+            package = build_package(EXAMPLES / name, output, python_sdk=SDK, signer=sign_fixture)
+            record_property(f"{name}_content", package.content_sha256)
+            approve(runtime.store, output)
+        await runtime.reconcile()
+        assert not runtime.errors, runtime.errors
+        result = await _run_browser(tmp_path / "browser", runtime, layers=True)
+        assert result["rangePages"] == 2 and result["mainLines"] == 3
+        assert result["oldSpacing"] > 0 and result["zoomedSpacing"] != result["oldSpacing"]
+        ext = runtime.providers.extensions
+        assert not await ext.catalog()
+        assert not ext._running and not ext._reads and not ext._cache and not ext._baselines
+        for name, value in result.items():
+            record_property(name, value)
+
+
 async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None,
-                       services=False, scanners=False, practice=False):
+                       services=False, scanners=False, practice=False, layers=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -245,6 +270,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"services": True} if services else {}),
                 **({"scanners": True} if scanners else {}),
                 **({"practice": True} if practice else {}),
+                **({"layers": True} if layers else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

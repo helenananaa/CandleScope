@@ -67,6 +67,8 @@ def policy():
             "example.funding-rates",
             "example.funding-board",
             "example.close-average",
+            "example.range-channel",
+            "example.paged-activity",
             "local.completed-adapter",
         ]
     )

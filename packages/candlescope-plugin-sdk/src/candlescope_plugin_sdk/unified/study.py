@@ -88,6 +88,9 @@ class StudyPlugin(BasePlatformPlugin):
     def compute(self, indicator: str, close: list[float], params: dict[str, int]) -> list[float | None]:
         raise NotImplementedError
 
+    def compute_bars(self, indicator: str, bars: list[dict], params: dict[str, int]) -> dict[str, list[float | None]]:
+        raise NotImplementedError
+
     def serve(self) -> int:
         return serve_unified_platform_plugin(self)
 
@@ -112,6 +115,8 @@ class StudyPlugin(BasePlatformPlugin):
         data = request.input
         if data["operation"] == "indicator.compute":
             return {"values": self.compute(request.contribution_id, data["close"], data["params"])}
+        if data["operation"] == "indicator.bars":
+            return {"outputs": self.compute_bars(request.contribution_id, data["bars"], data["params"])}
         paged = data["operation"] == "series.page"
         if paged:
             query = PageRequest(data["asset"], data["startMs"], data["endMs"], data["asOfMs"],

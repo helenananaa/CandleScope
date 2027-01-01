@@ -26,7 +26,7 @@ test("paged series validate declarations, ranges and completed window receipts",
       { ...paged, configuration: { ...paged.configuration, paging: { ...paging, ...change } } },
     ] }));
   const signal = new AbortController().signal;
-  for (const [startMs, endMs] of [[0, 101], [2, 1], [NaN, 1], [-1, 0], [0, Date.now() + 10000]])
+  for (const [startMs, endMs] of [[0, 101], [2, 1], [NaN, 1], [-1, 0], [0, Date.now() + 10000]] as const)
     await assert.rejects(fetchSeries(paged, market, signal, { startMs, endMs }), { code: "INVALID_RANGE" });
   await assert.rejects(fetchSeries(source, market, signal, { startMs: 0, endMs: 1 }), { code: "INVALID_RANGE" });
   const receipt = { asset: "bitcoin", observedAtMs: 103, paging: { pages: 2, endMs: 101, incremental: false },

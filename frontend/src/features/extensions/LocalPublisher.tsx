@@ -19,7 +19,9 @@ export function AccessSummary({ manifest, previous }: { manifest: UnifiedManifes
   const after = accessRows(manifest);
   const keys = Array.from(new Set([...after.keys(), ...before.keys()]));
   const names: Record<string, string> = {
-    "indicator.input/1": t("unified.local.close"),
+    "indicator.input/1": [manifest, previous].some(m => m?.permissions?.some(p =>
+      typeof p !== "string" && p.id === "indicator.input/1" && p.scope.data === "live-bars"))
+      ? t("settings.diag.chartBars") : t("unified.local.close"),
     "network.connect/1": t("unified.local.network"),
     "secrets.use/1": t("unified.local.credentials"),
   };

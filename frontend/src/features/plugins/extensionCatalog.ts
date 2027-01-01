@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { checkedOutputs, validBars, validLayers, type BarInput, type InputRow, type Layers } from "./indicatorLayers.js";
 import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
 import { presentationsFor, type Presentation } from "./presentationCatalog.js";
 import { serviceLinks, type ServiceLink } from "./serviceLinks.js";
@@ -67,7 +68,8 @@ export type IndicatorEntry = Entry & {
     title: string;
     plot: "line" | "histogram";
     color: string;
-    input: FieldInput | CloseInput;
+    input: FieldInput | CloseInput | BarInput;
+    layers?: Layers;
     parameters?: { key: string; label: string; min: number; max: number; default: number }[];
   };
 };
@@ -137,9 +139,12 @@ function validEntry(item: unknown): item is Extension {
   }
   if (item.kind !== "indicator/1" || item.archive !== undefined || (c.plot !== "line" && c.plot !== "histogram")
     || typeof c.color !== "string" || !/^#[0-9a-f]{6}$/i.test(c.color) || !record(c.input)) return false;
+  if (c.layers !== undefined && (signalId || c.input.type === "close"
+    || !validLayers(c.layers, c.input.type === "series", c.plot === "line"))) return false;
   if (c.input.type === "series") return c.parameters === undefined
     && name(c.input.source) && name(c.input.field) && positive(c.input.maxAgeMs, 366 * 86400000);
-  return !signalId && c.input.type === "close" && positive(c.input.window, 2048)
+  return !signalId && (c.input.type === "bars" ? !!c.layers && validBars(c.input, c.parameters)
+    : c.input.type === "close" && positive(c.input.window, 2048))
     && (c.parameters === undefined || (Array.isArray(c.parameters) && c.parameters.length <= 8
       && c.parameters.every((p: unknown) => record(p) && name(p.key) && typeof p.label === "string"
         && [p.default, p.min, p.max].every(Number.isSafeInteger))));
@@ -228,6 +233,17 @@ export function parseSeries(item: SeriesEntry, market: Market, result: Record<st
   if (observations.some(row => row.eventTimeMs > endMs || row.eventTimeMs < endMs - policy.lookbackMs))
     throw new Error("Invalid series interval");
   return { observations, asset, observedAtMs, paging: { pages: p.pages, incremental: p.incremental, endMs } };
+}
+
+export async function computeBars(
+  item: IndicatorEntry, bars: InputRow[], params: Record<string, unknown>, signal: AbortSignal,
+) {
+  const { input, layers, parameters } = item.configuration;
+  if (input.type !== "bars" || !layers) throw new Error("Invalid indicator");
+  const { outputs } = await readExtension(item, { bars, params }, signal);
+  const warmup = typeof input.warmup === "number" ? input.warmup
+    : Number(params[input.warmup] ?? parameters?.find(p => p.key === input.warmup)?.default);
+  return checkedOutputs(layers, outputs, bars.length, warmup);
 }
 
 export async function computeClose(

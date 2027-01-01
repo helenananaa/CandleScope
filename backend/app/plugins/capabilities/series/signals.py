@@ -82,7 +82,7 @@ def compile_signals(contributions, package, packages):
 
     signals = {}
     for item in contributions:
-        if item.kind != INDICATOR:
+        if item.kind != INDICATOR or "layers" in item.configuration:
             continue
         spec = item.configuration["input"]
         source = sources.get(spec.get("source"))

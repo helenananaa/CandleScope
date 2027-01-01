@@ -2,48 +2,77 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { serviceStatus } from "../plugins/serviceLinks.js";
 import {
-  computeClose, extensionError, extensionMessage, fetchSeries, releaseForMarket, useExtensionCatalog,
+  computeBars, computeClose, extensionError, extensionMessage, fetchSeries, releaseForMarket, useExtensionCatalog,
   type Market, type SeriesRead,
 } from "../plugins/extensionCatalog.js";
-import { alignObservations, projectExtension, resolveExtension } from "./extensionIndicators.js";
-import type { IndicatorDefinition, IndicatorValuePoint } from "./indicatorTypes.js";
+import type { BarInput, InputRow, LayerSamples } from "../plugins/indicatorLayers.js";
+import { alignObservations, projectExtension, projectLayers, resolveExtension, type LayerPoints } from "./extensionIndicators.js";
+import type { IndicatorDefinition, IndicatorFill, IndicatorMarker, IndicatorValuePoint } from "./indicatorTypes.js";
 import type { StudyBar } from "./studyCalculation.js";
 import type { StudyContext } from "./useChartStudies.js";
 import { useReleasePages } from "./replayExtensionStudies.js";
 
 type Binding = NonNullable<ReturnType<typeof resolveExtension>>;
 type Slot = { item: IndicatorDefinition; binding: Binding | null };
-type Value = { series?: SeriesRead; calculation?: { rows: StudyBar[]; values: (number | null)[] }; error?: string };
+type Calculation = { rows: StudyBar[]; values: (number | null)[]; outputs?: LayerSamples };
+type Value = { series?: SeriesRead; calculation?: Calculation; error?: string };
+
+// Style preferences are never sent to a plugin or used to invalidate numeric results.
+function parameters(item: IndicatorDefinition, binding: Binding) {
+  if (!binding.indicator.configuration.layers) return item.params ?? {};
+  return Object.fromEntries((binding.indicator.configuration.parameters ?? []).map(p =>
+    [p.key, Object.hasOwn(item.params ?? {}, p.key) ? item.params?.[p.key] : p.default]));
+}
+
+export function chartFields(rows: StudyBar[], input: BarInput): InputRow[] {
+  return rows.map(bar => Object.fromEntries(input.fields.map(k => [k, k === "timeMs" ? bar.time * 1000 : bar[k]])));
+}
 function requestKey({ item, binding }: Slot): string | null {
   if (!binding || item.visible === false) return null;
   // All projections of a source consume the same response. Computations have
   // their own parameters and can be edited independently.
   const entry = binding.source ?? binding.indicator;
   return JSON.stringify([entry.kind, entry.pluginId, entry.id, entry.instanceId, entry.credentialRevision,
-    binding.source ? null : [item.id, item.params]]);
+    binding.source ? null : [item.id, parameters(item, binding)]]);
 }
 
 function startStudy(
   item: IndicatorDefinition, binding: Binding, market: Market, publish: (value: Value) => void,
-  read: typeof fetchSeries, compute: typeof computeClose,
+  read: typeof fetchSeries, compute: typeof computeClose, calculateBars: typeof computeBars,
 ) {
   const { indicator, input, source } = binding;
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let update: ((rows: StudyBar[]) => void) | undefined;
-  if (input.type === "close") {
+  if (input.type !== "series") {
+    const params = parameters(item, binding);
     // One request and one replaceable tail. A tick never aborts slow work.
     let busy = false, failed = false;
     let queued: StudyBar[] | undefined;
     const run = async () => {
       busy = true;
       while (queued && !signal.aborted && !failed) {
-        const rows = queued.slice(-input.window);
+        let rows = queued.slice(-input.window).map(row => ({ ...row }));
         queued = undefined;
+        if (input.type === "bars") {
+          const fields = input.fields;
+          // Never send fallback OHLC, guessed finality or a missing volume.
+          // Resume from a clean suffix, with the normal warmup, when data returns.
+          let missing = rows.length - 1;
+          while (missing >= 0 && !rows[missing]!.missingFields?.some(k => fields.some(f => f === k))) missing--;
+          if (missing >= 0) rows = rows.slice(missing + 1);
+          if (!rows.length) {
+            publish({ error: "INVALID_DATA" });
+            continue;
+          }
+        }
         try {
-          const values = await compute(indicator, rows.map(bar => bar.close), item.params ?? {}, signal);
-          if (!signal.aborted) publish({ calculation: { rows, values } });
+          const calculation = input.type === "bars"
+            ? await calculateBars(indicator, chartFields(rows, input), params, signal)
+              .then(outputs => ({ rows, values: outputs.value!, outputs }))
+            : { rows, values: await compute(indicator, rows.map(bar => bar.close), params, signal) };
+          if (!signal.aborted) publish({ calculation });
         } catch (error) {
           failed = true;
           queued = undefined;
@@ -78,7 +107,7 @@ function startStudy(
 
 /** One chart context. Preserve a running read and its last publication when
  * adding a sibling pane, toggling one of several consumers or editing a study. */
-export function watchStudies(market: Market, read = fetchSeries, compute = computeClose) {
+export function watchStudies(market: Market, read = fetchSeries, compute = computeClose, calculateBars = computeBars) {
   const jobs = new Map<string, ReturnType<typeof startStudy>>();
   const listeners = new Set<() => void>();
   let previous: StudyBar[] | undefined;
@@ -113,7 +142,7 @@ export function watchStudies(market: Market, read = fetchSeries, compute = compu
           if (rows !== previous) job.update?.(rows);
         } else if (binding) {
           const started = startStudy(item, binding, market, value => publish(new Map(values).set(key, value)),
-            read, compute);
+            read, compute, calculateBars);
           jobs.set(key, started);
           started.update?.(rows);
         }
@@ -129,8 +158,9 @@ export function watchStudies(market: Market, read = fetchSeries, compute = compu
   };
 }
 
-function currentPoints(rows: StudyBar[], calculation: NonNullable<Value["calculation"]>) {
-  const points: IndicatorValuePoint[] = [];
+export function currentPoints(rows: StudyBar[], calculation: Calculation, input: Binding["input"]) {
+  const samples = Object.entries(calculation.outputs ?? { value: calculation.values });
+  const points: LayerPoints = Object.fromEntries(samples.map(([id]) => [id, [] as IndicatorValuePoint[]]));
   // On a replace or correction, the remaining calculated suffix can depend
   // on the old value. Do not paint it against the new candles.
   const start = rows.findIndex(bar => bar.time === calculation.rows[0]?.time);
@@ -138,9 +168,13 @@ function currentPoints(rows: StudyBar[], calculation: NonNullable<Value["calcula
   for (let i = 0; i < calculation.rows.length; i++) {
     const bar = calculation.rows[i]!;
     const current = rows[start + i];
-    if (!current || bar.time !== current.time || bar.close !== current.close) break;
-    const value = calculation.values[i];
-    if (value != null) points.push({ time: bar.time, value });
+    if (!current || bar.time !== current.time || (input.type === "bars"
+      ? input.fields.some(k => current.missingFields?.includes(k) || (k !== "timeMs" && bar[k] !== current[k]))
+      : bar.close !== current.close)) break;
+    for (const [id, values] of samples) {
+      const value = values[i];
+      if (value != null) points[id]!.push({ time: bar.time, value });
+    }
   }
   return points;
 }
@@ -176,6 +210,7 @@ export function useExtensionStudies(
 
   return useMemo(() => {
     const statuses = new Map<string, string>();
+    const markers: IndicatorMarker[] = [], fills: IndicatorFill[] = [];
     const projected = items.map((item, index) => {
       const slot = slots[index]!;
       const { binding } = slot;
@@ -211,15 +246,22 @@ export function useExtensionStudies(
       }
       const error = result?.error
         ? extensionMessage(result.error, (source ?? indicator).configuration.title, locale) : null;
-      const points = input.type === "series" && result?.series
-        ? alignObservations(rows, result.series.observations, input)
-        : result?.calculation ? currentPoints(rows, result.calculation) : [];
+      const points: LayerPoints = result?.calculation ? currentPoints(rows, result.calculation, input) : {};
+      if (input.type === "series" && result?.series) {
+        points.value = alignObservations(rows, result.series.observations, input);
+        for (const p of indicator.configuration.layers?.plots ?? [])
+          points[p.id] = alignObservations(rows, result.series.observations, { ...input, field: p.field! });
+      }
       if (!result) statuses.set(item.id, t("indicator.computing", {}, locale));
-      else if (!error && !points.length) statuses.set(item.id, t("unified.series.empty", {}, locale));
+      else if (!error && !Object.values(points).some(group => group.length)) statuses.set(item.id, t("unified.series.empty", {}, locale));
       else if (source?.configuration.timing === "period-end")
         statuses.set(item.id, t("unified.series.periodEnd", {}, locale));
-      return projectExtension(item, indicator, points, error, rows);
+      if (!indicator.configuration.layers) return projectExtension(item, indicator, points.value ?? [], error, rows);
+      const display = projectLayers(item, indicator, points, error, rows);
+      markers.push(...display.markers);
+      fills.push(...display.fills);
+      return display.projected;
     });
-    return { projected, statuses };
+    return { projected, statuses, markers, fills };
   }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, contextKey]);
 }

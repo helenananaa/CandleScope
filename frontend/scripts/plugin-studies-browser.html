@@ -14,7 +14,9 @@ import { checkPresentations } from "/src/test/__tests__/presentations.browser.ts
 import { checkSharedSeries } from "/src/test/__tests__/services.browser.tsx";
 import { checkScanner } from "/src/test/__tests__/scanners.browser.tsx";
 import { checkPractice } from "/src/test/__tests__/practice.browser.tsx";
+import { checkChartLayers } from "/src/test/__tests__/chartLayers.browser.tsx";
 window.__frontendScriptCheck = host => host?.practice ? checkPractice(host)
+  : host?.layers ? checkChartLayers(host)
   : host?.scanners ? checkScanner(host)
   : host?.services ? checkSharedSeries(host)
   : host?.presentations ? checkPresentations(host, host.presentations)

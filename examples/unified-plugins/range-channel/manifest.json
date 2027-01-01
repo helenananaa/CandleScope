@@ -1,0 +1,105 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.range-channel",
+  "name": "Price channel",
+  "version": "1.0.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "entries": [
+    {
+      "id": "study",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "channel.py"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "indicator.input/1",
+      "scope": {
+        "data": "live-bars",
+        "fields": [
+          "high",
+          "low",
+          "close",
+          "volume",
+          "closed"
+        ],
+        "maxBars": 512
+      }
+    }
+  ],
+  "contributions": [
+    {
+      "id": "channel",
+      "kind": "indicator/1",
+      "entryId": "study",
+      "configuration": {
+        "title": "Price channel",
+        "plot": "line",
+        "color": "#b497f1",
+        "input": {
+          "type": "bars",
+          "window": 512,
+          "fields": [
+            "high",
+            "low",
+            "close",
+            "volume",
+            "closed"
+          ],
+          "warmup": "period"
+        },
+        "parameters": [
+          {
+            "key": "period",
+            "label": "Lookback",
+            "min": 2,
+            "max": 200,
+            "default": 20
+          }
+        ],
+        "layers": {
+          "pane": "main",
+          "plots": [
+            {
+              "id": "upper",
+              "title": "High",
+              "plot": "line",
+              "color": "#27b798"
+            },
+            {
+              "id": "lower",
+              "title": "Low",
+              "plot": "line",
+              "color": "#ea6570"
+            }
+          ],
+          "markers": [
+            {
+              "id": "breakout",
+              "title": "Breakout",
+              "shape": "arrowUp",
+              "color": "#27b798"
+            },
+            {
+              "id": "breakdown",
+              "title": "Breakdown",
+              "shape": "arrowDown",
+              "color": "#ea6570"
+            }
+          ],
+          "fills": [
+            {
+              "id": "band",
+              "title": "Range",
+              "from": "upper",
+              "to": "lower",
+              "color": "#8975e520"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

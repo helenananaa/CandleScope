@@ -33,7 +33,7 @@ def validate_scanners(trust, contributions) -> None:
         if c["modes"] not in (["live"], ["research"], ["live", "research"]):
             raise ManifestError("invalid scanner modes")
         plot = by_id.get(identifier(c["indicator"], "scanner indicator"))
-        if plot is None or plot.kind != INDICATOR or plot.entry_id != item.entry_id:
+        if plot is None or plot.kind != INDICATOR or plot.entry_id != item.entry_id or "layers" in plot.configuration:
             raise ManifestError("scanner needs an indicator on the same entry")
         source = by_id.get(plot.configuration["input"].get("source"))
         if (source is None or source.entry_id != item.entry_id

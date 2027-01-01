@@ -14,7 +14,7 @@ from candlescope_plugin_sdk.unified.manifest import (
 from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
 
-from .contract import ExtensionError, calculation, market_asset, observations, values
+from .contract import ExtensionError, bar_outputs, bar_request, calculation, market_asset, observations, values
 from . import paging
 from .presentation import compile_presentations, heatmap_cell, read_events
 from .projection import Timeline
@@ -389,6 +389,11 @@ class ExtensionRuntime:
                 if set(body) != target | {"market"}:
                     raise ExtensionError("INVALID_MARKET")
                 result = await self._series(item, body["market"], epoch)
+            elif item.kind == INDICATOR and item.configuration["input"]["type"] == "bars":
+                if set(body) != target | {"bars", "params"}:
+                    raise ExtensionError("INVALID_INPUT")
+                payload = bar_request(item.configuration, body["bars"], body["params"])
+                result = bar_outputs(item.configuration, payload, await self._start(item, payload))
             elif item.kind == INDICATOR:
                 # Declarative projections have no sidecar call. A renderer
                 # reads their declared series once and aligns it to local bars.

@@ -18,6 +18,7 @@ TEMPLATES = {
     "social-data": ("source.py",),
     "live-feed": ("provider.py",),
     "paged-activity": ("source.py",),
+    "range-channel": ("channel.py",),
     "public-releases": ("source.py", "releases.json"),
     "economic-calendar": ("events.json",),
     "market-heatmap": ("source.py",),
