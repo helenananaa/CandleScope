@@ -65,11 +65,13 @@ class AlertRuntimeEngine:
         reconcile_interval_seconds: float = 5.0,
         warmup_timeout_seconds: float = 3.0,
         signal_reader=None,
+        signal_lookback=None,
     ) -> None:
         self.facade = facade
         self.data_manager = data_manager
         self.backfill_coordinator = backfill_coordinator
         self._signal_reader = signal_reader
+        self._signal_lookback = signal_lookback
         self._signal_scopes: dict[str, tuple] = {}
         self._signal_locks: dict[str, asyncio.Lock] = {}
         self.reconcile_interval_seconds = max(0.1, float(reconcile_interval_seconds))
@@ -354,6 +356,27 @@ class AlertRuntimeEngine:
         except Exception:
             logger.exception("Failed to release alert stream for rule %s", rule_id)
 
+    def _candle_samples(self, target, event, count):
+        from app.plugins.capabilities.series.contract import ExtensionError
+
+        result = self.data_manager.query_latest(
+            target["symbol"], target["interval"], limit=count + 2,
+            exchange=target["exchange"], market_type=target["marketType"],
+            auto_backfill=False, **_identity_kwargs(_series_identity(target)),
+        )
+        if (getattr(result, "retryable", False) or getattr(result, "missing_ranges", None)
+                or not getattr(result, "complete", False)):
+            raise ExtensionError("NO_COVERAGE")
+        bars = [b for b in result.bars if b.is_closed and b.time_ms <= event.bar.time_ms]
+        if not bars or bars[-1].time_ms != event.bar.time_ms or any(
+                a.time_ms >= b.time_ms for a, b in zip(bars, bars[1:])):
+            raise ExtensionError("NO_COVERAGE")
+        # A delayed event must not pick up a subsequent amendment or a forming bar.
+        if any(getattr(bars[-1], field) != getattr(event.bar, field)
+               for field in ("open", "high", "low", "close", "volume")):
+            raise ExtensionError("ACTIVATION_CHANGED")
+        return bars[-count - 1:]
+
     async def evaluate_event(self, rule_id: str, event: DataEvent, *, snapshot=None, baseline=False,
                              expected_definition=None) -> dict[str, Any] | None:
         # Independent source requests may finish out of order. Serialize only
@@ -444,7 +467,11 @@ class AlertRuntimeEngine:
             try:
                 if self._signal_reader is None:
                     raise ExtensionError("SERVICE_UNAVAILABLE")
-                values, prior, scope = await self._signal_reader(keys, market, event.bar.time_ms, prior_ms)
+                count = self._signal_lookback(keys) if self._signal_lookback else 0
+                options = {}
+                if count:
+                    options["bars"] = self._candle_samples(target, event, count)
+                values, prior, scope = await self._signal_reader(keys, market, event.bar.time_ms, prior_ms, **options)
                 failure = None
             except Exception as exc:
                 failure = str(exc) if isinstance(exc, ExtensionError) else "SERVICE_UNAVAILABLE"

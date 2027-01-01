@@ -4,6 +4,8 @@ from __future__ import annotations
 from bisect import bisect_right
 from dataclasses import dataclass
 
+from candlescope_plugin_sdk.unified.rolling import evaluate
+
 from .contract import ExtensionError
 
 
@@ -34,19 +36,37 @@ class Timeline:
 
         starts, changes = [], []
         newest = (-1, -1)
+        window = spec.get("window")
+        tail = {}
         for row in sorted(rows, key=visible):
             key = (row["eventTimeMs"], row["revision"])
             # A delayed receipt of v1 cannot supersede v2. A correction of
             # yesterday's event cannot displace a more recent period either.
-            if key <= newest:
-                continue
-            newest = key
-            value = row["values"][spec["field"]]
-            state = "withdrawn" if row.get("status") == "withdrawn" else (
+            if window:
+                event, revision = key
+                if event in tail and tail[event]["revision"] >= revision:
+                    continue
+                tail[event] = row
+                if len(tail) > window["length"]:
+                    oldest = min(tail)
+                    del tail[oldest]
+                    if oldest == event:
+                        continue
+                newest = max(newest, key)
+                latest = tail[newest[0]]
+                value = evaluate(window, [None if tail[t].get("status") == "withdrawn"
+                                           else tail[t]["values"][spec["field"]] for t in sorted(tail)])
+            else:
+                if key <= newest:
+                    continue
+                newest = key
+                latest = row
+                value = row["values"][spec["field"]]
+            state = "withdrawn" if latest.get("status") == "withdrawn" else (
                 "missing" if value is None else "value"
             )
             starts.append(visible(row))
-            changes.append(Reading(state, value, *key))
+            changes.append(Reading(state, value, *newest))
         return cls(
             tuple(starts), tuple(changes), spec["maxAgeMs"],
             archive["startMs"] if archive else 0,

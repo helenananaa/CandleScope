@@ -281,6 +281,7 @@ async def _init_data_manager() -> None:
             alert_runtime = AlertRuntimeEngine(
                 facade=alert_facade,
                 signal_reader=plugin_owner.providers.extensions.alert_read if plugin_owner else None,
+                signal_lookback=plugin_owner.providers.extensions.candle_lookback if plugin_owner else None,
                 data_manager=runtime.data_manager,
                 backfill_coordinator=runtime.backfill_coordinator,
             )

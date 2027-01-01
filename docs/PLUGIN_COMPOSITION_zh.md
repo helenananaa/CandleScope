@@ -33,3 +33,7 @@
 ## 验证方法
 
 对真实签名包执行默认行为、明确选择、重启、失效、回退、停用、移除及重入。通过静态检查、受限进程、浏览器和可用桌面入口验证。比较相同合成输入在图表、警报、扫描、回放和策略中的结果，包含预热区、缺口、修订与晚到响应。在跨平台安装中核对 SDK、示例、身份与平台门槛。记录未覆盖环境及遗留问题。
+
+### P17 指标验收入口
+
+用 [rolling-channel](../examples/unified-plugins/rolling-channel/manifest.json) 在图表添加收盘均值和上下轨。回放和研究必须使用已收盘、已揭示的前缀。选择导入的 [小时示例](../examples/Release-demo-BTCUSDT-1h.csv) 可复核策略输入。窗口从每个输入范围的第一根开始预热。在 [release-desk](../examples/unified-plugins/release-desk/manifest.json) 选择双期均值，窗口按发布事件计算。两个例子均按[版本 1 计算说明](../packages/candlescope-plugin-sdk/docs/window-indicators.md)处理缺失值。跨包历史仍需双方明示与来源授权。扫描器继续通过有资产绑定的发布序列选取多标的，K 线模板使用当前市场。

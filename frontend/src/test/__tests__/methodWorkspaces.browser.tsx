@@ -69,11 +69,20 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
     await until(() => !!find(widget("summary")), "Failed to open workspace");
     if (stats.queries || find("[data-workspace-command]")) throw Error("Called before approval");
     const start = performance.now();
-    await approve("summary");
+    const group = '[data-extension-id="' + desk + '"] [data-read-group]';
+    await until(() => !!find(group), "Missing batch of read approvals");
+    find(group + " summary")!.click();
+    if (!find(group + " button:disabled") || document.querySelectorAll(group + " > .extension-series > .extension-ledger").length !== 2)
+      throw Error("Unexpected batch scopes or implicit consent");
+    find(group + " input[type=checkbox]")!.click();
+    await until(() => !!find(group + " button:enabled"), "Read group cannot be confirmed");
+    find(group + " button:enabled")!.click();
+    await until(() => ["summary", "compare"].every(id => !!find(review(id) + '[data-service-state="approved"]')),
+      "Approval did not cover both visible reads");
     await until(() => value("summary").includes("43"), "No initial value");
     const firstMs = Math.round(performance.now() - start);
     if (find("[data-workspace-stream]")) throw Error("Implicit subscription grant");
-    for (const id of ["pulse", "compare", "anchor"]) await approve(id);
+    for (const id of ["pulse", "anchor"]) await approve(id);
     await until(() => !!find(".ext-method-table"), "No comparison");
     find("[data-workspace-command]")!.click();
     await until(() => value("anchor").includes("43"), "Command failed");

@@ -14,13 +14,17 @@ export function ResearchReleaseInput({ symbol, busy, source, onRun }: {
   const [snapshotId, setSnapshotId] = useState("");
   const [expression, setExpression] = useState("");
   const market = { exchange: "local", marketType: "spot", symbol };
-  const signals = marketSignals(catalog.items, market, "backtest").flatMap(item => catalog.items.flatMap(provider => {
+  const eligible = marketSignals(catalog.items, market, "backtest");
+  const archived = eligible.flatMap(item => catalog.items.flatMap(provider => {
     const resolved = provider.kind === "series-provider/1" ? releaseForMarket(item, provider, market) : null;
     return resolved ? [{ item, ...resolved }] : [];
   }));
+  const signals = [...archived, ...eligible.flatMap(item => item.candleSnapshot
+    ? [{ item, pin: { snapshotId: item.candleSnapshot }, ledger: undefined }] : [])];
   const selected = signals.find(choice => choice.pin.snapshotId === snapshotId);
   const archive = selected?.ledger;
-  const covered = !!source && !!archive && source.startTimeMs >= archive.startMs && source.endTimeMs - 1 <= archive.throughMs;
+  const covered = !!source && (!!selected?.item.candleSnapshot ||
+    (!!archive && source.startTimeMs >= archive.startMs && source.endTimeMs - 1 <= archive.throughMs));
   if (catalog.state === "loading") return <p className="research-empty">{t("indicator.loading")}</p>;
   if (!signals.length) return <InlineAlert>{t("unified.history.required")} · {symbol}</InlineAlert>;
   return <>
@@ -32,6 +36,11 @@ export function ResearchReleaseInput({ symbol, busy, source, onRun }: {
         </option>)}
       </Select>
     </Field>
+    {selected?.item.configuration.input.type === "candles" && <p className="research-panel-copy">
+      <bdi>{selected.item.configuration.input.field} · {selected.item.configuration.input.window.operation}
+        {" × "}{selected.item.configuration.input.window.length}</bdi>
+      <br /><code dir="ltr" title={snapshotId}>{snapshotId.slice(0, 23)}…</code>
+    </p>}
     {archive && <p className="research-panel-copy">
       {archive.authority}<br />
       <span dir="ltr">{new Date(archive.startMs).toISOString().slice(0, 16).replace("T", " ")}

@@ -98,6 +98,7 @@ export function replayIndicatorSupport(item: IndicatorDefinition, catalog: Exten
   if (item.kind !== "plugin") return providedBarsIndicatorSupport(item);
   if (policy && policy !== "NONE") return { supported: false, reason: t("unified.history.hidden") };
   const binding = resolveExtension(item, catalog);
+  if (binding?.input.type === "candles" && binding.indicator.candleSnapshot) return { supported: true, reason: null };
   if (!binding?.source?.archive) return { supported: false, reason: t("unified.series.liveOnly") };
   if (!binding.source.archive.approved) return { supported: false, reason: t("unified.history.required") };
   const supported = !!market && releaseOutputs(binding.indicator, binding.source, market, catalog).length > 0;

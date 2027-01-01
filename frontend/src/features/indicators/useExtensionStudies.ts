@@ -1,3 +1,4 @@
+import { candleWindows } from "../plugins/windowIndicator.js";
 import { markChartReferences } from "../plugins/studyViewPreferences.js";
 import { retryActions } from "./extensionRetry.js";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
@@ -30,7 +31,7 @@ export function chartFields(rows: StudyBar[], input: BarInput): InputRow[] {
   return rows.map(bar => Object.fromEntries(input.fields.map(k => [k, k === "timeMs" ? bar.time * 1000 : bar[k]])));
 }
 function requestKey({ item, binding }: Slot): string | null {
-  if (!binding || item.visible === false) return null;
+  if (!binding || item.visible === false || binding.input.type === "candles") return null;
   // All projections of a source consume the same response. Computations have
   // their own parameters and can be edited independently.
   const entry = binding.source ?? binding.indicator;
@@ -58,7 +59,7 @@ function startStudy(
     }, 500 * 2 ** retries++);
     return true;
   };
-  if (input.type !== "series") {
+  if (input.type === "close" || input.type === "bars") {
     const params = parameters(item, binding);
     // One request and one replaceable tail. A tick never aborts slow work.
     let busy = false, failed = false;
@@ -240,6 +241,7 @@ export function useExtensionStudies(
   const contextKey = useMemo(() => ({ scope, interval, ready, market: { exchange, marketType, symbol } }),
     [scope, interval, ready, exchange, marketType, symbol]);
   const owner = useMemo(() => watchStudies(contextKey.market), [contextKey]);
+  const windows = useMemo(candleWindows, []);
   const values = useSyncExternalStore(owner.subscribe, owner.snapshot, owner.snapshot);
   const projections = useMemo(() => slots.map(({ item, binding }) =>
     replay && item.visible !== false && binding?.source
@@ -276,6 +278,14 @@ export function useExtensionStudies(
         return projectExtension(item, undefined, [], reason, rows);
       }
       const { indicator, input, source } = binding;
+      if (input.type === "candles") {
+        if (hidden || (!enabled && !replay)) return projectExtension(item, undefined, [],
+          t(hidden ? "unified.history.hidden" : "indicator.unsupported", {}, locale), rows);
+        const cutoff = clock?.cursorMs ?? Infinity;
+        const data = item.visible === false ? [] : windows(input, rows, cutoff);
+        if (!data.length && item.visible !== false) statuses.set(item.id, t("unified.series.empty", {}, locale));
+        return projectExtension(item, indicator, data, null, rows);
+      }
       if (replay) {
         if (hidden) return projectExtension(item, undefined, [], t("unified.history.hidden", {}, locale), rows);
         if (!source?.archive) return projectExtension(item, undefined, [], t("unified.series.liveOnly", {}, locale), rows);
@@ -325,5 +335,5 @@ export function useExtensionStudies(
       }
     }
     return { projected, statuses, markers, fills };
-  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, owner, projections]);
+  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, owner, projections, clock, windows]);
 }

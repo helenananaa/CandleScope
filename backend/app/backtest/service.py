@@ -2865,6 +2865,7 @@ class BacktestService:
             raise BacktestError(
                 "FIDELITY_UNSUPPORTED", "execute_bar_run only supports BAR_APPROX"
             )
+        release_window = None
         if record["strategy_revision_id"] == BUILTIN_RELEASE_REVISION:
             from . import release_input
             saved = json.loads(str(record["config_json"]))
@@ -2873,6 +2874,7 @@ class BacktestService:
             if (_release_signal is None or saved.get("release_input") != release_input.receipt(_release_signal)
                     or saved["parameters"].get("extension_snapshot") != _release_signal.snapshot_id):
                 raise BacktestError("IDENTITY_MUTATION", "release signal or execution environment changed")
+            release_window = release_input.window_for(_release_signal)
         elif _release_signal is not None:
             raise BacktestError("IDENTITY_MUTATION", "unexpected release signal")
         if not getattr(self, "_colocated_worker", False) and self._fault_injector is None and isinstance(events, tuple):
@@ -3031,6 +3033,10 @@ class BacktestService:
                 planner.restore(payload.get("planner") or {})
                 observed = int(payload["observed"])
                 resume_sequence = int(payload["sequence"])
+                if _release_signal is not None:
+                    release_input.restore_window(release_window, payload, observed)
+                elif "indicatorWindow" in payload:
+                    raise BacktestError("CHECKPOINT_CORRUPT", "unexpected indicator window")
                 if sparse_contract_clock and resume_sequence and not payload.get("sparseContractClock"):
                     # An older checkpoint indexes the dense combined timeline.
                     events = tuple(
@@ -3051,7 +3057,7 @@ class BacktestService:
                     session=session,
                     planner=planner,
                     event_bytes=event_bytes,
-                    sparse_contract_clock=sparse_contract_clock,
+                    sparse_contract_clock=sparse_contract_clock, release_window=release_window,
                 )
 
             input_modes = feature_names = None
@@ -3120,7 +3126,7 @@ class BacktestService:
                 features = self._observation_features(provider, bar=bar, trade=None, _names=feature_names)
                 if _release_signal is not None:
                     features = {**features, "signal": release_input.value_for_bar(
-                        _release_signal.timeline, bar, event.event_time_ms,
+                        _release_signal.timeline, bar, event.event_time_ms, window=release_window,
                     )}
                 wire = adapter.observe(
                     sequence=event.sequence,
@@ -3193,7 +3199,7 @@ class BacktestService:
                         session=session,
                         planner=planner,
                         event_bytes=event_bytes,
-                        sparse_contract_clock=sparse_contract_clock,
+                        sparse_contract_clock=sparse_contract_clock, release_window=release_window,
                     )
                 last_order_count = order_count
                 last_fill_count = fill_count
@@ -3257,7 +3263,7 @@ class BacktestService:
                 session=session,
                 planner=planner,
                 event_bytes=event_bytes,
-                sparse_contract_clock=sparse_contract_clock,
+                sparse_contract_clock=sparse_contract_clock, release_window=release_window,
             )
             self._maybe_inject_fault(
                 "before_report_seal", run_id=run_id, sequence=final_sequence
@@ -5201,6 +5207,7 @@ class BacktestService:
         event_bytes: int,
         final: bool = False,
         sparse_contract_clock: bool = False,
+        release_window=None,
     ) -> None:
         policy = json.loads(str(record["config_json"])).get("checkpoint_policy", "INTERVAL")
         if policy == "NONE" or (policy == "FINAL_ONLY" and not final):
@@ -5231,6 +5238,8 @@ class BacktestService:
             ),
             "planner": planner.snapshot(),
         }
+        if release_window is not None:
+            payload["indicatorWindow"] = release_window.snapshot()
         if sparse_contract_clock:
             payload["sparseContractClock"] = True
         extra = history.attach(payload, kernel.equity_curve) if history is not None else 0

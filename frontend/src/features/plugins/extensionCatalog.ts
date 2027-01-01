@@ -1,3 +1,4 @@
+import { validWindow, type WindowPlan, type CandleInput } from "./windowIndicator.js";
 import { useSyncExternalStore } from "react";
 import { checkedOutputs, validBars, validLayers, type BarInput, type InputRow, type Layers } from "./indicatorLayers.js";
 import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
@@ -68,17 +69,18 @@ export type SeriesEntry = Entry & {
     paging?: { pageSize: number; maxPages: number; lookbackMs: number; incremental: boolean };
   };
 };
-export type FieldInput = { type: "series"; source: string; field: string; maxAgeMs: number };
+export type FieldInput = { type: "series"; source: string; field: string; maxAgeMs: number; window?: WindowPlan };
 export type CloseInput = { type: "close"; window: number };
 export type IndicatorEntry = Entry & {
   kind: "indicator/1";
   signalId?: string;
+  candleSnapshot?: string;
   history?: (ReleasePin & { asset: string })[];
   configuration: {
     title: string;
     plot: "line" | "histogram";
     color: string;
-    input: FieldInput | CloseInput | BarInput;
+    input: FieldInput | CloseInput | BarInput | CandleInput;
     layers?: Layers;
     numericOutputs?: Record<string, string>;
     parameters?: { key: string; label: string; min: number; max: number; default: number }[];
@@ -137,6 +139,7 @@ export function marketSignals(items: Extension[], market: Market, mode: "alert" 
   return items.filter((entry): entry is IndicatorEntry => {
     if (entry.kind !== "indicator/1" || !entry.signalId || !entry.modes.some(m => m === mode)) return false;
     const input = entry.configuration.input;
+    if (input.type === "candles") return !!entry.candleSnapshot;
     return input.type === "series" && items.some(s => s.kind === "series-provider/1"
       && s.pluginId === entry.pluginId && s.id === input.source && s.instanceId === entry.instanceId
       && s.configuration.timing === "published" && supportsMarket(s, market));
@@ -154,13 +157,13 @@ function validEntry(item: unknown): item is Extension {
       && /^[0-9a-f]{32}$/.test(p.approvalId)))) return false;
   if (signalId !== undefined && (typeof signalId !== "string" || !/^[a-f0-9]{64}$/.test(signalId))) return false;
   const modes = ["live", ...(signalId && item.modes.includes("alert") ? ["alert"] : []),
-    ...(history ? ["replay", "backtest"] : [])];
+    ...(history || item.candleSnapshot ? ["replay", "backtest"] : [])];
   if (JSON.stringify(item.modes) !== JSON.stringify(modes)) return false;
   const c = item.configuration;
   // Match the SDK's code-point bound even when a title contains astral characters.
   if (!record(c) || typeof c.title !== "string" || !c.title || [...c.title].length > 80) return false;
   if (item.kind === "series-provider/1") {
-    if (signalId || (item.archive !== undefined && (!validArchive(item.archive) || c.timing !== "published"))) return false;
+    if (item.candleSnapshot !== undefined || signalId || (item.archive !== undefined && (!validArchive(item.archive) || c.timing !== "published"))) return false;
     if (c.paging !== undefined && (c.timing !== "published" || !record(c.paging)
         || !positive(c.paging.pageSize, 1024) || !positive(c.paging.maxPages, 16)
         || !positive(c.paging.lookbackMs, 366 * 86400000) || typeof c.paging.incremental !== "boolean")) return false;
@@ -172,9 +175,17 @@ function validEntry(item: unknown): item is Extension {
   }
   if (item.kind !== "indicator/1" || item.archive !== undefined || (c.plot !== "line" && c.plot !== "histogram")
     || typeof c.color !== "string" || !/^#[0-9a-f]{6}$/i.test(c.color) || !record(c.input)) return false;
+  if (c.input.type === "candles" || item.candleSnapshot !== undefined) {
+    return c.input.type === "candles" && typeof item.candleSnapshot === "string"
+      && /^sha256:[a-f0-9]{64}$/.test(item.candleSnapshot) && !!signalId && item.modes.includes("alert")
+      && !history && c.layers === undefined && c.parameters === undefined && c.numericOutputs === undefined
+      && Object.keys(c.input).length === 3 && validWindow(c.input.window)
+      && typeof c.input.field === "string" && ["open", "high", "low", "close", "volume"].includes(c.input.field);
+  }
   if (c.layers !== undefined && (signalId || c.input.type === "close"
     || !validLayers(c.layers, c.input.type === "series", c.plot === "line"))) return false;
   if (c.input.type === "series") return c.parameters === undefined
+    && (c.input.window === undefined || (!!signalId && validWindow(c.input.window) && !c.layers))
     && name(c.input.source) && name(c.input.field) && positive(c.input.maxAgeMs, 366 * 86400000);
   return !signalId && (c.input.type === "bars" ? !!c.layers && validBars(c.input, c.parameters)
     : c.input.type === "close" && positive(c.input.window, 2048))
@@ -205,7 +216,7 @@ export function parseExtensions(raw: unknown): Extension[] {
           throw new Error("Invalid output binding");
       }
     }
-    if (!item.signalId) continue;
+    if (!item.signalId || item.candleSnapshot) continue;
     const input = item.configuration.input;
     const source = items.find((entry): entry is SeriesEntry => entry.kind === "series-provider/1"
       && input.type === "series" && item.pluginId === entry.pluginId && entry.id === input.source

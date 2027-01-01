@@ -9,6 +9,7 @@ from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from candlescope_plugin_sdk.unified.history import validate_history
 from candlescope_plugin_sdk.unified.manifest import INDICATOR, SERIES_PROVIDER
 
+from .candles import EVALUATOR
 from .projection import Timeline
 
 
@@ -18,7 +19,7 @@ class FrozenSignal:
 
     snapshot_id: str
     receipt: dict
-    timeline: Timeline
+    timeline: Timeline | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +74,7 @@ def compile_signals(contributions, package, packages):
     sources = {item.id: item for item in contributions
                if item.kind == SERIES_PROVIDER and item.configuration["timing"] == "published"}
     if not sources:
-        return {}, {}, {}
+        return compile_candles(contributions, package, packages), {}, {}
     deps = _dependency_closure(package, packages)
     archives = {}
     ledgers = {}
@@ -172,4 +173,22 @@ def compile_shared(host, link):
                     Timeline.build(data["revisions"], spec, archive=data),
                 )
         signals[key] = Signal(plot, source, alert_id, deps, frozen, link, link.token)
+    return signals
+
+
+def compile_candles(items, package, packages):
+    signals = {}
+    for plot in items:
+        if plot.kind != INDICATOR or plot.configuration["input"]["type"] != "candles":
+            continue
+        spec = plot.configuration["input"]
+        deps = _dependency_closure(package, packages)
+        profile = {
+            "evaluator": EVALUATOR, "decision": "bar-close", "timeZone": "UTC",
+            "plugin": _artifact(package["identity"]), "dependencies": [_artifact(dep) for dep in deps],
+            "indicator": plot.id, "input": spec, "unit": "volume" if spec["field"] == "volume" else "price",
+        }
+        identity = canonical_sha256({**profile, "isolationId": plot.isolation_id}).split(":")[1]
+        pinned = FrozenSignal(canonical_sha256(profile), profile, None)
+        signals[plot.plugin_id, plot.id] = Signal(plot, plot, identity, deps, {"candles": pinned})
     return signals

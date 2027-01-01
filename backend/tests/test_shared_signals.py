@@ -56,7 +56,7 @@ async def test_shared_signal_uses_both_pins_and_three_independent_approvals(tmp_
         assert plot["modes"] == ["live", "alert"] and not host._running
         await host.review_history({**review(original), "remember": True})
         items = await host.catalog()
-        outputs = {i["pluginId"]: i for i in items if "signalId" in i}
+        outputs = {i["pluginId"]: i for i in items if i.get("id") == "activity" and "signalId" in i}
         native, shared = outputs["example.shared-releases"], outputs["example.release-desk"]
         assert shared["signalId"] != native["signalId"]
         pin = shared["history"][0]
@@ -76,10 +76,20 @@ async def test_shared_signal_uses_both_pins_and_three_independent_approvals(tmp_
         for when in (stamp(3, 8), stamp(3, 9), stamp(10, 9), stamp(12, 9), stamp(13, 9)):
             now, _, _ = await host.alert_read(keys, MARKET, when, None)
             assert now[keys[0]] == now[keys[1]] == frozen.timeline.at(when, when).value
-        scanner, = host.scanners.catalog(items)
+        scanner, rolling = host.scanners.catalog(items)
+        curve = next(i for i in items if i["id"] == "mean-two")
+        curve_pin = curve["history"][0]
+        smooth = host.prepare(curve_pin["snapshotId"], MARKET, stamp(1), stamp(31),
+                              approval=curve_pin["approvalId"])
+        assert smooth.timeline.at(stamp(3, 9), stamp(3, 9)).value is None
+        for when in (stamp(10, 9), stamp(12, 9), stamp(13, 9), stamp(21)):
+            key = curve["signalId"]
+            assert (await host.alert_read([key], MARKET, when, None))[0][key] == smooth.timeline.at(when, when).value
         request = {k: scanner[k] for k in ("pluginId", "id", "instanceId", "credentialRevision", "approvalId")}
         request.update(assets=["bitcoin"], operator="gte", threshold=50, mode="research",
                        fromMs=stamp(2), throughMs=stamp(13, 9))
+        computed = await host.scanners.run({**request, "id": rolling["id"]})
+        assert computed["rows"][0]["reading"]["value"] == smooth.timeline.at(stamp(13, 9), stamp(13, 9)).value
         report = await host.scanners.run(request)
         assert report["rows"][0]["snapshotId"] == pin["snapshotId"]
         await host.review_history({**review(original), "approved": False})

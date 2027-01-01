@@ -74,18 +74,21 @@ async def test_browser_signed_studies(tmp_path, record_property):
 )
 @pytest.mark.usefixtures("signed_plugin_host")
 @pytest.mark.anyio
-@pytest.mark.parametrize("project", ["public-releases", "layered-releases", "shared-releases"])
+@pytest.mark.parametrize("project", ["public-releases", "layered-releases", "shared-releases", "rolling-channel"])
 async def test_browser_release_history(tmp_path, monkeypatch, record_property, project):
     import hashlib
     from tests.test_extension_consumers import training_service
     from tests.test_unified_providers import provider_package
 
     async with owner(tmp_path) as runtime:
-        approve(runtime.store, provider_package(tmp_path, project))
+        candle = project == "rolling-channel"
+        if candle:
+            path = tmp_path / "host-only.cspkg"
+            build_package(EXAMPLES / project, path, signer=sign_fixture)
+            approve(runtime.store, path)
+        else:
+            approve(runtime.store, provider_package(tmp_path, project))
         if project == "shared-releases":
-            from app.plugins.lifecycle import build_package
-            from tests.plugin_signing_testkit import sign_fixture
-
             path = tmp_path / "consumer.cspkg"
             build_package(EXAMPLES / "release-desk", path, signer=sign_fixture)
             approve(runtime.store, path)
@@ -99,13 +102,15 @@ async def test_browser_release_history(tmp_path, monkeypatch, record_property, p
             )))["run"]
             session = run["adapter_session_id"]
             b = await service.training.store.history_binding(session_id=session, track_id="track-1")
-            digest = hashlib.sha256((EXAMPLES / project / "releases.json").read_bytes()).hexdigest()
+            digest = "" if candle else hashlib.sha256((EXAMPLES / project / "releases.json").read_bytes()).hexdigest()
             result = await _run_browser(tmp_path / "browser", runtime, replay=service, release={
                 "digest": digest, "project": project, "clock": {"runId": b["run_id"], "sessionId": session,
                     "trackId": b["track_id"], "dataEpoch": b["session_data_epoch"],
                     "cursorMs": b["virtual_time_ms"], "sourceSequence": b["source_sequence"]},
             })
-            assert result["live"] == 0 and result["writes"] == 2
+            assert result["live"] == 0 and result["writes"] == (0 if candle else 2)
+            if candle:
+                assert result["reads"] == 0
             record_property("releaseReads", result["reads"])
             record_property("releaseFirstMs", result["firstMs"])
         finally:

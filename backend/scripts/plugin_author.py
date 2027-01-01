@@ -23,6 +23,7 @@ TEMPLATES = {
     "metrics-service": ("engine.py",),
     "shared-releases": ("source.py", "releases.json"),
     "release-desk": ("data.json",),
+    "rolling-channel": ("data.json",),
     "metrics-desk": ("desk.json",),
     "public-releases": ("source.py", "releases.json"),
     "layered-releases": ("source.py", "releases.json"),

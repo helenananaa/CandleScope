@@ -397,6 +397,15 @@ class Manifest:
             from .services import validate_services
 
             projections = validate_services(self.id, self.trust, entries, contributions, dict(dependencies))
+        candles = {item.id for item in contributions if item.kind == INDICATOR
+                   and item.configuration["input"]["type"] == "candles"}
+        if candles:
+            if (self.trust != "restricted" or permissions or scopes or commands
+                    or any(entry.kind != "data" or entry.id in {"theme", "layout"} for entry in entries)
+                    or any(item.entry_id not in {e.id for e in entries} for item in contributions)
+                    or len(candles) != len(contributions)):
+                raise ManifestError("candle indicators require only inert data and no privileges")
+            projections.update(candles)
         if any(item.entry_id not in sidecars and item.id not in projections and item.id not in imported
                for item in services):
             raise ManifestError("contribution must target a sidecar entry in the same package")

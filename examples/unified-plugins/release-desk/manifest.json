@@ -93,6 +93,46 @@
           "research"
         ]
       }
+    },
+    {
+      "id": "mean-two",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Mean · two latest releases",
+        "plot": "line",
+        "color": "#0d9488",
+        "input": {
+          "type": "series",
+          "source": "feed",
+          "field": "activity",
+          "maxAgeMs": 2592000000,
+          "window": {
+            "version": 1,
+            "operation": "mean",
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "smooth",
+      "kind": "scanner/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Two-release trend",
+        "indicator": "mean-two",
+        "assets": [
+          "bitcoin",
+          "ethereum"
+        ],
+        "operator": "gte",
+        "threshold": 55,
+        "modes": [
+          "live",
+          "research"
+        ]
+      }
     }
   ]
 }

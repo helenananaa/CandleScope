@@ -215,6 +215,8 @@ class ExtensionRuntime:
             signal = self._signals.get(key)
             if signal and self._valid(signal, snapshot):
                 extra["signalId"] = signal.signal_id
+                if signal.indicator is signal.source:
+                    extra["candleSnapshot"] = signal.frozen["candles"].snapshot_id
                 approval = self._approval(signal)
                 if approval and signal.frozen:
                     extra["history"] = [
@@ -222,7 +224,7 @@ class ExtensionRuntime:
                         for asset, frozen in signal.frozen.items()
                     ]
             modes = ["live", *(["alert"] if "signalId" in extra and signal.alertable else []),
-                     *(["replay", "backtest"] if "history" in extra else [])]
+                     *(["replay", "backtest"] if "history" in extra or "candleSnapshot" in extra else [])]
             if item.kind in PRESENTATION_KINDS:
                 source = item
                 for field in ("target", "source"):
@@ -326,6 +328,12 @@ class ExtensionRuntime:
             raise ExtensionError("EVIDENCE_REQUIRED")
         if snapshot is None:
             snapshot = self._snapshot()
+        if signal.indicator is signal.source:
+            # Only BAR research can consume this inert recipe. The archive
+            # replay endpoint requires approval and never accepts supplied bars.
+            if approval is not None or not self._valid(signal, snapshot):
+                raise ExtensionError("EVIDENCE_REQUIRED")
+            return signal.frozen["candles"]
         accepted = self._approval(signal)
         if not accepted or (approval is not None and accepted != approval):
             raise ExtensionError("EVIDENCE_REQUIRED")
@@ -347,7 +355,11 @@ class ExtensionRuntime:
             if signal is None or not signal.alertable or signal.source.plugin_id in provisional or not self._valid(signal, snapshot):
                 raise ExtensionError("ACTIVATION_CHANGED")
 
-    async def alert_read(self, signal_ids, market: dict, at_ms: int, prior_ms: int | None):
+    def candle_lookback(self, ids):
+        return max((signal.indicator.configuration["input"]["window"]["length"] for k in ids
+                    if (signal := self._live.get(k)) and signal.indicator is signal.source), default=0)
+
+    async def alert_read(self, signal_ids, market: dict, at_ms: int, prior_ms: int | None, *, bars=None):
         """Resolve one rule against a consistent set of activations and credential epochs."""
         if not 1 <= len(signal_ids) <= 3:
             raise ExtensionError("INVALID_TARGET")
@@ -358,9 +370,16 @@ class ExtensionRuntime:
             if signal is None or not signal.alertable or not self._valid(signal, snapshot):
                 raise ExtensionError("ACTIVATION_CHANGED")
             batch.append((signal, signal.grant or self._epoch(signal.source)))
+        async def acquire(signal, epoch):
+            if signal.indicator is signal.source:
+                from .candles import alert_values
+
+                return alert_values(signal.indicator.configuration["input"], bars, at_ms, prior_ms)
+            return await self._series(signal.source, market, epoch)
+
         try:
             results = await asyncio.gather(*(
-                self._series(signal.source, market, epoch) for signal, epoch in batch
+                acquire(signal, epoch) for signal, epoch in batch
             ), return_exceptions=True)
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
@@ -375,6 +394,12 @@ class ExtensionRuntime:
                 raise result
             if isinstance(result, BaseException):
                 raise ExtensionError("SERVICE_UNAVAILABLE")
+            if signal.indicator is signal.source:
+                current[signal.signal_id], last = result
+                if prior_ms is not None:
+                    previous[signal.signal_id] = last
+                scope.append((signal.signal_id, signal.source.instance, epoch))
+                continue
             index = Timeline.build(result["observations"], signal.indicator.configuration["input"])
             current[signal.signal_id] = index.at(at_ms, at_ms).value
             if prior_ms is not None and 0 <= prior_ms < at_ms:

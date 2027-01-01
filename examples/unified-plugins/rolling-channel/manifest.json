@@ -1,0 +1,75 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.rolling-channel",
+  "name": "Closed candle channel",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "data",
+      "kind": "data",
+      "path": "data.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "average",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Close · average (3)",
+        "color": "#0d9488",
+        "plot": "line",
+        "input": {
+          "type": "candles",
+          "field": "close",
+          "window": {
+            "version": 1,
+            "operation": "mean",
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "upper",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Close · upper (3)",
+        "color": "#f59e0b",
+        "plot": "line",
+        "input": {
+          "type": "candles",
+          "field": "close",
+          "window": {
+            "version": 1,
+            "operation": "upperBand",
+            "length": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "lower",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Close · lower (3)",
+        "color": "#6366f1",
+        "plot": "line",
+        "input": {
+          "type": "candles",
+          "field": "close",
+          "window": {
+            "version": 1,
+            "operation": "lowerBand",
+            "length": 3
+          }
+        }
+      }
+    }
+  ]
+}

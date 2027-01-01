@@ -57,6 +57,7 @@ def policy():
             "example.layered-releases",
             "example.shared-releases",
             "example.release-desk",
+            "example.rolling-channel",
             "candlescope.aho-corasick",
             "candlescope.hello-command",
             "candlescope.keyed-fx-provider",

@@ -25,6 +25,7 @@ CONTRACT = "candlescope.public-plugins.portable/1"
 REQUIRED = {
     "activity-scan", "close-average", "economic-calendar", "funding-rates", "funding-board",
     "live-feed", "market-heatmap", "metrics-desk", "metrics-service", "paged-activity",
+    "rolling-channel", "release-desk", "shared-releases",
     "practice-balance", "practice-ticket", "public-releases", "layered-releases", "range-channel", "social-data",
 }
 

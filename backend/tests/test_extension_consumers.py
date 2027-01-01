@@ -289,7 +289,7 @@ async def _replay_product(path, runtime, source, monkeypatch, *, consumer=None):
         await service.shutdown(step_timeout=2)
 
 
-async def _repeat_backtest(root, extension, indicator):
+async def _repeat_backtest(root, extension, indicator, *, expected=None):
     csv = EXAMPLES.parent / "Release-demo-BTCUSDT-1h.csv"
     start, stop = stamp(3, 5), stamp(10, 13)
     local = LocalDatasetService(root / "library")
@@ -305,7 +305,8 @@ async def _repeat_backtest(root, extension, indicator):
         window = {"dataset_id": manifest["dataset_id"], "data_epoch": manifest["data_epoch"],
                   "start_time_ms": start, "end_time_ms": stop - 1, "interval": "1h"}
         preview = runtime.preview_snapshot(**window)
-        params = {"expression": "signal - 55", "extension_snapshot": indicator["history"][0]["snapshotId"],
+        params = {"expression": "signal - 55", "extension_snapshot": (
+                        indicator.get("candleSnapshot") or indicator["history"][0]["snapshotId"]),
                   "long_target": 1, "short_target": 0}
         payload = {**window, "strategy_revision_id": BUILTIN_RELEASE_REVISION,
                    "snapshot_hash": preview["snapshot_hash"], "fidelity_mode": "BAR_APPROX",
@@ -317,6 +318,8 @@ async def _repeat_backtest(root, extension, indicator):
                        {"parameters": {"expression": "signal"}}, {"parameters": {**params, "expression": "close"}}):
             with pytest.raises(BacktestError):
                 service.create_run({**payload, **change}, idempotency_key="bad")
+        if expected is not None:
+            payload["checkpoint_interval"] = 128
         runs = []
         run_ids = set()
         for idx in range(2):
@@ -334,15 +337,67 @@ async def _repeat_backtest(root, extension, indicator):
             assert receipt["snapshotId"] == params["extension_snapshot"]
             report = service.get_report(run_id)
             assert verify_report_hash(report)
-            assert report["metrics"]["fill_count"] == 2
-            assert report["metrics"]["trade_count"] == 1
+            if expected is None:
+                assert report["metrics"]["fill_count"] == 2
+                assert report["metrics"]["trade_count"] == 1
             trace = service.get_signal_trace(run_id, limit=500)["items"]
-            assert [(s["payload"]["barOpenMs"], s["payload"]["signal"]) for s in trace] == [
+            assert [(s["payload"]["barOpenMs"], s["payload"]["signal"]) for s in trace] == (expected or [
                 (stamp(3, 5), None), (stamp(3, 9), 60), (stamp(10, 9), 54),
-            ]
+            ])
             runs.append((row["config_hash"], receipt, [s["payload"] for s in trace], report["hashes"]))
         assert len(run_ids) == 2
         assert runs[0] == runs[1]
+        if expected is not None:
+            runtime.shutdown()
+            _check_candle_resume(settings, local.root, extension, payload, runs[0])
+    finally:
+        runtime.shutdown()
+
+
+def _check_candle_resume(settings, folder, extension, payload, uninterrupted):
+    from tests.test_backtest_recovery_m10 import _InjectedWorkerDeath
+
+    def run_one(runtime):
+        claim = runtime.service.repository.claim_next_queued(
+            owner="window-test", now_ms=time.time_ns() // 1_000_000, lease_ms=30000,
+        )
+        assert claim["run_id"] == run_id
+        runtime.worker._execute(runtime.service, claim, owner="window-test")
+
+    def stop(point, details):
+        if point == "before_decision" and details["sequence"] == 148:
+            raise _InjectedWorkerDeath("after a full window checkpoint")
+
+    def start():
+        return BacktestRuntime.start(settings, local_data_dir=folder, extension_prepare=extension.prepare,
+                                     start_worker=False)
+
+    runtime = start()
+    try:
+        runtime.service._fault_injector = stop
+        run_id = runtime.service.create_run(runtime.bind_run_snapshot(payload), idempotency_key="interrupt")["run_id"]
+        run_one(runtime)
+        interrupted = runtime.service.get_run(run_id)
+        assert interrupted["state"] == "QUEUED" and interrupted["generation"] == 2
+    finally:
+        runtime.shutdown()
+    runtime = start()
+    try:
+        service = runtime.service
+        assert service.get_run(run_id)["generation"] == 2
+        resumed = []
+        service._fault_injector = lambda point, details: (
+            resumed.append(details["sequence"]) if point == "before_decision" else None
+        )
+        run_one(runtime)
+        row = service.get_run(run_id)
+        assert row["state"] == "COMPLETED", {k: v for k, v in row.items() if "error" in k or "fail" in k}
+        assert resumed[0] == 129
+        report = service.get_report(run_id)
+        assert verify_report_hash(report)
+        trace = service.get_signal_trace(run_id, limit=500)["items"]
+        receipt = json.loads(row["config_json"])["release_input"]
+        assert (row["config_hash"], receipt, [s["payload"] for s in trace], report["hashes"]) == uninterrupted
     finally:
         runtime.shutdown()
 

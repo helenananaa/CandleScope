@@ -82,6 +82,7 @@ def _source(config: dict, data_entries: set[str]) -> set[str]:
 def _indicator(config: dict, entry: str, sources: dict) -> bool:
     """Whether the calculation needs an explicit live chart input grant."""
     from .layers import validate_bars, validate_layers
+    from .rolling import FIELDS, validate_window
 
     _object(config, {"title", "plot", "color", "input"}, {"parameters", "layers", "numericOutputs"}, INDICATOR)
     _label(config["title"], "indicator title")
@@ -94,8 +95,18 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
         raise ManifestError("indicator input must be an object")
     if "numericOutputs" in config and (spec.get("type") != "series" or "layers" not in config):
         raise ManifestError("numeric outputs require layered series")
+    if spec.get("type") == "candles":
+        _object(spec, {"type", "field", "window"}, set(), "candle input")
+        if spec["field"] not in FIELDS or "parameters" in config or "layers" in config:
+            raise ManifestError("candle calculations require a fixed OHLCV field")
+        validate_window(spec["window"])
+        return False
     if spec.get("type") == "series":
-        _object(spec, {"type", "source", "field", "maxAgeMs"}, set(), "series input")
+        _object(spec, {"type", "source", "field", "maxAgeMs"}, {"window"}, "series input")
+        if "window" in spec:
+            validate_window(spec["window"])
+            if "layers" in config:
+                raise ManifestError("window calculation requires a single projection")
         _integer(spec["maxAgeMs"], "maxAgeMs", 1, 366 * 86_400_000)
         source = sources.get(identifier(spec["source"], "source"))
         field = identifier(spec["field"], "field")
@@ -147,6 +158,12 @@ def validate_extensions(contributions, permissions, permission_scope, entries) -
         elif _indicator(item.configuration, item.entry_id, sources):
             calculations.add(item.entry_id)
             inputs.append(item.configuration["input"])
+        elif item.configuration["input"].get("window"):
+            spec = item.configuration["input"]
+            if spec["type"] == "series":
+                provider = next(c for c in contributions if c.id == spec["source"])
+                if provider.kind == SERIES_PROVIDER and provider.configuration["timing"] != "published":
+                    raise ManifestError("window calculations require published input")
     if calculations & acquisition:
         raise ManifestError("close calculations require a separate entry")
     if calculations:

@@ -43,8 +43,19 @@ class ReleaseInputs:
                        "symbol": payload.get("symbol")} or manifest.get("identity") or manifest.get("series_identity")):
             raise BacktestError("DATA_QUALITY_FAILED", "release signal and dataset must use the same market")
         try:
-            return self.prepare(params.get("extension_snapshot"), market,
-                                int(payload["start_time_ms"]), int(payload["end_time_ms"]))
+            start, end = int(payload["start_time_ms"]), int(payload["end_time_ms"])
+            signal = self.prepare(params.get("extension_snapshot"), market, start, end)
+            if signal.timeline is None:
+                from app.data_engine.interval_policy import parse_interval_spec
+
+                step = parse_interval_spec(str(manifest.get("interval") or ""))
+                if (step is None or payload.get("interval") != manifest.get("interval")
+                        or manifest.get("data_epoch") != payload.get("data_epoch")
+                        or manifest.get("all_rows_final") is not True or manifest.get("excluded_range_count") != 0
+                        or not manifest["first_open_ms"] <= start <= end < step.next_ms(manifest["last_open_ms"])
+                        or (signal.receipt["input"]["field"] == "volume" and not manifest.get("volume_available"))):
+                    raise BacktestError("DATA_QUALITY_FAILED", "candle window needs complete, final native bars")
+            return signal
         except ExtensionError as exc:
             raise BacktestError("DATA_QUALITY_FAILED", f"release signal: {exc}") from exc
 
@@ -62,11 +73,32 @@ def resolve(inputs, payload, parameters):
     return inputs.resolve(payload, parameters)
 
 
-def value_for_bar(timeline, bar, watermark_ms):
+def value_for_bar(timeline, bar, watermark_ms, *, window=None):
     opening = bar.get("open_time_ms")
     if type(opening) is not int or opening > watermark_ms:
         raise BacktestError("DATA_QUALITY_FAILED", "invalid release signal bar clock")
     try:
+        if window is not None:
+            return window.observe(bar, watermark_ms)
         return timeline.at(opening, watermark_ms).value
     except ExtensionError as exc:
         raise BacktestError("DATA_QUALITY_FAILED", f"release signal: {exc}") from exc
+
+
+def window_for(signal):
+    from app.plugins.capabilities.series.candles import EVALUATOR, CandleWindow
+
+    if signal.receipt.get("evaluator") != EVALUATOR:
+        return None
+    return CandleWindow(signal)
+
+
+def restore_window(window, payload, observed):
+    if window is None:
+        if "indicatorWindow" in payload:
+            raise BacktestError("CHECKPOINT_CORRUPT", "unexpected indicator window")
+        return
+    try:
+        window.restore(payload.get("indicatorWindow"), observed)
+    except ExtensionError as exc:
+        raise BacktestError("CHECKPOINT_CORRUPT", "invalid indicator window") from exc

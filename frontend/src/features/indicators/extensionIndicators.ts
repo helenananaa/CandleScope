@@ -1,3 +1,4 @@
+import { releasedWindow } from "../plugins/windowIndicator.js";
 import type { Extension, FieldInput, IndicatorEntry, Observation, SeriesEntry } from "../plugins/extensionCatalog.js";
 import type { IndicatorDefinition, IndicatorFill, IndicatorMarker, IndicatorPreset, IndicatorValuePoint } from "./indicatorTypes.js";
 import type { StudyBar } from "./studyCalculation.js";
@@ -44,6 +45,7 @@ export function alignObservations(
   rows: readonly Pick<StudyBar, "time">[], observations: Observation[], input: FieldInput,
 ): IndicatorValuePoint[] {
   const points: IndicatorValuePoint[] = [];
+  if (input.window) observations = releasedWindow(input.window, input.field, observations);
   let cursor = 0;
   let latest: Observation | undefined;
   for (const bar of rows) {
