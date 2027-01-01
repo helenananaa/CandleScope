@@ -127,6 +127,46 @@ test("compute deduplicates exact inputs and preserves logical IDs, input origins
   assert.equal(manager.diagnostics().compute.joined, 1);
 });
 
+test("a shared forming input is owned once per demand and re-read before the next tick", async t => {
+  const cache = seeded(), gate = new ForegroundPreloadGate(0);
+  const calls: Parameters<IndicatorComputeBatchExecutor>[0][] = [];
+  const manager = new IndicatorDataManager({ cache, gate, coalesceMs: 0, compute: async options => {
+    calls.push(options);
+    return { ok: true, results: options.jobs.map(({ clientId, jobKey }) => ({ clientId, jobKey, payload })) };
+  } });
+  t.after(() => { manager.dispose(); gate.dispose(); });
+  const forming = { ...rows[0]!, time: epochSeconds(240), is_closed: false };
+  cache.admitRealtime(series, { ...forming }, "bar.created");
+  let reads = 0;
+  const ohlcv = [{ ...rows[0]!, get close() { reads++; return 12; } }, ...rows.slice(1), forming];
+  const params = { length: 20 };
+  const jobs = ["MA", "EMA", "BOLL", "MACD", "RSI"].map(name => ({
+    clientId: name, jobKey: name, request: { ...series, mode: "builtin", name, ohlcv, params },
+  }));
+  const before = manager.compute({ jobs });
+  // One cache comparison, one canonical encoding, one owned copy.
+  assert.equal(reads, 3);
+  forming.close = 18;
+  cache.admitRealtime(series, { ...forming }, "bar.updated");
+  const after = manager.compute({ jobs });
+  assert.equal(reads, 6);
+  // Both batches are still queued. Nothing in either may alias the caller.
+  forming.time = epochSeconds(300);
+  params.length = 99;
+  await Promise.all([before, after]);
+  assert.equal(calls.length, 2);
+  for (const [i, call] of calls.entries()) {
+    assert.equal(call.jobs.length, jobs.length);
+    const owned = call.jobs[0]!.request.ohlcv;
+    assert.notStrictEqual(owned, ohlcv);
+    assert.equal(owned.at(-1)!.time, 240);
+    assert.equal(owned.at(-1)!.close, i === 0 ? 12 : 18);
+    assert.ok(call.jobs.every(job => job.request.ohlcv === owned && job.request.params?.length === 20));
+    assert.notStrictEqual(call.jobs[0]!.request.params, call.jobs[1]!.request.params);
+  }
+  assert.equal(manager.diagnostics().compute.pending, 0);
+});
+
 test("bounded broker prioritizes queued foreground work and rejects overflow", async t => {
   const started: string[][] = [], done: Array<() => void> = [];
   const broker = new IndicatorRequestBroker<string, string>({ coalesceMs: 0, maxConcurrent: 1, maxPending: 3,

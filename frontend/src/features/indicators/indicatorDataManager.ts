@@ -11,7 +11,7 @@ import type { IndicatorComputeBatchExecutor } from "./indicatorComputeController
 import { createIndicatorCacheInputSource } from "./indicatorInputBinding.js";
 import { IndicatorResultManager } from "./indicatorResultManager.js";
 import { IndicatorInputRanges } from "./indicatorInputRanges.js";
-import { IndicatorRequestBroker, indicatorRequestKey } from "./indicatorRequestBroker.js";
+import { createIndicatorBatchKey, IndicatorRequestBroker, indicatorRequestKey } from "./indicatorRequestBroker.js";
 import type { IndicatorComputeRequest, IndicatorPayloadEnvelope, IndicatorRangeRequest, IndicatorRangeBatchResponse } from "./indicatorTypes.js";
 import type { SharedIndicatorStreamCoordinator } from "./sharedIndicatorStreamCoordinator.js";
 
@@ -30,6 +30,14 @@ export interface IndicatorDataManagerOptions {
 /** An explicit recompute must reach the server even when the browser could
  * advance the builtin locally. The flag never goes on the wire. */
 type ManagedComputeRequest = IndicatorComputeRequest & { forceBuiltinValidation?: boolean };
+
+interface BatchInput {
+  seriesKey: string;
+  replayContext: IndicatorComputeRequest["replayContext"];
+  group: string;
+  current(): boolean;
+  clone(request: ManagedComputeRequest): ManagedComputeRequest;
+}
 
 /** One workspace entrance for live indicator IO. The transport does not inherit
  * a chart's request scope, generation, client IDs or cancellation controller. */
@@ -112,18 +120,36 @@ export class IndicatorDataManager {
   compute: IndicatorComputeBatchExecutor = options => this.computeDemand(options);
 
   computeDemand(options: Parameters<IndicatorComputeBatchExecutor>[0], speculative = false): ReturnType<IndicatorComputeBatchExecutor> {
+    const batchKey = createIndicatorBatchKey();
+    const inputs = new WeakMap<IndicatorComputeRequest["ohlcv"], BatchInput>();
     const results = options.jobs.map(job => {
       const request = job.request, series = this.series(request);
-      const inputCurrent = this.computeInputCurrent(series, request.ohlcv as KlineBar[]);
-      const current = () => !this.disposed && inputCurrent();
-      const group = indicatorRequestKey({ series: String(buildSeriesWindowKey(series)), ohlcv: request.ohlcv, replayContext: request.replayContext });
+      const seriesKey = String(buildSeriesWindowKey(series));
+      const { ohlcv, replayContext } = request;
+      let input = inputs.get(ohlcv);
+      if (!input || input.seriesKey !== seriesKey || input.replayContext !== replayContext) {
+        // One version check and one owned array per shared input. Revalidate
+        // at every broker boundary and clone each job's own parameters.
+        const inputCurrent = this.computeInputCurrent(series, ohlcv as KlineBar[]);
+        let owned: IndicatorComputeRequest["ohlcv"] | undefined;
+        input = {
+          seriesKey, replayContext,
+          group: batchKey({ series: seriesKey, ohlcv, replayContext }),
+          current: () => !this.disposed && inputCurrent(),
+          clone: ({ ohlcv: rows, ...metadata }) => ({
+            ...structuredClone(metadata), ohlcv: owned ??= structuredClone(rows),
+          }),
+        };
+        inputs.set(ohlcv, input);
+      }
+      const { current, group } = input;
       const ticket = this.results.captureCompute(request);
       const cached = options.force ? null : this.results.reuseCompute(ticket);
       return (cached ? Promise.resolve(cached) : this.computes.request({
-        key: indicatorRequestKey({ ...request, seriesIdentity: klineSeriesIdentityKey(series.exchange, series) }),
+        key: batchKey({ ...request, seriesIdentity: klineSeriesIdentityKey(series.exchange, series) }),
         group, request: { ...request, forceBuiltinValidation: options.force === true }, signal: options.signal, speculative,
         current,
-      })).then(payload => {
+      }, input.clone)).then(payload => {
         if (options.signal?.aborted || !current()) throw new DOMException("Indicator input changed", "AbortError");
         payload = cached ?? this.results.publishCompute(ticket, payload);
         const result = { clientId: job.clientId, jobKey: job.jobKey, payload };
@@ -147,10 +173,11 @@ export class IndicatorDataManager {
     // and disconnects remain strict. The result cache separately requires an
     // exact full-input stamp and never certifies a superseded forming sample.
     const closed = rows.slice(0, -1);
+    const lastTime = Number(last.time);
     const version = closed.length ? this.inputSource.captureProvided(series, closed)
-      : this.inputSource.capture(series, Number(last.time) - 1, Number(last.time));
+      : this.inputSource.capture(series, lastTime - 1, lastTime);
     return () => version?.isCurrent() === true
-      && this.options.cache.read(series, { from: Number(last.time), to: Number(last.time) }).rows[0]?.is_closed === false;
+      && this.options.cache.read(series, { from: lastTime, to: lastTime }).rows[0]?.is_closed === false;
   }
   private series(request: Pick<IndicatorComputeRequest, "exchange" | "marketType" | "symbol" | "interval" | "seriesIdentity">): MarketSeries {
     return { ...request.seriesIdentity, exchange: request.exchange || "binance", marketType: request.marketType || "spot",
