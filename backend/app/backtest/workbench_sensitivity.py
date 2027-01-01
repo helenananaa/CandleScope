@@ -124,7 +124,9 @@ def build_matrix(plugin, wire, runner, cancelled, primary, *, deadline):
         ("COSTS_PLUS_50_PERCENT", Decimal("1.5")),
     ):
         scenario = deepcopy(wire)
-        for field in ("slippage_bps", "taker_fee_bps"):
+        for field in ("slippage_bps", "taker_fee_bps", "maker_fee_bps"):
+            if field not in wire["host_settings"]:
+                continue
             scenario["host_settings"][field] = str(
                 Decimal(str(wire["host_settings"][field])) * multiplier
             )

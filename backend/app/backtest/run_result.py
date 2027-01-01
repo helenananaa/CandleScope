@@ -2,8 +2,9 @@
 
 Each execution path keeps its own report; these adapters only *project* it into
 ``candlescope.run-result/1`` for the chart overlay and result views. Nothing
-here re-matches orders or recomputes money: fills, trades and equity are copied
-from the engine that owns the account, and ``authority`` says which one that is.
+here re-matches orders or changes P&L. Fills, trades and equity belong to the
+account engine. Any fee allocations are separate display fields for costs
+already charged by that engine.
 
 Two normalisations make paths comparable:
 
@@ -24,6 +25,7 @@ from typing import Any
 from app.data_engine.interval_policy import parse_interval_ms
 
 from .reports import iter_round_trip_matches
+from .native_fees import fee_breakdown, order_sign
 
 SCHEMA = "candlescope.run-result/1"
 DAY_MS = 86_400_000
@@ -270,26 +272,26 @@ def _report_bars(report: Mapping[str, Any]) -> list[int]:
     return [_seconds_ms(bar["time"]) for bar in report.get("bars") or ()]
 
 
-def from_native_report(report: Mapping[str, Any], *, interval: str) -> dict[str, Any]:
+def from_native_report(report: Mapping[str, Any], *, interval: str, commission=None) -> dict[str, Any]:
     """Project a native Pine report. The engine owns the account (SCRIPT authority)."""
     bar_opens = _report_bars(report)
     anchor = BarAnchor(interval, bar_opens or None)
     fills, position = [], Decimal("0")
-    for order in report.get("orders") or ():
+    orders = enumerate(report.get("orders") or ())
+    if commission and commission.get("additional_fills"):
+        # Some Pine versions expose close_all only in the execution alerts.
+        extra = [(None, row) for row in commission["additional_fills"]]
+        orders = sorted([*orders, *extra], key=lambda pair: pair[1]["barIndex"])
+    for index, order in orders:
         qty = Decimal(str(order.get("qty") or "0"))
         direction = str(order.get("direction"))
-        if direction == "strategy.long":
-            side = "BUY"
-        elif direction == "strategy.short":
-            side = "SELL"
-        elif direction == "strategy.close":
-            side = "SELL" if position > 0 else "BUY"
-        else:
-            raise ValueError(f"unknown native order direction {direction!r}")
+        side = "BUY" if order_sign(direction, position) > 0 else "SELL"
         position += qty if side == "BUY" else -qty
         time_ms = _seconds_ms(order.get("time"))
         fills.append({"time_ms": time_ms, "bar_time_ms": anchor(time_ms), "side": side, "qty": decimal_text(qty),
-                      "price": decimal_text(order.get("price")), "fee": None, "order_id": None, "tag": order.get("id"),
+                      "price": decimal_text(order.get("price")),
+                      "fee": commission["fills"][index] if commission and index is not None else decimal_text(order.get("fee")),
+                      "order_id": None, "tag": order.get("id"),
                       "explanation": None})
     trades = []
     for index, trade in enumerate(report.get("trades") or (), start=1):
@@ -299,7 +301,8 @@ def from_native_report(report: Mapping[str, Any], *, interval: str) -> dict[str,
             "id": f"trade-{index}", "side": "LONG" if size >= 0 else "SHORT", "qty": decimal_text(abs(size)),
             "entry_time_ms": entry, "entry_bar_time_ms": anchor(entry), "entry_price": decimal_text(trade.get("entryPrice")),
             "exit_time_ms": exit_, "exit_bar_time_ms": anchor(exit_), "exit_price": decimal_text(trade.get("exitPrice")),
-            "fees": None, "net_pnl": decimal_text(trade.get("profit")),
+            **(commission["trades"][index - 1] if commission else {"fees": decimal_text(trade.get("fees"))}),
+            "net_pnl": decimal_text(trade.get("profit")),
             "entry_explanation": None, "exit_explanation": None,
         })
     history = list(report.get("position") or ())
@@ -313,10 +316,12 @@ def from_native_report(report: Mapping[str, Any], *, interval: str) -> dict[str,
                    pending_orders=[], equity=equity, plots=_plots(report.get("graphics") or (), bar_opens))
 
 
-def from_external_report(report: Mapping[str, Any], *, interval: str) -> dict[str, Any]:
+def from_external_report(report: Mapping[str, Any], *, interval: str, commission=None) -> dict[str, Any]:
     """Project Pine decisions matched by CandleScope. The host kernel owns the account."""
     bar_opens = _report_bars(report)
     anchor = BarAnchor(interval, bar_opens or None)
+    if commission is None:
+        commission = fee_breakdown({"execution_mode": "CANDLESCOPE", "result": report})
     fills = [_host_fill(fill, anchor) for fill in report.get("trades") or ()]
     trades = []
     for index, trade in enumerate(report.get("closed_trades") or (), start=1):
@@ -325,7 +330,8 @@ def from_external_report(report: Mapping[str, Any], *, interval: str) -> dict[st
             "id": f"trade-{index}", "side": str(trade.get("side") or "long").upper(), "qty": decimal_text(trade.get("qty")),
             "entry_time_ms": entry, "entry_bar_time_ms": anchor(entry), "entry_price": decimal_text(trade.get("entryPrice")),
             "exit_time_ms": exit_, "exit_bar_time_ms": anchor(exit_), "exit_price": decimal_text(trade.get("exitPrice")),
-            "fees": None, "net_pnl": decimal_text(trade.get("profit")),
+            **(commission["trades"][index - 1] if commission else {"fees": decimal_text(trade.get("fees"))}),
+            "net_pnl": decimal_text(trade.get("profit")),
             "entry_explanation": None, "exit_explanation": None,
         })
     account = report.get("position") or {}
@@ -349,8 +355,9 @@ def from_native_record(record: Mapping[str, Any]) -> dict[str, Any]:
         raise BacktestError("IDENTITY_MUTATION", "strategy run result is not ready")
     interval = str((record.get("config") or {}).get("interval") or "")
     mode = record.get("execution_mode")
+    commission = record["commission"] if "commission" in record else fee_breakdown(record)
     if mode == "NATIVE":
-        return from_native_report(record["result"], interval=interval)
+        return from_native_report(record["result"], interval=interval, commission=commission)
     if mode == "CANDLESCOPE":
-        return from_external_report(record["result"], interval=interval)
+        return from_external_report(record["result"], interval=interval, commission=commission)
     raise BacktestError("NATIVE_INPUT_UNSUPPORTED", f"unknown strategy execution mode {mode!r}")

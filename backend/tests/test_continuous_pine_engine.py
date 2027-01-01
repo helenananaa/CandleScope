@@ -11,6 +11,7 @@ import pytest
 
 from app.backtest.continuous_bar_host import ContinuousBarHost
 from app.backtest.continuous_definition import prepare_definition
+from app.backtest.continuous_pine import forward_support
 from app.backtest.continuous_provider import ContinuousProviderFactory, prepare_provider
 from app.backtest.continuous_store import ContinuousStrategyStore
 from app.backtest.errors import BacktestError
@@ -95,12 +96,36 @@ def test_forward_pine_run_restarts_and_equals_the_fixed_host_run(tmp_path, monke
         service.shutdown()
 
 
+def test_forward_pine_balance_matches_qualified_native_default(qualified_pine):
+    from app.backtest.native import PROTOCOL, invoke, resolve_plugin
+    from tests.test_native_strategy_plugins import BARS
+
+    source = '//@version=6\nstrategy("Custom")\nif close > open\n    strategy.entry("L",strategy.long,qty=1)\n'
+    engine = resolve_plugin("pine")
+    identity = invoke(engine, {"operation": "describe"})["identity"]
+    result = invoke(engine, {"protocol": PROTOCOL, "identity": identity,
+                             "source": source, "bars": BARS, "parameters": {},
+                             "context": {"symbol": "BINANCE:BTCUSDT", "timeframe": "1"}})
+    support = forward_support(source, {})
+    assert support["supported"]
+    if result["identity"]["engine"]["version"] == "0.4.0":
+        assert float(support["initial_balance"]) == result["equity"][0]["value"]
+    explicit = source.replace('strategy("Custom")', 'strategy("Custom", initial_capital=12345.6789)')
+    assert forward_support(explicit, {})["initial_balance"] == "12345.6789"
+
+
 @pytest.mark.parametrize("declaration,named", [
+    ("commission_type=strategy.commission.percent, commission_value=0.02", "commission_value"),
+    ("slippage=2", "slippage"),
+    ("use_bar_magnifier=true", "use_bar_magnifier"),
+    ("currency=currency.USD", "currency"),
     ("calc_on_order_fills=true", "calc_on_order_fills"),
     ("process_orders_on_close=true", "process_orders_on_close"),
 ])
 def test_installed_runtime_refuses_scripts_outside_the_forward_subset(declaration, named, qualified_pine):
     source = SOURCE.replace('strategy("Forward", pyramiding=2)', f'strategy("Forward", pyramiding=2, {declaration})')
+    check = forward_support(source, {})
+    assert not check["supported"] and named in check["uses"]
     with pytest.raises(BacktestError, match=named):
         prepare_definition({"language": "pine", "source_text": source, "output_mode": "ORDER_INTENT"},
                            {"account_model": "LINEAR_PERP_ONE_WAY_V1"}, KEY)

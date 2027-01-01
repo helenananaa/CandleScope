@@ -56,6 +56,7 @@ import { t } from "../i18n/index.js";
 import { useLocale } from "../i18n/useLocale.js";
 import { requestAlertPanelOpen } from "../features/alerts/alertDeliveryClient.js";
 import { CHART_STRATEGY_TESTER_ENABLED } from "../features/backtest/chart-tester/chartStrategyTesterFeature.js";
+import { StrategyDockLayoutProvider } from "../features/backtest/chart-tester/StrategyDockLayoutProvider.js";
 import AppProviders from "./AppProviders.js";
 import { useExtensionService } from "../features/extensions/hooks.js";
 import LiveChartCell from "./LiveChartCell.js";
@@ -654,6 +655,9 @@ function LiveWorkspaceApp() {
                 data-layout-locked={workspace.view.layoutLocked ? "true" : "false"}
                 aria-busy={!workspace.view.ready}
               >
+                <StrategyDockLayoutProvider key={workspace.view.activeWorkspaceId}
+                  workspaceId={workspace.view.activeWorkspaceId} activeCellId={workspace.view.activeCellId}
+                  open={workspace.view.ready && strategyPanelOpen}>
                 <WorkspaceLayoutTree
                   tree={workspace.view.window.layoutTree}
                   maximizedCellId={workspace.view.window.maximizedCellId}
@@ -726,6 +730,7 @@ function LiveWorkspaceApp() {
                     />
                   )}
                 />
+                </StrategyDockLayoutProvider>
               </div>
             )}
             bottomPanel={CHART_STRATEGY_TESTER_ENABLED

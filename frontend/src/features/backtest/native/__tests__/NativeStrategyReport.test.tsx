@@ -18,6 +18,25 @@ function report(values: number[], tradeCount = 0, view: "overview" | "trades" = 
   return renderToStaticMarkup(<NativeStrategyReport run={run} view={view} stale={stale} />);
 }
 
+test("the standalone Pine report shows closed fees per row and all charged fills in its overview", () => {
+  const run: NativeRun = {
+    execution_mode: "NATIVE", run_id: "fees", state: "COMPLETED", created_at_ms: 0,
+    runtime_identity: { engine: { package: "pine-compat-runtime", version: "0.4.0", code_sha256: "test" } },
+    result: { account_authority: "pine-compat-runtime", fill_model: "ohlcv", report_hash: "hash",
+      trades: [{ id: "L", entryTime: 1, exitTime: 2, entryPrice: 20, exitPrice: 5, qty: 2, profit: -30.0175 }],
+      orders: [], bars: [], graphics: [], raw_output: {}, equity: [], diagnostics: [] },
+    commission: { basis: "strategy.commission.percent", rate: "0.035", total: "0.028", closed_total: "0.0175",
+      fills: ["0.014", "0.0035", "0.0105"], trades: [{ fees: "0.0175", entry_fee: "0.014", exit_fee: "0.0035" }] },
+  };
+  const rows = renderToStaticMarkup(<NativeStrategyReport run={run} view="trades" />);
+  assert.ok(rows.includes(t("chartTester.result.fees")));
+  assert.match(rows, /<td title="0.0175">0[.,]0175<\/td>/);
+  const overview = renderToStaticMarkup(<NativeStrategyReport run={run} view="overview" />);
+  assert.match(overview, /<strong>0[.,]028<\/strong>/);
+  const legacy = renderToStaticMarkup(<NativeStrategyReport run={{ ...run, commission: null }} view="trades" />);
+  assert.doesNotMatch(legacy, /<td title="0.0175">/);
+});
+
 test("native margin rejections are visible outside diagnostics, even with partial fills", () => {
   const rejection = { code: "E_STRATEGY_MARGIN", message: "margin" };
   const run: NativeRun = {

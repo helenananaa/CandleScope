@@ -1,7 +1,7 @@
 import { sameChartSignalInput } from "../chart-tester/chartStrategySignalInput.js";
 import { pineContractMetadata } from "../../indicators/pineContractMetadata.js";
 import { formatIntervalLabel } from "../../../utils/intervals.js";
-import { diagnosticLocation, nativeRunFeedback, type NativeFeedbackStatus } from "./nativeDiagnostics.js";
+import { diagnosticLocation, diagnosticReason, nativeRunFeedback, type NativeFeedbackStatus } from "./nativeDiagnostics.js";
 import NativeStrategyComparison from "./NativeStrategyComparison.js";
 import { recordStrategyRun, strategyRunIds, strategyInstanceScope, type NativeStrategyInstance } from "./nativeStrategyCollection.js";
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
@@ -21,19 +21,21 @@ import {
 import { chartFollowStatusLabel, chartFollowStatusTone, type ChartFollowStatus } from "../chart-tester/chartStrategyFollowStatus.js";
 import type { StrategyDataManager } from "../../market-data/manager/strategyDataManager.js";
 import "./nativeStrategy.css";
-import { NativeAdvancedInputs } from "./NativeAdvancedInputs.js";
-import { NativePreparationContexts } from "./NativePreparationContexts.js";
+import { NativeConditions } from "./NativeConditions.js";
+import { advancedSettingsChanged, defaultConditions, ruleCount, withCatalogTick } from "./conditionModel.js";
+import { useCatalogPreview } from "./useCatalogPreview.js";
 import { restorePreparationContexts, restorePreparationDate, type NativePreparationContext } from "./nativePreparationInputs.js";
 import { automaticHostExecution, bookFileRequired, emptyAdvancedInputs, executionInputs, freezeAdvancedInputs, restoreAdvancedInputs, type AdvancedInputs, type InputDataset } from "./nativeInputs.js";
 import { PreparationApiError, preparationRequest, waitForPreparation, type PreparationJob, type PreparationCapabilities } from "../../data-preparation/api.js";
 import PreparationWaiting from "../../data-preparation/PreparationWaiting.js";
 import { Icon } from "../../../components/icons/Icon.js";
-import { Button, Checkbox, Disclosure, EmptyState, Field, FileDrop, IconButton, InlineAlert, Input, OptionButton, SegmentedControl, Select, Tabs, Textarea } from "../../../components/ui/index.js";
+import { Button, Checkbox, Disclosure, EmptyState, Field, IconButton, InlineAlert, SegmentedControl, Tabs, Textarea } from "../../../components/ui/index.js";
 import { historyRows, manualHistoryItem, type HistoryItem } from "./nativeRunHistory.js";
 import { NativeHistoryTable } from "./NativeHistoryTable.js";
 import { chartContextStatusLabel } from "../research/researchLabels.js";
-import { HistoricalConditions, NativeParameterForm, NativeQuickControls, StrategyActions } from "./NativeQuickControls.js";
-import { defaultSma, manualBounds, readSma, seedExecutionMode, smaSource, type QuickChange } from "./nativeQuickSettings.js";
+import { DiagnosticAdjustment, HistoricalConditions, NativeParameterForm, NativeQuickControls, StrategyActions } from "./NativeQuickControls.js";
+import { nativeForwardPlan } from "./nativeForwardPlan.js";
+import { defaultSma, manualBounds, readSma, recentDates, seedExecutionMode, smaSource, type QuickChange } from "./nativeQuickSettings.js";
 import { useNativeStrategyCollection, nativeStrategySwitcherActions, nativeStrategySwitcherItems, nativeStrategySwitcherRetired, type NativeStrategyController } from "./useNativeStrategyCollection.js";
 import { StrategyDockPane, StrategyDockSlot } from "../chart-tester/StrategyDockSlots.js";
 import { StrategySwitcher } from "../chart-tester/StrategySwitcher.js";
@@ -42,8 +44,7 @@ import { useReportNavigation } from "../runResult/useReportNavigation.js";
 import { RunResultTradeList } from "../runResult/RunResultViews.js";
 import { ContractPriceNotice } from "../../symbol-search/ContractPriceBadge.js";
 import { CHART_RUN_RESULT_VIEWS_ENABLED } from "../chart-tester/chartStrategyTesterFeature.js";
-import { datasetIdentityChanged, defaultExecutionDraft, executionSettingsChanged, restoreExecutionDraft, sameExecutionData, type NativeExecutionDraft } from "./nativeExecutionSettings.js";
-import { WorkbenchAccountSettings } from "./WorkbenchAccountSettings.js";
+import { datasetIdentityChanged, defaultExecutionDraft, executionSettingsChanged, restoreExecutionDraft, sameExecutionData, sameJson, type NativeExecutionDraft } from "./nativeExecutionSettings.js";
 import { defaultWorkbenchAccount, parseAccountData, workbenchAccountError, type AccountInputState, type FrozenAccountData } from "./workbenchAccountInputs.js";
 
 const StrategyScriptWorkspace = lazy(() => import("../chart-tester/StrategyScriptWorkspace.js"));
@@ -64,7 +65,10 @@ const ignoreCursor = () => undefined;
 
 
 function preparationError(reason: unknown): string {
-  return reason instanceof PreparationApiError ? `${reason.code}: ${reason.message}` : String(reason);
+  if (reason instanceof PreparationApiError) {
+    return reason.message.startsWith(reason.code + ":") ? reason.message : `${reason.code}: ${reason.message}`;
+  }
+  return String(reason);
 }
 
 type NativeStrategyPanelProps = Pick<ChartStrategyTesterPanelProps, "session" | "cellScope" | "onClose" | "onLocateTrade" | "onReviewTrade" | "active" | "nativeStrategies" | "onNativeStrategiesChange" | "overlayResult" | "continuousMarketWindow" | "liveBarsAvailable"> & {
@@ -150,12 +154,20 @@ function NativeStrategyInstancePanel(props: InstanceProps) {
   const [selectedMode, setMode] = useState<"NATIVE" | "CANDLESCOPE">(props.instance.executionMode ?? "NATIVE");
   const mode = props.signalChart ? "CANDLESCOPE" : selectedMode;
   const [visited, setVisited] = useState(() => new Set([mode]));
-  const switchMode = (next: typeof mode) => { if (props.signalChart && next === "NATIVE") return; props.onInstanceChange(props.instance.id, { executionMode: next }); setMode(next); setVisited((items) => new Set([...items, next])); };
+  const [settingsTarget, setSettingsTarget] = useState<{ mode: typeof mode } | null>(null);
+  const switchMode = (next: typeof mode, showSettings = false) => {
+    if (mode === next || (props.signalChart && next === "NATIVE")) return;
+    if (showSettings) setSettingsTarget({ mode: next });
+    props.onInstanceChange(props.instance.id, { executionMode: next });
+    setMode(next);
+    setVisited(items => new Set([...items, next]));
+  };
   return <>{([...new Set([...visited, mode])]).map((item) => <StrategyDockPane key={item} hidden={mode !== item}>
-    <NativeStrategySession {...props} active={(props.active ?? true) && mode === item} executionMode={item} onExecutionModeChange={switchMode} />
+    <NativeStrategySession {...props} active={(props.active ?? true) && mode === item} executionMode={item} onExecutionModeChange={switchMode}
+      settingsRequest={settingsTarget?.mode === item ? settingsTarget : null} />
   </StrategyDockPane>)}</>;
 }
-function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" | "CANDLESCOPE"; onExecutionModeChange(mode: "NATIVE" | "CANDLESCOPE"): void }) {
+function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" | "CANDLESCOPE"; settingsRequest: object | null; onExecutionModeChange(mode: "NATIVE" | "CANDLESCOPE", showSettings?: boolean): void }) {
   const locale = useLocale();
   const strategyManager = useStrategyDataManager(props.manager);
   // Runs go through the strategy data manager, never the run endpoints (ADR-BACKTEST-015 P2c).
@@ -174,6 +186,10 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
     setTab(next);
     try { localStorage.setItem(tabStorageKey, next); } catch { /* Best effort. */ }
   }, [tabStorageKey]);
+  useLayoutEffect(() => {
+    if (props.settingsRequest) selectTab("settings");
+  }, [props.settingsRequest, selectTab]);
+  const [invalidNumber, setInvalidNumber] = useState(false);
   const scrollPane = useRef<HTMLDivElement>(null);
   const scrollPositions = useRef<Partial<Record<typeof tab, number>>>({});
   useLayoutEffect(() => {
@@ -202,6 +218,13 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
   const [source, setSource] = useState(NATIVE_TEMPLATES.pine);
   const [advanced, setAdvanced] = useState<AdvancedInputs>(emptyAdvancedInputs);
   const [parameters, setParameters] = useState("{}");
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const historicalRules = mode === "CANDLESCOPE" && accountDraft.accountModel === "LINEAR_PERP_ONE_WAY_V2";
+  const needsTick = !advanced.priceTickSize && ruleCount(advanced) > 0;
+  const catalog = useCatalogPreview(props.session, !historicalRules && props.active !== false
+    && (needsTick || (rulesOpen && (!props.docked || tab === "settings"))));
+  const inputsForRun = useMemo(() => withCatalogTick(advanced, historicalRules ? null : catalog.preview),
+    [advanced, historicalRules, catalog.preview]);
   // B-333b: forward tracking of this Pine strategy, from a past date or from now; null shows the fixed-history views.
   const [forwardStart, setForwardStart] = useState<"HISTORY_LIVE" | "LIVE_ONLY" | null>(null);
   const [capabilities, setCapabilities] = useState<NativeCapabilities | null>(null);
@@ -263,6 +286,22 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
     }).catch((reason) => {
       if (upload !== accountUpload.current || !alive.current) return;
       setAccountDataState("invalid"); setError(String(reason));
+    });
+  };
+  const uploadExecution = (file: File | null) => {
+    const upload = ++executionUpload.current;
+    setExecutionData(null);
+    setExecutionDataState(file ? "loading" : "ready");
+    saveExecution({ uploaded: !!file });
+    if (!file) { setExecutionInputKey(key => key + 1); setError(""); return; }
+    void file.text().then(text => {
+      if (upload !== executionUpload.current || !alive.current) return;
+      const contents: unknown = JSON.parse(text);
+      if (!contents || typeof contents !== "object" || Array.isArray(contents)) throw new Error(t("conditions.invalid"));
+      setExecutionData(contents); setExecutionDataState("ready"); setError("");
+    }).catch(reason => {
+      if (upload !== executionUpload.current || !alive.current) return;
+      setExecutionDataState("invalid"); setError(String(reason));
     });
   };
   const accountOptions = { language, account: accountDraft, accountData, costSensitivityMode };
@@ -473,7 +512,7 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
       try { params = JSON.parse(parameters); } catch { throw new Error(t("native.parametersInvalid")); }
       if (!params || Array.isArray(params) || typeof params !== "object") throw new Error(t("native.parametersInvalid"));
       const context = props.session;
-      const pineMetadata = language === "pine" ? pineContractMetadata(advanced) : undefined;
+      const pineMetadata = language === "pine" ? pineContractMetadata(inputsForRun) : undefined;
       const execution = executionInputs(mode, settings, fidelity, fillRecalculation, executionData, accountOptions);
       const automaticExecution = automaticHostExecution(mode, settings, fidelity, fillRecalculation, executionData, accountOptions);
       const prepareRun = async (route: string, submission: Record<string, unknown>) => {
@@ -503,7 +542,7 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
       if (canPrepare && automaticExecution !== undefined) {
         // One submission for a range: the user's run and every FOLLOW rebuild (P4a) prepare the same input.
         const submissionFor = async (range: FollowRange) => {
-          const inputs = await freezeAdvancedInputs(advanced, language, { ...range, exchange: context.exchange, market_type: context.marketType });
+          const inputs = await freezeAdvancedInputs(inputsForRun, language, { ...range, exchange: context.exchange, market_type: context.marketType });
           return { ...(props.signalChart ? { signal_chart: props.signalChart } : {}), language, source: script, parameters: params, libraries: inputs.libraries, host_inputs: inputs.host_inputs,
             ...("currency_rates" in inputs ? { currency_rates: inputs.currency_rates } : {}),
             ...(pineMetadata ? { chart_metadata: pineMetadata } : {}),
@@ -538,7 +577,7 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         const data = { dataset_id: dataset.dataset_id, data_epoch: dataset.data_epoch, start_time_ms: dataset.first_open_ms,
           end_time_ms: dataset.last_close_ms, interval: context.interval, ...market };
         const snapshot = await nativeApi<{ snapshot_hash: string }>("/datasets/snapshot", data);
-        const inputs = await freezeAdvancedInputs(advanced, language, data);
+        const inputs = await freezeAdvancedInputs(inputsForRun, language, data);
         const payload = { ...(props.signalChart ? { signal_chart: props.signalChart } : {}), ...data, ...inputs, ...execution, snapshot_hash: snapshot.snapshot_hash,
           language, source: script, parameters: params, context: { symbol: context.symbol, timeframe: nativeTimeframe(context.interval), ...(pineMetadata ? { metadata: pineMetadata } : {}) } };
         if (prepareTrades) { const prepared = await prepareRun("/external-strategy", { run: payload }); if (alive.current) receiveRun(prepared); return; }
@@ -559,7 +598,7 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
       if (frozen.status !== "READY") { setBusy(false); return; }
       // One payload for the chart's history over a range: the manual run and every FOLLOW rebuild (P4a) use it.
       const chartRunPayload = async (resolved: ChartContextResolution, range: FollowRange) => {
-        const inputs = await freezeAdvancedInputs(advanced, language, { ...range, exchange: context.exchange, market_type: context.marketType });
+        const inputs = await freezeAdvancedInputs(inputsForRun, language, { ...range, exchange: context.exchange, market_type: context.marketType });
         return { ...(props.signalChart ? { signal_chart: props.signalChart } : {}), ...inputs, ...execution,
           language, source: script, parameters: params, dataset_id: resolved.dataset_id, data_epoch: resolved.data_epoch,
           snapshot_hash: resolved.snapshot_hash, ...range,
@@ -596,7 +635,7 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
   const sharedResult = CHART_RUN_RESULT_VIEWS_ENABLED && props.docked && props.overlayResult
     && props.overlayResult.run.family !== "host" && props.overlayResult.run.runId === reportRun?.run_id ? props.overlayResult : null;
   const navigation = useReportNavigation(reportRun?.run_id, selectTab, historicalRun ? undefined : followed?.baseId);
-  const performanceOpen = tab === "overview" && navigation.screen === "performance";
+  const reportSubview = tab === "overview" && (navigation.screen === "performance" || navigation.screen === "diagnostics");
   const changeTab = (next: typeof tab) => { navigation.leave(); selectTab(next); };
   useLayoutEffect(() => {
     if (tab === "overview" && scrollPane.current) scrollPane.current.scrollTop = 0;
@@ -605,12 +644,16 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
     && sameExecutionData(reportRun?.config?.execution_data, executionData), [executionDataState, reportRun?.config?.execution_data, executionData]);
   const accountDataMatches = useMemo(() => accountDataState === "ready"
     && sameExecutionData(reportRun?.config?.account_data, accountData), [accountDataState, reportRun?.config?.account_data, accountData]);
-  let parametersChanged = false;
-  try { parametersChanged = JSON.stringify(reportRun?.config?.parameters ?? {}) !== JSON.stringify(JSON.parse(parameters)); } catch { parametersChanged = true; }
+  const parametersChanged = useMemo(() => {
+    try { return !sameJson(reportRun?.config?.parameters ?? {}, JSON.parse(parameters)); }
+    catch { return true; }
+  }, [reportRun?.config?.parameters, parameters]);
   const range = { mode: useLoaded ? "loaded" as const : "manual" as const, start: historyStart, end: historyEnd };
   const manual = chartDates && !useLoaded ? manualBounds(range) : null;
   const dateChanged = chartDates && !useLoaded && (!manual || manual.start_time_ms !== reportRun?.config?.start_time_ms || manual.end_time_ms !== reportRun?.config?.end_time_ms);
-  const resultStale = !!reportRun && (dateChanged || reportRun !== run || reportRun.config?.source !== source || reportRun.config?.language !== language || parametersChanged || !sameChartSignalInput(reportRun.config?.signal_chart, props.signalChart)
+  const advancedChanged = useMemo(() => advancedSettingsChanged(reportRun?.config, inputsForRun),
+    [reportRun?.config, inputsForRun]);
+  const resultStale = !!reportRun && (dateChanged || advancedChanged || reportRun !== run || reportRun.config?.source !== source || reportRun.config?.language !== language || parametersChanged || !sameChartSignalInput(reportRun.config?.signal_chart, props.signalChart)
     || datasetIdentityChanged(reportRun.config, props.dataset)
     || (mode === "CANDLESCOPE" && (!reportRun.config || executionSettingsChanged(reportRun.config,
       { hostSettings, fidelity, fillRecalculation: fillRecalculation && (language === "pine" || fidelity !== "BAR_APPROX"),
@@ -620,9 +663,18 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
   const bookFileNeeded = bookFileRequired(mode, fidelity, executionData);
   const canPrepare = automatic && automaticHostExecution(mode, hostSettings, fidelity, fillRecalculation, executionData, accountOptions) !== undefined
     && !props.dataset && !advanced.contexts.length && !advanced.magnifier;
-  const blockRun = busy || !!accountError || (mode === "CANDLESCOPE" && fidelity !== "BAR_APPROX" && executionDataState !== "ready")
-    || bookFileNeeded || !engineReady;
-  const runDisabled = blockRun || (useLoaded && !loaded);
+  const invalidRules = useMemo(() => {
+    try { pineContractMetadata(inputsForRun); }
+    catch { return true; }
+    return mode === "CANDLESCOPE" && accountDraft.accountModel !== "LINEAR_PERP_ONE_WAY_V2"
+      && hostSettings.price_tick != null && hostSettings.price_tick <= 0;
+  }, [inputsForRun, accountDraft.accountModel, hostSettings.price_tick, mode]);
+  const invalidConditions = invalidRules || invalidNumber || !!accountError || bookFileNeeded
+    || (mode === "CANDLESCOPE" && fidelity !== "BAR_APPROX" && executionDataState !== "ready");
+  const blockRun = busy || invalidConditions || !engineReady;
+  const showRange = !props.fixedRange && (chartDates || canPrepare);
+  const invalidDates = showRange && !useLoaded && !manualBounds(range);
+  const runDisabled = blockRun || (useLoaded && !loaded) || invalidDates;
   const feedbackRun = historicalRun ?? run;
   const { status, errorDetails } = nativeRunFeedback({ current: run, historical: historicalRun,
     error, busy, preparationState: preparation?.state, needsData: !!resolution && resolution.status !== "READY" });
@@ -638,18 +690,53 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
   useEffect(() => { if (tab === "trades") setTradeVisited(true); }, [tab]);
   const [codeVisited, setCodeVisited] = useState(!props.docked || tab === "script");
   useEffect(() => { if (tab === "script") setCodeVisited(true); }, [tab]);
-  const applyQuick = (change: QuickChange) => {
-    if (blockRun || (change.range ? change.range.mode === "loaded" && !chartRange : runDisabled)) return;
+  const updateConditions = (change: QuickChange) => {
     if (change.range) selectRange(change.range.mode, change.range.start, change.range.end);
     if (change.source !== undefined) save(change.source, parameters);
     if (change.hostSettings) {
       setHostSettings(change.hostSettings);
       saveExecution({ hostSettings: change.hostSettings });
     }
+  };
+  const applyQuick = (change: QuickChange) => {
+    if (blockRun || (change.range ? change.range.mode === "loaded" && !chartRange : runDisabled)) return;
+    updateConditions(change);
     if (tab !== "trades") selectTab("overview");
     void start(false, change);
   };
-  const runNow = () => { if (!runDisabled) void start(); };
+  const runNow = () => {
+    if (runDisabled) return;
+    if (tab === "settings" && props.docked) changeTab("overview");
+    void start();
+  };
+  const clearAccountData = () => {
+    accountUpload.current += 1;
+    setAccountInputKey(key => key + 1);
+    setAccountData(null);
+    setAccountDataState("ready");
+  };
+  const resetAccount = () => {
+    clearAccountData();
+    const next = defaultWorkbenchAccount();
+    setAccountDraft(next);
+    saveExecution({ account: next });
+  };
+  const resetConditions = () => {
+    const defaults = defaultConditions(sma, source);
+    const dates = recentDates(7);
+    setRangeMode("loaded"); setHistoryStart(dates.start); setHistoryEnd(dates.end);
+    setAdvanced(defaults.advanced); setAutomaticContexts([]); setExecutionOrigin("");
+    setResolution(null); setError("");
+    save(defaults.source, parameters, [], dates.start, dates.end, "", defaults.advanced, "loaded");
+    if (mode !== "CANDLESCOPE") return;
+    const next = defaults.execution;
+    executionUpload.current += 1;
+    setExecutionInputKey(key => key + 1); setExecutionData(null); setExecutionDataState("ready");
+    clearAccountData();
+    setAccountDraft(defaults.account); setHostSettings(next.hostSettings); setFidelity(next.fidelity);
+    setFillRecalculation(false); setCostSensitivityMode("AUTO");
+    saveExecution({ ...next, account: defaults.account, costSensitivityMode: "AUTO" });
+  };
   // B-333b: a Pine strategy in the chart's list tracks forward only in the close-bar order subset; the backend
   // compiles the code to say so, and the disabled entry names what the script uses instead.
   const forwardOffered = strategyList && language === "pine" && CHART_STRATEGY_FOLLOW_ENABLED;
@@ -660,8 +747,13 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
       return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
     } catch { return null; }
   }, [parameters]);
-  const forwardCheck = usePineForwardSupport(strategyManager?.continuous, source, forwardLibraries,
+  const forwardPlan = useMemo(() => nativeForwardPlan(source, mode === "CANDLESCOPE" ? hostSettings : null, run),
+    [source, mode, hostSettings, run]);
+  const forwardCheck = usePineForwardSupport(strategyManager?.continuous, forwardPlan.source, forwardLibraries,
     forwardOffered && !props.signalChart && props.active !== false);
+  const declaredCapital = forwardCheck?.state === "ready" ? forwardCheck.support.initial_balance : undefined;
+  const forwardExecution = declaredCapital && !forwardPlan.execution.initialBalance
+    ? { ...forwardPlan.execution, initialBalance: declaredCapital } : forwardPlan.execution;
   const forwardRefusal = !forwardOffered ? null : props.signalChart ? t("strategyForward.pineSignalChart")
     : forwardParameters === null ? t("native.parametersInvalid")
     : forwardLibraries === null ? `${t("strategyForward.pineCheckFailed")} ${t("native.inputs.libraries")}`
@@ -742,14 +834,15 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         <ContinuousStrategyPanel key={JSON.stringify([props.cellScope, props.session, forwardStart])}
           {...(props.signalChart ? { signalChart: props.signalChart } : {})}
           scope={JSON.stringify([props.cellScope, "native-forward"])} session={props.session} mode={forwardStart}
-          source={source} language="pine" parameters={{ ...forwardParameters, __pineLibrariesText: advanced.libraries }}
+          source={forwardPlan.source} initialExecution={forwardExecution}
+          language="pine" parameters={{ ...forwardParameters, __pineLibrariesText: advanced.libraries }}
           trusted={false} active={props.active !== false} chartActive={props.active !== false && props.shownOnChart !== false}
           marketWindow={props.continuousMarketWindow ?? null} liveBars={props.liveBarsAvailable}
           {...(props.onLocateTrade ? { onLocateTrade: props.onLocateTrade } : {})}
           {...(props.onForwardOverlayRunChange ? { onOverlayRunChange: props.onForwardOverlayRunChange } : {})}
           editor={(startForward) => <div className="native-code-editor native-forward-source">
             <Suspense fallback={<div className="chart-strategy-editor-loading">{t("chartTester.editorLoading")}</div>}>
-              <StrategyScriptWorkspace source={source} language="pine" cursor={null} issues={[]} focusIssue={null} focusOnMount={false}
+              <StrategyScriptWorkspace source={forwardPlan.source} language="pine" cursor={null} issues={[]} focusIssue={null} focusOnMount={false}
                 readOnly ariaLabel={t("native.source")} onSourceChange={ignoreCursor} onCursorChange={ignoreCursor} onRun={startForward} />
             </Suspense>
           </div>} />
@@ -773,12 +866,16 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         {t("native.cancel")}</Button>}
       <Button size="sm" variant="primary" icon={<Icon name="play" size={11} filled />} disabled={runDisabled} onClick={runNow}
         title={t(mode === "NATIVE" ? "native.run" : "native.external.run")}>
-        {t("chartTester.run")}</Button>
+        {t(tab === "settings" ? "strategyPanel.applyRun" : "chartTester.run")}</Button>
       {props.docked && <StrategyActions navigate={changeTab} trades={sharedResult?.result.trades}
         run={props.externalReport ? null : reportRun} navigation={navigation}
         forward={forwardOffered ? () => setForwardStart("HISTORY_LIVE") : undefined} refusal={forwardRefusal} />}
     </div></StrategyDockSlot>
     <StrategyDockSlot name="notice">
+      {props.docked && tab !== "settings" && (invalidConditions || invalidDates) &&
+        <InlineAlert tone="warning" action={<Button size="sm" onClick={() => changeTab("settings")}>{t("chartTester.tab.settings")}</Button>}>
+          {accountError || t(invalidDates ? "strategyPanel.badDate" : bookFileNeeded ? "conditions.bookHelp" : "conditions.invalid")}
+        </InlineAlert>}
       {preparation && !["READY", "CANCELLED"].includes(preparation.state) && <InlineAlert
         title={`${t("preparation.title")} · ${preparation.completed}/${preparation.total}`}
         action={<Button size="sm" variant="ghost" disabled={preparation.stage === "STARTING" || preparation.cancel_requested} onClick={() => void preparationRequest<PreparationJob>(`/${preparation.id}/cancel`, { method: "POST" }).then((value) => { preparationSubmission.current = null; setPreparation(value); }).catch((reason) => setError(String(reason)))}>{t("preparation.cancel")}</Button>}>
@@ -795,7 +892,8 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         }}>{t("native.jumpToError", { line: errorLocation.line, column: errorLocation.column })}</Button> : undefined}>
         <p>{inputLimit ? t("native.inputLimit", { count: inputLimit[1]!, limit: inputLimit[2]! })
           : errorDetails.includes(t("native.parametersInvalid")) ? t("native.parametersInvalid")
-          : errorDetails.includes(t("native.external.originRequired")) ? t("native.external.originRequired") : t("native.executionErrorHelp")}</p>
+          : errorDetails.includes(t("native.external.originRequired")) ? t("native.external.originRequired")
+          : diagnosticReason(errorDetails) ?? t("native.executionErrorHelp")}</p>
         <Disclosure summary={t("plugin.techDetails")}><pre className="strategy-dock-detail">{errorDetails}</pre></Disclosure>
       </InlineAlert>}
       {capabilities && !engineReady && <InlineAlert>
@@ -807,9 +905,9 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
         <code>{historicalRun.run_id}</code>
       </InlineAlert>}
     </StrategyDockSlot>
-    {performanceOpen ? null : props.docked && historicalRun && (tab === "overview" || tab === "trades")
+    {tab === "settings" || (reportSubview && !historicalRun) ? null : props.docked && historicalRun && (tab === "overview" || tab === "trades")
       ? <HistoricalConditions run={historicalRun} onClose={() => setHistoricalRun(null)} />
-      : props.docked && <NativeQuickControls session={props.session} busy={busy} settingsOpen={tab === "settings"}
+      : props.docked && <NativeQuickControls session={props.session} busy={busy}
       range={!props.fixedRange && (chartDates || canPrepare) ? range : null} loaded={chartRange} allowLoaded={chartDates}
       sma={sma} host={mode === "CANDLESCOPE" ? hostSettings : null} blockRun={blockRun} runDisabled={runDisabled}
       apply={applyQuick} navigate={selectTab} allowNative={!props.signalChart} onMode={props.onExecutionModeChange} />}
@@ -839,91 +937,28 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
       </aside>
     </div>
     <div hidden={props.docked && tab !== "settings"} className="native-dock-settings">
-      <section className="strategy-settings-section">
-        <h3>{t(strategyList ? "strategyExecution.title" : "native.mode")}</h3>
-        <div className="strategy-engine-options" role="radiogroup" aria-label={t(strategyList ? "strategyExecution.title" : "native.mode")}>
-          {(["NATIVE", "CANDLESCOPE"] as const).map((engine) => <OptionButton key={engine} variant="card" className="strategy-engine-option" role="radio" selected={mode === engine} disabled={busy || (!!props.signalChart && engine === "NATIVE")}
-            onClick={() => { if (mode !== engine) props.onExecutionModeChange(engine); }}>
-            <strong>{t(strategyList ? (engine === "NATIVE" ? "strategyExecution.script" : "strategyExecution.candleScope")
-              : engine === "NATIVE" ? "native.title" : "native.external.title")}</strong>
-            <span>{t(engine === "NATIVE" ? "native.description" : "native.external.description")}</span>
-          </OptionButton>)}
-        </div>
-      </section>
-      {(chartDates || canPrepare) && <section className="strategy-settings-section">
-        <h3>{t("chartTester.settings.date")}</h3>
-        {chartDates && <SegmentedControl size="sm" label={t("chartTester.settings.date")} value={rangeMode}
-          options={[{ value: "loaded", label: t("native.loadedRange"), disabled: busy }, { value: "manual", label: t("ux.customRange"), disabled: busy }]}
-          onChange={(value: ChartRangeMode) => selectRange(value)} />}
-        {useLoaded && <small>{loaded ? t("chartTester.settings.dateAbsolute", {
-          start: new Date(loaded.start_time_ms).toLocaleString(locale, { timeZone: "UTC" }),
-          end: new Date(loaded.end_time_ms).toLocaleString(locale, { timeZone: "UTC" }),
-        }) + " UTC" : t("chartTester.run.waitingForChart")}</small>}
-        {!props.fixedRange && !useLoaded && <div className="strategy-settings-grid">
-          <Field label={t("preparation.startDate")}><Input size="sm" type="date" disabled={busy} value={historyStart} onChange={(event) => { setHistoryStart(event.target.value); save(source, parameters, automaticContexts, event.target.value, historyEnd); }} /></Field>
-          <Field label={t("preparation.endDate")}><Input size="sm" type="date" disabled={busy} value={historyEnd} onChange={(event) => { setHistoryEnd(event.target.value); save(source, parameters, automaticContexts, historyStart, event.target.value); }} /></Field>
-        </div>}
-        {canPrepare && <NativePreparationContexts
-          value={automaticContexts} onChange={(value) => { setAutomaticContexts(value); save(source, parameters, value); }} disabled={busy}
-          exchange={props.session.exchange} marketType={props.session.marketType} symbol={props.session.symbol} />}
-      </section>}
-      {mode === "CANDLESCOPE" && <section className="strategy-settings-section">
-        <h3>{t("chartTester.settings.fee")}</h3>
-        <div className="strategy-settings-grid">{(["initial_balance", "slippage_bps", "taker_fee_bps", "price_tick"] as const).filter((field) => field !== "price_tick" || accountDraft.accountModel !== "LINEAR_PERP_ONE_WAY_V2").map((field) => <Field key={field} label={t(`native.external.${field}`)}>
-          <Input size="sm" type="number" min="0" step="any" disabled={busy} value={hostSettings[field]} onChange={(event) => {
-            const next = { ...hostSettings, [field]: Number(event.target.value) }; setHostSettings(next); saveExecution({ hostSettings: next });
-          }} />
-        </Field>)}</div>
-      </section>}
-      {mode === "CANDLESCOPE" && <section className="strategy-settings-section">
-        <h3>{t("native.external.fidelity")}</h3>
-        <div className="strategy-settings-grid">
-          <Field label={t("native.external.fidelity")}><Select size="sm" disabled={busy} value={fidelity} onChange={(event) => { setFidelity(event.target.value); saveExecution({ fidelity: event.target.value }); }}>
-            <option value="BAR_APPROX">BAR_APPROX</option><option value="TRADE_TAPE">TRADE_TAPE</option><option value="BOOK_ASSISTED">BOOK_ASSISTED</option><option value="BOOK_DEPTH">BOOK_DEPTH</option>
-            <option value="BOOK_SAMPLED">{t("native.external.sampledLabel")}</option>
-          </Select></Field>
-          {automatic && props.dataset && props.session.exchange === "local" && fidelity === "TRADE_TAPE" && executionData === null &&
-            <Field label={t("native.external.executionOrigin")}><Select size="sm" disabled={busy} value={executionOrigin} onChange={(event) => {
-              setExecutionOrigin(event.target.value); save(source, parameters, automaticContexts, historyStart, historyEnd, event.target.value);
-            }}><option value="">{t("native.external.originRequired")}</option><option value="binance-futures">{t("native.external.binanceUsdm")}</option></Select></Field>}
-          {fidelity !== "BAR_APPROX" && <FileDrop key={executionInputKey} compact label={t("native.external.executionData")} hint=".json" accept="application/json,.json" disabled={busy} onFiles={([file]) => {
-            const upload = ++executionUpload.current;
-            setExecutionData(null);
-            setExecutionDataState(file ? "loading" : "ready");
-            saveExecution({ uploaded: !!file });
-            if (file) void file.text().then((text) => {
-              if (upload !== executionUpload.current) return;
-              setExecutionData(JSON.parse(text)); setExecutionDataState("ready"); setError("");
-            }).catch((reason) => {
-              if (upload !== executionUpload.current) return;
-              setExecutionDataState("invalid"); setError(String(reason));
-            });
-          }} />}
-        </div>
-        {fidelity !== "BAR_APPROX" && executionDataState === "missing" && <p role="status">{t("native.external.uploadMissing")}</p>}
-        {bookFileNeeded && executionDataState === "ready" && <p role="status" data-testid="native-book-file-required">{t("strategyExecution.bookFileRequired")}</p>}
-        {fidelity !== "BAR_APPROX" && (executionData !== null || executionDataState !== "ready") && <Button size="sm" variant="ghost" className="strategy-settings-action" disabled={busy} onClick={() => {
-          executionUpload.current += 1; setExecutionInputKey((key) => key + 1); setExecutionData(null); setExecutionDataState("ready"); setError(""); saveExecution({ uploaded: false });
-        }}>{t("native.external.clearUpload")}</Button>}
-        {fidelity === "BOOK_DEPTH" && <p>{t("native.external.depthHint")}</p>}
-        {fidelity === "BOOK_SAMPLED" && <p>{t("native.external.sampledHint")}</p>}
-        {(fidelity !== "BAR_APPROX" || language === "pine") && <><Checkbox disabled={busy} checked={fillRecalculation} onChange={(event) => { setFillRecalculation(event.target.checked); saveExecution({ fillRecalculation: event.target.checked }); }}
-          label={t("native.external.fillRecalculation")} description={t("native.external.fillHint")} />{fidelity !== "BOOK_SAMPLED" && fidelity !== "BAR_APPROX" && <p>{t("native.external.dataHint")}</p>}</>}
-      </section>}
-      {mode === "CANDLESCOPE" && language === "pine" && <WorkbenchAccountSettings value={accountDraft} data={accountData}
-        state={accountDataState} inputKey={accountInputKey} disabled={busy} error={accountError}
-        onChange={(value) => { setAccountDraft(value); saveExecution({ account: value }); }} onFile={uploadAccount} />}
-      {mode === "CANDLESCOPE" && language === "pine" && <section className="strategy-settings-section">
-        <Checkbox checked={costSensitivityMode === "AUTO"} disabled={busy}
-          onChange={(event) => { const value = event.target.checked ? "AUTO" : "SKIP"; setCostSensitivityMode(value); saveExecution({ costSensitivityMode: value }); }}
-          label={t("native.cost.enable")} description={t("native.cost.enableHelp")} />
-      </section>}
-      <Disclosure className="strategy-settings-advanced" summary={t("replay.hub.sectionAdvanced")}>
-        <NativeAdvancedInputs native={mode === "NATIVE"} value={advanced} onChange={(next) => {
-          setAdvanced(next);
-          save(source, parameters, automaticContexts, historyStart, historyEnd, executionOrigin, next);
-        }} language={language} disabled={busy} exchange={props.session.exchange} />
-      </Disclosure>
+      <NativeConditions market={props.session} sma={sma} host={mode === "CANDLESCOPE" ? hostSettings : null}
+        disabled={busy} allowNative={!props.signalChart} onEngine={engine => props.onExecutionModeChange(engine, true)}
+        allowLoaded={chartDates} range={showRange ? range : null} loaded={chartRange}
+        onScript={props.docked ? () => changeTab("script") : undefined}
+        onChange={updateConditions} onInvalid={setInvalidNumber} onReset={resetConditions}
+        account={{ value: accountDraft, data: accountData, state: accountDataState, inputKey: accountInputKey,
+          disabled: busy, error: accountError, onFile: uploadAccount,
+          onChange: value => { setAccountDraft(value); saveExecution({ account: value }); } }}
+        onResetAccount={resetAccount} canPrepare={canPrepare}
+        prepared={automaticContexts} onPrepared={value => { setAutomaticContexts(value); save(source, parameters, value); }}
+        rulesOpen={rulesOpen} onRulesOpen={setRulesOpen} catalog={catalog}
+        advanced={advanced} ruleError={invalidRules} onAdvanced={next => {
+          setAdvanced(next); save(source, parameters, automaticContexts, historyStart, historyEnd, executionOrigin, next);
+        }}
+        order={{ fidelity, fill: fillRecalculation, costs: costSensitivityMode === "AUTO",
+          onFidelity: next => { setFidelity(next); saveExecution({ fidelity: next }); },
+          onFill: next => { setFillRecalculation(next); saveExecution({ fillRecalculation: next }); },
+          onCosts: enabled => { const next = enabled ? "AUTO" : "SKIP"; setCostSensitivityMode(next); saveExecution({ costSensitivityMode: next }); },
+          fileKey: executionInputKey, fileState: executionDataState, hasFile: executionData !== null, bookFileNeeded,
+          origin: automatic && props.dataset && props.session.exchange === "local" ? executionOrigin : null,
+          onOrigin: next => { setExecutionOrigin(next); save(source, parameters, automaticContexts, historyStart, historyEnd, next); },
+          onFile: uploadExecution }} />
     </div>
     <div className="native-dock-report" data-view={tab} hidden={props.docked && tab !== "overview" && tab !== "trades"}>
       {resultStale && !historicalRun && (sharedResult && tab === "trades" || !reportRun?.result) && <InlineAlert tone="warning" title={t("chartTester.result.staleGuidanceTitle")}
@@ -943,6 +978,9 @@ function NativeStrategySession(props: InstanceProps & { executionMode: "NATIVE" 
       {reportRun?.result && !props.externalReport && <div className="native-report-holder" hidden={!!sharedResult && tab === "trades"}>
         <NativeStrategyReport key={reportRun.run_id} run={reportRun} position={sharedResult?.result.open_position}
           navigation={props.docked && tab === "overview" ? navigation : undefined} shared={sharedResult?.result}
+          onTrades={() => changeTab("trades")}
+          adjustment={!historicalRun && !resultStale && <DiagnosticAdjustment sma={sma} host={mode === "CANDLESCOPE" ? hostSettings : null}
+            runDisabled={runDisabled} navigate={changeTab} apply={change => { navigation.leave(); applyQuick(change); }} />}
           onLocate={props.onLocateTrade} onReviewTrade={props.onReviewTrade}
           active={!historicalRun && props.active !== false && (!props.docked || (!sharedResult && tab === "trades"))}
         stale={(!historicalRun && resultStale) || datasetIdentityChanged(reportRun.config, props.dataset)}

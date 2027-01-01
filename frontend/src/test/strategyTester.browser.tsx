@@ -7,6 +7,14 @@ import ChartStrategyTesterCellBridge from "../features/backtest/chart-tester/Cha
 import { chartStrategyAutoRunCoordinator } from "../features/backtest/chart-tester/chartStrategyAutoRunCoordinator.js";
 import { PYTHON_SMA_SOURCE, type ChartStrategyRunRequest } from "../features/backtest/chart-tester/chartStrategyTesterUiModel.js";
 import { NativeReplayControls, type NativeReplayRecord } from "../features/backtest/native/NativeReplayControls.js";
+import ContinuousStrategyPanel from "../features/backtest/continuous/ContinuousStrategyPanel.js";
+import type { ContinuousCapabilities } from "../features/backtest/continuous/continuousTypes.js";
+import { nativeForwardPlan } from "../features/backtest/native/nativeForwardPlan.js";
+import { defaultSma, smaSource } from "../features/backtest/native/nativeQuickSettings.js";
+import { NativeBasics } from "../features/backtest/native/NativeBasics.js";
+import { defaultExecutionDraft } from "../features/backtest/native/nativeExecutionSettings.js";
+import { StrategyConditionsEditor } from "../features/backtest/chart-tester/StrategyConditionsEditor.js";
+import type { StrategyRunSettings } from "../shared/strategyRunSettings.js";
 import NativeStrategyPanel from "../features/backtest/native/NativeStrategyPanel.js";
 import type { NativeRun } from "../features/backtest/native/nativeBacktestApi.js";
 import type { RunResult, RunResultTrade } from "../features/backtest/runResult/runResult.js";
@@ -167,13 +175,75 @@ export async function checkStrategyTester() {
         last: () => partialMock<KlineBar>({ time: epochSeconds(120), is_closed: true }) })} />));
     await settle(); await wait(150);
     if (JSON.stringify(rebuilds) !== JSON.stringify([["original", frozen.source, 179999]])) failures.push("Pine FOLLOW not restored");
+    // Check every intermediate string. A paste of "0.035" also works in
+    // implementations that incorrectly rewrite "0.0" as "0" mid-keystroke.
+    let account = defaultExecutionDraft().hostSettings;
+    let invalid = false;
+    const pineEditor = () => flushSync(() => root.render(<NativeBasics host={account} sma={null} disabled={false}
+      allowLoaded={false} loaded={null} range={null} onInvalid={next => { invalid = next; }}
+      onChange={change => { if (change.hostSettings) account = change.hostSettings; }} />));
+    const enterDecimal = async (name: string, renderEditor: () => void) => {
+      renderEditor();
+      const input = host.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+      input.focus();
+      for (const raw of ["", "0", "0.0", "0.03", "0.035"]) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, raw);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await settle(); renderEditor();
+        if (input.value !== raw) failures.push(name + " rewrote " + raw + " to " + input.value);
+        if (name === "fee" && invalid !== (raw === "")) failures.push("blank fee must block the run");
+      }
+      input.blur(); await settle();
+      if (input.value !== "0.035") failures.push(name + " lost precision on blur");
+    };
+    await enterDecimal("fee", pineEditor);
+    if (account.taker_fee_bps !== 3.5) failures.push("Pine fee in basis points");
+    let python: StrategyRunSettings = { rangeMode: "ALL_AVAILABLE", customRange: null,
+      executionOverrides: { initialBalance: "10000", equityPercent: "10", leverage: "1", feeBps: "10", slippageBps: "1" } };
+    await enterDecimal("slippageBps", () => flushSync(() => root.render(<StrategyConditionsEditor
+      settings={python} onChange={next => { python = next; }} marketType="spot" />)));
+    if (python.executionOverrides?.slippageBps !== "3.5") failures.push("Python slippage in basis points");
+    host.querySelector<HTMLButtonElement>(".bt-conditions-top > button")!.click();
+    await settle();
+    if (python.executionOverrides) failures.push("market presets not restored");
+
+    const plan = nativeForwardPlan(smaSource({ ...defaultSma, fast: 5, slow: 10, capital: 10_000_000, fee: .02 }), null);
+    const forwardManager = partialMock<StrategyDataManager>({
+      continuous: partialMock<StrategyDataManager["continuous"]>({
+        capabilities: async () => partialMock<ContinuousCapabilities>({ languages: ["pine"], execution_enabled: true }),
+        observe: () => noop,
+      }),
+      loadStrategyReference: async () => ({ schema: 1, requestKey: "prior", runId: "saved-costs", inputRevision: "saved",
+        createdAtMs: 10, settings: { from: "", balance: "15000", percent: "10", fee: "2.5", slippage: "1", output: "ORDER_INTENT" } }),
+      listStrategyReferences: async () => [],
+    });
+    const forwardResources = partialMock<MarketDataWorkspaceResources>({
+      dataManager: partialMock<MarketDataWorkspaceResources["dataManager"]>({ strategy: forwardManager }),
+    });
+    const showForward = () => flushSync(() => root.render(
+      <MarketDataWorkspaceContext.Provider value={forwardResources}>
+        <ContinuousStrategyPanel scope="forward-fees" session={session} mode="LIVE_ONLY" source={plan.source}
+          initialExecution={plan.execution} language="pine" active trusted={false} editor={() => null} parameters={{}} />
+      </MarketDataWorkspaceContext.Provider>));
+    showForward(); await settle();
+    const trackingInput = (name: string) => host.querySelector<HTMLInputElement>('input[name="' + name + '"]')!.value;
+    if (trackingInput("feePercent") !== "0.025" || trackingInput("slippagePercent") !== "0.01"
+        || trackingInput("initialBalance") !== "15000") failures.push("saved tracking costs should remain in bps");
+    button(t("strategyForward.applyConditions")).click(); await settle();
+    if (trackingInput("feePercent") !== "0.02" || trackingInput("slippagePercent") !== "0"
+        || trackingInput("initialBalance") !== "10000000") failures.push("forward did not restore backtest conditions");
+    await enterDecimal("feePercent", showForward);
+    await enterDecimal("slippagePercent", showForward);
+    const chevron = host.querySelector<SVGElement>(".continuous-forward-info .ui-disclosure-chevron");
+    if (!chevron || chevron.getBoundingClientRect().width > 20) failures.push("tracking disclosure used the equity chart size");
+
     const trades = Array.from({ length: 236 }, (_, i) => partialMock<RunResultTrade>({
       id: `trade-${i + 1}`, side: "LONG", qty: "1", entry_time_ms: i * 60000, exit_time_ms: (i + 1) * 60000,
-      entry_price: "100", exit_price: i % 2 ? "102" : "99", net_pnl: i % 2 ? "2" : "-1", fees: null,
+      entry_price: "100", exit_price: i % 2 ? "102" : "99", net_pnl: i % 2 ? "2" : "-1", fees: "0.0357", entry_fee: "0.0175", exit_fee: "0.0182",
     }));
     const result = partialMock<RunResult>({ authority: "SCRIPT", interval: "1m", trades });
-    const showTrades = (height: number) => flushSync(() => root.render(
-      <div className="native-strategy-panel native-strategy-docked" style={{ height, width: 900 }}>
+    const showTrades = (height: number, width = 900) => flushSync(() => root.render(
+      <div className="native-strategy-panel native-strategy-docked" style={{ height, width }}>
         <div className="native-dock-scroll">
           <div className="native-dock-report" data-view="trades">
             <div className="chart-strategy-trade-report">
@@ -192,11 +262,19 @@ export async function checkStrategyTester() {
     }
     const first = viewport.querySelector<HTMLElement>('[aria-rowindex="1"]');
     if (first?.querySelector(".trade-review-number")?.textContent !== "236") failures.push("latest exit missing");
-    showTrades(286);
+    showTrades(286, 720);
     await settle();
     first?.querySelector("button")?.click();
     await settle();
     if (first?.getAttribute("aria-expanded") !== "true" || !viewport.querySelector(".trade-legs")) failures.push("trade details unavailable");
+    if (!first?.querySelector('[title="0.0357"]') || !viewport.querySelector('.trade-leg [title="0.0175"]')
+        || !viewport.querySelector('.trade-leg [title="0.0182"]')) failures.push("trade fee or allocated legs missing");
+    const legFee = viewport.querySelector<HTMLElement>('.trade-leg [title="0.0182"]');
+    if (!legFee || legFee.getBoundingClientRect().right > viewport.getBoundingClientRect().left + viewport.clientWidth + 1
+        || legFee.scrollWidth > legFee.clientWidth + 1) failures.push("trade fees cut off in the narrow dock " +
+          JSON.stringify([viewport, viewport.querySelector(".trade-legs"), legFee].map(node => node && [
+            node.getBoundingClientRect().left, node.getBoundingClientRect().right, node.clientWidth, node.scrollWidth, getComputedStyle(node).width,
+          ])));
     const legs = viewport.querySelector(".trade-legs[data-compact=true] .trade-leg:last-child");
     if (!legs || legs.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom + 1) failures.push("compact trade exit is cut off");
     first?.querySelector("button")?.click();
@@ -241,6 +319,24 @@ export async function checkStrategyTester() {
       control.click();
       await settle();
     };
+    let located: number | undefined;
+    const showDiagnostics = (width: number, height: number) => flushSync(() => root.render(
+      <StrategyReportFixture id="diagnostics" result={example} width={width} height={height} onLocate={ms => { located = ms; }} />));
+    showDiagnostics(860, 347); await settle();
+    await click(".bt-check-notice");
+    if (host.querySelectorAll(".bt-check-list button").length !== 5) failures.push("diagnostic checklist missing");
+    await click(".bt-check-grid tbody button");
+    if (located !== 123456) failures.push("incorrect rejection anchor");
+    for (const tab of ["env", "cost", "output", "tech", "orders"]) {
+      await click(`.bt-check [role=tab][data-value="${tab}"]`);
+      if (!host.querySelector(`.bt-check [data-value="${tab}"][aria-selected=true]`)) failures.push("diagnostic tab " + tab);
+    }
+    showDiagnostics(625, 260); await settle();
+    const diagnostic = host.querySelector<HTMLElement>(".bt-check")!;
+    if (diagnostic.scrollWidth > diagnostic.clientWidth + 1 || diagnostic.scrollHeight > diagnostic.clientHeight + 1) {
+      failures.push("diagnostic overflow in a compact dock");
+    }
+    await click(".bt-check-head button");
     showAnalysis(860, 347); await settle();
     await click(".performance-link");
     for (const selector of [".strategy-performance", ".performance-header", ".performance-comparison", ".performance-view"]) {

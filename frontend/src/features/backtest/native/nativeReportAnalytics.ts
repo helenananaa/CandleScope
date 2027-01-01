@@ -3,9 +3,18 @@ import type { NativeResult, NativeRun } from "./nativeBacktestApi.js";
 import { readSma } from "./nativeQuickSettings.js";
 
 export function reportNumber(value: unknown): number | null {
-  if (value == null || value === "" || typeof value === "boolean") return null;
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
+}
+
+/** Older matched runs applied the chart's single rate only to taker fills.
+ * Warn from the recorded fills, never retrofit charges into a frozen report. */
+export function hasUnchargedLimits(run: NativeRun): boolean {
+  const host = run.config?.host_settings;
+  if (run.execution_mode !== "CANDLESCOPE" || !host || (host.maker_fee_bps ?? host.taker_fee_bps ?? 0) <= 0) return false;
+  return !!run.result?.trades.some(fill => fill.reason === "LIMIT_TOUCH" && reportNumber(fill.fee) === 0
+    && (reportNumber(fill.price) ?? 0) > 0 && (reportNumber(fill.qty) ?? 0) > 0);
 }
 
 // Native Pine records equity and cumulative netProfit relative to the engine's
@@ -52,6 +61,27 @@ export function reportTrade(row: Record<string, unknown>, orders: Record<string,
 }
 
 type PerformanceInput = Pick<NativeResult, "equity" | "bars" | "trades" | "closed_trades"> & Partial<Pick<NativeResult, "raw_output">>;
+
+// Native equity uses the bar open as its label. Host equity is sampled at the
+// close or on individual prints. Attach each completed close to its last
+// observation, without pulling prices from outside the replay window.
+function reportCloses(bars: PerformanceInput["bars"], equity: PerformanceInput["equity"], external: boolean) {
+  if (!equity.length) return [];
+  const end = equity.at(-1)!.time;
+  const ordered = bars.filter(bar => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.time <= end)
+    .sort((a, b) => a.time - b.time);
+  if (!external) return ordered.filter(bar => bar.time >= equity[0]!.time);
+  const closes: PerformanceInput["bars"] = [];
+  let cursor = 0;
+  for (const [index, bar] of ordered.entries()) {
+    const next = ordered[index + 1]?.time ?? Infinity;
+    while (cursor < equity.length && equity[cursor]!.time < next) cursor++;
+    const point = equity[cursor - 1];
+    if (point && point.time >= bar.time) closes.push({ ...bar, time: point.time });
+  }
+  return closes;
+}
+
 export function reportAnalytics(result: PerformanceInput, external = false, initialPeak?: number) {
   const equity = result.equity.filter(p => Number.isFinite(p.time) && Number.isFinite(p.value)).slice().sort((a, b) => a.time - b.time);
   const baseline = equity[0]?.value ?? null;
@@ -79,7 +109,7 @@ export function reportAnalytics(result: PerformanceInput, external = false, init
     else grossLoss -= profit;
   }
   const complete = closedCount > 0 && !missingProfit;
-  const bars = result.bars.filter(bar => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.time >= (equity[0]?.time ?? Infinity) && bar.time <= (equity.at(-1)?.time ?? -Infinity)).slice().sort((a, b) => a.time - b.time);
+  const bars = reportCloses(result.bars, equity, external);
   const firstPrice = bars[0]?.close;
   const benchmark = firstPrice != null && firstPrice > 0 ? bars.map(bar => ({ time: bar.time, value: (bar.close / firstPrice - 1) * 100 })) : [];
   // Read aggregate fees only from a ledger that actually supplies them.

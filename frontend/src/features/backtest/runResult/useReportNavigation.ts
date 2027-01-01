@@ -34,8 +34,8 @@ export function useReportNavigation(runId: string | undefined, navigate: (tab: "
   if (state.runId !== runId || state.baseId !== baseId) {
     // A native rebuild can shift every trade number when history is
     // prepended. Keep the analysis view but never reuse its old trade IDs.
-    setState(baseId != null && state.baseId === baseId && state.screen === "performance"
-      ? { ...initial, screen: "performance", selection: state.selection } : initial);
+    setState(baseId != null && state.baseId === baseId && (state.screen === "performance" || state.screen === "diagnostics")
+      ? { ...initial, screen: state.screen, selection: state.selection } : initial);
   }
   const open = (screen: ReportScreen) => {
     setState(current => ({ ...current, screen, slice: null }));

@@ -37,6 +37,7 @@ import { StrategyLanguageControls } from "./StrategyLanguageControls.js";
 import { strategyLanguageLabel } from "./strategyLanguageLabel.js";
 import { StrategyConditionsEditor } from "./StrategyConditionsEditor.js";
 import { StrategyParametersEditor } from "./StrategyParametersEditor.js";
+import { bpsToPercent } from "../conditions/costUnits.js";
 import { validStrategyRunSettings, type StrategyRunSettings } from "../../../shared/strategyRunSettings.js";
 import { useLocale } from "../../../i18n/useLocale.js";
 import {
@@ -333,7 +334,7 @@ export default function ChartStrategyTesterPanel(props: ChartStrategyTesterPanel
       switchMode("NATIVE");
     }}
     renaming={mode === "NATIVE" && strategies.renaming} onRename={strategies.rename} />;
-  return <StrategyDock key={props.cellScope} scope={props.cellScope} identity={identity} onClose={props.onClose}>
+  return <StrategyDock key={props.cellScope} identity={identity} onClose={props.onClose}>
     {(mode === "NATIVE" || visited.has("NATIVE")) && <StrategyDockPane hidden={mode !== "NATIVE"}>
       <Suspense fallback={<p className="strategy-dock-empty">{t("native.loading")}</p>}>
         <NativeStrategyPanel key={`${props.session.exchange}:${props.session.marketType}:${props.session.symbol}:${props.session.interval}`} {...props}
@@ -1085,18 +1086,19 @@ export function CandleScopeStrategyTesterPanel({
         {currentAttachment && activeTab === "overview" && (
           result ? (
             <>
-              {navigation.screen !== "performance" && <ChartStrategyResultContextBar
+              {navigation.screen === "overview" && <ChartStrategyResultContextBar
                 result={result}
                 locale={locale}
                 stale={stale}
                 {...(openAdvanced ? { onOpenAdvanced: openAdvanced } : {})}
               />}
               <ChartStrategyResultOverview docked key={result.run.run_id}
-                navigation={navigation} shared={reportData} position={reportData?.open_position}
+                navigation={navigation} shared={reportData} position={reportData?.open_position} onLocate={onLocateTrade}
+                onSettings={() => { navigation.leave(); setActiveTab("settings"); }}
                 result={result}
                 stale={stale}
                 comparison={comparison}
-                onOpenTrades={() => setActiveTab("trades")}
+                onOpenTrades={() => { navigation.leave(); setActiveTab("trades"); }}
                 {...(openAdvanced ? { onOpenAdvanced: openAdvanced } : {})}
               />
             </>
@@ -1128,6 +1130,16 @@ export function CandleScopeStrategyTesterPanel({
 
         {activeTab === "settings" && currentAttachment && (
           <div className="chart-strategy-settings" data-testid="chart-strategy-quick-settings">
+            <StrategyConditionsEditor
+              settings={{ ...currentAttachment, rangeMode: currentAttachment.rangeMode === "VISIBLE" ? "CUSTOM" : currentAttachment.rangeMode }}
+              marketType={session.marketType}
+              executionDefaults={accountPreset && costPreset ? {
+                initialBalance: accountPreset.initial_cash ?? "10000", equityPercent: accountPreset.equity_percent ?? "10",
+                leverage: accountPreset.leverage ?? "1", feeBps: costPreset.fee_bps ?? (session.marketType === "spot" ? "10" : "4"),
+                slippageBps: costPreset.slippage_bps ?? "1",
+              } : undefined}
+              onChange={(settings) => { const { executionOverrides: _previous, ...base } = currentAttachment; void _previous; onAttachmentChange({ ...base, ...settings }); }}
+            >
             {activeDraft?.language === "pine" && <NativeAdvancedInputs
               value={restoreAdvancedInputs(currentAttachment.parameters.__pineInputs)}
               language="pine" disabled={false} exchange={session.exchange} native={false} contextsOnly
@@ -1145,11 +1157,6 @@ export function CandleScopeStrategyTesterPanel({
                 onAttachmentChange({ ...currentAttachment,
                   parameters: { ...currentAttachment.parameters, __pineLibrariesText: value } });
               }} />}
-            <StrategyConditionsEditor
-              settings={{ ...currentAttachment, rangeMode: currentAttachment.rangeMode === "VISIBLE" ? "CUSTOM" : currentAttachment.rangeMode }}
-              marketType={session.marketType}
-              onChange={(settings) => { const { executionOverrides: _previous, ...base } = currentAttachment; void _previous; onAttachmentChange({ ...base, ...settings }); }}
-            />
             <section className="strategy-settings-section">
               <Checkbox
                 checked={currentAttachment.autoRun}
@@ -1173,7 +1180,8 @@ export function CandleScopeStrategyTesterPanel({
                   leverage: accountPreset?.leverage ?? "1",
                 })}</dd></div>
                 <div><dt>{t("chartTester.settings.fee")}</dt><dd>{costPreset?.fee_bps
-                  ? t("chartTester.settings.feeValue", { fee: costPreset.fee_bps, slippage: costPreset.slippage_bps ?? "—" })
+                  ? t("chartTester.settings.fee") + " " + bpsToPercent(costPreset.fee_bps) + "% · " + t("ux.slippage") + " "
+                    + (costPreset.slippage_bps != null ? bpsToPercent(costPreset.slippage_bps) + "%" : "—")
                   : t("chartTester.settings.feePending")}</dd></div>
                 <div><dt>{t("chartTester.settings.date")}</dt><dd>{rangeText}</dd></div>
                 <div><dt>{t("chartTester.settings.fidelity")}</dt><dd>{currentAttachment.fidelityPreference === "FAST"
@@ -1186,6 +1194,7 @@ export function CandleScopeStrategyTesterPanel({
                 </Button>
               )}
             </Disclosure>
+            </StrategyConditionsEditor>
           </div>
         )}
 
@@ -1237,8 +1246,8 @@ export function CandleScopeStrategyTesterPanel({
               return <StrategyParametersEditor source={source} disabled={disabled} onChange={editSource} />;
             },
           } : {})}
-          {...(currentAttachment?.initialization ? { initialization: currentAttachment.initialization,
-            ...(currentAttachment.executionOverrides ? { initialExecution: currentAttachment.executionOverrides } : {}),
+          {...(currentAttachment.executionOverrides ? { initialExecution: currentAttachment.executionOverrides } : {})}
+          {...(currentAttachment.initialization ? { initialization: currentAttachment.initialization,
             ...(currentAttachment.customRange ? { initialFromMs: currentAttachment.customRange.startMs } : {}) } : {})}
           editor={(initialize) => activeDraft ? <>
             <StrategyLanguageControls language={activeDraft.language} languageFixed={liveFollow} confirmed={pythonTrustedConfirmed} onConfirm={(value) => setPythonApproval(value ? approvalKey : null)} onLanguage={changeLanguage} />

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { tradeReviewWindow, TRADE_DETAIL_ROWS, CHART_STRATEGY_TRADE_ROW_HEIGHT } from "../../chart-tester/chartStrategyResultModel.js";
 import type { RunResultFill, RunResultTrade } from "../runResult.js";
-import { matchedTradeFill, orderTrades, recentTrades, tradeReviewCsv, tradeRow, tradeDuration } from "../tradeReviewModel.js";
+import { matchedTradeFill, orderTrades, recentTrades, tradeReviewCsv, tradeRow, tradeDuration, tradeFee } from "../tradeReviewModel.js";
 
 function trade(index: number, net: string | null): RunResultTrade {
   return { id: "trade-" + index, side: "LONG", qty: "0.1", fees: null, net_pnl: net,
@@ -40,6 +40,20 @@ test("fee and signal evidence must match one whole fill on the correct side", ()
   assert.equal(matchedTradeFill([{ ...fill, qty: "1" }], row, "entry"), null);
   assert.equal(matchedTradeFill([fill], { ...row, side: "SHORT" }, "entry"), null);
   assert.equal(matchedTradeFill([fill], row, "exit"), null);
+});
+
+test("fees retain small amounts and export exact leg allocations without charging P&L again", () => {
+  const row = tradeRow({ ...trade(4, "0.9999959"), fees: "0.0000041", entry_fee: "0.000003", exit_fee: "0.0000011" }, 3);
+  assert.equal(tradeFee(row.trade.fees, "en-US"), "4.1E-6");
+  assert.equal(tradeFee("0.0025", "en-US"), "0.0025");
+  assert.equal(tradeFee("0", "en-US"), "0.00");
+  assert.equal(tradeFee(null, "en-US"), "—");
+  assert.equal(tradeFee("", "en-US"), "—");
+  const [header, line] = tradeReviewCsv([row]).split("\r\n");
+  assert.ok(header?.endsWith(",entry_fee,exit_fee"));
+  assert.ok(line?.includes(",0.0000041,0.9999959,"));
+  assert.ok(line?.endsWith(",0.000003,0.0000011"));
+  assert.ok(!tradeReviewCsv([tradeRow(trade(1, null), 0)]).includes("entry_fee"));
 });
 
 test("the virtual viewport covers the last trade and the whole expanded block at any scroll position", () => {

@@ -50,6 +50,20 @@ test("benchmark excludes future bars and normalizes only available report window
   assert.deepEqual(data.benchmark, [{ time: 2, value: 0 }, { time: 3, value: 50 }]);
   assert.equal(data.series[1]!.returnPercent, null);
 });
+test("matched equity is sampled at the end of each bar and keeps the same first close as Pine", () => {
+  const bars = [49341.94, 49554.56, 49382.95].map((close, i) => ({ time: 3600 * i, open: close, high: close, low: close, close }));
+  const series = (offset: number) => bars.map(b => ({ time: b.time + offset, value: 100 }));
+  const pine = reportAnalytics(result({ bars, equity: series(0) }));
+  const matched = reportAnalytics(result({ bars, equity: series(3599.999) }), true);
+  assert.deepEqual(matched.benchmark.map(p => p.value), pine.benchmark.map(p => p.value));
+  assert.equal(matched.benchmark.length, 3);
+  assert.equal(matched.benchmark.at(-1)?.value.toFixed(2), "0.08");
+  assert.deepEqual(matched.benchmark.map(p => p.time), series(3599.999).map(p => p.time));
+  const partial = reportAnalytics(result({ bars, equity: [{ time: 3710, value: 100 }, { time: 7089, value: 101 }] }), true);
+  assert.deepEqual(partial.benchmark, [{ time: 7089, value: 0 }]);
+  assert.equal(partial.closes[0]?.close, 49554.56);
+  assert.equal(bars[0]?.time, 0);
+});
 test("trade view does not infer direction from IDs or manufacture percentage returns", () => {
   const data = reportTrade({ ...trade(5), id: "L" });
   assert.equal(data.side, null);

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+
 from app.backtest.run_result import from_external_report, from_host_result, from_native_report
 from app.backtest.service import BacktestService
 from app.backtest.strategy.pine_engine import PineEngineProvider
@@ -109,7 +111,103 @@ def test_native_and_external_routes_serve_their_projections(native_runtime):
         external = client.get(f"/backtests/external/runs/{external_id}/run-result")
         unknown = client.get("/backtests/native/runs/no-such-run/run-result")
     assert native.status_code == external.status_code == 200
-    assert native.json() == from_native_report(runtime.native.get(native_id)["result"], interval="1m")
+    record = runtime.native.get(native_id)
+    assert native.json() == from_native_report(record["result"], interval="1m", commission=record["commission"])
+    assert all(row["fee"] == "0" for row in native.json()["fills"])
+    assert all(row["fees"] == "0" for row in native.json()["trades"])
+    assert all(Decimal(row["fees"]) > 0 for row in external.json()["trades"])
     assert external.json() == from_external_report(runtime.native.get(external_id)["result"], interval="1m")
     assert native.json()["authority"] == "SCRIPT" and external.json()["authority"] == "HOST"
     assert unknown.status_code >= 400
+
+
+@pytest.mark.parametrize(("kind", "expected"), [
+    ("percent", ["0.0105", "0.0315", "0.0175"]),
+    ("cash_per_contract", ["0.07", "0.21", "0.14"]),
+    ("cash_per_order", ["0.04375", "0.04725", "0.049"]),
+])
+def test_native_trade_fees_match_the_engines_own_commission_series(kind, expected):
+    from app.backtest.run_result import from_native_record
+    from tests.test_native_strategy_plugins import run
+
+    # Only the test asks the broker for its own per-trade values as an oracle.
+    source = f"""//@version=6
+strategy("Costs", initial_capital=10000, pyramiding=3, commission_type=strategy.commission.{kind}, commission_value=0.035)
+if bar_index == 0
+    strategy.entry("L", strategy.long, qty=4)
+if bar_index == 2
+    strategy.close("L", qty=1)
+if bar_index == 3
+    strategy.entry("S", strategy.short, qty=2)
+if bar_index == 5
+    strategy.close("S")
+plot(strategy.closedtrades.commission(strategy.closedtrades - 1))
+"""
+    report = run("pine", source)
+    result = from_native_record({"execution_mode": "NATIVE", "state": "COMPLETED",
+                                 "result": report, "config": {"source": source, "interval": "1m"}})
+    assert [row["fees"] for row in result["trades"]] == expected
+    for row, broker in zip(result["trades"], report["trades"], strict=True):
+        actual = report["graphics"][0]["values"][broker["exitBarIndex"]]
+        assert float(row["fees"]) == pytest.approx(actual, rel=1e-12)
+        assert Decimal(row["fees"]) == Decimal(row["entry_fee"]) + Decimal(row["exit_fee"])
+        assert Decimal(row["net_pnl"]) == Decimal(str(broker["profit"]))
+    assert sum(Decimal(f["fee"]) for f in result["fills"]) == sum(map(Decimal, expected))
+
+
+@pytest.mark.parametrize("exit_order", ["strategy.close_all()", 'strategy.close("L")', 'strategy.exit("X", "L", stop=7)'])
+def test_native_single_order_closing_multiple_lots_charges_once(exit_order):
+    from app.backtest.run_result import from_native_record
+    from tests.test_native_strategy_plugins import run
+
+    source = f"""//@version=6
+strategy("Multiple entries", pyramiding=3, commission_type=strategy.commission.cash_per_order, commission_value=1)
+if bar_index == 0 or bar_index == 1
+    strategy.entry("L", strategy.long, qty=2)
+if close < 9
+    {exit_order}
+plot(strategy.closedtrades.commission(strategy.closedtrades - 1))
+"""
+    broker = run("pine", source)
+    result = from_native_record({"execution_mode": "NATIVE", "state": "COMPLETED",
+                                 "result": broker, "config": {"source": source, "interval": "1m"}})
+    assert [row["fees"] for row in result["trades"]] == ["1.5", "1.5"]
+    assert broker["graphics"][0]["values"][-1] == 1.5
+    assert sum(Decimal(row["fee"]) for row in result["fills"]) == 3
+    assert result["fills"][-1]["side"] == "SELL"
+    assert result["fills"][-1]["time_ms"] == result["trades"][-1]["exit_time_ms"]
+
+
+def test_native_commission_survives_history_without_changing_report_hash(native_runtime):
+    from app.backtest.native_checkpoint import checkpoint_digest
+    from app.backtest.run_result import from_native_record
+    from tests.test_native_backtests import terminal
+
+    runtime, request = native_runtime
+    source = request["source"].replace("initial_capital=10000", "initial_capital=10000, commission_value=0.035")
+    native = runtime.native
+    run_id = native.create({**request, "source": source}, "history-cost")["run_id"]
+    saved = terminal(native, run_id, timeout=90)
+    assert saved["state"] == "COMPLETED", saved.get("error")
+    result = from_native_record(saved)
+    costs = saved["commission"]
+    assert costs["rate"] == "0.035"
+    assert result["open_position"] is not None
+    assert Decimal(costs["total"]) > Decimal(costs["closed_total"]) > 0
+    assert Decimal(costs["total"]) == sum(Decimal(row["fee"]) for row in result["fills"])
+    assert Decimal(costs["closed_total"]) == sum(Decimal(row["fees"]) for row in result["trades"])
+    assert "commission" not in native.status_summary(run_id)
+    assert "commission" not in native._replay_origin(run_id)
+    original = saved["result"]
+    assert checkpoint_digest({k: v for k, v in original.items() if k != "report_hash"}) == original["report_hash"]
+
+    # An older saved run can be read but must not be rewritten on open.
+    with native.lock:
+        native.db.execute("UPDATE runs SET record=json_remove(record,'$.commission') WHERE id=?", (run_id,))
+        native.db.commit()
+    legacy = native.get(run_id)
+    assert legacy["result"] == original
+    assert legacy["commission"] == costs
+    assert from_native_record(legacy) == result
+    with native.lock:
+        assert native.db.execute("SELECT json_type(record,'$.commission') FROM runs WHERE id=?", (run_id,)).fetchone()[0] is None
