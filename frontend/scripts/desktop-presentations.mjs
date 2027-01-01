@@ -21,10 +21,15 @@ function sampleFlags(element) {
       if (!gold(i) || !gold(i - d * 4) || !gold(i + d * 4)
         || !gold(i - d * width * 4) || !gold(i + d * width * 4)) continue;
       const px = rect.x + (x + 0.5) * rect.width / width, py = rect.y + (y + 0.5) * rect.height / height;
-      if (!found.some(p => Math.abs(px - p.x) < 14 && Math.abs(py - p.y) < 14)) found.push({ x: px, y: py });
+      const square = found.find(p => Math.abs(px - p.left) < 14 && Math.abs(py - p.top) < 14);
+      if (!square) found.push({ left: px, top: py, right: px, bottom: py });
+      else {
+        square.right = Math.max(square.right, px);
+        square.bottom = Math.max(square.bottom, py);
+      }
     }
   }
-  return found.sort((a, b) => a.x - b.x);
+  return found.map(p => ({ x: (p.left + p.right) / 2, y: (p.top + p.bottom) / 2 })).sort((a, b) => a.x - b.x);
 }
 
 export async function exercisePresentations({
@@ -183,10 +188,25 @@ export async function exercisePresentations({
   await painted();
   await page.mouse.move(2, 2);
   await painted();
-  const flags = await chart.evaluate(sampleFlags);
-  report.drawn = flags.length;
+  const beforeCapture = await chart.evaluate(sampleFlags);
   await capture(chart, "markers");
+  // Wheel input, chart autoscaling and a locator screenshot can all move
+  // the canvas. Use stable post-capture centers, not a previously read edge.
+  let flags = await chart.evaluate(sampleFlags);
+  const deadline = performance.now() + 5_000;
+  while (true) {
+    assert.ok(performance.now() < deadline, "Event drawings did not settle");
+    await painted();
+    const current = await chart.evaluate(sampleFlags);
+    if (JSON.stringify(current) === JSON.stringify(flags)) break;
+    flags = current;
+  }
+  report.drawn = flags.length;
   assert.equal(flags.length, 5, "Expected one square per published event and no withdrawn event");
+  report.markerMoved = beforeCapture.length !== flags.length || beforeCapture.some((p, i) =>
+    Math.abs(p.y - flags[i].y) > 1 || Math.abs(p.x - flags[i].x) > 1);
+  await page.mouse.move(flags[0].x, flags[0].y);
+  await painted();
   await page.mouse.click(flags[0].x, flags[0].y);
   await events().locator('[data-ext-event="activity"][data-selected="true"]').waitFor();
   await latest();

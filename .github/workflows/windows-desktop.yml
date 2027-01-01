@@ -172,6 +172,10 @@ jobs:
             --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
             --out "$RUNNER_TEMP/installed-extensions"
           cp "$RUNNER_TEMP/installed-extensions/report.json" ../output/windows-public-extensions.json
+          .desktop-runtime/runtime/python/python.exe -I -B -S ../backend/scripts/qualify_public_plugins.py > "$RUNNER_TEMP/plugin-contracts.json"
+          binary="$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe"
+          node scripts/desktop-extension-evidence.mjs ../output/windows-public-extensions.json \
+            "$binary" "$binary" "$RUNNER_TEMP/plugin-contracts.json" > ../output/windows-plugin-evidence.json
       - name: Uninstall silently and keep user data
         shell: pwsh
         run: |
@@ -227,6 +231,7 @@ jobs:
             output/windows-package-smoke/**
             output/windows-publisher-smoke.json
             output/windows-public-extensions.json
+            output/windows-plugin-evidence.json
             output/windows-zip-smoke/**
             output/windows-bundled-regression.xml
             frontend/desktop-dist/builder-debug.yml

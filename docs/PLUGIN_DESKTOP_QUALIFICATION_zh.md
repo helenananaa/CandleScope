@@ -32,3 +32,60 @@ Windows x64 打包版本的主窗口提供独立测试配置入口。点击后�
 | 停用和退出 | 从点击停用到移除活动入口并拒绝旧实例调用，从正常退出到自有工作进程退出 | 停用 ≤ 12 秒，退出 ≤ 30 秒，最终无遗留工作进程 |
 
 预算是回归检查，不能据此推断长期运行稳定性、所有插件并发性能或任意机器的响应时间。
+
+## 复测方式
+
+[可移植探针](../backend/scripts/qualify_public_plugins.py)在 [契约工作流](../.github/workflows/unified-plugin-contract.yml) 的各个系统分别运行。[Windows 打包工作流](../.github/workflows/windows-desktop.yml)在 PR 或手工触发时，继续使用已有的临时安装路径和卸载后数据保留检查。用 `--installed-extensions` 运行相同版本的全新配置、重启和恢复测试，每次启动都校验 NSIS 留下的路径及版本凭据。这一结果只能记录为同版本安装检查。
+
+跨构建验收使用 [桌面驱动](../frontend/scripts/desktop-publisher-smoke.mjs) 的 `--extensions --upgrade-from`，要求两份程序的应用归档摘要不同。以下命令在仓库根目录执行。将 `$python` 指向本项目 Python，`$driver` 指向已安装的 playwright-core 模块目录，`$app` 与 `$old` 指向当前及上一份可信的 Windows x64 桌面程序，`$temp` 指向本次测试独有的空临时目录。
+
+```powershell
+& $python -I -B -S backend/scripts/qualify_public_plugins.py | Set-Content "$temp/portable.json" -Encoding utf8
+node frontend/scripts/desktop-publisher-smoke.mjs --extensions --upgrade-from $old --executable $app --python $python --playwright-module $driver --out "$temp/desktop"
+node frontend/scripts/desktop-extension-evidence.mjs "$temp/desktop/report.json" $app $old "$temp/portable.json"
+```
+
+每条命令都应成功。测试创建一次性作者、签名包和独立数据目录。授权由实际插件中心完成。测量使用隔离配置内已有的管理会话读取受限结果，不把令牌写入报告。程序正常退出后检查工作进程和本次授权。不要向他人提供整个临时目录。只保留去除本机路径的报告、演示包及其校验信息。
+
+[证据校验器](../frontend/scripts/desktop-extension-evidence.mjs)可以继续接收其他平台生成的契约 JSON。它重算分位数和预算，对比两份桌面程序、当前宿主、市场公钥列表、SDK 源码及样例清单。检查安装模式时两次传入同一个安装路径。只要包内代码不匹配、用临时市场替换交付策略、混用不同 SDK 或缺少步骤就不接受。报告用于复核本机试验的内部一致性，不提供第三方签名背书，也不会修改发布设置。
+
+## 本次验收结果
+
+2027-01-01，Windows 11 26H2 x64，Electron 43.3.0、Node 24.22.3、Python 3.12.16、Playwright Core 1.66.1。交付程序来自 `d0924d42ac0deb5240c838a1eb9add42f18823e1`。上一份 P8 程序来自 `8b7f13d3d21fb2dc0dc0918c3ed0d6088b411ad6`，两者的应用版本都是 1.2.0。本次跨构建验证覆盖运行数据和插件兼容，不涉及安装程序自动升级。
+
+| 系统与环境 | 证据 | 支持判断 |
+|---|---|---|
+| Windows x64，独立解包目录 | [首次打包实测](evidence/public-extensions-p14/staging-windows-x64.json)、[移动到交付目录后复测](evidence/public-extensions-p14/windows-x64.json)、[摘要](evidence/public-extensions-p14/summary.json) | 两次各 12 步通过。仅独立预览，Windows 主程序未做 Authenticode 签名 |
+| Windows x64，NSIS 正式安装 | 有带路径核验的安装版检查，未在本机执行安装或远端工作流 | 安装、卸载、跨版本升级仍需验证 |
+| Windows x64，源码与浏览器 | [跨阶段测试](../backend/tests/test_public_studies_browser.py)、[Windows 契约](evidence/public-extensions-p14/portable-windows.json) | AppContainer、受控数据通道、图表、试用市场、授权与撤销均有实测。没有连接实际第三方数据供应商验证其服务质量 |
+| Linux x86_64，WSL Ubuntu 22.04 | [Python 3.11.15](evidence/public-extensions-p14/portable-linux-311.json)、[Python 3.12.13](evidence/public-extensions-p14/portable-linux-312.json) 和 Node 24.22.1 | 23 个清单双向转换、10 个拒绝用例与 Windows 结果一致。桌面模块、字节码迁移和报告校验共 179 项通过。未运行 Linux 桌面，不启用受限插件进程 |
+| macOS，Intel 和 Apple 芯片 | 契约检查已接入工作流，本次没有对应实机报告 | 未验证。不以 Windows 或 Linux 的结论替代 |
+
+### 区间通道和分页实测
+
+两次均由正常窗口点击确认后启动另一个独立预览，另建 P8 配置生成旧 SDK 包、日历和已核验授权。升级后旧均线对 `[2, 6, 0, 8]` 的两期输出保持 `[null, 4, 3, 4]`，原审批收据与代次不变。日历面板保留，临时档案批准已失效。旧实例在新程序和安全模式都拒绝访问。停用后重新启动，通道仍为停用，健康包恢复，命令和订阅没有重放。
+
+| 观测项 | 首次独立目录 | 交付目录 |
+|---|---:|---:|
+| 全新普通配置启动到插件中心 | 18.714 秒 | 11.002 秒 |
+| 打开 P8 配置 | 16.021 秒 | 12.626 秒 |
+| 安全模式启动 | 12.220 秒 | 10.721 秒 |
+| 正常恢复启动 | 24.181 秒 | 20.570 秒 |
+| 旧均线 / 分页 / 通道首读 | 27 / 51 / 64 毫秒 | 16 / 119 / 58 毫秒 |
+| 120 次计算，p50 / p95 / 最慢 | 51 / 97 / 122 毫秒 | 48 / 110 / 176 毫秒 |
+| 渲染器已用 JS 堆变化 | +7.21 MiB | +18.54 MiB |
+| 持续计算前后 Python 进程，含后端 | 11 → 11 | 11 → 11 |
+| 停用至旧实例拒绝 | 884 毫秒 | 928 毫秒 |
+| 正常退出最慢一次 | 5.150 秒 | 5.656 秒 |
+
+120 次调用分别核对全部 512 根的中值、上下沿及两个突破方向。首次拉取 30 个观测用了 5 页，补齐含首尾的 9 天用了 2 页，过缓存期后追新用 1 页。每次停用后减少 2 个 Python 进程，结束时检查涉及的根进程和采样到的子进程均已退出，六个一次性签名包的系统授权均已清理。当前测量不覆盖内存长期趋势，不能用这批样本的堆变化估算全天占用。
+
+### 回归和已知限制
+
+- [旧功能兼容记录](evidence/public-extensions-p14/compatibility.json)列出本轮 59 步。P3 独立作者 13 步，P4 历史与策略 8 步，P5 面板和事件 9 步，P6 离线市场 9 步，P7 双语言扫描 8 步，P8 演练账户 12 步。P6 只在临时副本加入离线演示公钥，主程序及应用归档相同。6 个展示单元、8 次读取、0 次远程市场访问。P8 使用旧演示包，先取消再确认一笔合成交易，只产生一次演练成交。
+- 首轮 P5 自动点击未定位到事件。改为截图和缩放完成后重新测量方块中心，再移动指针并点击一次。连续两轮复测均显示 5 个标记，正确定位到第 2 版事件，清掉图层后为 0。两次都没有测到位置发生变化，初次未命中的具体原因未确定。
+- P12 实机首轮发现纯服务包缺少审核入口。已移除插件管理器的重复类型筛选，[浏览器回归](../frontend/src/test/__tests__/methodWorkspaces.browser.tsx)现在挂载完整插件管理器并从提供方撤销。实际桌面从缺少服务开始，逐项授权四个方法。每轮只执行 1 次用户命令、1 次订阅打开、1 次续期和 1 次关闭。临时共享授权没有跨重启恢复。
+- [三个离线调试场景](PLUGIN_DEVELOPMENT_LAB_zh.md)均从本机启动器首次执行并重放成功。受控 WSS 场景验证同根更新和最终收盘。分页与通道场景使用独立的合成输入。桌面启动日志另有 AscendEX 品种目录刷新失败。该交易所在线可用性未验证。
+- 后端选取 77 个文件，1,250 项通过，5 项因当前 Windows 用户不能创建符号链接而跳过。修正服务审核入口后使用交付目录的原生组件，9 个 Chrome 场景全部复测通过。前端功能测试 6,329 项通过、1 项 POSIX 测试跳过，独立性能测试通过。Windows 桌面模块 175 项通过、1 项 POSIX 测试跳过。SDK 470 项通过。两项 POSIX 检查均在 WSL 通过。测试组间有重叠，不累加。
+- 扩展检查还发现[回放数据库版本断言](../backend/tests/test_hybrid_market_extension.py)的三个参数用例失败，预期 25、实际 33。已在未加入 P9–P14 的 `0c10f9537c57e08229a614da285c8d7375804c93` 独立副本上复现。没有改动数据库迁移或放宽既有断言。
+- 本次未修改正式市场地址或生产信任根，未部署、推送或发布制品。报告校验器在原程序和交付副本上通过，换入旧程序、带测试市场公钥的副本、把解包结果改标为已经安装时均被拒绝。

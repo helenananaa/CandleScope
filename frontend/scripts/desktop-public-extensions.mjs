@@ -1,22 +1,11 @@
 /** P14. Exercise existing applications, never install or publish them. */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { cp, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { readReceipt } from "../desktop/update/windows.mjs";
+import { desktopIdentity, checkPerformance } from "./desktop-extension-evidence.mjs";
 import { awaitStopped, checkPreviewWindow, pythonTree } from "./desktop-extension-processes.mjs";
 import { channel, entry, movingAverage, paging, stale } from "./desktop-extension-reads.mjs";
-
-const digest = async file => createHash("sha256").update(await readFile(file)).digest("hex");
-async function identity(binary) {
-  const resources = path.join(path.dirname(binary), "resources");
-  return {
-    executable: await digest(binary),
-    application: await digest(path.join(resources, "app.asar")),
-    policy: await digest(path.join(resources, "backend", "app", "official-plugin-trust.json")),
-    runtime: await digest(path.join(resources, "python-runtime", "python", "python.exe")),
-  };
-}
 
 export async function exercisePublicExtensions({
   executable, previous, installedMode, output, report, testAuthors, stage, authorize, running, installed, cli, generate, launch, close, step, pass,
@@ -24,7 +13,7 @@ export async function exercisePublicExtensions({
   const previousSDK = path.join(path.dirname(previous), "resources", "packages", "candlescope-plugin-sdk", "src", "candlescope_plugin_sdk");
   Object.assign(report, { schema: "candlescope.public-plugins.desktop/1", arch: process.arch,
     distribution: installedMode ? "installed" : "unpacked", crossBuild: !installedMode,
-    binaries: await identity(executable), previous: await identity(previous), starts: [], exits: [], traffic: {
+    binaries: await desktopIdentity(executable), previous: await desktopIdentity(previous), starts: [], exits: [], traffic: {
       commands: 0, open: 0, next: 0, close: 0, query: 0,
     } });
   if (!installedMode) assert.notEqual(report.previous.application, report.binaries.application, "Use different desktop builds");
@@ -246,10 +235,6 @@ export async function exercisePublicExtensions({
   await finish();
   assert.equal(traffic.commands, 1);
   assert.equal(traffic.open, 1);
-  assert.ok([report.averageMs, report.previousAverageMs, report.recoveredAverageMs, report.paging.firstMs,
-    report.channel.firstMs, report.channel.maxMs].every(n => n <= 8_000));
-  assert.ok(report.channel.p95Ms <= 1_500 && report.disableMs <= 12_000);
-  assert.ok(report.channel.heapAfter - report.channel.heapBefore <= 64 * 1024 * 1024);
-  assert.ok(report.exits.every(e => e.elapsedMs <= 30_000));
+  checkPerformance(report);
   pass();
 }
