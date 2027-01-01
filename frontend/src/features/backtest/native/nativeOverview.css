@@ -1,0 +1,141 @@
+@layer features {
+.native-strategy-docked .native-dock-scroll:has(> .native-dock-report[data-view=overview]:not([hidden])) {
+  padding-bottom: 0;
+  overscroll-behavior: contain;
+  container: strategy-overview / size;
+}
+.native-strategy-docked .native-dock-report[data-view=overview]:not([hidden]),
+.native-report[data-overview=true] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+.native-report[data-view=trades] > .native-report-extra,
+.native-report-holder:not([hidden]) { display: contents; }
+.native-dock-report > [hidden] { display: none; }
+.native-overview-details {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(max-content, 1fr));
+  gap: var(--space-3);
+  padding-block: var(--space-3);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.native-overview-details span { display: block; color: var(--text-secondary); font-size: var(--font-size-xs); margin-bottom: var(--space-1); }
+.native-overview-details strong { font-size: var(--font-size-md); font-weight: 600; }
+.native-report-front {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.native-performance {
+  --performance-color: var(--text-up);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: var(--space-3) 0;
+}
+.native-performance[data-negative=true] { --performance-color: var(--text-down); }
+.native-report-front .native-performance { flex: 1 0 auto; margin: 0; }
+.native-performance-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0 var(--space-1);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.native-performance-heading > * { flex-shrink: 0; }
+.native-performance-heading > :first-child { margin-inline-end: auto; }
+.native-compare-controls { display: flex; align-items: center; gap: 2px; }
+.native-compare-controls .ui-icon-btn { width: 20px; }
+.native-performance-heading .native-benchmark-toggle { color: var(--text-secondary); }
+.native-performance-heading .native-benchmark-toggle[aria-pressed=true] { color: var(--text-accent); background: var(--surface-hover); }
+.native-benchmark-toggle i { width: 15px; border-top: 2px dashed currentColor; }
+.native-performance-plot { height: 205px; position: relative; }
+.native-report-front .native-performance-plot { height: auto; flex: 1 0 96px; }
+.native-performance-plot > svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: var(--performance-color);
+  cursor: crosshair;
+}
+.native-performance-plot > svg:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -1px; }
+.native-performance-plot > p { position: absolute; inset: 0; display: grid; place-items: center; }
+.native-performance-plot text { fill: var(--text-secondary); font: var(--font-size-xs) var(--font-sans); font-variant-numeric: tabular-nums; }
+.native-performance-plot .native-price-scale { fill: var(--text-muted); }
+.native-performance-plot .native-chart-last { fill: var(--surface-0); font-weight: 600; }
+.native-chart-grid { stroke: var(--border-subtle); stroke-dasharray: 3 4; }
+.native-performance-line, .native-benchmark-line { fill: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.native-performance-line { stroke-width: 1.65; stroke: currentColor; }
+.native-benchmark-line { stroke: var(--text-secondary); stroke-dasharray: 5 3; stroke-width: 1.3; }
+.native-chart-cursor { stroke: var(--text-secondary); stroke-dasharray: 3 3; }
+.native-performance-readout {
+  position: absolute;
+  top: var(--space-1);
+  pointer-events: none;
+  display: grid;
+  gap: 3px;
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-secondary);
+  font: var(--font-size-xs)/1.4 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: var(--surface-overlay);
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-md);
+}
+.native-performance-readout span { display: flex; justify-content: space-between; gap: var(--space-3); }
+.native-performance-readout strong { color: var(--text-primary); }
+.native-overview-stats {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr .9fr 1.1fr .9fr;
+  margin-top: 5px;
+  padding: var(--space-3) 0;
+  border-block: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.native-overview-stats > div { display: grid; padding-inline: var(--space-4); white-space: nowrap; }
+.native-overview-stats > div:first-child { padding-inline-start: 2px; }
+.native-overview-stats > div + div { border-inline-start: 1px solid var(--border-subtle); }
+.native-overview-stats span, .native-overview-stats small { font: var(--font-size-xs)/1.5 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.native-overview-stats strong { font-size: var(--font-size-xl); line-height: 1.45; font-weight: 600; }
+.native-overview-stats > div:first-child small { color: inherit; font-weight: 500; }
+.native-overview-foot {
+  display: flex;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  align-items: center;
+  padding: var(--space-1) 0;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  font-size: var(--font-size-xs);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.native-overview-foot > * { flex-shrink: 0; }
+.native-overview-foot span:first-of-type { margin-inline-start: auto; }
+.native-overview-foot > span + span { border-inline-start: 1px solid var(--border-subtle); padding-inline-start: var(--space-2); }
+@container strategy-overview (height < 310px) {
+  .native-overview-stats { padding: 5px 0; margin-top: 2px; }
+  .native-overview-stats strong { font-size: var(--font-size-lg); }
+  .native-performance-heading { padding-block: var(--space-1) 0; }
+  .native-overview-foot { padding: 1px 0; }
+  .native-report-front .native-performance-plot { flex-basis: 74px; }
+}
+@container strategy-overview (height < 216px) and (width > 800px) {
+  .native-overview-stats > div { display: flex; gap: var(--space-2); align-items: baseline; padding-inline: var(--space-2); }
+  .native-overview-stats strong { font-size: var(--font-size-md); }
+}
+@container strategy-overview (width < 920px) {
+  .native-overview-stats > div { padding-inline: var(--space-2); }
+}
+}

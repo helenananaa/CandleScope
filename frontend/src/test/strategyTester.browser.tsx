@@ -1,3 +1,5 @@
+import "../index.css";
+import { StrategyReportFixture } from "./StrategyReportFixture.js";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { t } from "../i18n/index.js";
@@ -7,6 +9,8 @@ import { PYTHON_SMA_SOURCE, type ChartStrategyRunRequest } from "../features/bac
 import { NativeReplayControls, type NativeReplayRecord } from "../features/backtest/native/NativeReplayControls.js";
 import NativeStrategyPanel from "../features/backtest/native/NativeStrategyPanel.js";
 import type { NativeRun } from "../features/backtest/native/nativeBacktestApi.js";
+import type { RunResult, RunResultTrade } from "../features/backtest/runResult/runResult.js";
+import { RunResultTradeList } from "../features/backtest/runResult/RunResultViews.js";
 import PythonStudioPanel from "../features/backtest/PythonStudioPanel.js";
 import { PYTHON_TEMPLATES, type PythonStudioApi } from "../features/backtest/pythonStudio.js";
 import type { StrategyDataManager } from "../features/market-data/manager/strategyDataManager.js";
@@ -159,9 +163,133 @@ export async function checkStrategyTester() {
       cellScope="pine-test" onClose={noop} nativeStrategies={{ activeId: "pine", items: [{ id: "pine", name: "Test",
         language: "pine", drafts: {}, runs: { [key]: "shown" }, runHistory: { [key]: ["original"] } }] }}
       continuousMarketWindow={partialMock<SeriesWindowView>({ subscribe: () => () => true, intervalSeconds: 60,
+        snapshot: () => [partialMock<KlineBar>({ time: epochSeconds(120), is_closed: true })],
         last: () => partialMock<KlineBar>({ time: epochSeconds(120), is_closed: true }) })} />));
     await settle(); await wait(150);
     if (JSON.stringify(rebuilds) !== JSON.stringify([["original", frozen.source, 179999]])) failures.push("Pine FOLLOW not restored");
+    const trades = Array.from({ length: 236 }, (_, i) => partialMock<RunResultTrade>({
+      id: `trade-${i + 1}`, side: "LONG", qty: "1", entry_time_ms: i * 60000, exit_time_ms: (i + 1) * 60000,
+      entry_price: "100", exit_price: i % 2 ? "102" : "99", net_pnl: i % 2 ? "2" : "-1", fees: null,
+    }));
+    const result = partialMock<RunResult>({ authority: "SCRIPT", interval: "1m", trades });
+    const showTrades = (height: number) => flushSync(() => root.render(
+      <div className="native-strategy-panel native-strategy-docked" style={{ height, width: 900 }}>
+        <div className="native-dock-scroll">
+          <div className="native-dock-report" data-view="trades">
+            <div className="chart-strategy-trade-report">
+              <div style={{ height: 90 }} />
+              <RunResultTradeList result={result} locale="en" onLocateTrade={noop} />
+            </div>
+          </div>
+        </div>
+      </div>));
+    showTrades(219);
+    await settle();
+    const viewport = host.querySelector<HTMLElement>(".chart-strategy-trade-viewport")!;
+    const report = host.querySelector<HTMLElement>(".chart-strategy-trade-report")!;
+    if (viewport.clientHeight < 38 || viewport.clientHeight >= 219 || report.scrollHeight > report.clientHeight) {
+      failures.push("trade grid escaped the dock");
+    }
+    const first = viewport.querySelector<HTMLElement>('[aria-rowindex="1"]');
+    if (first?.querySelector(".trade-review-number")?.textContent !== "236") failures.push("latest exit missing");
+    showTrades(286);
+    await settle();
+    first?.querySelector("button")?.click();
+    await settle();
+    if (first?.getAttribute("aria-expanded") !== "true" || !viewport.querySelector(".trade-legs")) failures.push("trade details unavailable");
+    const legs = viewport.querySelector(".trade-legs[data-compact=true] .trade-leg:last-child");
+    if (!legs || legs.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom + 1) failures.push("compact trade exit is cut off");
+    first?.querySelector("button")?.click();
+    await settle();
+    showTrades(1000);
+    await settle();
+    const rendered = viewport.querySelectorAll('[role="row"]');
+    if (rendered.length * 38 < viewport.clientHeight || rendered.length >= trades.length) failures.push("trade grid did not resize");
+    viewport.scrollTop = viewport.scrollHeight;
+    await settle();
+    const last = viewport.querySelector('[aria-rowindex="236"]');
+    if (!last || Math.abs(last.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom) > 3) {
+      failures.push("last trade not visible at the bottom of the dock " +
+        JSON.stringify({ width: viewport.clientWidth, height: viewport.clientHeight, scrollWidth: viewport.scrollWidth,
+          scrollHeight: viewport.scrollHeight, scrollTop: viewport.scrollTop, bottom: viewport.getBoundingClientRect().bottom,
+          last: last?.getBoundingClientRect().bottom, lastIndex: viewport.querySelector('[role="row"]:last-child')?.getAttribute("aria-rowindex") }));
+    }
+    if (last?.querySelector(".trade-review-number")?.textContent !== "1") failures.push("original trade number changed");
+    last?.querySelector("button")?.click();
+    await settle();
+    const detail = viewport.querySelector(".trade-legs");
+    if (!detail || detail.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom + 1) failures.push("last trade details clipped");
+    button(t("strategyPanel.win")).click();
+    await settle();
+    if (viewport.scrollTop > 1 || viewport.getAttribute("aria-rowcount") !== "118" || viewport.querySelector(".trade-legs")) failures.push("filter did not reset scroll and expansion");
+    viewport.querySelector<HTMLButtonElement>('[aria-sort="descending"] button')?.click();
+    await settle();
+    if (viewport.querySelector(".trade-review-number")?.textContent !== "2") failures.push("ascending exit sort lost the trade number");
+    viewport.querySelector<HTMLElement>('[aria-rowindex="1"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await settle();
+    if (viewport.querySelector('[aria-selected="true"]')?.getAttribute("aria-rowindex") !== "118") failures.push("End did not reveal filtered last trade");
+    const jan = Date.UTC(2027, 0, 1);
+    const example = partialMock<RunResult>({ ...result, fills: [], equity: [1000, 1100, 900, 990, 1100, 1080]
+      .map((value, i) => ({ time_ms: jan + (i - 3) * 60000, bar_time_ms: null, equity: String(value) })),
+      trades: [0, 1, 2, 3].map(i => ({ ...trades[i]!, entry_time_ms: jan + (i - 3) * 60000,
+        exit_time_ms: jan + (i - 2) * 60000, side: i % 2 === 0 ? "SHORT" as const : "LONG" as const })) });
+    const showAnalysis = (width: number, height: number, id = "run") => flushSync(() => root.render(
+      <StrategyReportFixture id={id} result={example} width={width} height={height} />));
+    const click = async (selector: string) => {
+      const control = host.querySelector<HTMLButtonElement>(selector);
+      if (!control || control.disabled) throw new Error("Report control missing or disabled " + selector);
+      control.click();
+      await settle();
+    };
+    showAnalysis(860, 347); await settle();
+    await click(".performance-link");
+    for (const selector of [".strategy-performance", ".performance-header", ".performance-comparison", ".performance-view"]) {
+      const panel = host.querySelector<HTMLElement>(selector)!;
+      if (!panel.clientHeight || panel.scrollWidth > panel.clientWidth + 1 || panel.scrollHeight > panel.clientHeight + 1) {
+        failures.push(`Report exceeds normal dock ${selector} ${panel.clientWidth}×${panel.clientHeight} / ${panel.scrollWidth}×${panel.scrollHeight}`);
+      }
+    }
+    showAnalysis(850, 214); await settle();
+    if (host.querySelector<HTMLElement>(".performance-comparison")!.scrollHeight <= 214) failures.push("compact table did not scroll");
+    const compactMonths = host.querySelector<HTMLElement>(".performance-view")!;
+    if (compactMonths.scrollHeight > compactMonths.clientHeight + 1) failures.push("compact months clipped the inspection link");
+    showAnalysis(625, 260); await settle();
+    const stage = host.querySelector<HTMLElement>(".performance-stage")!;
+    if (stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight <= stage.clientHeight) failures.push("narrow report layout");
+    showAnalysis(860, 347); await settle();
+    await click(".performance-year .ui-icon-btn");
+    await click(".performance-year .ui-segmented button:last-child");
+    for (const refresh of ["pending", "ready"] as const) {
+      flushSync(() => root.render(<StrategyReportFixture id="run" refresh={refresh} result={example} width={860} height={347} />));
+      await settle();
+    }
+    if (host.querySelector(".performance-year strong")?.textContent !== "2026") failures.push("live handoff closed the analysis");
+    await click(".performance-readout button");
+    const subset = host.querySelector<HTMLElement>(".trade-review")!;
+    if (subset.dataset.tradeCount !== "2" || !subset.querySelector(".performance-slice")?.textContent?.includes("UTC")
+        || subset.querySelector(".trade-review-number")?.textContent !== "2") failures.push("monthly range changed exit times or IDs");
+    await click(".performance-slice button");
+    if (host.querySelector(".performance-year strong")?.textContent !== "2026"
+        || host.querySelector(".performance-month[aria-pressed=true] b")?.textContent?.includes("%")) failures.push("lost month or unit");
+    await click(".performance-comparison thead th:last-child button");
+    await click(".performance-tabs [data-value=distribution]");
+    await click(".performance-readout button");
+    if (host.querySelector<HTMLElement>(".trade-review")?.dataset.tradeCount !== "2"
+        || host.querySelector(".trade-review-number")?.textContent !== "3") failures.push("bin did not filter short trades");
+    await click(".performance-slice button");
+    await click(".performance-tabs [data-value=drawdowns]");
+    if (!host.querySelector(".performance-risk svg")) failures.push("drawdown curve missing");
+    await click(".performance-comparison tbody tr:nth-child(9) button");
+    if (!host.querySelector(".trade-legs") || host.querySelector(".trade-review-number")?.textContent !== "2") failures.push("best trade was not expanded");
+    await click(".performance-slice button:last-child");
+    if (host.querySelector<HTMLElement>(".trade-review")?.dataset.tradeCount !== "4") failures.push("clear analysis filter");
+    flushSync(() => root.render(null));
+    showAnalysis(850, 214); await settle();
+    await click(".performance-link");
+    await click(".performance-comparison tbody tr:nth-child(5) button:last-child");
+    if (!host.querySelector(".performance-slice")) failures.push("missing direction filter");
+    showAnalysis(850, 214, "another"); await settle();
+    if (host.querySelector(".performance-slice")) failures.push("filter leaked into another report");
     if (failures.length) throw new Error(failures.join(", "));
   } finally {
     flushSync(() => root.unmount());

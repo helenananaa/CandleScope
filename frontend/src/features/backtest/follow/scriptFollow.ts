@@ -6,7 +6,8 @@
  * FIXED run covers the latest prefix and replaces the shown result when it completes.
  * Each FOLLOW result is therefore exactly the FIXED run of the same input (§3.4).
  *
- * Limits (O2, confirmed 2026-11-27): a rebuild starts from at most the latest 5,000 bars;
+ * Legacy rolling runs start from at most the latest 5,000 bars. Loaded chart runs
+ * instead use the store's exact bounds, subject to the server's physical row limit.
  * one rebuild at a time, later closes folded into one more; identical inputs reuse their
  * run (the idempotency key is the input's hash).
  *
@@ -15,6 +16,7 @@
  * one and only the new bars execute. The window then grows to at most twice the budget
  * and starts again from the latest 5,000 bars, one full rebuild per 5,000 closes.
  */
+import { nextIntervalTime } from "../../../utils/intervalTimeline.js";
 import type { SeriesWindowView } from "../../market-data/window/seriesWindowView.js";
 import { INTERVAL_UNIT_SECONDS, parseIntervalParts } from "../../../utils/intervals.js";
 
@@ -24,6 +26,18 @@ export interface FollowRange {
   start_time_ms: number;
   /** Inclusive: the last closed bar's close, as chart-context ranges are. */
   end_time_ms: number;
+}
+
+/** The chart store caches its snapshot. Only inspect the edges, never the visible viewport. */
+export function loadedChartRange(window: Pick<SeriesWindowView, "snapshot"> | null, interval: string): FollowRange | null {
+  const bars = window?.snapshot();
+  const first = bars?.[0];
+  const last = bars?.at(-1);
+  const closed = last?.is_closed === false ? bars?.at(-2) : last;
+  if (!first || !closed?.is_closed) return null;
+  const next = nextIntervalTime(interval, closed.time);
+  if (next == null || next <= first.time) return null;
+  return { start_time_ms: first.time * 1000, end_time_ms: next * 1000 - 1 };
 }
 
 /** A fixed-length signal interval in ms; null for calendar intervals (weeks, months), which FOLLOW does not cover. */
@@ -80,6 +94,8 @@ export interface ScriptFollowBase<Run> {
   /** The end the shown result covers (inclusive). */
   coveredEndMs: number;
   intervalMs: number;
+  /** Track both edges of the chart store instead of a rolling live prefix. */
+  loadedRange?: boolean;
   /** One FIXED run over `range` with the base's inputs, followed to its end; null when the data is not ready. */
   rebuild(range: FollowRange, signal: AbortSignal): Promise<Run | null>;
   /** Whether the engine can extend this rebuild with the next bars (B-157a); then the next one keeps its start. */
@@ -87,11 +103,12 @@ export interface ScriptFollowBase<Run> {
 }
 
 /**
- * One cell's FOLLOW loop: rebuild when a newer bar has closed than the shown result covers.
+ * One cell's FOLLOW loop: rebuild on a new close or a changed loaded window.
  * At most one rebuild runs; closes during it are folded into a single next rebuild.
  */
 export class ScriptFollowController<Run> {
   private base: ScriptFollowBase<Run> | null = null;
+  private loaded: FollowRange | null = null;
   private closedOpenMs: number | null = null;
   /** The last rebuild's start while its engine session can be extended. */
   private keptStartMs: number | null = null;
@@ -112,10 +129,15 @@ export class ScriptFollowController<Run> {
     this.check();
   }
 
+  setLoadedRange(range: FollowRange | null): void {
+    this.loaded = range;
+    if (this.base?.loadedRange) this.check();
+  }
+
   /** The chart's newest closed bar. */
   setClosedBar(openMs: number | null): void {
     this.closedOpenMs = openMs;
-    this.check();
+    if (!this.base?.loadedRange) this.check();
   }
 
   get busy(): boolean { return this.running !== null; }
@@ -138,20 +160,26 @@ export class ScriptFollowController<Run> {
 
   private check(): void {
     const base = this.base, closed = this.closedOpenMs;
-    if (this.disposed || !base || closed === null || closed + base.intervalMs - 1 <= base.coveredEndMs) return;
+    if (this.disposed || !base) return;
+    const range = base.loadedRange ? this.loaded
+      : closed === null || closed + base.intervalMs - 1 <= base.coveredEndMs ? null
+        : followRange(base.startMs, closed, base.intervalMs, SCRIPT_FOLLOW_BAR_BUDGET, this.keptStartMs);
+    if (!range || (range.start_time_ms === base.startMs && range.end_time_ms === base.coveredEndMs)) return;
     if (this.running) { this.again = true; return; }
     const controller = new AbortController();
     this.running = controller;
-    const range = followRange(base.startMs, closed, base.intervalMs, SCRIPT_FOLLOW_BAR_BUDGET, this.keptStartMs);
+    const current = () => !controller.signal.aborted && this.base === base && (!base.loadedRange
+      || (this.loaded?.start_time_ms === range.start_time_ms && this.loaded.end_time_ms === range.end_time_ms));
     void base.rebuild(range, controller.signal).then((run) => {
-      if (controller.signal.aborted || this.base !== base) return;
+      if (!current()) return;
       if (run !== null) {
+        if (base.loadedRange) base.startMs = range.start_time_ms;
         base.coveredEndMs = range.end_time_ms;
         this.keptStartMs = base.extendable?.(run) ? range.start_time_ms : null;
         this.onRun(run, range);
       }
     }, (failure: unknown) => {
-      if (!controller.signal.aborted) this.onError(failure);
+      if (current()) this.onError(failure);
     }).finally(() => {
       if (this.running !== controller) return;
       this.running = null;

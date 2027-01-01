@@ -13,14 +13,30 @@ import { NativeReplayControls, type NativeReplayRecord } from "./NativeReplayCon
 import { NativeDrawingScene } from "./NativeDrawingScene.js";
 import { NativeSeriesScene } from "./NativeSeriesScene.js";
 
-import { reportAnalytics, reportTrade, formatReportPercent } from "./nativeReportAnalytics.js";
+import { finishedAnalytics, reportTrade, reportInitialCapital, formatReportPercent } from "./nativeReportAnalytics.js";
 import { fillBarLookup } from "./nativeReportTimeline.js";
+import { StrategyPerformance, BackToOverview } from "../runResult/StrategyPerformance.js";
+import type { ReportNavigation } from "../runResult/useReportNavigation.js";
+import { readSma } from "./nativeQuickSettings.js";
+import { StrategyOverview, OverviewDetails } from "../runResult/StrategyOverview.js";
+import type { RunResult } from "../runResult/runResult.js";
 import { NativePerformanceChart } from "./NativePerformanceChart.js";
 import BacktestSuspensions from "../BacktestSuspensions.js";
 import { NativeCostSensitivity } from "./NativeCostSensitivity.js";
 import { researchFidelityLabel } from "../research/researchLabels.js";
 import { ContractPriceNotice } from "../../symbol-search/ContractPriceBadge.js";
 import { nativeReportMarket } from "./nativeReportMarket.js";
+
+/** The broker records failed attempts as diagnostics, not as orders.
+ * A run can have both fills and rejections, so never infer a signal total. */
+export function NativeMarginNotice({ run }: { run: NativeRun }) {
+  const diagnostics = run.result?.diagnostics;
+  const count = useMemo(() => diagnostics?.reduce<number>((total, item) =>
+    item && typeof item === "object" && "code" in item && item.code === "E_STRATEGY_MARGIN"
+      ? total + 1 : total, 0) ?? 0, [diagnostics]);
+  if (!count || run.execution_mode === "CANDLESCOPE") return null;
+  return <InlineAlert tone="warning">{t("native.marginRejections", { count })}</InlineAlert>;
+}
 
 interface NativeMarker { time: number; value: number; kind: "entry" | "exit" | "fill" }
 const NO_MARKERS: NativeMarker[] = [];
@@ -79,24 +95,52 @@ export function NativeCurve({ points, title, markers = NO_MARKERS, onLocate }: {
     </svg></figure>;
 }
 
-export function NativeStrategyReport({ run, onLocate, onReviewTrade, active = true, view = "all", stale = false }: { stale?: boolean; active?: boolean; onReviewTrade?: ((trade: StrategyTradeFocus | null) => void) | undefined; view?: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined }) {
+function RawOutput({ run }: { run: NativeRun }) {
+  const [open, setOpen] = useState(false);
+  // Stringifying an entire script output can dwarf the rest of the report.
+  const content = useMemo(() => open ? JSON.stringify(run.result?.raw_output, null, 2) : null, [open, run.result]);
+  return <Disclosure className="native-report-disclosure" open={open} onToggle={setOpen}
+    summary={t(run.execution_mode === "CANDLESCOPE" ? "native.external.raw" : "native.raw")}>
+    {open && <pre className="native-source">{content}</pre>}
+  </Disclosure>;
+}
+
+interface DockReportProps {
+  navigation?: ReportNavigation | undefined;
+  shared?: RunResult | undefined;
+}
+
+export function NativeStrategyReport({ run, navigation, shared, position, onLocate, onReviewTrade, active = true, view = "all", stale = false }: DockReportProps & { position?: RunResult["open_position"] | undefined; stale?: boolean; active?: boolean; onReviewTrade?: ((trade: StrategyTradeFocus | null) => void) | undefined; view?: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined }) {
   const [replay, setReplay] = useState<NativeReplayRecord | null>(null);
-  const [replayView, setReplayView] = useState(!run.result);
+  const [localReplay, setLocalReplay] = useState(!run.result);
+  const replayView = navigation ? navigation.screen === "replay" : localReplay;
+  const setReplayView = (enabled: boolean) => navigation ? navigation.open(enabled ? "replay" : "overview") : setLocalReplay(enabled);
   const canReplay = run.execution_mode !== "CANDLESCOPE" || run.replay_contract === "candlescope.external-replay/1";
   const controlId = useId();
   useControlCommands(() => ({ id: `native-report-view:${controlId}`, title: "Native report mode", context: () => ({ runId: run.run_id, replayView, active }), snapshot: () => ({ runId: run.run_id, replayView, active, executionMode: run.execution_mode }), commands: [
     command("replayView", "Switch between analysis and native incremental replay.", object({ enabled: bool }), ({ enabled }) => setReplayView(enabled), { available: () => active && canReplay }),
   ] }));
+  const overview = view === "overview" && !replayView && !!run.result;
+  const replayButton = canReplay && <Button size="sm" variant="ghost" aria-pressed={replayView} onClick={() => setReplayView(!replayView)}>{t(replayView ? "report.analysis" : "report.replay")}</Button>;
   return <>
     {stale && <InlineAlert tone="warning" title={t("chartTester.result.stale")}>{t("chartTester.result.staleGuidanceTitle")}</InlineAlert>}
-    {canReplay && <div className="native-report-view-switch"><Button size="sm" variant="ghost" aria-pressed={replayView} onClick={() => setReplayView(!replayView)}>{t(replayView ? "report.analysis" : "report.replay")}</Button>{replayView && <span>{t(run.execution_mode === "CANDLESCOPE" ? "report.replay" : "native.replay.title")}</span>}</div>}
-    <NativeResultBody key={`${replayView ? replay?.replay_id ?? "replay" : "analysis"}:${run.run_id}`} run={replayView ? { ...run, result: replay?.result ?? null } : run} onLocate={stale ? undefined : onLocate} view={view} onReviewTrade={stale ? undefined : onReviewTrade} active={active && !stale}
+    {canReplay && !overview && <div className="native-report-view-switch">{replayButton}{replayView && <span>{t(run.execution_mode === "CANDLESCOPE" ? "report.replay" : "native.replay.title")}</span>}</div>}
+    <NativeResultBody navigation={navigation} shared={shared} overview={overview} replayButton={replayButton} position={position} key={`${replayView ? replay?.replay_id ?? "replay" : "analysis"}:${run.run_id}`} run={replayView ? { ...run, result: replay?.result ?? null } : run} onLocate={stale ? undefined : onLocate} view={view} onReviewTrade={stale ? undefined : onReviewTrade} active={active && !stale}
       controls={replayView && canReplay ? <NativeReplayControls runId={run.run_id} replay={replay} onChange={setReplay} hostAccount={run.execution_mode === "CANDLESCOPE"} /> : null}
       exportUrl={replayView && replay ? nativeExportUrl(run.run_id).replace(`/runs/${run.run_id}/`, `/replays/${replay.replay_id}/`) : nativeExportUrl(run.run_id, run.execution_mode)} /></>
 }
 
-function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTrade, active }: { active: boolean; onReviewTrade: ((trade: StrategyTradeFocus | null) => void) | undefined; controls: ReactNode; view: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined; exportUrl: string }) {
+function NativeResultBody({ run, navigation, shared, onLocate, exportUrl, view, controls, onReviewTrade, active, overview, replayButton, position }: DockReportProps & { overview: boolean; replayButton: ReactNode; position: RunResult["open_position"] | undefined; active: boolean; onReviewTrade: ((trade: StrategyTradeFocus | null) => void) | undefined; controls: ReactNode; view: "all" | "overview" | "trades"; run: NativeRun; onLocate?: ((time: number) => void) | undefined; exportUrl: string }) {
   const locale = useLocale();
+  const [localDetails, setDetails] = useState(false);
+  const details = navigation ? navigation.screen === "diagnostics" : localDetails;
+  const detailArea = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!localDetails) return;
+    const target = detailArea.current;
+    const panel = target?.closest(".native-dock-scroll");
+    if (panel && target) panel.scrollTop += target.getBoundingClientRect().top - panel.getBoundingClientRect().top - 36;
+  }, [localDetails]);
   const [section, setSection] = useState<"trades" | "orders" | "closed_trades">("trades");
   const [positions, setPositions] = useState<Record<typeof section, { page: number; selectedIndex: number | null }>>({
     trades: { page: 0, selectedIndex: null }, orders: { page: 0, selectedIndex: null }, closed_trades: { page: 0, selectedIndex: null },
@@ -141,6 +185,8 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     ] }));
   const model = useMemo(() => {
     if (!result) return null;
+    const analytics = finishedAnalytics(result, run.execution_mode === "CANDLESCOPE");
+    if (overview && !details) return { analytics, markers: [], graphics: [], prices: [] };
     const findBar = run.execution_mode === "CANDLESCOPE" ? fillBarLookup(result.bars) : null;
     const markers = result.trades.flatMap((trade): NativeMarker[] => {
       if (run.execution_mode === "CANDLESCOPE") {
@@ -160,9 +206,9 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
         : data ? data.map((value: { time: number; value?: number }) => ({ time: value.time, value: value.value ?? null })) : [];
       return { title: String(plot.title ?? plot.name ?? `Plot ${index + 1}`), points };
     });
-    return { analytics: reportAnalytics(result, run.execution_mode === "CANDLESCOPE"), markers, graphics,
+    return { analytics, markers, graphics,
       prices: result.bars.map(bar => ({ time: bar.time, value: bar.close })) };
-  }, [result, run.execution_mode]);
+  }, [result, run.execution_mode, overview, details]);
   const grouped = section === "closed_trades" || (section === "trades" && run.execution_mode !== "CANDLESCOPE");
   const rows = result?.[section] ?? NO_ROWS;
   const columns = useMemo(() => {
@@ -176,6 +222,11 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     <p className="native-report-caption" role="status">{t("native.replay.empty")}</p>
   </section>;
   const { analytics, markers, graphics, prices } = model;
+  const sma = run.config && readSma(run.config.source);
+  const initial = reportInitialCapital(run);
+  const meta = run.config?.context?.metadata;
+  const currency = (run.execution_mode === "CANDLESCOPE" || sma) && meta && typeof meta === "object"
+    && "currency" in meta && typeof meta.currency === "string" ? meta.currency : undefined;
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 });
   const display = (value: number | null) => value == null ? "—" : value === Infinity ? "∞" : number.format(value);
   const percent = (value: number | null) => formatReportPercent(value, locale);
@@ -199,13 +250,32 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     if (typeof value === "number") return new Intl.NumberFormat(locale, { maximumFractionDigits: 8 }).format(value);
     return typeof value === "object" ? JSON.stringify(value) : String(value);
   };
-  return <section className="native-report" data-view={view}>
-    <div className="native-report-context"><span>{run.config?.context?.symbol ?? "—"} · {run.config?.interval ?? run.config?.context?.timeframe ?? "—"}</span><span>{t("report.range")} · {analytics.equity.length ? `${new Date(analytics.equity[0]!.time * 1000).toLocaleDateString(locale)} — ${new Date(analytics.equity.at(-1)!.time * 1000).toLocaleDateString(locale)}` : "—"}</span><span>{t("report.sample")} · {display(analytics.baseline)}</span></div>
+  const context = <div className="native-report-context"><span>{run.config?.context?.symbol ?? "—"} · {run.config?.interval ?? run.config?.context?.timeframe ?? "—"}</span><span>{t("report.range")} · {analytics.equity.length ? `${new Date(analytics.equity[0]!.time * 1000).toLocaleDateString(locale)} — ${new Date(analytics.equity.at(-1)!.time * 1000).toLocaleDateString(locale)}` : "—"}</span><span>{t("report.sample")} · {display(analytics.baseline)}</span></div>;
+  return <section className="native-report" data-view={view} data-overview={overview}>
+    {!overview && context}
     <ContractPriceNotice market={nativeReportMarket(run)} />
+    <NativeMarginNotice run={run} />
     {controls && <div className="native-report-toolbar">{controls}</div>}
     {result.account_model === "SPOT_CASH_V1" && <p className="native-report-caption">{t("ux.spotCashHint")}</p>}
 
+    {overview && <>
+      <BacktestSuspensions suspensions={run.suspensions} />
+      {navigation?.screen === "performance"
+        ? <StrategyPerformance nav={navigation} result={shared} initial={initial} currency={currency} symbol={run.config?.context?.symbol} />
+        : navigation && details
+          ? <div className="performance-return"><BackToOverview nav={navigation} /><strong>{t("strategyDock.diagnostics")}</strong></div>
+          : <StrategyOverview data={analytics} position={position} initial={initial}
+            onPerformance={shared && navigation ? () => navigation.open("performance") : undefined}
+            action={!navigation && <>{replayButton}<Button size="sm" variant="ghost" aria-expanded={details}
+              onClick={() => setDetails(!details)}>{t("strategyDock.diagnostics")}</Button></>} />}
+    </>}
+    {(!navigation || !overview || details) && <div className="native-report-extra" ref={detailArea} hidden={overview && !details}>
+    {overview && <>
+      {context}
+      <OverviewDetails data={analytics} />
+    </>}
     <div hidden={view === "trades"}>
+    {!overview && <>
     <div className="native-report-metrics">
       <div><span>{t("report.change")}</span><strong className={analytics.equityChange == null ? undefined : analytics.equityChange < 0 ? "negative" : "positive"}>{display(analytics.equityChange)} <em>{percent(analytics.series.at(-1)?.returnPercent ?? null)}</em></strong><small>{t("report.closedPnl")} {display(analytics.netProfit)}</small></div>
       <div title={t("report.drawdownBasis")}><span>{t("chartTester.result.maxDrawdown")}</span><strong>{percent(analytics.maxDrawdownPercent)}</strong><small>{display(analytics.maxDrawdown)} · {t("report.drawdownBasis")}</small></div>
@@ -214,15 +284,18 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     </div>
     <BacktestSuspensions suspensions={run.suspensions} />
     <NativePerformanceChart data={analytics} />
+    </>}
     {run.execution_mode === "CANDLESCOPE" && <NativeCostSensitivity matrix={result.cost_sensitivity} />}
     <Disclosure className="native-report-disclosure" defaultOpen={view === "all"} summary={t("native.price")}>
+    {(!overview || details) && <>
     <NativeCurve points={prices} title={t("native.price")} markers={markers} onLocate={onLocate} />
     {graphics.map((graphic, index) => <NativeCurve key={index} {...graphic} />)}
     <NativeDrawingScene result={result} />
     <NativeSeriesScene result={result} />
+    </>}
     </Disclosure>
     </div>
-    <div className="native-trade-view" hidden={view === "overview"}>
+    {view !== "overview" && <div className="native-trade-view">
     {grouped && <p className="native-report-caption">{t("report.tradeBasis")}</p>}
     <div className="native-trade-controls">
     <SegmentedControl size="sm" label={t("strategyReview.navigation")} value={section} onChange={setSection}
@@ -252,7 +325,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
       <Button size="sm" variant="ghost" aria-label={t("strategyReview.nextPage")} disabled={(page + 1) * 50 >= rows.length} onClick={() => setPage(page + 1)}>→</Button>
     </div>
     </div>
-    <div className="native-table" ref={table} onScroll={(event) => { if (active && view !== "overview") scrollPositions.current[section] = event.currentTarget.scrollTop; }}><table><thead><tr>{grouped ? <><th>{t("report.trade")}</th><th>{t("report.entryExit")}</th><th>{t("trade.price")}</th><th>{t("plugin.live.quantity")}</th><th>{t("report.pnl")}</th><th>{t("report.duration")}</th></> : columns.map((column) => <th key={column}>{labels[column] ?? column}</th>)}</tr></thead>
+    <div className="native-table" ref={table} onScroll={(event) => { if (active) scrollPositions.current[section] = event.currentTarget.scrollTop; }}><table><thead><tr>{grouped ? <><th>{t("report.trade")}</th><th>{t("report.entryExit")}</th><th>{t("trade.price")}</th><th>{t("plugin.live.quantity")}</th><th>{t("report.pnl")}</th><th>{t("report.duration")}</th></> : columns.map((column) => <th key={column}>{labels[column] ?? column}</th>)}</tr></thead>
       <tbody>{rows.slice(page * 50, page * 50 + 50).map((row, index) => {
         const absolute = page * 50 + index;
         const trade = reportTrade(row, grouped && result.account_authority === "pine-compat-runtime" ? result.orders : []);
@@ -271,8 +344,8 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
             <td>{duration}</td>
           </> : columns.map((column) => <td key={column} className={["profit", "net_pnl"].includes(column) ? Number(row[column]) < 0 ? "negative" : "positive" : undefined}>{formatCell(column, row[column])}</td>)}</tr>;
       })}</tbody></table></div>
-    </div>
-    <Disclosure className="native-report-disclosure" summary={t("report.details")}><div className="native-report-toolbar">
+    </div>}
+    <Disclosure className="native-report-disclosure" defaultOpen={overview} summary={t(overview ? "strategyDock.diagnostics" : "report.details")}><div className="native-report-toolbar">
     <Disclosure className="native-report-method" summary={t("native.mode")}>
     <p><strong>{result.account_authority}</strong> · {run.execution_mode === "CANDLESCOPE" && run.runtime_identity.engine.package} {run.runtime_identity.engine.version} · {result.fill_model}{result.fidelity && <> · {researchFidelityLabel(result.fidelity)}</>}</p>
     {result.evaluation_contract && <p><code>{result.evaluation_contract}</code></p>}
@@ -285,6 +358,7 @@ function NativeResultBody({ run, onLocate, exportUrl, view, controls, onReviewTr
     <a className={buttonClassName({ size: "sm" })} href={exportUrl} download>{t(run.execution_mode === "CANDLESCOPE" ? "native.external.export" : "native.export")}</a>
     {result.diagnostics.length > 0 && <Disclosure className="native-report-diagnostics" summary={`${t("strategyDock.diagnostics")} (${result.diagnostics.length})`}><pre className="native-source">{JSON.stringify(result.diagnostics, null, 2)}</pre></Disclosure>}
     </div></Disclosure>
-    <div hidden={view === "trades"}><Disclosure className="native-report-disclosure" summary={t(run.execution_mode === "CANDLESCOPE" ? "native.external.raw" : "native.raw")}><pre className="native-source">{JSON.stringify(result.raw_output, null, 2)}</pre></Disclosure></div>
+    {view !== "trades" && <RawOutput run={run} />}
+    </div>}
   </section>;
 }

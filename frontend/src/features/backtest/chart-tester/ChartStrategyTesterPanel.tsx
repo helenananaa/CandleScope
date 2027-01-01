@@ -84,13 +84,7 @@ import {
   type ChartStrategyPanelTab,
 } from "./chartStrategyPanelPreferences.js";
 
-import {
-  chartStrategyMaxDrawdown,
-  chartStrategyPricePrecision,
-  chartStrategyMetricValue,
-  chartStrategyWinRate,
-  formatChartStrategyNumber,
-} from "./chartStrategyResultModel.js";
+import { chartStrategyPricePrecision } from "./chartStrategyResultModel.js";
 import { Icon } from "../../../components/icons/Icon.js";
 import {
   nativeStrategySwitcherActions,
@@ -107,7 +101,8 @@ const StrategyScriptWorkspace = lazy(() => import("./StrategyScriptWorkspace.js"
 const NativeStrategyPanel = lazy(() => import("../native/NativeStrategyPanel.js"));
 const ContinuousStrategyPanel = lazy(() => import("../continuous/ContinuousStrategyPanel.js"));
 import { overlayRunForNative, shownOverlayRun, type ShownRunResult, type StrategyOverlayRun } from "../runResult/useStrategyRunOverlay.js";
-import { RunResultSummary, RunResultTradeList } from "../runResult/RunResultViews.js";
+import { useReportNavigation } from "../runResult/useReportNavigation.js";
+import { RunResultTradeList } from "../runResult/RunResultViews.js";
 import { ContractPriceNotice } from "../../symbol-search/ContractPriceBadge.js";
 import { CHART_RUN_RESULT_VIEWS_ENABLED, CHART_STRATEGY_FOLLOW_ENABLED } from "./chartStrategyTesterFeature.js";
 import { chartFollowStatusLabel, chartFollowStatusTone, type ChartFollowStatus } from "./chartStrategyFollowStatus.js";
@@ -431,6 +426,10 @@ export function CandleScopeStrategyTesterPanel({
   const [activeTab, setActiveTab] = useState<PanelTab>(() => (
     attachment ? loadChartStrategyPanelPreferences(cellScope).activeTab : "script"
   ));
+  const reportData = sharedRunId === result?.run.run_id ? sharedResult?.result : undefined;
+  // A Python FOLLOW run continues the fixed report. Its separate stream ID
+  // must not close a view the user opened while live data was connecting.
+  const navigation = useReportNavigation(result?.run.run_id, setActiveTab);
   const currentAttachment = attachment;
   const [detachedAttachment, setDetachedAttachment] = useState(() => loadDetachedChartStrategy(cellScope));
   const [restorePending, setRestorePending] = useState(false);
@@ -836,7 +835,6 @@ export function CandleScopeStrategyTesterPanel({
   const saveVisible = currentAttachment !== null && (saveState === "ERROR" || saveState === "SAVING"
     || (activeDraft !== null && activeDraft.source !== source));
   const showStatus = !["READY", "DETACHED", "COMPLETED", "STALE"].includes(runState.status);
-  const netPnl = result ? chartStrategyMetricValue(result.report.metrics.realized_net_pnl) : "—";
 
   return (
     <section
@@ -885,19 +883,11 @@ export function CandleScopeStrategyTesterPanel({
       </div>}
       {runMode === "HISTORY" || !currentAttachment ? <>
       {currentAttachment && <StrategyDockSlot name="tabs">
-        <Tabs id={tabsId} className="strategy-dock-view-tabs" label={t("chartTester.tabsAria")} value={activeTab} onChange={setActiveTab}
-          tabs={PANEL_TABS.map((tab) => ({ value: tab, label: t(`chartTester.tab.${tab}`) }))} />
+        <Tabs id={tabsId} className="strategy-dock-view-tabs" label={t("chartTester.tabsAria")} value={activeTab} onChange={tab => { navigation.leave(); setActiveTab(tab); }}
+          tabs={PANEL_TABS.map((tab) => ({ value: tab, label: t(tab === "trades" ? "strategyPanel.trades" : `chartTester.tab.${tab}`) }))} />
       </StrategyDockSlot>}
       <StrategyDockSlot name="actions">
         <div className="strategy-dock-run">
-          {result && (
-            <Button variant="ghost" className="strategy-summary" data-stale={stale} onClick={() => setActiveTab("overview")}
-              title={stale ? t("chartTester.result.stale") : t("chartTester.tab.overview")}>
-              <span><small>{t("chartTester.result.netPnl")}</small><b className={Number(netPnl) < 0 ? "negative" : Number(netPnl) > 0 ? "positive" : undefined}>{formatChartStrategyNumber(result.report.metrics.realized_net_pnl)}</b></span>
-              <span><small>{t("chartTester.result.maxDrawdown")}</small><b>{chartStrategyMaxDrawdown(result.report)}</b></span>
-              <span><small>{t("chartTester.result.winRate")}</small><b>{chartStrategyWinRate(result.report.metrics.win_rate, locale)}</b></span>
-            </Button>
-          )}
           {result && followStatus && (
             <span role="status" className="strategy-run-status" data-status={chartFollowStatusTone(followStatus.state)}
               data-follow-state={followStatus.state} data-testid="chart-strategy-follow-status">
@@ -942,6 +932,10 @@ export function CandleScopeStrategyTesterPanel({
                 icon={<Icon name="more" size={14} />} onClick={() => setMoreOpen((open) => !open)} />
               <Menu open={moreOpen} onClose={() => setMoreOpen(false)} anchorRef={moreRef} label={t("report.more")} placement="bottom-end"
                 items={[
+                  ...(result ? [
+                    { id: "performance", label: t("strategyPanel.performance"), disabled: !reportData, onSelect: () => navigation.open("performance") },
+                    { id: "diagnostics", label: t("strategyDock.diagnostics"), onSelect: () => navigation.open("diagnostics") },
+                  ] : []),
                   ...(onOpenWorkspace ? [{ id: "workspace", label: t("ux.openWorkspace"), disabled: !activeDraft || !active,
                     onSelect: () => { void openWorkspace().catch(() => undefined); } }] : []),
                   ...(openAdvanced ? [{ id: "advanced", label: t("chartTester.openAdvanced"), onSelect: openAdvanced }] : []),
@@ -1091,13 +1085,14 @@ export function CandleScopeStrategyTesterPanel({
         {currentAttachment && activeTab === "overview" && (
           result ? (
             <>
-              <ChartStrategyResultContextBar
+              {navigation.screen !== "performance" && <ChartStrategyResultContextBar
                 result={result}
                 locale={locale}
                 stale={stale}
                 {...(openAdvanced ? { onOpenAdvanced: openAdvanced } : {})}
-              />
-              <ChartStrategyResultOverview
+              />}
+              <ChartStrategyResultOverview docked key={result.run.run_id}
+                navigation={navigation} shared={reportData} position={reportData?.open_position}
                 result={result}
                 stale={stale}
                 comparison={comparison}
@@ -1194,11 +1189,11 @@ export function CandleScopeStrategyTesterPanel({
           </div>
         )}
 
-        <div hidden={!currentAttachment || activeTab !== "trades"}>{result && sharedResult && sharedRunId === result.run.run_id
-            ? <div className="chart-strategy-result-overview" data-testid="run-result-views">
+        <div className="chart-strategy-trade-tab" hidden={!currentAttachment || activeTab !== "trades"}>{result && sharedResult && sharedRunId === result.run.run_id
+            ? <div className="chart-strategy-trade-report" data-testid="run-result-views">
               <ContractPriceNotice market={session} />
-              <RunResultSummary result={sharedResult.result} locale={locale} pricePrecision={chartStrategyPricePrecision(result.chart)} />
-              <RunResultTradeList key={result.run.run_id} result={sharedResult.result} locale={locale}
+              <RunResultTradeList key={result.run.run_id + (navigation.slice ? ":slice" : "")}
+                navigation={navigation} result={sharedResult.result} locale={locale}
                 pricePrecision={chartStrategyPricePrecision(result.chart)}
                 active={active && activeTab === "trades"} onLocateTrade={onLocateTrade}
                 {...(onReviewTrade ? { onReviewTrade } : {})} onSelectExplanation={onSelectExplanation} />

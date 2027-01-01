@@ -90,7 +90,7 @@ export function StrategySwitcher({ items, retired = [], activeId, actions, onSel
   return <div className="strategy-switcher" ref={root}>
     <Button ref={trigger} variant="ghost" className="strategy-switcher-trigger" aria-haspopup="menu" aria-expanded={open}
       aria-label={t("strategyCollection.select")} title={current?.name} onClick={() => setOpen(!open)}>
-      <i className="strategy-status-dot" data-running={current?.running === true} aria-hidden="true" />
+      {current?.running ? <i className="strategy-status-dot" data-running="true" aria-hidden="true" /> : <Icon name="chart-line" size={16} />}
       <strong>{current?.name ?? t("strategyCollection.default")}</strong>
       {current?.meta && <small>{current.meta}</small>}
       <Icon name="chevron-down" size={12} />

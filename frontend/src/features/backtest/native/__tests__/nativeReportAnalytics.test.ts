@@ -1,10 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reportAnalytics, reportNumber, reportTrade } from "../nativeReportAnalytics.js";
-import type { NativeResult } from "../nativeBacktestApi.js";
+import { reportAnalytics, reportInitialCapital, reportNumber, reportTrade } from "../nativeReportAnalytics.js";
+import type { NativeResult, NativeRun } from "../nativeBacktestApi.js";
 
 const result = (patch: Partial<NativeResult> = {}): NativeResult => ({ account_authority: "native", fill_model: "test", report_hash: "test", equity: [], bars: [], trades: [], orders: [], graphics: [], raw_output: {}, diagnostics: [], ...patch });
 const trade = (profit: unknown) => ({ entryTime: 1, exitTime: 2, entryPrice: 100, exitPrice: 110, profit });
+
+test("initial capital is supported by the native ledger or frozen host values, never inferred from the first chart sample", () => {
+  const run: NativeRun = { run_id: "init", execution_mode: "NATIVE", state: "COMPLETED", created_at_ms: 0,
+    runtime_identity: { engine: { package: "fixture", version: "test", code_sha256: "fixture" } },
+    result: result({ equity: [{ time: 1, value: 104 }] }) };
+  assert.equal(reportInitialCapital(run), null);
+  const equity = [{ equity: 104, netProfit: 4 }, { equity: 81, netProfit: -19 }];
+  run.result = result({ raw_output: { strategy: { equity } } });
+  assert.equal(reportInitialCapital(run), 100);
+  assert.equal(reportInitialCapital({ ...run, execution_mode: "CANDLESCOPE" }), null);
+  equity[1]!.netProfit = 1;
+  assert.equal(reportInitialCapital(run), null);
+});
 
 test("report distinguishes sampled equity change from closed-trade profit", () => {
   const data = reportAnalytics(result({ equity: [{ time: 3, value: 90 }, { time: 1, value: 100 }, { time: 2, value: 120 }], trades: [trade(20), trade(-5), trade(0), { entryTime: 2, profit: 999 }] }));

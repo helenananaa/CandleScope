@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  fixedIntervalMs, followInputKey, followRange, latestClosedBarOpenMs, SCRIPT_FOLLOW_BAR_BUDGET, ScriptFollowController,
+  fixedIntervalMs, followInputKey, followRange, latestClosedBarOpenMs, loadedChartRange, SCRIPT_FOLLOW_BAR_BUDGET, ScriptFollowController,
   type FollowRange, type ScriptFollowBase,
 } from "../scriptFollow.js";
 
@@ -49,6 +49,42 @@ function base(calls: FollowRange[], outcome: (range: FollowRange, signal: AbortS
 }
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("loaded chart dates use the actual penultimate close across gaps and calendar boundaries", () => {
+  const chart = (...rows: Array<[number, boolean]>) => ({
+    snapshot: () => rows.map(([time, is_closed]) => ({ time: time as never, is_closed })),
+  });
+  assert.equal(loadedChartRange(chart([600, false]), "1m"), null);
+  assert.deepEqual(loadedChartRange(chart([60, true], [180, true], [600, false]), "1m"),
+    { start_time_ms: MINUTE, end_time_ms: 4 * MINUTE - 1 });
+  const feb = Date.UTC(2024, 1, 1);
+  assert.deepEqual(loadedChartRange(chart([feb / 1000, true]), "1M"),
+    { start_time_ms: feb, end_time_ms: Date.UTC(2024, 2, 1) - 1 });
+});
+
+test("FOLLOW tracks a prepend even with an unchanged end and never publishes a superseded page", async () => {
+  const calls: FollowRange[] = [], shown: string[] = [];
+  const end = 8000 * MINUTE - 1;
+  let release: (() => void) | undefined;
+  const controller = new ScriptFollowController<string>((run) => shown.push(run), (error) => assert.fail(String(error)));
+  const windowAt = (start: number) => ({ start_time_ms: start * MINUTE, end_time_ms: end });
+  controller.setLoadedRange(windowAt(3000));
+  controller.setBase({ ...base(calls, async (range) => {
+    if (calls.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    return String(range.start_time_ms);
+  }), loadedRange: true, startMs: 3000 * MINUTE, coveredEndMs: end });
+  controller.setClosedBar(9000 * MINUTE);
+  assert.deepEqual(calls, []);
+  controller.setLoadedRange(windowAt(2000));
+  controller.setLoadedRange(windowAt(1000));
+  controller.setLoadedRange(windowAt(0));
+  release?.();
+  await tick();
+  controller.setLoadedRange(windowAt(0));
+  assert.deepEqual(calls, [windowAt(2000), windowAt(0)]);
+  assert.deepEqual(shown, ["0"]);
+  controller.dispose();
+});
 
 test("each newer closed bar rebuilds once; closes during a rebuild fold into one more", async () => {
   const calls: FollowRange[] = [], shown: string[] = [];

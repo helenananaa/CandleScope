@@ -39,6 +39,10 @@ export type IconName =
   | "lightbulb"
   | "bot"
   | "chevron-down"
+  | "chevron-left"
+  | "columns"
+  | "wallet"
+  | "chart-line"
   | "chevron-right"
   | "close"
   | "plus"
@@ -273,6 +277,10 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   sort: <path d="m8 9 4-4 4 4M8 15l4 4 4-4" />,
   "chevron-up": <path d="m6 15 6-6 6 6" />,
+  "chevron-left": <path d="m15 6-6 6 6 6" />,
+  columns: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16m6-16v16" /></>,
+  wallet: <path d="M19 8V4L6 6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14V8H4m16 4h-5v4h5" />,
+  "chart-line": <path d="M3 4v16h18M7 15l4-5 3 3 6-8" />,
   maximize: <path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" />,
   minimize: <path d="M4 14h6v6M20 10h-6V4M10 14l-7 7M14 10l7-7" />,
   play: <path d="M7 5v14l11-7-11-7Z" />,

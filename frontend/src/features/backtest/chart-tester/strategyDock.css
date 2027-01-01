@@ -16,6 +16,7 @@
   font: 12px var(--font-sans);
 }
 .strategy-dock-divider { position: absolute; top: -4px; left: 0; right: 0; height: 8px; z-index: 10; cursor: row-resize; touch-action: none; }
+.strategy-dock-divider::after { content: ""; position: absolute; width: 46px; height: 3px; top: 2px; left: 50%; transform: translateX(-50%); background: var(--text-muted); opacity: .48; border-radius: 3px; }
 .strategy-dock-divider:hover, .strategy-dock-divider:focus-visible { background: color-mix(in srgb, var(--accent-blue) 35%, transparent); outline: none; }
 
 .strategy-dock-bar { display: flex; align-items: stretch; flex: 0 0 40px; gap: 4px; padding: 0 6px 0 8px; min-width: 0; border-bottom: 1px solid var(--border-subtle); background: var(--surface-1); }
@@ -64,6 +65,7 @@
 .strategy-switcher-trigger strong { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .strategy-switcher-trigger small { flex-shrink: 0; padding: 1px 5px; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); color: var(--text-secondary); font: 500 var(--font-size-xs)/1.4 var(--font-mono); }
 .strategy-switcher-trigger svg { flex-shrink: 0; color: var(--text-secondary); }
+.strategy-switcher-trigger > svg:first-child { color: var(--text-accent); }
 .strategy-switcher-rename { width: 200px; }
 .strategy-switcher-menu { position: absolute; z-index: 40; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; width: max-content; min-width: 240px; max-width: 360px; max-height: 60vh; overflow: auto; padding: 4px; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--surface-overlay); box-shadow: var(--shadow-md); }
 .strategy-switcher-heading { margin: 4px 8px 4px; color: var(--text-secondary); font-size: 11px; }
@@ -92,16 +94,6 @@
 
 /* Result, status and Run */
 .strategy-dock-run { display: flex; align-items: center; gap: 8px; min-width: 0; }
-/* A ghost kit button holding the result's headline figures; it opens the overview. */
-.strategy-summary { gap: 14px; height: 30px; padding: 0 10px; color: var(--text-primary); font: inherit; }
-.strategy-summary > span { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.2; }
-.strategy-summary small { color: var(--text-secondary); font-size: var(--font-size-xs); white-space: nowrap; }
-.strategy-summary b { font: 600 12px var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.strategy-summary .positive { color: var(--text-up); }
-.strategy-summary .negative { color: var(--text-down); }
-.strategy-summary[data-stale=true] { opacity: .55; }
-.strategy-summary[data-stale=true] > span:first-child small::after { content: " *"; color: var(--strategy-warning); }
-
 .strategy-run-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 11px; white-space: nowrap; }
 .strategy-run-status > i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .strategy-run-status:is([data-status=running], [data-status=preparing], [data-status=queued], [data-status=resolving]) { color: var(--strategy-accent); }
@@ -134,11 +126,8 @@
 .strategy-settings-section > .ui-check, .strategy-settings-section > .ui-file-drop { max-width: 640px; }
 .strategy-settings-action { justify-self: start; }
 
-@container strategy-dock (max-width: 1080px) {
-  .strategy-summary > span:nth-child(n+2) { display: none; }
-}
 @container strategy-dock (max-width: 820px) {
-  .strategy-summary, .strategy-run-status { display: none; }
+  .strategy-run-status { display: none; }
   .strategy-dock-identity { max-width: 180px; }
   .strategy-switcher-trigger small { display: none; }
 }
