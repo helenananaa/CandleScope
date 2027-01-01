@@ -143,6 +143,10 @@ export class IndicatorDataManager {
         inputs.set(ohlcv, input);
       }
       const { current, group } = input;
+      // Only the default live executor guarantees parsed builtin point records.
+      const liveBuiltin = !this.options.compute && !this.options.backendCompute
+        && request.mode === "builtin" && request.language === undefined && request.script === undefined
+        && request.replayContext === undefined && request.chartInput === undefined;
       const ticket = this.results.captureCompute(request);
       const cached = options.force ? null : this.results.reuseCompute(ticket);
       return (cached ? Promise.resolve(cached) : this.computes.request({
@@ -151,7 +155,7 @@ export class IndicatorDataManager {
         current,
       }, input.clone)).then(payload => {
         if (options.signal?.aborted || !current()) throw new DOMException("Indicator input changed", "AbortError");
-        payload = cached ?? this.results.publishCompute(ticket, payload);
+        payload = cached ?? this.results.publishCompute(ticket, payload, liveBuiltin ? "live-builtin" : "standard");
         const result = { clientId: job.clientId, jobKey: job.jobKey, payload };
         options.onResults?.([result]); return result;
       });
