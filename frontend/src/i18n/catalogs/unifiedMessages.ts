@@ -1,5 +1,6 @@
 export const unifiedMessages = {
   "en": {
+    "unified.update.verifying": "Refresh again to verify the remaining history.",
     "unified.archives": "Unused plugin archives",
     "unified.impact": "Affected items",
     "unified.entry.open": "Open isolated profile",
@@ -145,6 +146,7 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.update.verifying": "请再次刷新，继续核验剩余的历史索引。",
     "unified.archives": "未引用的插件归档",
     "unified.impact": "受影响的项目",
     "unified.entry.open": "打开独立测试窗口",
@@ -290,6 +292,7 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.update.verifying": "حدّث مجددًا للتحقق من بقية السجل.",
     "unified.archives": "أرشيفات الإضافات غير المستخدمة",
     "unified.impact": "العناصر المتأثرة",
     "unified.entry.open": "فتح ملف معزول",
@@ -435,6 +438,7 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.update.verifying": "Obnovte znovu pro ověření zbývající historie.",
     "unified.archives": "Nepoužívané archivy pluginů",
     "unified.impact": "Dotčené položky",
     "unified.entry.open": "Otevřít oddělený profil",
@@ -580,6 +584,7 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.update.verifying": "Erneut aktualisieren, um den restlichen Verlauf zu prüfen.",
     "unified.archives": "Ungenutzte Plugin-Archive",
     "unified.impact": "Betroffene Elemente",
     "unified.entry.open": "Separates Profil öffnen",
@@ -725,6 +730,7 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.update.verifying": "Actualiza de nuevo para verificar el historial restante.",
     "unified.archives": "Archivos de complementos sin usar",
     "unified.impact": "Elementos afectados",
     "unified.entry.open": "Abrir perfil aislado",
@@ -870,6 +876,7 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.update.verifying": "Actualisez à nouveau pour vérifier le reste de l’historique.",
     "unified.archives": "Archives de plugins inutilisées",
     "unified.impact": "Éléments concernés",
     "unified.entry.open": "Ouvrir un profil isolé",
@@ -1015,6 +1022,7 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.update.verifying": "רעננו שוב כדי לאמת את שאר ההיסטוריה.",
     "unified.archives": "ארכיוני תוספים שאינם בשימוש",
     "unified.impact": "פריטים מושפעים",
     "unified.entry.open": "פתיחת פרופיל מבודד",
@@ -1160,6 +1168,7 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.update.verifying": "बाकी इतिहास की पुष्टि के लिए फिर से रीफ़्रेश करें।",
     "unified.archives": "अप्रयुक्त प्लगइन संग्रह",
     "unified.impact": "प्रभावित आइटम",
     "unified.entry.open": "अलग प्रोफ़ाइल खोलें",
@@ -1305,6 +1314,7 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.update.verifying": "A fennmaradó előzmények ellenőrzéséhez frissítsen újra.",
     "unified.archives": "Nem használt bővítményarchívumok",
     "unified.impact": "Érintett elemek",
     "unified.entry.open": "Elkülönített profil megnyitása",
@@ -1450,6 +1460,7 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.update.verifying": "Segarkan lagi untuk memverifikasi sisa riwayat.",
     "unified.archives": "Arsip plugin yang tidak digunakan",
     "unified.impact": "Item terdampak",
     "unified.entry.open": "Buka profil terpisah",
@@ -1595,6 +1606,7 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.update.verifying": "Aggiorna di nuovo per verificare la cronologia restante.",
     "unified.archives": "Archivi dei plugin inutilizzati",
     "unified.impact": "Elementi interessati",
     "unified.entry.open": "Apri profilo isolato",
@@ -1740,6 +1752,7 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.update.verifying": "残りの履歴を検証するにはもう一度更新してください。",
     "unified.archives": "未使用のプラグインアーカイブ",
     "unified.impact": "影響を受ける項目",
     "unified.entry.open": "独立したテスト画面を開く",
@@ -1885,6 +1898,7 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.update.verifying": "나머지 기록을 검증하려면 다시 새로 고치세요.",
     "unified.archives": "사용하지 않는 플러그인 보관 파일",
     "unified.impact": "영향을 받는 항목",
     "unified.entry.open": "격리된 프로필 열기",
@@ -2030,6 +2044,7 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.update.verifying": "Muat semula untuk mengesahkan baki sejarah.",
     "unified.archives": "Arkib pemalam yang tidak digunakan",
     "unified.impact": "Item terjejas",
     "unified.entry.open": "Buka profil berasingan",
@@ -2175,6 +2190,7 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.update.verifying": "Vernieuw opnieuw om de resterende geschiedenis te controleren.",
     "unified.archives": "Ongebruikte plug-inarchieven",
     "unified.impact": "Betrokken items",
     "unified.entry.open": "Geïsoleerd profiel openen",
@@ -2320,6 +2336,7 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.update.verifying": "Odśwież ponownie, aby zweryfikować resztę historii.",
     "unified.archives": "Nieużywane archiwa wtyczek",
     "unified.impact": "Elementy objęte zmianą",
     "unified.entry.open": "Otwórz osobny profil",
@@ -2465,6 +2482,7 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.update.verifying": "Atualize novamente para verificar o restante do histórico.",
     "unified.archives": "Arquivos de plugins não utilizados",
     "unified.impact": "Itens afetados",
     "unified.entry.open": "Abrir perfil isolado",
@@ -2610,6 +2628,7 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.update.verifying": "Atualize novamente para verificar o resto do histórico.",
     "unified.archives": "Arquivos de extensões não utilizados",
     "unified.impact": "Itens afetados",
     "unified.entry.open": "Abrir perfil isolado",
@@ -2755,6 +2774,7 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.update.verifying": "Reîmprospătați pentru a verifica restul istoricului.",
     "unified.archives": "Arhive de extensii neutilizate",
     "unified.impact": "Elemente afectate",
     "unified.entry.open": "Deschide profil izolat",
@@ -2900,6 +2920,7 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.update.verifying": "Обновите ещё раз, чтобы проверить оставшуюся историю.",
     "unified.archives": "Неиспользуемые архивы плагинов",
     "unified.impact": "Затронутые элементы",
     "unified.entry.open": "Открыть изолированный профиль",
@@ -3045,6 +3066,7 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.update.verifying": "Uppdatera igen för att verifiera resten av historiken.",
     "unified.archives": "Oanvända tilläggsarkiv",
     "unified.impact": "Berörda objekt",
     "unified.entry.open": "Öppna isolerad profil",
@@ -3190,6 +3212,7 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.update.verifying": "รีเฟรชอีกครั้งเพื่อตรวจสอบประวัติที่เหลือ",
     "unified.archives": "ไฟล์เก็บถาวรของปลั๊กอินที่ไม่ได้ใช้",
     "unified.impact": "รายการที่ได้รับผลกระทบ",
     "unified.entry.open": "เปิดโปรไฟล์แยก",
@@ -3335,6 +3358,7 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.update.verifying": "Kalan geçmişi doğrulamak için tekrar yenileyin.",
     "unified.archives": "Kullanılmayan eklenti arşivleri",
     "unified.impact": "Etkilenen öğeler",
     "unified.entry.open": "Ayrı profil aç",
@@ -3480,6 +3504,7 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.update.verifying": "Оновіть ще раз для перевірки решти історії.",
     "unified.archives": "Невикористані архіви плагінів",
     "unified.impact": "Пов’язані елементи",
     "unified.entry.open": "Відкрити ізольований профіль",
@@ -3625,6 +3650,7 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.update.verifying": "Làm mới lần nữa để xác minh phần lịch sử còn lại.",
     "unified.archives": "Tệp lưu trữ tiện ích không dùng",
     "unified.impact": "Mục bị ảnh hưởng",
     "unified.entry.open": "Mở hồ sơ riêng",
@@ -3770,6 +3796,7 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
@@ -3915,6 +3942,7 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
@@ -4060,6 +4088,7 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
@@ -4205,6 +4234,7 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
     "unified.archives": "未引用的外掛封存檔",
     "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",

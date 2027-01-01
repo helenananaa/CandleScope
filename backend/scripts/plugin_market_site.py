@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import re
 import shutil
 import tempfile
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA, verify_package
 from app.plugins.lifecycle.paths import is_link
 from app.plugins.marketplace import models
-from app.plugins.marketplace.history import MAX_HISTORY_BYTES, MAX_HISTORY_FILES, filename
+from app.plugins.marketplace.history import filename
 from app.plugins.marketplace.service import MAX_REMOTE_ARTIFACT_BYTES, PluginMarketplaceService
 from scripts.plugin_market import _digest, _read, _write
 
@@ -51,9 +52,25 @@ def _copy(source, destination, release, artifact, publisher):
                 raise ValueError("package SBOM differs from signed index")
 
 
+def _indexes(args):
+    if args.index:
+        yield from args.index
+        return
+    directory = getattr(args, "index_directory", None)
+    if directory is None or is_link(directory) or not directory.is_dir():
+        raise ValueError("provide a complete index history")
+    count = 0
+    for path in directory.iterdir():
+        if not re.fullmatch(r"[1-9][0-9]*[.]json", path.name) or is_link(path) or not path.is_file():
+            raise ValueError("expected only 1.json through N.json")
+        count += 1
+    for i in range(1, count + 1):
+        yield directory / f"{i}.json"
+
+
 def assemble(args, root, now):
-    if root.offline_only or not 1 <= len(args.index) <= MAX_HISTORY_FILES + 1:
-        raise ValueError("choose an online root and provide a complete bounded index history")
+    if root.offline_only:
+        raise ValueError("choose an online root")
     target = args.output.absolute()
     if target.exists() or is_link(target) or not target.parent.is_dir() or is_link(args.artifacts):
         raise ValueError("choose a new site path and a regular artifacts directory")
@@ -65,20 +82,20 @@ def assemble(args, root, now):
     with tempfile.TemporaryDirectory(prefix=".site-", dir=base) as folder:
         stage = Path(folder) / "public"
         (stage / "history").mkdir(parents=True)
-        latest, remaining = None, MAX_HISTORY_BYTES
-        for i, path in enumerate(args.index, 1):
-            prior = i < len(args.index)
+        latest = None
+        for i, (path, following) in enumerate(itertools.pairwise(itertools.chain(_indexes(args), [None])), 1):
+            prior = following is not None
+            if is_link(path) or not path.is_file():
+                raise ValueError("expected a continuous sequence of regular index files")
             raw = _read(path)
-            if prior:
-                remaining -= len(raw)
-                if remaining < 0:
-                    raise ValueError("history exceeds the cold start byte budget")
             item = models.verify_marketplace_index(raw, root=root, allow_expired=prior, now=now)
             PluginMarketplaceService._assert_index_update(latest, item)
             if item.sequence != i:
                 raise ValueError("expected an unbroken index history starting at one")
             _write(stage / filename(item.index_sha256), raw)
             latest = item
+        if latest is None:
+            raise ValueError("expected at least one index")
         count = 0
         issued = set()
         for release in latest.releases:

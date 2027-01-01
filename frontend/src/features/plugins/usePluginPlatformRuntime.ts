@@ -241,16 +241,16 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
    * completed operation into a failed one.
    */
   const withRefresh = useCallback(async (
-    operation: () => Promise<void>,
+    operation: () => Promise<void | PluginNoticeMessage>,
     success: PluginNoticeMessage,
   ) => {
     try {
-      await operation();
+      const notice = await operation();
+      setNoticeState(notice ?? success);
     } catch (caught) {
       setNoticeState({ kind: "error", cause: caught });
       throw caught;
     }
-    setNoticeState(success);
     await refresh().catch(() => undefined);
   }, [refresh]);
 
@@ -284,7 +284,8 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
       loadDetail: fetchPluginManagementDetail,
       loadMarketplaceStatus: fetchPluginMarketplaceStatus,
       refreshMarketplace: (marketplaceId) => withRefresh(
-        () => refreshPluginMarketplace(marketplaceId),
+        async () => (await refreshPluginMarketplace(marketplaceId))
+          ? { kind: "message", key: "unified.update.verifying" } : undefined,
         { kind: "message", key: "plugin.notice.marketplaceRefreshed" },
       ),
       prepareMarketplaceRelease: (pluginId, version) => withRefresh(

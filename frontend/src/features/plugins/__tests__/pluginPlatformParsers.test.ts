@@ -784,6 +784,10 @@ test("marketplace catalog and status preserve only verified distribution metadat
   };
   assert.equal(parsePluginMarketplaceCatalog(marketplaceCatalog).plugins[0]?.latest.version, "1.1.0");
 
+  const progress = (historyRemaining: number) => ({ ...marketplaceCatalog,
+    marketplaces: [{ ...marketplaceCatalog.marketplaces[0], historyRemaining }] });
+  assert.equal(parsePluginMarketplaceCatalog(progress(73)).marketplaces[0]?.historyRemaining, 73);
+  assert.throws(() => parsePluginMarketplaceCatalog(progress(0)), /invalid/);
   const validSemver = structuredClone(marketplaceCatalog);
   validSemver.plugins[0]!.latest.version = "1.1.0-1alpha+build.01";
   assert.equal(

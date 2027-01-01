@@ -271,3 +271,19 @@ async def test_saved_alert_prevents_automatic_signal_replacement(tmp_path):
         await check(post, "review", item["pluginId"])
         assert policy(center)["impact"]["alerts"] == [rule["id"]]
         await _real_alert(tmp_path / "other.json", ext, item)
+
+
+async def test_auto_update_waits_for_complete_history_without_using_stale_candidates(tmp_path, monkeypatch):
+    from app.plugins.marketplace import history
+
+    async with enrolled(tmp_path) as (center, runtime, post, vendor, static, vault):
+        data_release(tmp_path, vendor, static, "1.1.0")
+        installed = center.marketplace.status()["candidates"]
+        for _ in range(3):
+            static.append(vendor)
+        monkeypatch.setattr(history, "MAX_HISTORY_FILES", 1)
+        await check(post, "verifying")
+        assert runtime.packages[PLUGIN_ID]["identity"].plugin_version == "1.0.0"
+        assert policy(center)["outcome"] == "verifying" and center.marketplace.status()["candidates"] == installed
+        await check(post, "updated")
+        assert runtime.packages[PLUGIN_ID]["identity"].plugin_version == "1.1.0"

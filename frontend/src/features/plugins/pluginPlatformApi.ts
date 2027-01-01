@@ -369,14 +369,17 @@ export async function importMarketplaceFile(target: OfflineImport, file: Blob) {
   globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
 }
 
-export async function refreshPluginMarketplace(marketplaceId: string): Promise<void> {
+export async function refreshPluginMarketplace(marketplaceId: string): Promise<boolean> {
   if (!/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(marketplaceId)) {
     throw new PluginPlatformApiError("Marketplace identity is invalid", 400);
   }
-  await managementRequest(`/manage/marketplace/${encodeURIComponent(marketplaceId)}/refresh`, {
+  const result = await managementRequest(`/manage/marketplace/${encodeURIComponent(marketplaceId)}/refresh`, {
     method: "POST",
     action: "marketplace-refresh",
   });
+  const refresh = (result as { refresh?: { historyRemaining?: number } } | null)?.refresh;
+  return refresh?.historyRemaining !== undefined && Number.isSafeInteger(refresh.historyRemaining)
+    && refresh.historyRemaining > 0;
 }
 
 export async function preparePluginMarketplaceRelease(

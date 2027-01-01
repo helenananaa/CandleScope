@@ -2439,9 +2439,12 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
   const marketplaces = array(data.marketplaces, "marketplaceCatalog.marketplaces", 32).map((raw, index) => {
     const path = `marketplaceCatalog.marketplaces[${index}]`;
     const item = record(raw, path);
-    exact(item, ["marketplaceId", "indexUrl", "keyId", "enabled", "cache"], ["offlineOnly"], path);
-    const transport = item.offlineOnly === undefined ? {}
-      : { offlineOnly: boolean(item.offlineOnly, `${path}.offlineOnly`) };
+    exact(item, ["marketplaceId", "indexUrl", "keyId", "enabled", "cache"], ["offlineOnly", "historyRemaining"], path);
+    const transport = {
+      ...(item.offlineOnly === undefined ? {} : { offlineOnly: boolean(item.offlineOnly, `${path}.offlineOnly`) }),
+      ...(item.historyRemaining === undefined ? {}
+        : { historyRemaining: integer(item.historyRemaining, `${path}.historyRemaining`, 1) }),
+    };
     const marketplaceId = string(item.marketplaceId, `${path}.marketplaceId`, 128);
     if (!MARKETPLACE_LOCAL_ID.test(marketplaceId)) fail(`${path}.marketplaceId`);
     const cache = record(item.cache, `${path}.cache`);
@@ -2650,7 +2653,7 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
         pluginId, marketplaceId, publisherId, publisherKeyId: keyId(row.publisherKeyId, path),
         reviewId: digest(row.reviewId, path), installedVersion: marketplaceVersion(row.installedVersion, path),
         enabled: boolean(row.enabled, path), available: boolean(row.available, path),
-        outcome: oneOf(row.outcome, new Set(["idle", "updated", "current", "pending", "review", "vault",
+        outcome: oneOf(row.outcome, new Set(["idle", "updated", "current", "pending", "verifying", "review", "vault",
           "offline", "failed", "rolled-back"] as const), path),
         checkedAt: row.checkedAt === null ? null : utcTimestamp(row.checkedAt, path),
       };

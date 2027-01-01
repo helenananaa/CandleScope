@@ -281,11 +281,16 @@ class AutomaticUpdates:
                 try:
                     if market_id not in roots:
                         roots[market_id] = False
-                        await asyncio.to_thread(self.market.refresh, market_id)
-                        await asyncio.to_thread(self.market.enforce_trust_policy)
-                        await self.market.unified.reconcile()
-                        roots[market_id] = True
-                    if not roots[market_id]:
+                        refreshed = await asyncio.to_thread(self.market.refresh, market_id)
+                        if refreshed.get("historyRemaining"):
+                            roots[market_id] = "verifying"
+                        else:
+                            await asyncio.to_thread(self.market.enforce_trust_policy)
+                            await self.market.unified.reconcile()
+                            roots[market_id] = True
+                    if roots[market_id] == "verifying":
+                        outcome = "verifying"
+                    elif not roots[market_id]:
                         outcome = "offline"
                     else:
                         version = await asyncio.to_thread(self._candidate, pid, review, inspect_only=True)

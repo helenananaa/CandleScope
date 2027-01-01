@@ -732,6 +732,7 @@ class PluginMarketplaceService:
         )
         self._indexes: dict[str, VerifiedMarketplaceIndex] = {}
         self._known_indexes: dict[str, VerifiedMarketplaceIndex] = {}
+        self._history_progress = {}
         self._cache_errors: dict[str, str] = {}
         if enabled and not any(item.enabled for item in roots):
             raise MarketplaceError(
@@ -757,6 +758,7 @@ class PluginMarketplaceService:
                 self.reload_cache()
             self.enabled = enabled
             self._access_id = uuid.uuid4().hex
+            self._history_progress.clear()
 
     def bind_unified(self, runtime: UnifiedRuntime) -> None:
         self.unified = runtime
@@ -1735,6 +1737,7 @@ class PluginMarketplaceService:
                     self._assert_index_update(None, first)
             else:
                 self._assert_index_update(current, first)
+            self._history_progress.pop(marketplace_id, None)
             if current is not None and current.index_sha256 == verified.index_sha256:
                 return {
                     "changed": False,
@@ -1793,7 +1796,9 @@ class PluginMarketplaceService:
                     start = saved["sequence"] + int(marketplace_id in self._known_indexes)
             # No network I/O under the state lock. Recheck the accepted
             # predecessor and session at the only durable commit point.
-            first = first_new(self, root, head, start, access)
+            first, remaining = first_new(self, root, head, start, access)
+            if remaining:
+                return {"marketplaceId": marketplace_id, "changed": False, "historyRemaining": remaining}
             result = self._accept_chain(root, first, head, access)
         except Exception:
             self.telemetry.record("none", "refresh", "failure")
@@ -2696,6 +2701,8 @@ class PluginMarketplaceService:
             "marketplaces": [
                 {
                     **root.to_public_wire(),
+                    **({"historyRemaining": progress.remaining}
+                       if (progress := self._history_progress.get(root.marketplace_id)) else {}),
                     "cache": (
                         {
                             "status": "valid",

@@ -10,6 +10,7 @@ import { releaseChannelLabel, releaseChannelOrder, runtimeVerificationLabel } fr
 import { checkMarketplaceUpdates, importMarketplaceFile, setMarketplaceSession, setMarketplaceUpdates } from "./pluginPlatformApi.js";
 
 const outcomeKeys = {
+  verifying: "unified.update.verifying",
   updated: "unified.update.done", current: "appUpdate.latest", pending: "unified.update.review",
   review: "unified.update.review", vault: "unified.update.vault", offline: "appUpdate.checkFailed",
   failed: "appUpdate.failed", "rolled-back": "plugin.notice.state.rollback",
@@ -93,6 +94,9 @@ export function MarketplacePanel({
                 {marketplace.cache.status === "valid"
                   ? t("plugin.market.cacheVerified", { sequence: marketplace.cache.sequence, expires: marketplace.cache.expiresAt })
                   : t("plugin.market.cacheUnavailable", { reason: marketplace.cache.reason ?? t("plugin.market.noVerifiedIndex") })}
+              </small>}
+              {marketplace.historyRemaining !== undefined && <small role="status" data-market-history>
+                {t("unified.update.verifying")} · {marketplace.historyRemaining}
               </small>}
             </div>
             {catalog.enabled && marketplace.enabled && runtime.view.managementAvailable &&

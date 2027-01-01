@@ -833,6 +833,7 @@ export interface PluginMarketplaceCatalog {
   marketplaces: Array<{
     marketplaceId: string;
     offlineOnly?: boolean;
+    historyRemaining?: number;
     indexUrl: string;
     keyId: string;
     enabled: boolean;
@@ -876,7 +877,7 @@ export interface PluginUpdatePolicy {
   reviewId: string;
   enabled: boolean;
   available: boolean;
-  outcome: "idle" | "updated" | "current" | "pending" | "review" | "vault" | "offline" | "failed" | "rolled-back";
+  outcome: "idle" | "updated" | "current" | "pending" | "verifying" | "review" | "vault" | "offline" | "failed" | "rolled-back";
   checkedAt: string | null;
 }
 

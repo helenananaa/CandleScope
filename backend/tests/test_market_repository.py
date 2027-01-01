@@ -200,3 +200,73 @@ def test_signed_static_site_through_real_https_client_with_pinned_hostname(tmp_p
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_site_and_cold_client_resume_after_128_verified_predecessors(tmp_path):
+    builder, market, static = repo(tmp_path)
+    directory = tmp_path / "indexes"
+    directory.mkdir()
+    for seq in range(1, 131):
+        (directory / f"{seq}.json").write_bytes(static.append(builder))
+    target = tmp_path / "public"
+    args = SimpleNamespace(index=None, index_directory=directory, output=target, artifacts=tmp_path)
+    assert assemble(args, builder.root, NOW)["sequence"] == 130
+    static.files = {SOURCE_ORIGIN + "/" + path.relative_to(target).as_posix(): path.read_bytes()
+                    for path in target.rglob("*") if path.is_file()}
+    assert market.refresh(MARKET) == {"marketplaceId": MARKET, "changed": False, "historyRemaining": 1}
+    assert not market._known_indexes and not market.state_path.exists()
+    assert len(static.requests) == 129
+    assert market.public_catalog()["marketplaces"][0]["historyRemaining"] == 1
+    assert market.refresh(MARKET)["sequence"] == 130
+    assert len(static.requests) == 131 and not market._history_progress
+    assert "historyRemaining" not in market.public_catalog()["marketplaces"][0]
+    (directory / "125.json").unlink()
+    args.output = tmp_path / "incomplete"
+    with pytest.raises(ValueError):
+        assemble(args, builder.root, NOW)
+    assert not args.output.exists()
+
+
+def test_progress_requires_verified_boundary_and_new_tip_continuity(tmp_path, monkeypatch):
+    from app.plugins.marketplace import history
+
+    builder, market, static = repo(tmp_path)
+    first = static.append(builder)
+    market.refresh(MARKET)
+    original = market.state_path.read_bytes()
+    second = static.append(builder)
+    for _ in range(4):
+        static.append(builder)
+    monkeypatch.setattr(history, "MAX_HISTORY_FILES", 2)
+    assert market.refresh(MARKET)["historyRemaining"] == 2
+    # A new publication extends the previous tip. Verify that edge, then
+    # resume at the authenticated lower boundary and stay within this batch.
+    static.append(builder)
+    count = len(static.requests)
+    assert market.refresh(MARKET)["historyRemaining"] == 1
+    assert len(static.requests) - count == 3
+    url = SOURCE_ORIGIN + "/" + filename(sha(second))
+    static.files[url] = first
+    with pytest.raises(MarketplaceError, match="digest mismatch"):
+        market.refresh(MARKET)
+    assert market.state_path.read_bytes() == original
+    static.files[url] = second
+    assert market.refresh(MARKET)["sequence"] == 7
+    assert not market._history_progress
+
+
+def test_byte_budget_and_pausing_forget_uncommitted_history(tmp_path, monkeypatch):
+    from app.plugins.marketplace import history
+
+    builder, market, static = repo(tmp_path)
+    for _ in range(4):
+        static.append(builder)
+    monkeypatch.setattr(history, "MAX_HISTORY_BYTES", history.MAX_INDEX_BYTES)
+    assert market.refresh(MARKET)["historyRemaining"] == 2
+    market.set_session_access(False, market.status()["accessId"])
+    assert not market._history_progress
+    market.set_session_access(True, market.status()["accessId"])
+    assert market.refresh(MARKET)["historyRemaining"] == 2
+    assert market.refresh(MARKET)["historyRemaining"] == 1
+    assert market.refresh(MARKET)["sequence"] == 4
+    assert not market._history_progress

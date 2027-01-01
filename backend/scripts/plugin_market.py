@@ -42,7 +42,9 @@ def register_commands(commands):
     verify = commands.add_parser("market-verify", help="check an index against a supplied root, without granting access")
     verify.add_argument("index", type=Path)
     site = commands.add_parser("market-site", help="assemble an offline copy of a verified static repository")
-    site.add_argument("--index", type=Path, action="append", required=True, help="one index per sequence in order")
+    history = site.add_mutually_exclusive_group(required=True)
+    history.add_argument("--index", type=Path, action="append", help="one index per sequence in order")
+    history.add_argument("--index-directory", type=Path, help="directory containing 1.json through N.json")
     site.add_argument("--artifacts", type=Path, required=True)
     site.add_argument("--output", type=Path, required=True)
     for command in (index, verify, site):
