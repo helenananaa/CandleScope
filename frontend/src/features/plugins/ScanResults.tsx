@@ -3,6 +3,7 @@ import { Button, SegmentedControl } from "../../components/ui/index.js";
 import { getNumberLocale, t, type LocaleId } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { extensionMessage } from "./extensionCatalog.js";
+import { panelNumber } from "./presentationNumbers.js";
 import { sortedRows, utcInput, type Reading, type ScanReport, type ScanRow, type Screen } from "./scanModel.js";
 
 function stamp(time: number | null) {
@@ -15,13 +16,13 @@ function value(point: Reading, locale: LocaleId) {
     case "expired": return t("common.state.expired", {}, locale);
     case "missing": return t("unified.scan.missing", {}, locale);
     case "unreleased": return t("unified.scan.unreleased", {}, locale);
-    case "value": return point.value!.toLocaleString(getNumberLocale(locale), { maximumSignificantDigits: 15 });
+    case "value": return panelNumber(getNumberLocale(locale), "events")(point.value!);
   }
 }
 
-function detail(row: ScanRow, s: Screen, locale: LocaleId) {
+function detail(row: ScanRow, s: Screen, locale: LocaleId, past: boolean) {
   if (row.error === "NOT_REQUESTED") return t("unified.scan.paused", {}, locale);
-  if (row.error === "NO_COVERAGE") return t("unified.history.coverage", {}, locale);
+  if (row.error === "NO_COVERAGE" && past) return t("unified.history.coverage", {}, locale);
   return extensionMessage(row.error ?? "INVALID_DATA", s.pluginId, locale);
 }
 
@@ -118,7 +119,7 @@ export function ScanResults({ report, screen }: { report: ScanReport; screen: Sc
                   </Button>
                   {row.matched && <span className="scan-hit">{t("unified.scan.hit")}</span>}
                 </th>
-                {row.error ? <td colSpan={columns - 1} className="scan-issue">{detail(row, screen, locale)}</td> : <>
+                {row.error ? <td colSpan={columns - 1} className="scan-issue">{detail(row, screen, locale, past)}</td> : <>
                   {past && <td>{value(row.before!, locale)}</td>}
                   <td><span className="scan-score" data-state={row.reading!.state}>
                     {!past && now != null && <i style={{ width: Math.abs(now) / scale * 100 + "%" }} />}

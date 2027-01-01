@@ -107,7 +107,8 @@ class Scanners:
         for (pid, sid), screen in self.entries.items():
             plot = by_id.get((pid, screen.indicator.id))
             source = by_id.get((pid, screen.source.id))
-            if not plot or not source or plot["instanceId"] != screen.item.instance:
+            if (not plot or not source or plot["instanceId"] != screen.item.instance
+                    or (screen.source.kind != SERIES_IMPORT and not plot.get("signalId"))):
                 continue
             history = plot.get("history")
             results.append({
@@ -236,7 +237,10 @@ class Scanners:
                 if research:
                     receipt["fromMs"] = body["fromMs"]
                     receipt["archiveSha256"] = self.owner._archives[source.plugin_id, source.id]["sha256"]
-                return {**receipt, "receiptId": canonical_sha256(receipt)}
+                # Reproducibility is independent of an approval or restart.
+                # Bind delivery to this instance outside the stable digest.
+                return {**receipt, "receiptId": canonical_sha256(receipt),
+                        "generation": screen.identity["generation"], "instanceId": screen.item.instance}
         except TimeoutError as exc:
             raise ExtensionError("TIMEOUT") from exc
         except asyncio.CancelledError:

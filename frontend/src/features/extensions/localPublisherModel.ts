@@ -30,7 +30,8 @@ export function fingerprintReady(value: string): boolean {
 export function localProblem(message: string): string {
   switch (message) {
     case "RESTRICTED_NODE_UNAVAILABLE":
-    case "RESTRICTED_NODE_NOT_QUALIFIED": return t("unified.scan.node");
+    case "RESTRICTED_NODE_NOT_QUALIFIED":
+      return t("unified.scan.node", { runtime: "Node.js 24.22.3", platform: "Windows x64" });
     case "RESTRICTED_NODE_SCOPE": return t("unified.local.denied");
     case "LOCAL_FINGERPRINT_MISMATCH": return t("unified.local.mismatch");
     case "LOCAL_APPROVAL_EXPIRED": return t("common.state.expired");

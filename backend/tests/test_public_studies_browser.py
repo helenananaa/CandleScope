@@ -169,7 +169,32 @@ async def test_browser_shared_series(tmp_path, record_property):
             record_property(name, value)
 
 
-async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, services=False):
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
+async def test_browser_scanners(tmp_path, record_property, monkeypatch):
+    from tests.test_extension_scanners import TS, active
+
+    async with active(tmp_path, TS) as (runtime, ext):
+        calls = []
+        original = ext._invoke
+
+        async def count(item, payload):
+            calls.append(payload["asset"])
+            return await original(item, payload)
+
+        monkeypatch.setattr(ext, "_invoke", count)
+        result = await _run_browser(tmp_path / "browser", runtime, scanners=True)
+        assert result["requests"] == 22 and result["aborted"]
+        assert sorted(calls) == sorted(["BTC", "ETH", "SOL", "ADA", "DOT", "BNB"])
+        assert not ext.scanners.jobs and not ext._reads and not ext._running and not ext._cache
+        for name, value in {**result, "sidecarReads": len(calls)}.items():
+            record_property(name, value)
+
+
+async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, services=False, scanners=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -184,7 +209,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         for route in create_unified_router().routes:
             if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
-                              base + "/extensions/service"}:
+                              base + "/extensions/service", base + "/extensions/scan"}:
                 app.router.routes.append(route)
         app.mount("/", StaticFiles(directory=dist))
         headers = guard.trusted_headers()
@@ -197,6 +222,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"release": release} if release else {}),
                 **({"presentations": presentations} if presentations else {}),
                 **({"services": True} if services else {}),
+                **({"scanners": True} if scanners else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

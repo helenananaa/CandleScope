@@ -1,10 +1,13 @@
 .indicator-scanner.ui-dialog-lg {
   max-width: min(900px, calc(100vw - 32px));
+  max-height: min(92vh, 880px);
 }
+.indicator-scanner .ui-dialog-head { padding-block: 14px 10px; }
+.indicator-scanner .ui-dialog-body { padding-bottom: 14px; }
 .scan-studio {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
+  gap: 10px;
   font-size: var(--font-size-base);
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);

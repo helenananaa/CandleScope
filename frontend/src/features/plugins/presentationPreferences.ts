@@ -1,26 +1,20 @@
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { Presentation } from "./presentationCatalog.js";
-import { record } from "./extensionValidation.js";
+import { getStrategyStorage, type StrategyStorage } from "../../shared/strategyStorage.js";
+import { readViewOptions, writeViewOptions } from "./studyViewPreferences.js";
 
 export const MAX_OPEN = 8;
-const KEY = "candlescope:chart-presentations:1";
 type Stored = { scope: string; keys: string[] };
-function read(): Stored[] {
-  try {
-    const raw = globalThis.localStorage?.getItem(KEY);
-    if (!raw || raw.length > 65536) return [];
-    const value: unknown = JSON.parse(raw);
-    if (!Array.isArray(value)) return [];
-    return (value as unknown[]).slice(-48).filter((r): r is Stored =>
-      record(r) && typeof r.scope === "string" && r.scope.length <= 512 && Array.isArray(r.keys)
-      && r.keys.length <= MAX_OPEN && r.keys.every((key: unknown) => typeof key === "string" && /^sha256:[0-9a-f]{64}$/.test(key)));
-  } catch { return []; }
+function read(storage: StrategyStorage | null): Stored[] {
+  return readViewOptions(storage, "panels").filter((r): r is Stored =>
+    Object.keys(r).length === 2 && typeof r.scope === "string" && r.scope.length <= 512 && Array.isArray(r.keys)
+    && r.keys.length <= MAX_OPEN && r.keys.every((key: unknown) => typeof key === "string" && /^sha256:[0-9a-f]{64}$/.test(key)));
 }
 
-export function presentationPreferences(scope: string) {
+export function presentationPreferences(scope: string, storage = getStrategyStorage()) {
   // Persist only inert view references. An approved archive, identity token,
-  // live fetch or auto-refresh decision never comes from browser storage.
-  let state = { keys: new Set(read().find(r => r.scope === scope)?.keys ?? []), armed: new Set<string>() };
+  // live fetch or auto-refresh decision never comes from saved settings.
+  let state = { keys: new Set(read(storage).find(r => r.scope === scope)?.keys ?? []), armed: new Set<string>() };
   const listeners = new Set<() => void>();
   return {
     snapshot: () => state,
@@ -48,11 +42,9 @@ export function presentationPreferences(scope: string) {
         if (view.view === "heatmap") armed.delete(heatKey(view));
       }
       state = { keys, armed };
-      try {
-        const records = read().filter(row => row.scope !== scope);
-        if (keys.size) records.push({ scope, keys: [...keys] });
-        globalThis.localStorage?.setItem(KEY, JSON.stringify(records.slice(-48)));
-      } catch { /* A restricted profile still keeps open panels for this session. */ }
+      const records = read(storage).filter(row => row.scope !== scope);
+      if (keys.size) records.push({ scope, keys: [...keys] });
+      writeViewOptions(storage, "panels", records);
       listeners.forEach(notify => notify());
     },
   };

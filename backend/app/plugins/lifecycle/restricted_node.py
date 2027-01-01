@@ -19,6 +19,7 @@ from .store import LifecycleError
 NODE_ENV = "CANDLESCOPE_PLUGIN_NODE_EXECUTABLE"
 # Windows x64 node.exe, Node.js 24.22.3. Each additional digest requires a
 # new sandbox and live-entry qualification. No executable is downloaded.
+NODE_VERSION = "24.22.3"
 NODE_SHA256 = "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6"
 NODE_SIZE = 93_944_648
 UNAVAILABLE = "RESTRICTED_NODE_UNAVAILABLE"
@@ -110,7 +111,7 @@ async def cleanup(directory) -> None:
             directory.cleanup()
             return
         except PermissionError as exc:
-            if attempt == 6 or exc.winerror not in (5, 32):
+            if attempt == 6 or getattr(exc, "winerror", None) not in (5, 32):
                 raise
             await asyncio.sleep(0.025 * 2**attempt)
 

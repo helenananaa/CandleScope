@@ -31,7 +31,8 @@ function resolve(raw: unknown, index: Map<string, Extension>): Screen | null {
       || typeof raw.credentialRevision !== "string" || !record(raw.identity)) return null;
   const i = raw.identity;
   const c = raw.configuration;
-  if (i.pluginId !== raw.pluginId || typeof i.version !== "string" || !digest(i.packageSha256)
+  if (i.pluginId !== raw.pluginId || typeof i.version !== "string" || i.version.length > 128
+      || !/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(i.version) || !digest(i.packageSha256)
       || !positive(i.generation, Number.MAX_SAFE_INTEGER) || !record(c) || !name(c.indicator) || !text(c.title)
       || !numeric(c.threshold) || Math.abs(c.threshold) > Number.MAX_SAFE_INTEGER
       || typeof c.operator !== "string" || !Object.hasOwn(symbols, c.operator)
@@ -125,11 +126,12 @@ function matches(q: ScanQuery, n: number | null) {
 
 function validRow(v: unknown, q: ScanQuery, s: Screen, asset: string, end: number): v is ScanRow {
   if (!record(v) || v.asset !== asset) return false;
-  if ("error" in v) return typeof v.error === "string" && v.matched === false && !("reading" in v)
+  if ("error" in v) return typeof v.error === "string" && v.matched === false && Object.keys(v).length === 3
     && ["TIMEOUT", "BUSY", "SERVICE_UNAVAILABLE", "INVALID_DATA", "NO_COVERAGE", "AUTH_REFUSED",
       "CREDENTIAL_MISSING", "RATE_LIMITED", "NOT_REQUESTED"].includes(v.error);
   if (!reading(v.reading, end) || v.matched !== matches(q, v.reading.value)) return false;
-  if (q.mode === "live") return time(v.observedAtMs) && !("samples" in v) && !("before" in v);
+  if (q.mode === "live") return time(v.observedAtMs) && !("samples" in v) && !("before" in v)
+    && (v.reading.visibleAtMs === null || v.reading.visibleAtMs <= v.observedAtMs);
   const pin = s.plot.history?.find(h => h.asset === asset);
   const ledger = s.series.archive?.assets.find(a => a.asset === asset);
   return !!pin && !!ledger && pin.snapshotId === v.snapshotId && pin.approvalId === q.approvalId
@@ -141,11 +143,16 @@ function validRow(v: unknown, q: ScanQuery, s: Screen, asset: string, end: numbe
 
 export function parseScan(v: unknown, s: Screen, q: ScanQuery): ScanReport {
   if (record(v) && v.schema === "candlescope.scan/1" && v.evaluator === "candlescope.as-of/1"
+      && v.instanceId === s.instanceId && v.generation === s.identity.generation
+      && q.instanceId === s.instanceId && q.credentialRevision === s.credentialRevision
+      && q.pluginId === s.pluginId && q.id === s.id && s.configuration.modes.includes(q.mode)
       && v.pluginId === s.pluginId && v.id === s.id && v.packageSha256 === s.identity.packageSha256
       && v.version === s.identity.version && v.indicator === s.plot.id && v.field === s.field && v.unit === s.unit
       && v.mode === q.mode && v.operator === q.operator && v.threshold === q.threshold && digest(v.receiptId)
-      && time(v.throughMs) && v.fromMs === q.fromMs && (v.mode !== "research"
-        || (v.archiveSha256 === s.series.archive?.sha256 && v.throughMs === q.throughMs))
+      && time(v.throughMs) && v.fromMs === q.fromMs && (v.mode === "research"
+        ? !!s.approvalId && q.approvalId === s.approvalId
+          && v.archiveSha256 === s.series.archive?.sha256 && v.throughMs === q.throughMs
+        : !("archiveSha256" in v))
       && Array.isArray(v.rows) && v.rows.length === q.assets.length) {
     const end = v.throughMs;
     if (v.rows.every((r: unknown, i): r is ScanRow => validRow(r, q, s, q.assets[i]!, end)))

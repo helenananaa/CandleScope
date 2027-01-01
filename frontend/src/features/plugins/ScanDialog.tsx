@@ -135,18 +135,21 @@ function ScanForm({ screen }: { screen: Screen }) {
 export function ScanDialog({ initial, onClose }: { initial?: string; onClose: () => void }) {
   useLocale();
   const { scanners, state } = useExtensionCatalog(true);
-  const [selected, setSelected] = useState(initial ?? "");
-  const current = selected ? scanners.find(s => screenKey(s) === selected) : scanners[0];
+  // Keep the choice through an empty/unavailable catalog as well as reordering.
+  // Losing a source must not transfer a user's intention to another publisher.
+  const [selected, setSelected] = useState(initial);
+  if (selected === undefined && scanners[0]) setSelected(screenKey(scanners[0]));
+  const current = scanners.find(s => screenKey(s) === selected);
   return <Dialog open onClose={onClose} title={t("unified.scan.title")} size="lg" className="indicator-scanner">
     <div className="scan-studio" data-scan-studio>
       {scanners.length > 0 && <div className="scan-source">
         <Select aria-label={t("research.drawer.title")} value={current ? screenKey(current) : ""}
           onChange={e => setSelected(e.target.value)}>
           {!current && <option value="" disabled>{t("unified.series.inactive")}</option>}
-          {scanners.map(s => <option value={screenKey(s)} key={screenKey(s)}>{s.configuration.title} · {s.pluginId}</option>)}
+          {scanners.map(s => <option value={screenKey(s)} key={screenKey(s)}>{s.configuration.title} · {s.pluginId} · {s.identity.version}</option>)}
         </Select>
         {current && <Badge>{current.runtime === "python-module" ? "Python"
-          : current.runtime === "node-module" ? "Node.js" : current.runtime} · {current.identity.version}</Badge>}
+          : current.runtime === "node-module" ? "Node.js" : current.runtime}</Badge>}
       </div>}
       {current ? <ScanForm screen={current} key={screenKey(current) + ":" + current.instanceId} />
         : <InlineAlert>{t(state === "loading" ? "status.loading" : state !== "ready" ? "plugin.unavailable"

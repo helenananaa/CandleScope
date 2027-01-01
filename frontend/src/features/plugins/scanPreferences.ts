@@ -1,11 +1,11 @@
-import { record } from "./extensionValidation.js";
+import { getStrategyStorage, type StrategyStorage } from "../../shared/strategyStorage.js";
+import { readViewOptions, writeViewOptions } from "./studyViewPreferences.js";
 import { parseUtc, scanRange, screenKey, symbols, utcInput, type Comparison, type Screen, type ScanMode } from "./scanModel.js";
 
 export type ScanDraft = {
   mode: ScanMode; assets: string[]; operator: Comparison; threshold: string; start: string; end: string;
 };
 
-const KEY = "candlescope:scan-options:1";
 const key = (s: Screen) => JSON.stringify([screenKey(s), s.field, s.unit]);
 
 export function defaults(screen: Screen): ScanDraft {
@@ -14,20 +14,17 @@ export function defaults(screen: Screen): ScanDraft {
   return { mode: c.modes[0]!, assets: c.assets, operator: c.operator, threshold: String(c.threshold), start, end };
 }
 
-function saved() {
-  try {
-    const raw = globalThis.localStorage?.getItem(KEY);
-    if (raw && raw.length <= 65536) {
-      const data: unknown = JSON.parse(raw);
-      if (Array.isArray(data)) return (data as unknown[]).filter(record).slice(-24);
-    }
-  } catch { /* storage may be disabled */ }
-  return [];
+function saved(store: StrategyStorage | null) {
+  return readViewOptions(store, "scans").filter(row =>
+    Object.keys(row).every(k => ["key", "mode", "assets", "operator", "threshold", "start", "end"].includes(k))
+    && typeof row.key === "string" && typeof row.mode === "string" && typeof row.operator === "string"
+    && typeof row.threshold === "number" && typeof row.start === "string" && typeof row.end === "string"
+    && Array.isArray(row.assets) && row.assets.every((a: unknown) => typeof a === "string"));
 }
 
-export function loadDraft(screen: Screen): ScanDraft {
+export function loadDraft(screen: Screen, store = getStrategyStorage()): ScanDraft {
   const options = defaults(screen);
-  const item = saved().find(row => row.key === key(screen));
+  const item = saved(store).find(row => row.key === key(screen));
   if (!item) return options;
   const { assets, mode, operator, threshold, start, end } = item;
   if (Array.isArray(assets) && assets.length > 0 && assets.length <= 24
@@ -44,13 +41,10 @@ export function loadDraft(screen: Screen): ScanDraft {
 }
 
 /** Remember only the user's query. No activation, approvals, results or auto-run flag. */
-export function rememberDraft(screen: Screen, draft: ScanDraft) {
+export function rememberDraft(screen: Screen, draft: ScanDraft, store = getStrategyStorage()) {
   const id = key(screen);
   const { mode, assets, operator, threshold, start, end } = draft;
-  const rows = saved().filter(row => row.key !== id);
+  const rows = saved(store).filter(row => row.key !== id);
   rows.push({ key: id, mode, assets, operator, threshold: Number(threshold), start, end });
-  try {
-    while (rows.length > 1 && (rows.length > 24 || JSON.stringify(rows).length > 65536)) rows.shift();
-    globalThis.localStorage?.setItem(KEY, JSON.stringify(rows));
-  } catch { /* A storage failure cannot change a scan or its approval. */ }
+  writeViewOptions(store, "scans", rows);
 }

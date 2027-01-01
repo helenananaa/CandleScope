@@ -24,10 +24,11 @@ TEMPLATES = {
     "activity-scan": ("source.py", "activity.json", "releases.json"),
     "activity-scan-ts": ("source.mts", "activity.json", "releases.json"),
 }
-COMMANDS = {"scaffold", "preview-init", "verify-local"}
+COMMANDS = {"scaffold", "preview-init", "verify-local", "scan-support"}
 
 
 def register_commands(commands):
+    commands.add_parser("scan-support", help="inspect local scanner runtime prerequisites without executing a plugin")
     scaffold = commands.add_parser("scaffold", help="create a new source tree from a public SDK example")
     scaffold.add_argument("destination", type=Path)
     scaffold.add_argument("--plugin-id", required=True)
@@ -44,6 +45,8 @@ def register_commands(commands):
 
 
 def run_command(args):
+    if args.command == "scan-support":
+        return scan_support()
     if args.command == "preview-init":
         return create_preview(args.destination)
     if args.command == "verify-local":
@@ -91,3 +94,29 @@ def run_command(args):
         if archive in files:
             result["archiveSha256"] = hashlib.sha256(files[archive]).hexdigest()
     return result
+
+
+def scan_support():
+    """Read-only preflight. Only activation exercises the sandbox and the entry."""
+    import platform
+    import sys
+
+    from app.plugins.lifecycle import LifecycleError, restricted_node
+    from app.plugins.security.sandbox import restricted_runtime_profile
+
+    node = restricted_runtime_profile("node-module")
+    reason = None
+    try:
+        restricted_node.verify_executable()
+    except LifecycleError as error:
+        reason = str(error)
+    return {
+        "platform": sys.platform, "architecture": platform.machine(),
+        "contract": "scanner/1", "protocol": "candlescope.unified-entry/1",
+        "python-module": {"sandboxSupported": restricted_runtime_profile("python-module").supported()},
+        "node-module": {
+            "sandboxSupported": node.supported(), "version": restricted_node.NODE_VERSION,
+            "expectedSha256": restricted_node.NODE_SHA256, "binaryVerified": reason is None,
+            "reason": reason, "permissions": [], "sourceVariable": restricted_node.NODE_ENV,
+        },
+    }

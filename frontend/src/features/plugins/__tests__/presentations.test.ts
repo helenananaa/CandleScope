@@ -291,35 +291,27 @@ test("provider-wide failure cancels siblings, keeps earlier data and leaves unre
 });
 
 test("restoring a pinned display never restores a credential, a clock, or permission to auto-refresh", () => {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   let json = "not-json";
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: () => json, setItem: (_: string, v: string) => { json = v; },
-  } });
-  try {
-    const store = presentationPreferences("chart");
-    assert.equal(store.snapshot().keys.size, 0);
+  const storage = { getItem: () => json, setItem: (_: string, v: string) => { json = v; } };
+  const store = presentationPreferences("chart", storage);
+  assert.equal(store.snapshot().keys.size, 0);
+  store.set(heat, true, [heat]);
+  assert.ok(store.snapshot().armed.has(heatKey(heat)));
+  store.reconcile([heat, layer]);
+  assert.ok(store.snapshot().armed.has(heatKey(heat)));
+  for (const views of [[], [{ ...heat, source: { ...heat.source, credentialRevision: "new" } }]]) {
+    store.reconcile(views);
+    store.reconcile([heat]);
+    assert.equal(store.snapshot().armed.size, 0);
+    assert.ok(store.snapshot().keys.has(heat.viewKey));
+    store.set(heat, false, [heat]);
     store.set(heat, true, [heat]);
     assert.ok(store.snapshot().armed.has(heatKey(heat)));
-    store.reconcile([heat, layer]);
-    assert.ok(store.snapshot().armed.has(heatKey(heat)));
-    for (const views of [[], [{ ...heat, source: { ...heat.source, credentialRevision: "new" } }]]) {
-      store.reconcile(views);
-      store.reconcile([heat]);
-      assert.equal(store.snapshot().armed.size, 0);
-      assert.ok(store.snapshot().keys.has(heat.viewKey));
-      store.set(heat, false, [heat]);
-      store.set(heat, true, [heat]);
-      assert.ok(store.snapshot().armed.has(heatKey(heat)));
-    }
-    assert.deepEqual(JSON.parse(json), [{ scope: "chart", keys: [heat.viewKey] }]);
-    const restored = presentationPreferences("chart");
-    assert.equal(restored.snapshot().armed.size, 0);
-    assert.ok(restored.snapshot().keys.has(heat.viewKey));
-    assert.ok(!restored.snapshot().keys.has(key(77)));
-    assert.equal(presentationPreferences("other").snapshot().keys.size, 0);
-  } finally {
-    if (descriptor) Object.defineProperty(globalThis, "localStorage", descriptor);
-    else Reflect.deleteProperty(globalThis, "localStorage");
   }
+  assert.deepEqual(JSON.parse(json), [{ scope: "chart", keys: [heat.viewKey] }]);
+  const restored = presentationPreferences("chart", storage);
+  assert.equal(restored.snapshot().armed.size, 0);
+  assert.ok(restored.snapshot().keys.has(heat.viewKey));
+  assert.ok(!restored.snapshot().keys.has(key(77)));
+  assert.equal(presentationPreferences("other", storage).snapshot().keys.size, 0);
 });

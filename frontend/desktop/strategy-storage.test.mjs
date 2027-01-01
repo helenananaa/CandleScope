@@ -41,6 +41,25 @@ test("profile state survives asset-port changes and queued writes finish before 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test("study view settings are profile-owned and bounded by encoded bytes", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "cs-study-settings-"));
+  try {
+    const file = path.join(root, "settings.json");
+    const first = new DesktopStrategyStorage(file);
+    const views = "candlescope:chart-presentations:1";
+    const scans = "candlescope:scan-options:1";
+    await first.setItem(views, "[]");
+    await first.setItem(scans, '[{"threshold":50}]');
+    assert.throws(() => first.setItem(scans, "图".repeat(24000)), /Invalid/);
+    assert.throws(() => first.setItem(views, "x".repeat(65537)), /Invalid/);
+    assert.throws(() => first.getItem("candlescope:scan-approvals:1"), /Unsupported/);
+    const second = new DesktopStrategyStorage(file);
+    await second.load();
+    assert.equal(second.getItem(views), "[]");
+    assert.equal(second.getItem(scans), '[{"threshold":50}]');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("research handoffs survive a reload within a bounded desktop namespace", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "cs-research-return-"));
   try {

@@ -132,7 +132,7 @@ export async function exerciseScanners({
       await studio().locator('[data-scan-asset="BTC"] button').click();
       await studio().locator(".scan-evidence").waitFor();
       await capture("evidence");
-      await studio().locator("[data-scan-until]").fill("2025-01-10T08:30:00");
+      await studio().locator("[data-scan-until]").fill("2025-01-10T08:30");
       const corrected = (await execute("research")).data;
       assert.deepEqual(values(corrected).slice(0, 2), [54, 32]);
       await studio().locator("[data-scan-until]").fill("2025-01-10T08:29:59");
