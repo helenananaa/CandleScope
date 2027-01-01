@@ -168,7 +168,13 @@ def signed_plugin_host(monkeypatch, tmp_path):
     """Install a public-only build policy for tests that sign fixture packages."""
     import json
     from app.plugins import trust
+    from app.plugins.lifecycle import pine
     from tests.plugin_signing_testkit import policy
+
+    # prepare_unified binds the process-wide strategy host. Restore the caller's
+    # binding after the test, including when another fixture supplied real Pine.
+    monkeypatch.setattr(pine, "_strategy_runtime", pine._strategy_runtime)
+    monkeypatch.setattr(pine, "_strategy_required", pine._strategy_required)
 
     path = tmp_path / "test-plugin-trust.json"
     path.write_text(json.dumps(policy()), encoding="utf-8")

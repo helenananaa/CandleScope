@@ -270,3 +270,35 @@ def test_byte_budget_and_pausing_forget_uncommitted_history(tmp_path, monkeypatc
     assert market.refresh(MARKET)["historyRemaining"] == 1
     assert market.refresh(MARKET)["sequence"] == 4
     assert not market._history_progress
+
+
+def test_long_offline_refresh_preserves_revocations_across_unmodified_batch_limits(tmp_path):
+    builder, market, static = repo(tmp_path)
+    static.append(builder)
+    assert market.refresh(MARKET)["sequence"] == 1
+    before = market.state_path.read_bytes()
+    revoked = [{
+        "scope": "release", "subject": builder.releases[0]["artifact"]["sha256"],
+        "effectiveAt": "2026-07-22T01:30:00Z", "reasonCode": "MALICIOUS_RELEASE",
+    }]
+    for _ in range(259):
+        static.append(builder, revocations=revoked)
+    for remaining in (130, 2):
+        count = len(static.requests)
+        assert market.refresh(MARKET)["historyRemaining"] == remaining
+        assert len(static.requests) - count == 129  # tip plus 128 predecessors
+        assert market.state_path.read_bytes() == before
+    assert market.refresh(MARKET)["sequence"] == 260
+    original = market.state_path.read_bytes()
+    assert len(market._known_indexes[MARKET].revocations) == 1
+
+    # A later signed suffix cannot erase the last accepted withdrawal. The bad
+    # edge is only visible when the second batch reaches our trusted anchor.
+    for _ in range(130):
+        static.append(builder)
+    assert market.refresh(MARKET)["historyRemaining"] == 1
+    with pytest.raises(MarketplaceError) as error:
+        market.refresh(MARKET)
+    assert error.value.code == "PLUGIN_MARKETPLACE_REVOCATION_ROLLBACK"
+    assert market.state_path.read_bytes() == original
+    assert market._known_indexes[MARKET].sequence == 260
