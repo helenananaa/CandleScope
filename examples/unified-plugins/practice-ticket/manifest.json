@@ -1,0 +1,59 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.practice-ticket",
+  "name": "Spot rehearsal",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "card",
+      "kind": "data",
+      "path": "view.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "overview",
+      "kind": "practice-account/1",
+      "entryId": "card",
+      "configuration": {
+        "title": "Practice overview",
+        "sections": [
+          "funds",
+          "positions",
+          "fills"
+        ]
+      }
+    },
+    {
+      "id": "spot",
+      "kind": "practice-ticket/1",
+      "entryId": "card",
+      "configuration": {
+        "title": "Spot ticket",
+        "account": "overview",
+        "assets": [
+          {
+            "base": "BTC",
+            "quantity": "0.005"
+          },
+          {
+            "base": "ETH",
+            "quantity": "0.1"
+          },
+          {
+            "base": "SOL",
+            "quantity": "1"
+          }
+        ],
+        "sides": [
+          "buy",
+          "sell"
+        ],
+        "maxNotional": "500"
+      }
+    }
+  ]
+}

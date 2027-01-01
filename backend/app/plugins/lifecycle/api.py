@@ -360,6 +360,38 @@ def create_unified_router():
         except ExtensionError as exc:
             raise HTTPException(409, {"code": str(exc)}) from exc
 
+    async def practice_request(request, *, native=False, status=False):
+        runtime = await _runtime(request, background=status)
+        if not getattr(runtime, "practice", None):
+            raise HTTPException(403, {"code": "PRACTICE_DISABLED"})
+        from app.plugins.capabilities.practice.contract import Refused
+
+        body = await _body(request, max_bytes=4096)
+        if status:
+            if body:
+                raise HTTPException(400, {"code": "PRACTICE_INVALID"})
+            body = {"action": "status"}
+        credential = request.headers.get("x-candlescope-exercise-approval", "") if native else None
+        try:
+            return JSONResponse(await runtime.practice.dispatch(body, native_key=credential, background=status),
+                                headers={"Cache-Control": "no-store"})
+        except Refused as exc:
+            code = str(exc)
+            raise HTTPException(403 if code in ("PRACTICE_DISABLED", "PRACTICE_NATIVE_REQUIRED") else 409,
+                                {"code": code}) from exc
+
+    @router.post("/manage/unified/extensions/practice")
+    async def practice_action(request: Request):
+        return await practice_request(request)
+
+    @router.post("/manage/unified/extensions/practice/status")
+    async def practice_status(request: Request):
+        return await practice_request(request, status=True)
+
+    @router.post("/manage/unified/extensions/practice/decision")
+    async def practice_decision(request: Request):
+        return await practice_request(request, native=True)
+
     @router.post("/manage/unified/extensions/service")
     async def review_service(request: Request):
         from app.plugins.capabilities.series.contract import ExtensionError

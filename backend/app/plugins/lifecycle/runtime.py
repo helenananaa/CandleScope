@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, normalize_json
 from candlescope_plugin_sdk.unified import ActivationIdentity, Entry
+from candlescope_plugin_sdk.unified.manifest import PRACTICE_KINDS
 from candlescope_plugin_sdk.unified.chart import (
     validate_chart_frame,
     validate_chart_result,
@@ -63,6 +64,7 @@ class UnifiedRuntime:
         safe_mode=False,
         executables=None,
         execution_timeout=10,
+        practice_key=None,
     ):
         if not 0 < execution_timeout <= 10:
             raise ValueError(
@@ -70,6 +72,10 @@ class UnifiedRuntime:
             )
         self.execution_timeout = execution_timeout
         self.app, self.store, self.safe_mode = app, store, bool(safe_mode)
+        self.practice = None
+        if practice_key and not safe_mode and getattr(store, "local_publishers", None):
+            from app.plugins.capabilities.practice.desk import PracticeDesk
+            self.practice = PracticeDesk(self, practice_key)
         self.executables = default_executables() if executables is None else executables
         self.instance = uuid.uuid4().hex
         self.packages = {}
@@ -276,7 +282,7 @@ class UnifiedRuntime:
         if manifest.contributions:
             # Public data, field projections and views spend no ambient grant.
             # An import still requires a separate live service review.
-            allowed = DECLARATIVE_KINDS | {SERIES_PROVIDER, INDICATOR}
+            allowed = (DECLARATIVE_KINDS - PRACTICE_KINDS) | {SERIES_PROVIDER, INDICATOR}
             if (manifest.permissions or manifest.permission_scopes or manifest.commands
                     or any(item.kind not in allowed for item in manifest.contributions)):
                 raise LifecycleError("marketplace extensions require a restricted, permission-free package")
@@ -293,6 +299,9 @@ class UnifiedRuntime:
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):
+        if any(c.kind in PRACTICE_KINDS for c in manifest.contributions):
+            if self.practice is None or self.safe_mode or marketplace:
+                raise LifecycleError("PRACTICE_DISABLED")
         if manifest.host_api_version not in store_module.ACTIVATED_API_VERSIONS:
             raise LifecycleError(
                 f"this version cannot run hostApiVersion "
@@ -413,6 +422,8 @@ class UnifiedRuntime:
         self.changed = True
 
     async def _stop_package(self, plugin_id, *, shutdown=False):
+        if self.practice:
+            self.practice.forget(plugin_id)
         # Providers drain first: pending stream.close calls still reach the old
         # activation and its handles (ADR-PLUGIN-001 P3).
         if self._providers is not None:
@@ -592,6 +603,8 @@ class UnifiedRuntime:
                 self.errors.pop(plugin_id, None)
                 try:
                     record = snapshot["plugins"][plugin_id]
+                    if any(c.kind in PRACTICE_KINDS for c in manifest.contributions) and "localPublisher" not in record:
+                        raise LifecycleError("PRACTICE_DISABLED")
                     if not self._marketplace_allowed(plugin_id, record, snapshot):
                         raise LifecycleError(
                             "signed marketplace release is unavailable"
@@ -909,6 +922,8 @@ class UnifiedRuntime:
             self.watcher = None
         async with self.lock:
             self.ready = False
+            if self.practice:
+                await asyncio.to_thread(self.practice.close)
             # The contribution entries' hooks share one quit budget.
             from .executors import QUIT_BUDGET_SECONDS
 
@@ -1460,6 +1475,7 @@ class UnifiedRuntime:
             "revision": snapshot["revision"],
             "hostInstance": self.instance,
             "localPublisherPreview": getattr(self.store, "local_publishers", None) is not None,
+            **({"practicePreview": True} if self.practice and self.ready and not self.safe_mode else {}),
             "safeMode": self.safe_mode,
             "executorsAttached": self.ready,
             "plugins": plugins,

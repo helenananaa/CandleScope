@@ -1,0 +1,31 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.practice-balance",
+  "name": "Practice balance",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "card",
+      "kind": "data",
+      "path": "view.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "overview",
+      "kind": "practice-account/1",
+      "entryId": "card",
+      "configuration": {
+        "title": "Practice overview",
+        "sections": [
+          "funds",
+          "positions",
+          "fills"
+        ]
+      }
+    }
+  ]
+}

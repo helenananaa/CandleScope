@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:candlescope:practice:1",
+  "title": "Practice account or spot ticket declaration",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/account"
+    },
+    {
+      "$ref": "#/$defs/ticket"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "decimal": {
+      "type": "string",
+      "pattern": "^(?!0(?:\\.0+)?$)(?:0|[1-9][0-9]{0,7})(?:\\.[0-9]{1,8})?$"
+    },
+    "account": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "entryId",
+        "configuration"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "const": "practice-account/1"
+        },
+        "entryId": {
+          "$ref": "#/$defs/id"
+        },
+        "configuration": {
+          "type": "object",
+          "required": [
+            "title",
+            "sections"
+          ],
+          "properties": {
+            "title": {
+              "$ref": "#/$defs/title"
+            },
+            "sections": {
+              "enum": [
+                [
+                  "funds"
+                ],
+                [
+                  "positions"
+                ],
+                [
+                  "funds",
+                  "positions"
+                ],
+                [
+                  "fills"
+                ],
+                [
+                  "funds",
+                  "fills"
+                ],
+                [
+                  "positions",
+                  "fills"
+                ],
+                [
+                  "funds",
+                  "positions",
+                  "fills"
+                ]
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "ticket": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "entryId",
+        "configuration"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "const": "practice-ticket/1"
+        },
+        "entryId": {
+          "$ref": "#/$defs/id"
+        },
+        "configuration": {
+          "type": "object",
+          "required": [
+            "title",
+            "account",
+            "assets",
+            "sides",
+            "maxNotional"
+          ],
+          "properties": {
+            "title": {
+              "$ref": "#/$defs/title"
+            },
+            "account": {
+              "$ref": "#/$defs/id"
+            },
+            "assets": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "required": [
+                  "base",
+                  "quantity"
+                ],
+                "properties": {
+                  "base": {
+                    "type": "string",
+                    "pattern": "^(?!USDT$)[A-Z][A-Z0-9]{1,9}$"
+                  },
+                  "quantity": {
+                    "$ref": "#/$defs/decimal"
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "sides": {
+              "enum": [
+                [
+                  "buy"
+                ],
+                [
+                  "sell"
+                ],
+                [
+                  "buy",
+                  "sell"
+                ]
+              ]
+            },
+            "maxNotional": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/decimal"
+                },
+                {
+                  "pattern": "^(?:[1-9][0-9]{0,2}(?:\\.[0-9]{1,8})?|1000(?:\\.0{1,8})?)$"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

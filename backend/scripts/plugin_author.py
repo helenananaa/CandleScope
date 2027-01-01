@@ -23,6 +23,8 @@ TEMPLATES = {
     "funding-board": ("data.json", "sbom/cyclonedx.json"),
     "activity-scan": ("source.py", "activity.json", "releases.json"),
     "activity-scan-ts": ("source.mts", "activity.json", "releases.json"),
+    "practice-balance": ("view.json",),
+    "practice-ticket": ("view.json",),
 }
 COMMANDS = {"scaffold", "preview-init", "verify-local", "scan-support"}
 

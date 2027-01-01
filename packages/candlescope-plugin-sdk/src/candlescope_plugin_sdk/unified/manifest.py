@@ -27,12 +27,15 @@ SERIES_IMPORT = "series-import/1"
 SERVICE_KINDS = frozenset({SERIES_EXPORT, SERIES_IMPORT})
 INDICATOR = "indicator/1"
 SCANNER = "scanner/1"
+PRACTICE_ACCOUNT = "practice-account/1"
+PRACTICE_TICKET = "practice-ticket/1"
+PRACTICE_KINDS = frozenset({PRACTICE_ACCOUNT, PRACTICE_TICKET})
 EVENT_SOURCE = "event-source/1"
 PANEL = "panel/1"
 CHART_LAYER = "chart-layer/1"
 MENU_ITEM = "menu-item/1"
 PRESENTATION_KINDS = frozenset({EVENT_SOURCE, PANEL, CHART_LAYER, MENU_ITEM})
-DECLARATIVE_KINDS = PRESENTATION_KINDS | SERVICE_KINDS | {SCANNER}
+DECLARATIVE_KINDS = PRESENTATION_KINDS | SERVICE_KINDS | PRACTICE_KINDS | {SCANNER}
 CONTRIBUTION_KINDS = frozenset({
     "symbol-provider/2", "market-data-provider/2", SERIES_PROVIDER, INDICATOR,
     *DECLARATIVE_KINDS,
@@ -362,7 +365,14 @@ class Manifest:
         if len({item.id for item in contributions}) != len(contributions):
             raise ManifestError("duplicate contribution id")
         sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
-        services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS
+        if any(item.kind in PRACTICE_KINDS for item in contributions):
+            from .practice import validate_practice
+
+            if (self.trust != "restricted" or permissions or scopes or dependencies or commands
+                    or len(entries) != 1 or entries[0].kind != "data" or entries[0].id in {"theme", "layout"}):
+                raise ManifestError("practice packages require one isolated data entry and no privileges")
+            validate_practice(contributions, entries[0].id)
+        services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS | PRACTICE_KINDS
                          and item.kind not in (SERIES_EXPORT, SCANNER))
         imported = {item.id for item in services if item.kind == SERIES_IMPORT}
         if "indicator.input/1" in permissions or any(

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import platform
+import re
+import sys
 
 from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.management import LocalManagementGuard
@@ -44,7 +47,15 @@ def prepare_unified(app, *, store=None):
             session_token=session,
             csrf_token=csrf,
         )
-    app.state.unified_plugin_runtime = UnifiedRuntime(app, store, safe_mode=safe)
+    # The desktop only supplies the separate decision credential to its own
+    # preview backend. Do not propagate it to any subsequently spawned worker.
+    key = os.environ.pop("CANDLESCOPE_DESKTOP_EXERCISE_KEY", "")
+    qualified = (not safe and session and csrf and key not in (session, csrf)
+                 and sys.platform == "win32" and platform.machine().lower() in {"amd64", "x86_64"}
+                 and re.fullmatch("[0-9a-f]{64}", key) and getattr(store, "local_publishers", None))
+    app.state.unified_plugin_runtime = UnifiedRuntime(
+        app, store, safe_mode=safe, practice_key=key if qualified else None,
+    )
     app.state.unified_plugin_runtime.script_host_disabled = os.environ.get(
         "CANDLESCOPE_PLUGIN_HOST_ENABLED", "1"
     ).lower() in {"0", "false", "off"}

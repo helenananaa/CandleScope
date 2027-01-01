@@ -2260,7 +2260,8 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
         const entryId = string(c.entryId, contributionPath, 128);
         const kind = string(c.kind, contributionPath, 64);
         if (![id, entryId].every(v => /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(v))
-          || !["series-provider/1", "indicator/1", "scanner/1", "series-import/1", "series-export/1", "event-source/1",
+          || !["series-provider/1", "indicator/1", "scanner/1", "practice-account/1", "practice-ticket/1",
+            "series-import/1", "series-export/1", "event-source/1",
             "panel/1", "menu-item/1", "chart-layer/1"].includes(kind)) fail(contributionPath);
         return { id, entryId, kind };
       });

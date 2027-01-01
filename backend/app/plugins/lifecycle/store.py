@@ -846,6 +846,16 @@ class PackageStore:
         with self._locked() as state:
             return {**copy.deepcopy(state), "executorsAttached": False}
 
+    @contextmanager
+    def locked_snapshot(self):
+        """Fence a local exercise transaction against concurrent disable or revocation.
+
+        The lifecycle owner holds its runtime lock first. Callers may only take
+        the isolated exercise ledger lock next, never reenter this store.
+        """
+        with self._locked() as state:
+            yield copy.deepcopy(state)
+
     def execution_plan(
         self,
     ) -> tuple[

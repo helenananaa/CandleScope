@@ -1,0 +1,494 @@
+"""P8 goes through independent signatures, the native practice service and guarded HTTP."""
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.plugins.capabilities.practice.contract import Refused
+from app.plugins.lifecycle import LifecycleError, build_package
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.lifecycle.runtime import UnifiedRuntime
+from app.plugins.security.management import LocalManagementGuard
+from candlescope_plugin_sdk.unified import Manifest
+from scripts.plugin_signing import SigningKey
+from tests.test_local_publishers import independent, request, stage
+from tests.test_plugin_provider_credentials import _Vault
+
+API = "/api/v2/plugins/manage/unified/extensions/practice"
+ROOT = Path(__file__).resolve().parents[2] / "examples/unified-plugins"
+EXERCISE_KEY = "b" * 64
+PID = "example.practice-ticket"
+VIEW = "example.practice-balance"
+
+
+def install(runtime, tmp_path, pid, key, *, version="0.1.0"):
+    source = tmp_path / f"{pid}-{version}"
+    source.mkdir()
+    raw = json.loads((ROOT / pid[8:] / "manifest.json").read_bytes())
+    raw["version"] = version
+    (source / "manifest.json").write_text(json.dumps(raw), encoding="utf8")
+    (source / "view.json").write_bytes(b"{}")
+    package = tmp_path / (source.name + ".cspkg")
+    build_package(source, package, signer=key.bundle_signer("author." + pid))
+    review = stage(runtime.store, package)
+    runtime.validate_activation(Manifest.from_wire(review["manifest"]))
+    args = request(review, key if review["localReview"]["requiresFingerprint"] else None)
+    runtime.store.activate(review["packageSha256"], **args)
+    return review
+
+
+@asynccontextmanager
+async def session(tmp_path, *, keys=None, store=None):
+    app = FastAPI()
+    app.state.unified_management_guard = LocalManagementGuard(["http://127.0.0.1:5173"])
+    first = store is None
+    if first:
+        store = independent(tmp_path / "profile" / "platform" / "unified", _Vault())
+    runtime = app.state.unified_plugin_runtime = UnifiedRuntime(app, store, practice_key=EXERCISE_KEY)
+    app.include_router(create_unified_router())
+    try:
+        await runtime.start()
+        if first:
+            for pid, key in (keys or {PID: SigningKey.generate()}).items():
+                install(runtime, tmp_path, pid, key)
+            await runtime.reconcile()
+        assert not runtime.errors
+        assert runtime.catalog()["practicePreview"]
+        yield runtime, runtime.practice
+    finally:
+        await runtime.stop()
+
+
+async def grant(call, pid=PID, account="rehearsal", sections=None):
+    index = await call({"action": "open"})
+    card = next(c for c in index["cards"] if c["actor"]["pluginId"] == pid)
+    target = {k: card["actor"][k] for k in ("pluginId", "id", "instanceId")}
+    result = await call({"action": "grant", **target, "account": account, "sections": sections or card["sections"],
+                         "previous": card["grant"]["grantId"] if card["grant"] else None})
+    assert result["armId"] is None
+    return {**target, "grantId": result["grantId"]}
+
+
+async def arm(call, approved):
+    control = await call({"action": "open"})
+    access = await call({"action": "arm", **approved, "ticketId": "spot", "controlRevision": control["controlRevision"]})
+    return {**approved, "armId": access["armId"]}
+
+
+async def preview(call, access, **change):
+    data = await call({"action": "read", **{k: v for k, v in access.items() if k != "armId"}})
+    return await call({"action": "prepare", **access, "ticketId": "spot", "sequence": data["cursor"]["sequence"],
+                       "base": "BTC", "side": "buy", "quantity": "0.005", "price": "60000", **change})
+
+
+def ref(proposal, action="confirm"):
+    return {"action": action, "reviewId": proposal["reviewId"], "digest": proposal["digest"]}
+
+
+@pytest.mark.asyncio
+async def test_review_and_native_confirmation_over_guarded_http(tmp_path):
+    async with session(tmp_path, keys={PID: SigningKey.generate(), VIEW: SigningKey.generate()}) as (runtime, desk):
+        app = runtime.app
+        headers = app.state.unified_management_guard.trusted_headers(user_action="practice")
+        native = {**headers, "X-CandleScope-Exercise-Approval": EXERCISE_KEY}
+        assert not runtime.running
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://127.0.0.1") as client:
+            async def send(body, status=200, path="", auth=headers):
+                reply = await client.post(API + path, headers=auth, json=body)
+                assert reply.status_code == status, reply.text
+                assert EXERCISE_KEY not in reply.text
+                if status == 200:
+                    assert reply.headers["cache-control"] == "no-store"
+                return reply.json()
+            await send({"action": "open"}, 403, auth={})
+            await send({"action": "open"}, 403, auth=app.state.unified_management_guard.trusted_headers())
+            index = await send({"action": "open"})
+            assert len(index["cards"]) == 2 and all(c["grant"] is None for c in index["cards"])
+            assert "balance" not in index and "funds" not in index
+            viewer = await grant(send, VIEW, sections=["funds"])
+            summary = await send({"action": "read", **viewer})
+            assert summary["funds"]["available"] == "10000" and "positions" not in summary
+            await send({"action": "arm", **viewer, "ticketId": "spot", "controlRevision": 1}, 409)
+            selection = await grant(send)
+            access = await arm(send, selection)
+            proposal = await preview(send, access)
+            assert proposal["terms"] == {
+                "base": "BTC", "side": "buy", "quantity": "0.005", "price": "60000",
+                "notional": "300", "fee": "0.3", "net": "300.3", "feeRate": "0.001",
+                "availableBefore": "10000", "availableAfter": "9699.7", "holdingAfter": "0.005",
+                "remainingAfter": "4700",
+            }
+            before = await send({"action": "read", **selection})
+            assert before["cursor"] == proposal["cursor"] and not before["fills"] and not before["positions"]
+            await send(ref(proposal), 403)
+            await send(ref(proposal), 403, "/decision")
+            await send(ref(proposal), 403, "/decision", {**headers, "X-CandleScope-Exercise-Approval": "x"*64})
+            await send({**ref(proposal), "price": "100"}, 409, "/decision", native)
+            await send({**ref(proposal), "digest": "sha256:" + "f" * 64}, 409, "/decision", native)
+            assert await send(ref(proposal, "inspect"), 200, "/decision", native) == proposal
+            results = await asyncio.gather(*(send(ref(proposal), 200, "/decision", native) for _ in range(5)))
+            assert all(r == results[0] for r in results)
+            assert results[0]["status"] == "filled"
+            after = await send({"action": "read", **selection})
+            assert len(after["fills"]) == 1 and after["positions"][0]["openQty"] == "0.005"
+            assert after["funds"]["available"] == "9699.7" and after["fills"][0]["fee"] == "0.3"
+            assert after["cursor"]["sequence"] > proposal["cursor"]["sequence"]
+            status = await send({}, path="/status", auth=app.state.unified_management_guard.trusted_headers())
+            assert set(status) == {"change", "controlRevision", "stopped"}
+            await send({"action": "revoke", **selection})
+            await send({"action": "read", **selection}, 409)
+            assert (await send({"action": "read", **viewer}))["funds"]["available"] == "9699.7"
+
+
+async def native(desk, proposal, action="confirm"):
+    return await desk.dispatch(ref(proposal, action), native_key=EXERCISE_KEY)
+
+
+async def portfolio(desk, selected):
+    return await desk.dispatch({"action": "read", **selected})
+
+
+@pytest.mark.asyncio
+async def test_limited_declared_fields_and_native_profile_are_strictly_read_only(tmp_path):
+    from app.data_engine.data_manager.core import DataManagerCore
+    from app.trading_accounts.service import TradingAccountService
+    from app.trading_accounts.store import TradingStore
+
+    async with session(tmp_path) as (runtime, desk):
+        data = tmp_path / "profile" / "data"
+        local = TradingAccountService(TradingStore(data / "trading-accounts.sqlite3"), snapshot_dir=data / "notes")
+        try:
+            core = runtime.app.state.data_manager_core = DataManagerCore()
+            core.bind_trading(local)
+            real = local.create_account({"kind": "practice", "name": "Preview"})["id"]
+            manual = local.create_account({"kind": "manual", "name": "Private"})["id"]
+            local.place_order(real, {"exchange": "binance", "marketType": "spot", "symbol": "BTCUSDT",
+                                     "qty": "0.1", "side": "buy", "type": "market", "referencePrice": "100"})
+            cursor = local.store.state_cursor()
+            call = desk.dispatch
+            index = await call({"action": "open"})
+            assert {a["id"] for a in index["accounts"]} == {real, "rehearsal"}
+            for invalid in ("okx", manual, "../", "live"):
+                with pytest.raises(Refused, match="PRACTICE_ACCOUNT_CHANGED"):
+                    await grant(call, account=invalid)
+            own = await grant(call, account=real)
+            result = await portfolio(desk, own)
+            assert result["cursor"] == cursor and result["positions"][0]["symbol"] == "BTCUSDT"
+            for private in ("journal", "note", "secret", "orderId", "settings", "legs", "Private"):
+                assert private not in json.dumps(result)
+            with pytest.raises(Refused, match="READ_ONLY"):
+                await arm(call, own)
+            current = await grant(call, sections=["positions"])
+            assert "funds" not in await portfolio(desk, current)
+            with pytest.raises(Refused, match="GRANT"):
+                await portfolio(desk, own)
+            with pytest.raises(Refused, match="READ_ONLY"):
+                await arm(call, current)
+            refreshed = await grant(call, account=real, sections=["fills"])
+            assert set(await portfolio(desk, refreshed)) == {"asOfMs", "grantId", "account", "fills", "cursor", "quote"}
+            assert local.store.state_cursor() == cursor
+            local.update_account(real, {"archived": True})
+            with pytest.raises(Refused, match="ACCOUNT_CHANGED"):
+                await portfolio(desk, refreshed)
+        finally:
+            local.store.close()
+
+
+@pytest.mark.asyncio
+async def test_no_account_or_order_activation_without_qualified_preview(tmp_path):
+    raw = json.loads((ROOT / "practice-ticket" / "manifest.json").read_bytes())
+    manifest = Manifest.from_wire(raw)
+    for preview, safe, key in ((True, False, None), (True, True, EXERCISE_KEY), (False, False, EXERCISE_KEY)):
+        store = independent(tmp_path / f"session-{preview}-{safe}", _Vault())
+        if not preview:
+            store.local_publishers = None
+        host = UnifiedRuntime(FastAPI(), store, safe_mode=safe, practice_key=key)
+        assert host.practice is None
+        with pytest.raises(LifecycleError, match="PRACTICE_DISABLED"):
+            host.validate_activation(manifest)
+    with pytest.raises(LifecycleError, match="marketplace"):
+        UnifiedRuntime.validate_marketplace_scope(manifest)
+
+
+@pytest.mark.asyncio
+async def test_amount_scope_liquidity_and_exact_net_at_flat(tmp_path):
+    async with session(tmp_path) as (_, desk):
+        call = desk.dispatch
+        selected = await grant(call)
+        trading = await arm(call, selected)
+        current = await portfolio(desk, selected)
+        for bad, code in (
+            ({"price": 1.0}, "AMOUNT"), ({"price": "-1"}, "AMOUNT"), ({"price": "0"}, "AMOUNT"),
+            ({"quantity": "0.000000001"}, "AMOUNT"), ({"quantity": "NaN"}, "AMOUNT"),
+            ({"price": "0.1"}, "LIMIT"), ({"quantity": "0.009"}, "LIMIT"),
+            ({"side": "sell"}, "INSUFFICIENT_POSITION"), ({"base": "DOGE"}, "SCOPE"),
+            ({"side": "short"}, "SCOPE"), ({"sequence": True}, "STALE"),
+            ({"account": "okx"}, "INVALID"), ({"orderType": "limit"}, "INVALID"),
+            ({"clientOrderId": "x"}, "INVALID"), ({"ticketId": "bogus"}, "STALE"),
+        ):
+            with pytest.raises(Refused, match=code):
+                await preview(call, trading, **bad)
+            assert (await portfolio(desk, selected))["cursor"] == current["cursor"]
+        ticket = await preview(call, trading)
+        await native(desk, ticket)
+        for q, p in (("0.002", "61000"), ("0.003", "60200")):
+            sale = await preview(call, trading, quantity=q, price=p, side="sell")
+            assert sale["terms"]["holdingAfter"] == ("0.003" if q == "0.002" else "0")
+            await native(desk, sale)
+        flat = await portfolio(desk, selected)
+        assert not flat["positions"] and flat["funds"]["available"] == "10001.9974"
+        assert [r["fee"] for r in flat["fills"]] == ["0.1806", "0.122", "0.3"]
+
+
+@pytest.mark.asyncio
+async def test_authority_changes_expiry_and_switching_discard_pending_tickets(tmp_path):
+    async with session(tmp_path) as (runtime, desk):
+        call = desk.dispatch
+        selected = await grant(call)
+        trading = await arm(call, selected)
+        first = await preview(call, trading)
+        second = await preview(call, trading)
+        with pytest.raises(Refused, match="STALE"):
+            await native(desk, first)
+        assert (await native(desk, second, "decline"))["status"] == "cancelled"
+        with pytest.raises(Refused, match="STALE"):
+            await native(desk, second)
+        third = await preview(call, trading)
+        await call({"action": "disarm", **trading})
+        with pytest.raises(Refused):
+            await native(desk, third)
+        trading = await arm(call, selected)
+        fourth = await preview(call, trading)
+        await call({"action": "revoke", **selected})
+        selected = await grant(call)
+        with pytest.raises(Refused):
+            await native(desk, fourth)
+        trading = await arm(call, selected)
+        fifth = await preview(call, trading)
+        runtime.store.revoke_local(PID, expected_revision=runtime.store.snapshot()["revision"])
+        with pytest.raises(Refused):
+            await native(desk, fifth)
+        assert not (await call({"action": "open"}))["cards"]
+        assert not desk.journal.store.fills(desk.journal.book.account_id)
+
+
+@pytest.mark.asyncio
+async def test_wall_clock_and_monotonic_expiry_and_daily_budget(tmp_path):
+    async with session(tmp_path) as (_, desk):
+        now = 1_767_225_600_000
+        elapsed = 100
+        desk.clock, desk.monotonic = lambda: now, lambda: elapsed
+        call = desk.dispatch
+        selected = await grant(call)
+        trading = await arm(call, selected)
+        proposal = await preview(call, trading)
+        now = proposal["expiresMs"]
+        with pytest.raises(Refused, match="EXPIRED"):
+            await native(desk, proposal)
+        proposal = await preview(call, trading)
+        elapsed += 60
+        with pytest.raises(Refused):
+            await native(desk, proposal)
+        elapsed += 240
+        with pytest.raises(Refused, match="DISARMED"):
+            await preview(call, trading)
+        trading = await arm(call, selected)
+        for i in range(10):
+            order = await preview(call, trading, price="500", quantity="1", side="buy" if i % 2 == 0 else "sell")
+            await native(desk, order)
+        assert (await call({"action": "open"}))["limits"]["remaining"] == "0"
+        with pytest.raises(Refused, match="DAILY_LIMIT"):
+            await preview(call, trading)
+        elapsed += 600
+        with pytest.raises(Refused, match="GRANT"):
+            await portfolio(desk, selected)
+        now -= 10
+        trading = await arm(call, await grant(call))
+        with pytest.raises(Refused, match="CLOCK"):
+            await preview(call, trading)
+        now += 86_400_000
+        assert (await call({"action": "open"}))["limits"]["remaining"] == "5000"
+        trading = await arm(call, await grant(call))
+        assert (await preview(call, trading))["terms"]["remainingAfter"] == "4700"
+
+
+@pytest.mark.asyncio
+async def test_crash_recovery_halt_and_audit_survive_reinstall_without_replaying(tmp_path):
+    key = SigningKey.generate()
+    async with session(tmp_path, keys={PID: key}) as (runtime, desk):
+        call = desk.dispatch
+        selected = await grant(call)
+        trading = await arm(call, selected)
+        first = await preview(call, trading)
+        receipt = await native(desk, first)
+        stranded = await preview(call, trading)
+        store = runtime.store
+    async with session(tmp_path, store=store) as (runtime, desk):
+        call = desk.dispatch
+        history = (await call({"action": "history", "before": 0}))["records"]
+        assert history[0]["event"] == "interrupted" and history[1]["event"] == "filled"
+        assert history[1]["orderId"] == receipt["orderId"]
+        with pytest.raises(Refused, match="GRANT|ACTIVATION_CHANGED"):
+            await portfolio(desk, selected)
+        with pytest.raises(Refused, match="STALE"):
+            await native(desk, stranded)
+        selected = await grant(call)
+        assert len((await portfolio(desk, selected))["fills"]) == 1
+        pending = await preview(call, await arm(call, selected))
+        stopped = await call({"action": "stop", "controlRevision": 1})
+        assert stopped["stopped"]
+        with pytest.raises(Refused):
+            await native(desk, pending)
+        with pytest.raises(Refused, match="STOPPED"):
+            await arm(call, selected)
+    async with session(tmp_path, store=store) as (runtime, desk):
+        call = desk.dispatch
+        index = await call({"action": "open"})
+        assert index["stopped"] and not index["cards"][0]["grant"]
+        with pytest.raises(Refused, match="STALE"):
+            await call({"action": "resume", "controlRevision": stopped["controlRevision"]})
+        assert not (await call({"action": "resume", "controlRevision": index["controlRevision"]}))["stopped"]
+        before = await grant(call)
+        active = await arm(call, before)
+        pending = await preview(call, active)
+        install(runtime, tmp_path, PID, key, version="0.1.1")
+        await runtime.reconcile()
+        with pytest.raises(Refused, match="STALE"):
+            await native(desk, pending)
+        after = await grant(call)
+        assert len((await portfolio(desk, after))["fills"]) == 1
+        assert after["instanceId"] != before["instanceId"]
+        runtime.store.uninstall(PID, expected_revision=store.snapshot()["revision"])
+        await runtime.reconcile()
+        assert not (await call({"action": "open"}))["cards"]
+        history = (await call({"action": "history", "before": 0}))["records"]
+        assert [row["orderId"] for row in history if row["event"] == "filled"] == [receipt["orderId"]]
+        assert not any(k in json.dumps(history) for k in ("grantId", "armId", "receiptId", "credential"))
+        assert active["armId"] not in json.dumps(history) and active["grantId"] not in json.dumps(history)
+
+
+@pytest.mark.asyncio
+async def test_failure_after_native_fill_rolls_everything_back(tmp_path):
+    async with session(tmp_path) as (runtime, desk):
+        call = desk.dispatch
+        selection = await grant(call)
+        trade = await arm(call, selection)
+        quote = await preview(call, trade)
+        store = desk.journal.store
+        with store.transaction() as db:
+            db.execute("""CREATE TEMP TRIGGER reject_audit BEFORE UPDATE OF event ON exercise_records
+                         WHEN NEW.event='filled' BEGIN SELECT RAISE(ABORT, 'fault'); END""")
+        with pytest.raises(Refused, match="STORAGE"):
+            await native(desk, quote)
+        assert store.state_cursor() == quote["cursor"]
+        assert not store.fills(desk.journal.book.account_id)
+        assert not store.orders(desk.journal.book.account_id)
+        assert not store.all("SELECT * FROM practice_cursors")
+        with pytest.raises(Refused):
+            await native(desk, quote)
+        assert (await call({"action": "open"}))["stopped"]
+        original = runtime.store
+    async with session(tmp_path, store=original) as (_, desk):
+        selected = await grant(desk.dispatch)
+        summary = await portfolio(desk, selected)
+        assert summary["funds"]["available"] == "10000" and not summary["positions"]
+        assert not summary["fills"]
+
+
+@pytest.mark.asyncio
+async def test_revoke_or_expire_during_matching_prevents_commit(tmp_path, monkeypatch):
+    async with session(tmp_path) as (_, desk):
+        selected = await grant(desk.dispatch)
+        trading = await arm(desk.dispatch, selected)
+        previewed = await preview(desk.dispatch, trading)
+        match = desk.journal.book.match
+
+        def advance_clock(*args, **kwargs):
+            result = match(*args, **kwargs)
+            desk.clock = lambda: previewed["expiresMs"]
+            return result
+
+        monkeypatch.setattr(desk.journal.book, "match", advance_clock)
+        with pytest.raises(Refused, match="EXPIRED"):
+            await native(desk, previewed)
+        assert not (await portfolio(desk, selected))["fills"]
+        assert desk.journal.store.state_cursor() == previewed["cursor"]
+
+
+@pytest.mark.asyncio
+async def test_stop_during_tentative_fill_wins_and_cancels_the_armed_session(tmp_path, monkeypatch):
+    import threading
+
+    async with session(tmp_path) as (_, desk):
+        call = desk.dispatch
+        selected = await grant(call)
+        trading = await arm(call, selected)
+        proposal = await preview(call, trading)
+        entered, resume = threading.Event(), threading.Event()
+        original = desk.journal.book.match
+
+        def wait_after_match(*args, **kwargs):
+            result = original(*args, **kwargs)
+            entered.set()
+            assert resume.wait(5)
+            return result
+
+        monkeypatch.setattr(desk.journal.book, "match", wait_after_match)
+        async with asyncio.timeout(10):
+            processing = asyncio.create_task(native(desk, proposal))
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                stop = asyncio.create_task(call({"action": "stop", "controlRevision": 1}))
+                while not desk.stop_requests:
+                    await asyncio.sleep(0.001)
+            finally:
+                resume.set()
+            with pytest.raises(Refused, match="STOPPED"):
+                await processing
+            assert (await stop)["stopped"]
+        assert not desk.waiters and not desk.stop_requests
+        assert not (await portfolio(desk, selected))["fills"]
+        assert (await call({"action": "open"}))["cards"][0]["grant"]["armId"] is None
+
+
+@pytest.mark.asyncio
+async def test_last_view_change_and_mutual_exclusion_across_independent_authors(tmp_path):
+    async with session(tmp_path) as (runtime, desk):
+        other = "example.practice-second"
+        original = ROOT / "practice-ticket"
+        source = tmp_path / "second"
+        source.mkdir()
+        raw = json.loads((original / "manifest.json").read_bytes())
+        raw["id"] = other
+        (source / "manifest.json").write_text(json.dumps(raw), encoding="utf8")
+        (source / "view.json").write_bytes(b"{}")
+        key = SigningKey.generate()
+        path = tmp_path / "second.cspkg"
+        build_package(source, path, signer=key.bundle_signer("another.author"))
+        approved = stage(runtime.store, path)
+        runtime.store.activate(approved["packageSha256"], **request(approved, key))
+        await runtime.reconcile()
+        call = desk.dispatch
+        a, b = await grant(call), await grant(call, other)
+        first, second = await arm(call, a), await arm(call, b)
+        with pytest.raises(Refused, match="GRANT"):
+            await portfolio(desk, {**a, "grantId": b["grantId"]})
+        with pytest.raises(Refused, match="DISARMED"):
+            await preview(call, {**first, "armId": second["armId"]})
+        left, right = await preview(call, first), await preview(call, second)
+        await native(desk, left)
+        with pytest.raises(Refused, match="STALE"):
+            await native(desk, right)
+        assert (await call({"action": "open"}))["limits"]["remaining"] == "4700"
+        with pytest.raises(Refused, match="STALE"):
+            await preview(call, second, sequence=right["cursor"]["sequence"])
+        # Independent read approvals can both see the one committed order.
+        for selected in (a, b):
+            assert len((await portfolio(desk, selected))["fills"]) == 1
