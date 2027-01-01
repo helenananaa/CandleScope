@@ -1,3 +1,4 @@
+import { retryActions } from "./extensionRetry.js";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { serviceStatus } from "../plugins/serviceLinks.js";
@@ -45,6 +46,17 @@ function startStudy(
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let update: ((rows: StudyBar[]) => void) | undefined;
+  let retry: (() => void) | undefined;
+  let retries = 0;
+  const later = (code: string, start: () => void) => {
+    if (signal.aborted || retries >= 2 || source?.configuration.paging ||
+        !["BUSY", "TIMEOUT", "SERVICE_UNAVAILABLE"].includes(code)) return false;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!signal.aborted) start();
+    }, 500 * 2 ** retries++);
+    return true;
+  };
   if (input.type !== "series") {
     const params = parameters(item, binding);
     // One request and one replaceable tail. A tick never aborts slow work.
@@ -53,7 +65,8 @@ function startStudy(
     const run = async () => {
       busy = true;
       while (queued && !signal.aborted && !failed) {
-        let rows = queued.slice(-input.window).map(row => ({ ...row }));
+        const batch = queued;
+        let rows = batch.slice(-input.window).map(row => ({ ...row }));
         queued = undefined;
         if (input.type === "bars") {
           const fields = input.fields;
@@ -72,37 +85,64 @@ function startStudy(
             ? await calculateBars(indicator, chartFields(rows, input), params, signal)
               .then(outputs => ({ rows, values: outputs.value!, outputs }))
             : { rows, values: await compute(indicator, rows.map(bar => bar.close), params, signal) };
+          retries = 0;
           if (!signal.aborted) publish({ calculation });
         } catch (error) {
-          failed = true;
-          queued = undefined;
-          if (!signal.aborted) publish({ error: extensionError(error) });
+          if (signal.aborted) break;
+          const code = extensionError(error);
+          queued ??= batch;
+          failed = !later(code, () => void run());
+          publish({ error: code });
+          break;
         }
       }
       busy = false;
     };
     update = bars => {
-      if (failed || signal.aborted) return;
+      if (signal.aborted) return;
       queued = bars;
-      if (!busy) void run();
+      if (!busy && !failed && !timer) void run();
+    };
+    retry = () => {
+      if (busy || signal.aborted) return;
+      clearTimeout(timer);
+      timer = undefined;
+      retries = 0;
+      failed = false;
+      void run();
     };
   } else if (source) {
+    let busy = false;
     const load = async () => {
+      if (signal.aborted || busy) return;
+      busy = true;
       try {
         const series = await read(source, market, signal);
         if (signal.aborted) return;
+        retries = 0;
         publish({ series });
         // Opening a second pane near expiry must not restart a full TTL.
         const ttl = source.configuration.cacheTtlSeconds * 1000;
         const remaining = Math.min(ttl, Math.max(1000, series.observedAtMs + ttl - Date.now()));
         if (!signal.aborted) timer = setTimeout(() => void load(), remaining);
       } catch (error) {
-        if (!signal.aborted) publish({ error: extensionError(error) });
+        if (!signal.aborted) {
+          const code = extensionError(error);
+          later(code, () => void load());
+          publish({ error: code });
+        }
+      } finally {
+        busy = false;
       }
+    };
+    retry = () => {
+      clearTimeout(timer);
+      retries = 0;
+      void load();
     };
     void load();
   }
-  return { update, dispose() { controller.abort(); clearTimeout(timer); } };
+  return { update, retry, dispose() { controller.abort(); clearTimeout(timer); } };
 }
 
 /** One chart context. Preserve a running read and its last publication when
@@ -118,6 +158,9 @@ export function watchStudies(market: Market, read = fetchSeries, compute = compu
   }
   return {
     snapshot: () => values,
+    retry(key: string) {
+      if (values.get(key)?.error) jobs.get(key)?.retry?.();
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -262,6 +305,12 @@ export function useExtensionStudies(
       fills.push(...display.fills);
       return display.projected;
     });
+    for (const [index, indicator] of projected.entries()) {
+      if (indicator.error && enabled) {
+        const key = requestKey(slots[index]!);
+        if (key) retryActions.set(indicator, () => owner.retry(key));
+      }
+    }
     return { projected, statuses, markers, fills };
-  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, contextKey]);
+  }, [catalog, enabled, items, slots, values, rows, locale, replay, hidden, historical, contextKey, owner]);
 }

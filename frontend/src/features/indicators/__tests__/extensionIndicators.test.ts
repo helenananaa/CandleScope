@@ -179,3 +179,53 @@ test("adding or editing sibling charts keeps publications and releases the last 
   assert.equal(calls[1]!.aborted, true);
   assert.equal(watcher.snapshot().size, 0);
 });
+
+test("temporary failures retry only the latest input and share the renewed source", async () => {
+  const { PluginPlatformApiError } = await import("../../plugins/pluginPlatformApi.js");
+  const math: IndicatorEntry = { ...plot, id: "math", configuration: {
+    ...plot.configuration, input: { type: "close", window: 2 },
+  } };
+  const slots = [math, plot, { ...plot, id: "other" }].map(entry => ({
+    item: extensionPreset(entry), binding: resolveExtension(extensionPreset(entry), [entry, source]),
+  }));
+  let reads = 0, calls = 0;
+  const watcher = watchStudies(market, async () => {
+    if (++reads === 1) throw new PluginPlatformApiError("timeout", 409, "TIMEOUT");
+    return { observedAtMs: Date.now(), observations: [], asset: "bitcoin" };
+  }, async (_, close) => {
+    if (++calls === 1) throw new PluginPlatformApiError("busy", 409, "BUSY");
+    return close;
+  });
+  const tick = (close: number) => watcher.update(slots,
+    [{ time: 1, open: 1, high: 200, low: 0, close, volume: 1, closed: false }]);
+  try {
+    tick(1);
+    await new Promise(r => setImmediate(r));
+    for (let i = 2; i <= 100; i++) tick(i);
+    assert.equal(calls, 1);
+    await new Promise(r => setTimeout(r, 620));
+    assert.equal(calls, 2);
+    assert.equal(reads, 2);
+    assert.deepEqual([...watcher.snapshot().values()].find(v => v.calculation)?.calculation?.values, [100]);
+  } finally { watcher.dispose(); }
+});
+
+test("a denied shared read waits for explicit retry and double clicks coalesce", async () => {
+  const { PluginPlatformApiError } = await import("../../plugins/pluginPlatformApi.js");
+  let calls = 0;
+  const watcher = watchStudies(market, async () => {
+    if (++calls === 1) throw new PluginPlatformApiError("denied", 409, "AUTH_REFUSED");
+    return { observedAtMs: Date.now(), observations: [], asset: "bitcoin" };
+  });
+  try {
+    watcher.update([{ item: extensionPreset(plot), binding: resolveExtension(extensionPreset(plot), [plot, source]) }], []);
+    await new Promise(r => setTimeout(r, 600));
+    assert.equal(calls, 1);
+    const key = [...watcher.snapshot().keys()][0]!;
+    watcher.retry(key);
+    watcher.retry(key);
+    await new Promise(r => setImmediate(r));
+    assert.equal(calls, 2);
+    assert.ok(watcher.snapshot().get(key)?.series);
+  } finally { watcher.dispose(); }
+});

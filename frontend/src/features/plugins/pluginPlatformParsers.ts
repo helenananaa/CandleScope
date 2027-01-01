@@ -1,3 +1,4 @@
+import { readImpact } from "./changeImpact.js";
 import type {
   JsonValue,
   PluginCatalog,
@@ -2639,12 +2640,13 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
       const path = `marketplaceStatus.updatePolicies[${i}]`;
       const row = record(item, path);
       exact(row, ["pluginId", "installedVersion", "marketplaceId", "publisherId", "publisherKeyId", "reviewId",
-        "enabled", "available", "outcome", "checkedAt"], [], path);
+        "enabled", "available", "outcome", "checkedAt"], ["impact"], path);
       const pluginId = string(row.pluginId, path, 128);
       const publisherId = string(row.publisherId, path, 128);
       const marketplaceId = string(row.marketplaceId, path, 128);
       if (!PLUGIN_ID.test(pluginId) || !MARKETPLACE_LOCAL_ID.test(marketplaceId) || !MARKETPLACE_LOCAL_ID.test(publisherId)) fail(path);
       return {
+        ...(row.impact === undefined ? {} : { impact: readImpact(row.impact) }),
         pluginId, marketplaceId, publisherId, publisherKeyId: keyId(row.publisherKeyId, path),
         reviewId: digest(row.reviewId, path), installedVersion: marketplaceVersion(row.installedVersion, path),
         enabled: boolean(row.enabled, path), available: boolean(row.available, path),

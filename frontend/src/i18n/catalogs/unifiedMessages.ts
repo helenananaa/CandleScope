@@ -1,5 +1,7 @@
 export const unifiedMessages = {
   "en": {
+    "unified.archives": "Unused plugin archives",
+    "unified.impact": "Affected items",
     "unified.entry.open": "Open isolated profile",
     "unified.entry.explain": "Test signed plugins in a separate window with its own data and keys. Your current workspace stays open.",
     "unified.entry.failed": "Could not open the isolated profile. Check its folder and try again.",
@@ -143,6 +145,8 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.archives": "未引用的插件归档",
+    "unified.impact": "受影响的项目",
     "unified.entry.open": "打开独立测试窗口",
     "unified.entry.explain": "在单独的窗口测试签名插件，数据和密钥独立保存。当前工作区会保持打开。",
     "unified.entry.failed": "未能打开测试窗口，请检查独立配置目录后重试。",
@@ -286,6 +290,8 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.archives": "أرشيفات الإضافات غير المستخدمة",
+    "unified.impact": "العناصر المتأثرة",
     "unified.entry.open": "فتح ملف معزول",
     "unified.entry.explain": "اختبر الإضافات الموقعة في نافذة مستقلة ببيانات ومفاتيح خاصة. تبقى مساحة العمل مفتوحة.",
     "unified.entry.failed": "تعذر الفتح. تحقق من المجلد وأعد المحاولة.",
@@ -429,6 +435,8 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.archives": "Nepoužívané archivy pluginů",
+    "unified.impact": "Dotčené položky",
     "unified.entry.open": "Otevřít oddělený profil",
     "unified.entry.explain": "Otestujte podepsané doplňky v samostatném okně s vlastními daty a klíči. Pracovní prostor zůstane otevřený.",
     "unified.entry.failed": "Profil se nepodařilo otevřít. Zkontrolujte složku a zkuste to znovu.",
@@ -572,6 +580,8 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.archives": "Ungenutzte Plugin-Archive",
+    "unified.impact": "Betroffene Elemente",
     "unified.entry.open": "Separates Profil öffnen",
     "unified.entry.explain": "Signierte Plugins in einem separaten Fenster mit eigenen Daten und Schlüsseln testen. Der Arbeitsbereich bleibt geöffnet.",
     "unified.entry.failed": "Profil konnte nicht geöffnet werden. Ordner prüfen und erneut versuchen.",
@@ -715,6 +725,8 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.archives": "Archivos de complementos sin usar",
+    "unified.impact": "Elementos afectados",
     "unified.entry.open": "Abrir perfil aislado",
     "unified.entry.explain": "Prueba complementos firmados en otra ventana con datos y claves propios. El espacio actual seguirá abierto.",
     "unified.entry.failed": "No se pudo abrir el perfil. Comprueba la carpeta e inténtalo de nuevo.",
@@ -858,6 +870,8 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.archives": "Archives de plugins inutilisées",
+    "unified.impact": "Éléments concernés",
     "unified.entry.open": "Ouvrir un profil isolé",
     "unified.entry.explain": "Testez les extensions signées dans une fenêtre séparée avec ses propres données et clés. L’espace de travail reste ouvert.",
     "unified.entry.failed": "Ouverture impossible. Vérifiez le dossier puis réessayez.",
@@ -1001,6 +1015,8 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.archives": "ארכיוני תוספים שאינם בשימוש",
+    "unified.impact": "פריטים מושפעים",
     "unified.entry.open": "פתיחת פרופיל מבודד",
     "unified.entry.explain": "אפשר לבדוק תוספים חתומים בחלון נפרד עם נתונים ומפתחות משלו. סביבת העבודה הנוכחית תישאר פתוחה.",
     "unified.entry.failed": "לא ניתן לפתוח את הפרופיל. יש לבדוק את התיקייה ולנסות שוב.",
@@ -1144,6 +1160,8 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.archives": "अप्रयुक्त प्लगइन संग्रह",
+    "unified.impact": "प्रभावित आइटम",
     "unified.entry.open": "अलग प्रोफ़ाइल खोलें",
     "unified.entry.explain": "हस्ताक्षरित प्लगइन को अलग डेटा और कुंजियों वाली विंडो में जाँचें। मौजूदा कार्यस्थान खुला रहेगा।",
     "unified.entry.failed": "प्रोफ़ाइल नहीं खुली। फ़ोल्डर जाँचें और फिर कोशिश करें।",
@@ -1287,6 +1305,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.archives": "Nem használt bővítményarchívumok",
+    "unified.impact": "Érintett elemek",
     "unified.entry.open": "Elkülönített profil megnyitása",
     "unified.entry.explain": "Az aláírt bővítményeket külön adatokkal és kulcsokkal tesztelheti. A munkaterület nyitva marad.",
     "unified.entry.failed": "A profil nem nyitható meg. Ellenőrizze a mappát, majd próbálja újra.",
@@ -1430,6 +1450,8 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.archives": "Arsip plugin yang tidak digunakan",
+    "unified.impact": "Item terdampak",
     "unified.entry.open": "Buka profil terpisah",
     "unified.entry.explain": "Uji plugin bertanda tangan di jendela terpisah dengan data dan kuncinya sendiri. Ruang kerja ini tetap terbuka.",
     "unified.entry.failed": "Profil gagal dibuka. Periksa foldernya dan coba lagi.",
@@ -1573,6 +1595,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.archives": "Archivi dei plugin inutilizzati",
+    "unified.impact": "Elementi interessati",
     "unified.entry.open": "Apri profilo isolato",
     "unified.entry.explain": "Prova i plugin firmati in una finestra separata con dati e chiavi propri. L’area di lavoro resta aperta.",
     "unified.entry.failed": "Impossibile aprire il profilo. Controlla la cartella e riprova.",
@@ -1716,6 +1740,8 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.archives": "未使用のプラグインアーカイブ",
+    "unified.impact": "影響を受ける項目",
     "unified.entry.open": "独立したテスト画面を開く",
     "unified.entry.explain": "個別のデータとキーを使って別ウィンドウで署名済みプラグインを試します。現在の作業画面は開いたままです。",
     "unified.entry.failed": "開けませんでした。プロファイルのフォルダーを確認して再試行してください。",
@@ -1859,6 +1885,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.archives": "사용하지 않는 플러그인 보관 파일",
+    "unified.impact": "영향을 받는 항목",
     "unified.entry.open": "격리된 프로필 열기",
     "unified.entry.explain": "별도 창에서 독립된 데이터와 키로 서명된 플러그인을 테스트합니다. 기존 작업 공간은 유지됩니다.",
     "unified.entry.failed": "프로필을 열지 못했습니다. 폴더를 확인하고 다시 시도하세요.",
@@ -2002,6 +2030,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.archives": "Arkib pemalam yang tidak digunakan",
+    "unified.impact": "Item terjejas",
     "unified.entry.open": "Buka profil berasingan",
     "unified.entry.explain": "Uji pemalam bertandatangan dalam tetingkap berasingan dengan data dan kuncinya sendiri. Ruang kerja semasa kekal terbuka.",
     "unified.entry.failed": "Profil tidak dapat dibuka. Semak folder dan cuba lagi.",
@@ -2145,6 +2175,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.archives": "Ongebruikte plug-inarchieven",
+    "unified.impact": "Betrokken items",
     "unified.entry.open": "Geïsoleerd profiel openen",
     "unified.entry.explain": "Test ondertekende plug-ins in een apart venster met eigen gegevens en sleutels. Je werkruimte blijft open.",
     "unified.entry.failed": "Openen mislukt. Controleer de map en probeer opnieuw.",
@@ -2288,6 +2320,8 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.archives": "Nieużywane archiwa wtyczek",
+    "unified.impact": "Elementy objęte zmianą",
     "unified.entry.open": "Otwórz osobny profil",
     "unified.entry.explain": "Testuj podpisane wtyczki w osobnym oknie z własnymi danymi i kluczami. Obecny obszar roboczy pozostanie otwarty.",
     "unified.entry.failed": "Nie udało się otworzyć profilu. Sprawdź folder i spróbuj ponownie.",
@@ -2431,6 +2465,8 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.archives": "Arquivos de plugins não utilizados",
+    "unified.impact": "Itens afetados",
     "unified.entry.open": "Abrir perfil isolado",
     "unified.entry.explain": "Teste plugins assinados em outra janela com dados e chaves próprios. A área atual continuará aberta.",
     "unified.entry.failed": "Não foi possível abrir o perfil. Confira a pasta e tente de novo.",
@@ -2574,6 +2610,8 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.archives": "Arquivos de extensões não utilizados",
+    "unified.impact": "Itens afetados",
     "unified.entry.open": "Abrir perfil isolado",
     "unified.entry.explain": "Teste extensões assinadas numa janela separada com dados e chaves próprios. A área atual mantém-se aberta.",
     "unified.entry.failed": "Não foi possível abrir o perfil. Verifique a pasta e tente novamente.",
@@ -2717,6 +2755,8 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.archives": "Arhive de extensii neutilizate",
+    "unified.impact": "Elemente afectate",
     "unified.entry.open": "Deschide profil izolat",
     "unified.entry.explain": "Testează extensii semnate într-o fereastră separată cu date și chei proprii. Spațiul curent rămâne deschis.",
     "unified.entry.failed": "Profilul nu s-a deschis. Verifică dosarul și încearcă din nou.",
@@ -2860,6 +2900,8 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.archives": "Неиспользуемые архивы плагинов",
+    "unified.impact": "Затронутые элементы",
     "unified.entry.open": "Открыть изолированный профиль",
     "unified.entry.explain": "Проверьте подписанные плагины в отдельном окне с собственными данными и ключами. Рабочая область останется открытой.",
     "unified.entry.failed": "Не удалось открыть профиль. Проверьте папку и повторите попытку.",
@@ -3003,6 +3045,8 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.archives": "Oanvända tilläggsarkiv",
+    "unified.impact": "Berörda objekt",
     "unified.entry.open": "Öppna isolerad profil",
     "unified.entry.explain": "Testa signerade tillägg i ett separat fönster med egna data och nycklar. Arbetsytan förblir öppen.",
     "unified.entry.failed": "Kunde inte öppna profilen. Kontrollera mappen och försök igen.",
@@ -3146,6 +3190,8 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.archives": "ไฟล์เก็บถาวรของปลั๊กอินที่ไม่ได้ใช้",
+    "unified.impact": "รายการที่ได้รับผลกระทบ",
     "unified.entry.open": "เปิดโปรไฟล์แยก",
     "unified.entry.explain": "ทดสอบปลั๊กอินที่ลงนามในหน้าต่างแยกที่มีข้อมูลและคีย์ของตัวเอง พื้นที่ทำงานเดิมยังเปิดอยู่",
     "unified.entry.failed": "เปิดโปรไฟล์ไม่ได้ โปรดตรวจสอบโฟลเดอร์แล้วลองอีกครั้ง",
@@ -3289,6 +3335,8 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.archives": "Kullanılmayan eklenti arşivleri",
+    "unified.impact": "Etkilenen öğeler",
     "unified.entry.open": "Ayrı profil aç",
     "unified.entry.explain": "İmzalı eklentileri kendi verileri ve anahtarları olan ayrı bir pencerede test edin. Çalışma alanı açık kalır.",
     "unified.entry.failed": "Profil açılamadı. Klasörü kontrol edip tekrar deneyin.",
@@ -3432,6 +3480,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.archives": "Невикористані архіви плагінів",
+    "unified.impact": "Пов’язані елементи",
     "unified.entry.open": "Відкрити ізольований профіль",
     "unified.entry.explain": "Перевірте підписані плагіни в окремому вікні з власними даними та ключами. Поточна робоча область залишиться відкритою.",
     "unified.entry.failed": "Не вдалося відкрити профіль. Перевірте теку та повторіть спробу.",
@@ -3575,6 +3625,8 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.archives": "Tệp lưu trữ tiện ích không dùng",
+    "unified.impact": "Mục bị ảnh hưởng",
     "unified.entry.open": "Mở hồ sơ riêng",
     "unified.entry.explain": "Thử tiện ích có chữ ký trong cửa sổ riêng với dữ liệu và khóa riêng. Không gian làm việc hiện tại vẫn mở.",
     "unified.entry.failed": "Không mở được hồ sơ. Kiểm tra thư mục và thử lại.",
@@ -3718,6 +3770,8 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.archives": "未引用的外掛封存檔",
+    "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
     "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
     "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
@@ -3861,6 +3915,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.archives": "未引用的外掛封存檔",
+    "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
     "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
     "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
@@ -4004,6 +4060,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.archives": "未引用的外掛封存檔",
+    "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
     "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
     "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
@@ -4147,6 +4205,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.archives": "未引用的外掛封存檔",
+    "unified.impact": "受影響的項目",
     "unified.entry.open": "開啟獨立測試視窗",
     "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
     "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",

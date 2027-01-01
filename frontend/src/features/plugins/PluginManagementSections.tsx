@@ -1,3 +1,4 @@
+import { describeImpact } from "./changeImpact.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
 import { Button } from "../../components/ui/Button.js";
 import { FileDrop } from "../../components/ui/Inputs.js";
@@ -137,6 +138,7 @@ export function MarketplacePanel({
               <div role="status">
                 {row.enabled && <Badge>{t(catalog.enabled ? "plugin.on" : "unified.market.stopped")}</Badge>}
                 {row.outcome !== "idle" && <span>{t(outcomeKeys[row.outcome])}</span>}
+                {row.impact && <p role="alert">{describeImpact(row.impact)}</p>}
                 {row.checkedAt && <time dir="ltr" dateTime={row.checkedAt}> · {row.checkedAt.slice(0, 19).replace("T", " ")} UTC</time>}
               </div>
             </article>)}
@@ -289,6 +291,7 @@ export function MarketplacePanel({
                           }),
                           approval.contributions?.map(c => c.id + " · " + c.kind).join(", ") ?? "",
                           approval.legacy ? t("plugin.market.copyLegacyData") : "",
+                          describeImpact(status?.updatePolicies?.find(row => row.pluginId === entry.pluginId)?.impact),
                         ].filter(Boolean).join(" "),
                         confirmLabel: t("plugin.market.activateObserve"),
                       }))) return;

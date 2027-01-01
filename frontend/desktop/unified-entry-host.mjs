@@ -113,6 +113,11 @@ export class UnifiedDesktopHost {
   async stop() {
     this.stopped = true;
     clearInterval(this.timer);
+    const sessionId = this.host.plan.sessionId;
     await this.host.stop();
+    if (sessionId) {
+      try { await this.request("/end-session", { sessionId }); }
+      catch (error) { this.host.errors.runtime = String(error); }
+    }
   }
 }

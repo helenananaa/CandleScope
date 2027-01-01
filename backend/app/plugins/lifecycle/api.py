@@ -70,7 +70,63 @@ async def _review(runtime, review: dict) -> JSONResponse:
         )
     except LifecycleError as exc:
         review.setdefault("activationBlocked", str(exc))
+    from .impact import change_impact
+
+    if review["manifest"]["id"] in runtime.packages:
+        review["impact"] = await change_impact(runtime, review["manifest"]["id"])
     return JSONResponse(review)
+
+
+async def _activate(runtime, body, cutover):
+    """Commit under the same observation fence used by marketplace activations."""
+    from candlescope_plugin_sdk.unified import Manifest
+
+    async with cutover:
+        review = await asyncio.to_thread(runtime.store.review, body["digest"])
+        manifest = Manifest.from_wire(review["manifest"])
+        pid = manifest.id
+        await asyncio.to_thread(runtime.validate_activation, manifest)
+        result = await asyncio.to_thread(
+            runtime.store.activate, body["digest"], expected_revision=body["revision"],
+            acknowledgement=body["acknowledgement"], local_decision=body.get("decision"),
+            fingerprint=body.get("fingerprint"), preflight_data=True,
+            observe_local=runtime.ready and not runtime.safe_mode,
+        )
+        trial = result.get("localTrial")
+        failure = None
+        healthy = False
+        try:
+            await runtime.reconcile()
+            if trial and any(e.kind == "sidecar" for e in manifest.entries):
+                await asyncio.sleep(0.5)
+                await runtime.reconcile()
+            package = runtime.packages.get(pid)
+            healthy = bool(package and package["coreReady"] and pid not in runtime.errors
+                           and package["identity"].generation == result["generation"])
+            failure = runtime.errors.get(pid)
+        finally:
+            if trial:
+                result = await asyncio.to_thread(
+                    runtime.store.finish_local, pid, result["generation"], healthy=healthy
+                )
+                if not healthy:
+                    await runtime.reconcile()
+        async with runtime.lock:
+            catalog = await asyncio.to_thread(runtime.catalog)
+            current = runtime.packages.get(pid)
+            if trial and not healthy:
+                restored = bool(current and current["coreReady"] and pid not in runtime.errors
+                                and current["identity"].package_sha256 == trial["previous"]["packageSha256"])
+                status = "restored" if restored else "failed"
+            elif healthy:
+                status = "pending" if any(e.kind in ("frontend", "desktop", "sandbox-view")
+                                          for e in manifest.entries) else "active"
+            elif runtime.safe_mode or not runtime.ready or "restart required" in (failure or ""):
+                status = "pending-restart"
+            else:
+                status = "failed"
+        return {"revision": result["revision"], "catalog": catalog,
+                "activation": {"status": status, "error": failure}}
 
 
 def create_unified_router():
@@ -153,12 +209,30 @@ def create_unified_router():
                     if restored:
                         snapshot = await asyncio.to_thread(runtime.store.snapshot)
                         runtime.restored(package.manifest.id, package.sha256, snapshot)
-                return await _review(
-                    runtime,
-                    await asyncio.to_thread(runtime.store.review_package, package),
-                )
+                    review = await asyncio.to_thread(runtime.store.review_package, package, reserve=True)
+                return await _review(runtime, review)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
+
+    @router.post("/manage/unified/archives")
+    async def archives(request: Request):
+        runtime = await _runtime(request)
+        body = await _body(request)
+        try:
+            async with runtime.lock:
+                return await asyncio.to_thread(runtime.store.archive_action, body)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/manage/unified/impact")
+    async def impact(request: Request):
+        from .impact import change_impact
+
+        runtime = await _runtime(request)
+        body = await _body(request)
+        if set(body) != {"id"} or not isinstance(body["id"], str):
+            raise HTTPException(400, "Invalid plugin identity")
+        return await change_impact(runtime, body["id"])
 
     @router.post("/manage/unified/change")
     async def change(request: Request):
@@ -171,28 +245,15 @@ def create_unified_router():
                 action == "approve-local" and set(body) == activation_fields | {"decision", "fingerprint"}
                 and isinstance(body["decision"], str)
             ):
-                from candlescope_plugin_sdk.unified import Manifest
-
                 platform = getattr(request.app.state, "plugin_platform_v2", None)
                 marketplace = getattr(platform, "marketplace", None)
-                cutover = (
-                    marketplace.cutover_lock
-                    if marketplace is not None
-                    else nullcontext()
-                )
-                async with cutover:
-                    review = await asyncio.to_thread(
-                        runtime.store.review, body["digest"]
-                    )
-                    manifest = Manifest.from_wire(review["manifest"])
-                    await asyncio.to_thread(runtime.validate_activation, manifest)
-                    result = await asyncio.to_thread(
-                        runtime.store.activate,
-                        body["digest"],
-                        expected_revision=body["revision"],
-                        acknowledgement=body["acknowledgement"],
-                        local_decision=body.get("decision"), fingerprint=body.get("fingerprint"),
-                    )
+                cutover = marketplace.cutover_lock if marketplace is not None else nullcontext()
+                task = asyncio.create_task(_activate(runtime, body, cutover))
+                try:
+                    return await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await asyncio.gather(task, return_exceptions=True)
+                    raise
             elif action == "select-appearance" and set(body) == {
                 "action",
                 "id",
@@ -218,7 +279,9 @@ def create_unified_router():
             else:
                 raise LifecycleError("Invalid unified lifecycle operation")
             await runtime.reconcile()
-            return {"revision": result["revision"], "catalog": runtime.catalog()}
+            async with runtime.lock:
+                catalog = await asyncio.to_thread(runtime.catalog)
+            return {"revision": result["revision"], "catalog": catalog}
         except (ValueError, TypeError) as exc:
             raise HTTPException(409, str(exc)) from exc
 
@@ -234,6 +297,15 @@ def create_unified_router():
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @router.post("/manage/unified/end-session")
+    async def end_session(request: Request):
+        runtime = await _runtime(request, background=True)
+        body = await _body(request)
+        if set(body) != {"sessionId"} or not isinstance(body["sessionId"], str):
+            raise HTTPException(400, "Invalid session")
+        runtime.end_session(body["sessionId"])
+        return {"ended": True}
 
     @router.post("/manage/unified/realm")
     async def realm(request: Request):

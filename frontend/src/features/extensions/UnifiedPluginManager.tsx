@@ -1,3 +1,5 @@
+import { ArchiveCleanup } from "./ArchiveCleanup.js";
+import { describeImpact, readImpact, type ChangeImpact } from "../plugins/changeImpact.js";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
 import { approval, describeContribution, describePermission, type UnifiedReview } from "./unifiedApproval.js";
@@ -28,6 +30,8 @@ interface Review extends UnifiedReview {
   publisherId?: string;
   publisherKeyId?: string;
   localReview?: LocalReview;
+  impact?: ChangeImpact;
+  lease?: string;
   development?: boolean;
 }
 
@@ -76,7 +80,7 @@ interface Catalog {
     entries: {id:string;kind:string; observed:{state:string;identity:UnifiedIdentity;instanceId:string}[]}[] }[];
 }
 
-function enabled(desired: Catalog["plugins"][number]["desired"]) {
+export function enabled(desired: Catalog["plugins"][number]["desired"]) {
   return desired.enabled && (!desired.localPublisher || desired.localPublisher.status === "active");
 }
 
@@ -104,6 +108,12 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   const [legacy, setLegacy] = useState<LegacyExtension[]>([]);
   const [exercise, setExercise] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
+  useEffect(() => {
+    const release = review?.lease;
+    return () => {
+      if (release) void unifiedManagementRequest("/archives", { release }).catch(() => undefined);
+    };
+  }, [review?.lease]);
   const [accepted, setAccepted] = useState(false);
   const [fingerprint, setFingerprint] = useState("");
   const [busy, setBusy] = useState(false);
@@ -136,8 +146,17 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   async function run(action: () => Promise<unknown>) {
     setBusy(true); setError("");
     try { await action(); await refreshUnified(); if (!installOnly) await reload(); }
-    catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      if (!installOnly) await reload().catch(() => undefined);
+    }
     finally { setBusy(false); }
+  }
+  async function remove(plugin: Catalog["plugins"][number], action: "disable" | "uninstall") {
+    const message = describeImpact(readImpact(await unifiedManagementRequest("/impact", { id: plugin.id })));
+    if (message && !await confirmAction({ title: plugin.id, message,
+      confirmLabel: t(action === "disable" ? "extensions.disable" : "extensions.uninstall") })) return;
+    await unifiedManagementRequest("/change", { action, id: plugin.id, revision: catalog!.revision });
   }
   async function openReview(digest: string) {
     setAccepted(false);
@@ -155,7 +174,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   const visible = catalog?.plugins.filter((plugin) => {
     if (!`${plugin.manifest?.name ?? ""} ${plugin.id} ${plugin.manifest?.version ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) return false;
     if (filter === "disabled") return !enabled(plugin.desired);
-    if (filter === "active") return plugin.entries.some((entry) => entry.observed.some((value) => value.state === "running"));
+    if (filter === "active") return enabled(plugin.desired);
     if (filter === "attention") return !!plugin.error || plugin.entries.some((entry) => entry.observed.some((value) => ["failed", "pending-stop", "pending-restart", "unavailable"].includes(value.state)));
     return true;
   }) ?? [];
@@ -185,6 +204,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     {!!catalog?.orphaned?.length && <InlineAlert>{t("extensions.orphanRunning")}</InlineAlert>}
     <FileDrop compact label={t("pc.install")} accept=".cspkg" disabled={!available || busy}
       onFiles={([file]) => { if (file) void run(async () => { setAccepted(false); setFingerprint(""); setReview(null); setReview(await stageUnifiedPackage(file) as Review); }); }} />
+    {available && !review && !showAppearance && <ArchiveCleanup disabled={busy} />}
     {showAppearance && catalog && <div className="extension-toolbar">
       {appearanceKinds.map((kind) => <Field label={t(`extensions.${kind}`)} key={kind}>
         <Select aria-label={t(`extensions.${kind}`)} value={catalog.appearance?.[kind] ?? ""} disabled={!available || busy}
@@ -207,6 +227,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     </article>)}
     {review && <div className="extension-review">
       <strong><bdi>{review.manifest.name}</bdi> · {review.manifest.version}</strong>
+      {describeImpact(review.impact) && <InlineAlert tone="warning">{describeImpact(review.impact)}</InlineAlert>}
       {review.localReview && <PublisherReview review={review.localReview} publisher={review.publisherId!}
         pluginId={review.manifest.id} version={review.manifest.version} fingerprint={fingerprint}
         disabled={busy || !!review.activationBlocked} onChange={value => { setFingerprint(value); setAccepted(false); }} />}
@@ -224,10 +245,23 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
       {review.activationBlocked ? <InlineAlert tone="danger">{problem(review.activationBlocked)}</InlineAlert> : <>
         <Checkbox checked={accepted} disabled={busy || !!pendingKey} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
         <Button size="sm" variant="primary" disabled={!accepted || busy || !!pendingKey} onClick={() => void run(async () => {
-          await unifiedManagementRequest("/change", {
+          const result = await unifiedManagementRequest("/change", {
             ...(review.localReview ? { action: "approve-local", decision: review.localReview.decision,
               fingerprint: review.localReview.requiresFingerprint ? fingerprint : null } : { action: "activate" }),
-            digest: review.packageSha256, revision: review.registryRevision, acknowledgement: approval(review) });
+            digest: review.packageSha256, revision: review.registryRevision, acknowledgement: approval(review) }) as {
+              activation?: { status: string; error?: string };
+            };
+          const outcome = result.activation;
+          if (outcome && ["failed", "restored"].includes(outcome.status)) {
+            setReview(null); setAccepted(false);
+            throw new Error([t(outcome.status === "restored" ? "plugin.notice.state.rollback" : "extensions.status.failed"),
+              outcome.error && problem(outcome.error)].filter(Boolean).join(" · "));
+          }
+          if (outcome?.status === "pending-restart") {
+            setReview(null); setAccepted(false);
+            setError(t("unified.restart"));
+            return;
+          }
           setFingerprint("");
           setReview(null); setAccepted(false);
           onInstalled?.();
@@ -274,9 +308,9 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           <Button size="sm" disabled={busy} onClick={onDiscover}>{t("pc.discover")}</Button>}
         {(!plugin.desired.marketplace || enabled(plugin.desired)) &&
           <Button size="sm" disabled={busy || (!enabled(plugin.desired) && needsSignature(plugin.error))} onClick={() => void run(() => enabled(plugin.desired)
-          ? unifiedManagementRequest("/change", { action: "disable", id: plugin.id, revision: catalog!.revision })
+          ? remove(plugin, "disable")
           : openReview(plugin.desired.packageSha256))}>{t(enabled(plugin.desired) ? "extensions.disable" : "extensions.enable")}</Button>}
-        <Button size="sm" disabled={busy} onClick={() => void run(() => unifiedManagementRequest("/change", { action: "uninstall", id: plugin.id, revision: catalog!.revision }))}>{t("extensions.uninstall")}</Button>
+        <Button size="sm" disabled={busy} onClick={() => void run(() => remove(plugin, "uninstall"))}>{t("extensions.uninstall")}</Button>
         {/* Newest first. The catalog keeps only digests, so the digest tells the links apart;
             the review it opens shows the version. */}
         {!plugin.desired.marketplace && plugin.desired.history.map((digest) => <Button key={digest} size="sm" variant="ghost" disabled={busy}

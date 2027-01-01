@@ -173,6 +173,11 @@ export function startUnified(): void {
   started = true;
   void refreshUnified();
   window.addEventListener("focus", () => { void refreshUnified(); });
+  window.addEventListener("pagehide", event => {
+    if (!event.persisted && currentPlan) {
+      void unifiedBackgroundRequest("/end-session", { sessionId: currentPlan.sessionId }).catch(() => undefined);
+    }
+  });
   window.setInterval(() => { void refreshUnified(); }, 5000);
 }
 export function reportUnifiedView(item: UnifiedItem, state: "running" | "ready"): void {

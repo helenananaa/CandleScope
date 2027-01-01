@@ -555,3 +555,75 @@ async def test_independent_series_new_destination_cannot_reuse_keys_or_late_call
     finally:
         await runtime.stop()
         credentials.activate(None)
+
+
+def test_bad_data_never_stops_good_local_install(tmp_path):
+    key, vault = SigningKey.generate(), _Vault()
+    store = independent(tmp_path / "store", vault)
+    first = approve(store, stage(store, signed(tmp_path, key)), key)
+    root = source(tmp_path, version="1.1.0")
+    (root / "data.json").write_text("{bad}")
+    path = tmp_path / "bad.cspkg"
+    build_package(root, path, signer=key.bundle_signer(PUBLISHER))
+    bad = stage(store, path)
+    assert "JSON" in bad["activationBlocked"]
+    with pytest.raises(ValueError):
+        approve(store, bad)
+    assert store.snapshot()["plugins"][ID] == first and len(vault.records) == 1
+
+
+@pytest.mark.parametrize("end", ["pass", "fail", "interrupt", "revoke", "lost-receipt"])
+def test_local_trial_keeps_exact_receipt_until_settlement(tmp_path, end):
+    key, vault = SigningKey.generate(), _Vault()
+    store = independent(tmp_path / "store", vault)
+    old = approve(store, stage(store, signed(tmp_path, key)), key)
+    next_review = stage(store, signed(tmp_path, key, version="1.0.1"))
+    state = store.activate(next_review["packageSha256"], **request(next_review), observe_local=True)
+    assert state["localTrial"]["previous"] == old and len(vault.records) == 2
+    if end == "revoke":
+        store.revoke_local(ID, expected_revision=state["revision"])
+    elif end in ("pass", "fail"):
+        store.finish_local(ID, state["generation"], healthy=end == "pass")
+    elif end == "lost-receipt":
+        vault.delete(old["localPublisher"]["receiptId"])
+    restarted = independent(store.root, vault)
+    restarted.recover_local()
+    result = restarted.snapshot()
+    assert "localTrial" not in result
+    record = result["plugins"][ID]
+    if end in ("revoke", "lost-receipt"):
+        assert not record["enabled"] and restarted.identity(ID) is None
+        assert not vault.records
+    else:
+        assert record == (state["plugins"][ID] if end == "pass" else old)
+        assert restarted.identity(ID) and len(vault.records) == 1
+
+
+@pytest.mark.anyio
+async def test_failed_runtime_update_restores_prior_instance(tmp_path, monkeypatch):
+    from app.plugins.lifecycle.api import _activate
+    from contextlib import nullcontext
+
+    key, vault = SigningKey.generate(), _Vault()
+    store = independent(tmp_path / "store", vault)
+    old = approve(store, stage(store, signed(tmp_path, key)), key)
+    runtime = UnifiedRuntime(FastAPI(), store)
+    await runtime.start()
+    try:
+        review = stage(store, signed(tmp_path, key, version="1.1.0"))
+        materialize = runtime._materialize
+
+        async def broken(manifest, identity, **kw):
+            if identity.plugin_version == "1.1.0":
+                raise ValueError("startup failed")
+            return await materialize(manifest, identity, **kw)
+
+        monkeypatch.setattr(runtime, "_materialize", broken)
+        reply = await _activate(runtime, {"digest": review["packageSha256"],
+            "revision": review["registryRevision"], "decision": review["localReview"]["decision"],
+            "acknowledgement": request(review)["acknowledgement"]}, nullcontext())
+        assert reply["activation"] == {"status": "restored", "error": "startup failed"}
+        assert runtime.packages[ID]["identity"].package_sha256 == old["packageSha256"]
+        assert len(vault.records) == 1
+    finally:
+        await runtime.stop()

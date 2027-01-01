@@ -234,3 +234,40 @@ async def test_new_market_root_or_publisher_cannot_reuse_bound_approval(tmp_path
         assert _permission(PLUGIN_ID, modified, vendor.root) != _permission(PLUGIN_ID, original, vendor.root)
         center.marketplace.roots[MARKETPLACE_ID] = replace(vendor.root, index_url=vendor.root.index_url + ".new")
         assert not policy(center)["enabled"] and not (await post("updates/check"))["results"]
+
+
+@windows
+async def test_patch_does_not_break_funding_board(tmp_path):
+    vendor, remote = SignedMarketplaceBuilder.create(), Static()
+    src = publish(tmp_path, vendor, remote, "funding-rates", "0.1.0").manifest.id
+    dst = publish(tmp_path, vendor, remote, "funding-board", "0.1.0").manifest.id
+    remote.append(vendor)
+    async with shop(tmp_path, vendor, remote) as (center, runtime, post):
+        for pid in (src, dst):
+            await install(post, pid, "0.1.0")
+        ext = runtime.providers.extensions
+        _, (link,) = await ext.discovery()
+        await ext.services.review({k: link[k] for k in ("id", "pluginId", "reviewId")} | {"approved": True})
+        row = next(r for r in center.marketplace.status()["updatePolicies"] if r["pluginId"] == src)
+        await post(src + "/updates", {"enabled": True, "reviewId": row["reviewId"]})
+        publish(tmp_path, vendor, remote, "funding-rates", "0.1.1")
+        remote.append(vendor)
+        await check(post, "review", src)
+        items, (link,) = await ext.discovery()
+        assert link["approved"] and len([i for i in items if i["pluginId"] == dst]) == 4
+        assert runtime.packages[src]["identity"].plugin_version == "0.1.0"
+
+
+@windows
+async def test_saved_alert_prevents_automatic_signal_replacement(tmp_path):
+    from tests.test_extension_consumers import AlertFacade, _rule, _real_alert
+    async with enrolled(tmp_path, template="public-releases") as (center, rt, post, vendor, remote, _):
+        ext = rt.providers.extensions
+        item = next(i for i in await ext.catalog() if i["id"] == "activity")
+        facade = rt.app.state.alert_facade = AlertFacade(store_path=tmp_path / "rules.json")
+        rule = facade.save_rule(_rule(item["signalId"]))
+        publish(tmp_path, vendor, remote, "public-releases", "1.0.1")
+        remote.append(vendor)
+        await check(post, "review", item["pluginId"])
+        assert policy(center)["impact"]["alerts"] == [rule["id"]]
+        await _real_alert(tmp_path / "other.json", ext, item)

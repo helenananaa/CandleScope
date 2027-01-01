@@ -239,6 +239,7 @@ async function backgroundManagementRequest(
   const response = await fetch(`${session.apiBase}${path}`, {
     method,
     ...(signal ? { signal } : {}),
+    ...(path.endsWith("/end-session") ? { keepalive: true } : {}),
     headers: {
       "Content-Type": "application/json",
       "X-CandleScope-Plugin-Session": session.sessionToken,

@@ -123,7 +123,8 @@ class ServiceLinks:
                     else:
                         reason = "SERVICE_SCOPE"
         # A trial may still roll back. It is never a party to a user grant.
-        if (snapshot.get("marketplaceTrial") or {}).get("pluginId") in (item.plugin_id, c["provider"]):
+        if any((snapshot.get(trial) or {}).get("pluginId") in (item.plugin_id, c["provider"])
+               for trial in ("marketplaceTrial", "localTrial")):
             reason, source = "SERVICE_UNAVAILABLE", None
         details = {
             "pluginId": item.plugin_id, "id": item.id, "request": c,

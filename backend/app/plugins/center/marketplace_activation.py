@@ -34,6 +34,7 @@ async def observe_unified_release(platform, plugin_id, approval, *, automatic=No
     marketplace = platform.marketplace
     async with marketplace.cutover_lock:
         if automatic is not None:
+            await marketplace.auto.check_impact(plugin_id)
             await asyncio.to_thread(marketplace.auto.stage, plugin_id, automatic, approval)
         activation = await asyncio.to_thread(
             marketplace.begin_unified_activation, plugin_id, approval

@@ -52,6 +52,7 @@ class AutomaticUpdates:
         self.directory = market.root / "marketplace-v1" / "updates"
         self._reviews = {}
         self._last = {}
+        self._impact = {}
         self._running = asyncio.Lock()
         self._worker = None
         self._wake = asyncio.Event()
@@ -133,6 +134,7 @@ class AutomaticUpdates:
             "publisherId": owner["publisherId"], "publisherKeyId": owner["publisherKeyId"],
             "reviewId": review, "available": eligible, "enabled": bool(receipt),
             "outcome": problem or outcome, "checkedAt": checked,
+            **({"impact": self._impact[pid]} if pid in self._impact else {}),
         }
 
     def rows(self, state):
@@ -164,6 +166,7 @@ class AutomaticUpdates:
                 raise MarketplaceError("PLUGIN_MARKETPLACE_UPDATE_VAULT", "update approval unavailable") from exc
             self._reviews.pop(pid, None)
             self._last.pop(pid, None)
+            self._impact.pop(pid, None)
             return self._row(pid, record, state)
 
     def check_grant(self, pid, review):
@@ -220,7 +223,16 @@ class AutomaticUpdates:
             self._write(pid, _permission(pid, current, root))
             self._reviews.pop(pid, None)
 
-    def _candidate(self, pid, review):
+    async def check_impact(self, pid):
+        from app.plugins.lifecycle.impact import change_impact
+
+        impact = await change_impact(self.market.unified, pid)
+        self._impact.pop(pid, None)
+        if impact:
+            self._impact[pid] = impact
+            refuse()
+
+    def _candidate(self, pid, review, *, inspect_only=False):
         from .service import _version_key
 
         current = self.check_grant(pid, review)
@@ -239,6 +251,8 @@ class AutomaticUpdates:
         if (not _STABLE.fullmatch(release.version) or release.version.split(".")[0] != current["version"].split(".")[0]
                 or getattr(release, "rollout_stage", "stable") != "stable"):
             refuse()
+        if inspect_only:
+            return release.version
         return self.market.prepare(pid, version=release.version, automatic=review)["unifiedApproval"]
 
     def _enrolled(self):
@@ -274,10 +288,15 @@ class AutomaticUpdates:
                     if not roots[market_id]:
                         outcome = "offline"
                     else:
-                        approval = await asyncio.to_thread(self._candidate, pid, review)
-                        if approval is None:
+                        version = await asyncio.to_thread(self._candidate, pid, review, inspect_only=True)
+                        if version is None:
+                            self._impact.pop(pid, None)
                             outcome = "current"
                         else:
+                            await self.check_impact(pid)
+                            approval = await asyncio.to_thread(self._candidate, pid, review)
+                            if approval is None:
+                                refuse("UPDATE_CHANGED")
                             # Once a registry transition starts, let observation
                             # finish or compensate even on a UI disconnect.
                             task = asyncio.create_task(observe_unified_release(

@@ -1,3 +1,4 @@
+import { retryActions } from "./extensionRetry.js";
 /**
  * IndicatorPanel — slide-out panel for browsing, adding, and managing indicators.
  *
@@ -1042,7 +1043,10 @@ export default function IndicatorPanel({
 
                             {activeControls?.(ind)}
                             {retired && <InlineAlert tone="warning">{t("indicator.pyneRetired")}</InlineAlert>}
-                            {ind.error && !retired && <InlineAlert tone="danger">{ind.error}</InlineAlert>}
+                            {ind.error && !retired && <InlineAlert tone="danger" action={retryActions.has(ind)
+                              ? <Button size="sm" onClick={retryActions.get(ind)}>{t("shell.retry")}</Button> : null}>
+                              {ind.error}
+                            </InlineAlert>}
                             {ind.runtimeNotice && <InlineAlert>{t(ind.runtimeNotice)}</InlineAlert>}
 
                             {ind.lines && ind.lines.length > 0 && (

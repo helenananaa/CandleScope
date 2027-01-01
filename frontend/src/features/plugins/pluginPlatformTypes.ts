@@ -867,6 +867,7 @@ export interface PluginMarketplaceCatalog {
 }
 
 export interface PluginUpdatePolicy {
+  impact?: import("./changeImpact.js").ChangeImpact;
   pluginId: string;
   installedVersion: string;
   marketplaceId: string;

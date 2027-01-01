@@ -23,7 +23,7 @@ from app.plugins.host.errors import PlatformHostRemoteError
 from app.plugins.security.sandbox import restricted_runtime_profile
 from app.plugins.security.storage import security_lock
 
-from .appearance import APPEARANCE_KINDS, appearance_kind, parse_appearance
+from .appearance import APPEARANCE_KINDS
 from .host_capabilities import HOST_PERMISSIONS
 from .composition import StartupComposition
 from .executors import (
@@ -90,6 +90,7 @@ class UnifiedRuntime:
         self.dirty_backend = set()
         self.quarantined = set()
         self.attempted = {}
+        self.waiting_dependencies = set()
         self.sessions = {}
         self.expired = {}
         self.tickets = {}
@@ -561,6 +562,7 @@ class UnifiedRuntime:
                     desired.pop(runtime_id, None)
             for key in set(self.attempted) - desired.keys():
                 self.attempted.pop(key, None)
+                self.waiting_dependencies.discard(key)
                 if key not in self.dirty_backend and key not in self.quarantined:
                     self.errors.pop(key, None)
             changed = {
@@ -602,8 +604,10 @@ class UnifiedRuntime:
                 if (
                     self.attempted.get(plugin_id) == identity
                     and plugin_id in self.errors
+                    and plugin_id not in self.waiting_dependencies
                 ):
                     continue
+                self.waiting_dependencies.discard(plugin_id)
                 self.attempted[plugin_id] = identity
                 self.errors.pop(plugin_id, None)
                 try:
@@ -629,6 +633,7 @@ class UnifiedRuntime:
                             "previous cleanup incomplete; restart required"
                         )
                     if any(dep in self.errors for dep, _ in manifest.dependencies):
+                        self.waiting_dependencies.add(plugin_id)
                         raise LifecycleError("dependency failed or requires restart")
                     if plugin_id in self.dirty_backend and any(
                         e.kind == "backend" for e in manifest.entries
@@ -655,28 +660,12 @@ class UnifiedRuntime:
                         if entry.kind not in {"backend", "sidecar", "data"}:
                             continue
                         if entry.kind == "data":
-                            from candlescope_plugin_sdk.platform_v2 import (
-                                JsonLimits,
-                                loads_strict,
-                            )
+                            from .preflight import LIMIT, parse_data
 
                             with (root / entry.path).open("rb") as content:
-                                raw = content.read(256 * 1024 + 1)
-                            if (
-                                hashlib.sha256(raw).hexdigest()
-                                != package["files"][entry.path]
-                            ):
-                                raise LifecycleError(
-                                    "data entry changed after verified extraction"
+                                package["data"][entry.id] = parse_data(
+                                    manifest, entry, content.read(LIMIT + 1), package["files"][entry.path]
                                 )
-                            kind = appearance_kind(entry)
-                            package["data"][entry.id] = (
-                                parse_appearance(kind, raw, manifest.trust)
-                                if kind
-                                else loads_strict(
-                                    raw, limits=JsonLimits(max_message_bytes=256 * 1024)
-                                )
-                            )
                             package["dataInstances"][entry.id] = uuid.uuid4().hex
                             continue
                         run = self.running.get((plugin_id, entry.id))
@@ -784,6 +773,7 @@ class UnifiedRuntime:
         """Load only declared trusted startup hooks before the app builds services."""
         first = self.owner_lock is None
         self._lock_owner()
+        await asyncio.to_thread(self.store.recover_local)
         await asyncio.to_thread(self.store.recover_marketplace)
         if recovery_target is not None:
             self.safe_mode = True
@@ -909,6 +899,7 @@ class UnifiedRuntime:
 
     async def start(self):
         self._lock_owner()
+        await asyncio.to_thread(self.store.recover_local)
         self.ready = True
         self.revision = -1
         await self.reconcile()
@@ -1126,6 +1117,22 @@ class UnifiedRuntime:
             and time.monotonic() - session["seen"] <= 120
         )
 
+    def end_session(self, session_id, *, expired=False):
+        for key, session in list(self.sessions.items()):
+            if session["id"] != session_id:
+                continue
+            if expired:
+                # Keep diagnostic evidence, never live authority or an asset ticket.
+                for item in (*session["entries"].values(), *session["retired"].values()):
+                    self.expired[item["instanceId"]] = {
+                        k: item[k] for k in ("instanceId", "pluginId", "entry", "identity")
+                    }
+                while len(self.expired) > 256:
+                    del self.expired[next(iter(self.expired))]
+            del self.sessions[key]
+            self.tickets = {t: binding for t, binding in self.tickets.items() if binding[1] is not session}
+            return
+
     def _session(self, client_id, realm):
         if (
             not isinstance(realm, str)
@@ -1137,14 +1144,7 @@ class UnifiedRuntime:
         now = time.monotonic()
         for key, value in list(self.sessions.items()):
             if now - value["seen"] > 120:
-                for item in [*value["entries"].values(), *value["retired"].values()]:
-                    self.expired[item["instanceId"]] = {**item, "state": "unavailable"}
-                del self.sessions[key]
-                self.tickets = {
-                    ticket: binding
-                    for ticket, binding in self.tickets.items()
-                    if binding[1] is not value
-                }
+                self.end_session(value["id"], expired=True)
         key = (realm, client_id)
         if key not in self.sessions:
             if len(self.sessions) >= 32:
@@ -1156,10 +1156,6 @@ class UnifiedRuntime:
                 "seen": now,
             }
         session = self.sessions[key]
-        if len(self.expired) >= 256:
-            raise LifecycleError(
-                "unconfirmed execution budget exhausted; restart required"
-            )
         if len(session["retired"]) >= 256:
             raise LifecycleError(
                 "retired entry budget exhausted; restart this execution realm"
@@ -1424,7 +1420,8 @@ class UnifiedRuntime:
                         "identity": value["identity"],
                     }
                     for value in self.expired.values()
-                    if value["pluginId"] == plugin_id
+                    if not observed and value["pluginId"] == plugin_id
+                    and value["identity"]["generation"] == desired["generation"]
                     and value["entry"]["id"] == entry["id"]
                 ]
                 observed += [
@@ -1488,6 +1485,7 @@ class UnifiedRuntime:
             "executorsAttached": self.ready,
             "plugins": plugins,
             "orphaned": orphaned,
+            "expiredInstances": len(self.expired),
             "appearance": snapshot.get("appearance", {}),
             "errors": dict(self.errors),
         }

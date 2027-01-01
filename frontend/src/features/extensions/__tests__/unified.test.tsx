@@ -80,3 +80,12 @@ test("window results need an owner acknowledgement even when locally current",as
   await assert.rejects(async()=>{await owned.context.commands.execute("example.checked.probe");},/owner revoked/);
   await owned.dispose();
 });
+
+test("enabled filter includes a ready data-only plugin and excludes revoked approvals", async () => {
+  const { enabled } = await import("../UnifiedPluginManager.js");
+  const desired = { enabled: true, packageSha256: "sha256:" + "a".repeat(64), history: [] };
+  assert.equal(enabled(desired), true);
+  assert.equal(enabled({ ...desired, enabled: false }), false);
+  assert.equal(enabled({ ...desired, localPublisher: { status: "revoked", publisherId: "test.author",
+    publisherKeyId: "hybrid1:" + "b".repeat(64), expiresAtMs: 0 } }), false);
+});
