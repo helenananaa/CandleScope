@@ -185,3 +185,96 @@ def test_python_copy_is_scoped_to_a_single_scratch_root(tmp_path):
     assert not (target / "Lib/site-packages").exists()
     with pytest.raises(LifecycleError):
         restricted_policy(ctx, Path(sys.executable), tmp_path / "control")
+
+
+def _cli(directory, *arguments, code=0):
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "backend/scripts/unified_plugin.py"), *arguments],
+        capture_output=True, cwd=directory, timeout=280, check=False,
+    )
+    assert result.returncode == code, (result.stdout[-1200:], result.stderr[-1200:])
+    return json.loads(result.stdout)
+
+
+def test_author_check_is_strict_on_request_with_upgrade_diff(tmp_path):
+    desk = EXAMPLES / "metrics-desk"
+    previous = EXAMPLES / "metrics-service"
+    project = tmp_path / "upgrade"
+    shutil.copytree(previous, project)
+    manifest = project / "manifest.json"
+    doc = json.loads(manifest.read_bytes())
+    doc["version"] = "0.1.1"
+    manifest.write_bytes(wire(doc))
+    result = _cli(tmp_path, "check", project, desk, "--previous", previous, "--strict", code=2)
+    assert not result["executorsAttached"] and result["status"] == "incompatible"
+    report = result["result"]
+    assert report["upgrade"]["requiresServiceReview"] and not report["upgrade"]["removed"]
+    assert {link["reason"] for link in report["links"]} == {"SERVICE_VERSION"}
+    assert _cli(tmp_path, "check", desk)["status"] == "incompatible"
+    links = _cli(tmp_path, "check", previous, desk, "--strict")["result"]["links"]
+    assert all(link["protocol"] == 2 for link in links)
+
+
+@pytest.mark.skipif(os.environ.get("CANDLESCOPE_TEST_PLUGIN_LAB") != "1", reason="opt-in real restricted workers")
+@pytest.mark.parametrize(("provider", "consumer", "args", "modes"), [
+    ("funding-rates", "funding-board", [], {"live"}),
+    ("metrics-service", "metrics-desk", [], {"query", "subscription"}),
+    ("metrics-service", "metrics-desk", ["--commands"], {"query", "subscription", "command"}),
+])
+def test_pair_approves_only_test_calls_and_releases_everything(tmp_path, provider, consumer, args, modes):
+    report = _cli(tmp_path, "lab-pair", EXAMPLES / provider, EXAMPLES / consumer, *args)
+    assert report["status"] == "passed" and report["activeGrants"] == report["running"] == 0
+    assert {row["mode"] for row in report["calls"] if row.get("rows")} == modes
+    if "command" not in modes and "query" in modes:
+        assert any(row.get("skipped") == "EXPLICIT_COMMAND_REQUIRED" for row in report["calls"])
+
+
+@pytest.mark.skipif(os.environ.get("CANDLESCOPE_TEST_PLUGIN_LAB") != "1" or sys.platform != "win32",
+                    reason="opt-in pinned Windows Node and Python")
+def test_python_and_typescript_page_full_incremental_and_invalid_range_identically(tmp_path):
+    results = []
+    _cli(tmp_path, "fixture", "pages", "pages.json")
+    for name in ["paged-activity", "paged-activity-ts"]:
+        _cli(tmp_path, "scaffold", name, "--plugin-id", "example.activity", "--name", "Activity",
+             "--template", name)
+        result = _cli(tmp_path, "lab", name, "--scenario", "pages.json")
+        assert result["status"] == "passed"
+        results.append([{k: v for k, v in row.items() if k != "elapsedMs"} for row in result["trace"]])
+    assert results[0] == results[1]
+
+
+@pytest.mark.skipif(os.environ.get("CANDLESCOPE_TEST_PLUGIN_LAB") != "1", reason="opt-in real restricted workers")
+def test_pair_upgrade_runs_desktop_cutover_and_requires_fresh_approval(tmp_path):
+    provider, consumer = EXAMPLES / "metrics-service", tmp_path / "consumer"
+    replacement = tmp_path / "next"
+    shutil.copytree(EXAMPLES / "metrics-desk", consumer)
+    shutil.copytree(provider, replacement)
+    path = replacement / "manifest.json"
+    path.write_bytes(wire({**json.loads(path.read_bytes()), "version": "0.1.1"}))
+    path = consumer / "manifest.json"
+    spec = json.loads(path.read_bytes())
+    for item in spec["contributions"]:
+        if item["kind"] == "service-use/1":
+            item["configuration"]["beforeVersion"] = "0.2.0"
+    path.write_bytes(wire(spec))
+    result = _cli(tmp_path, "lab-pair", provider, consumer, "--upgrade-to", replacement)
+    assert result["upgrade"]["grantsInvalidated"] == 3
+    assert result["upgrade"]["calls"] == result["calls"]
+    assert not result["activeGrants"] and not result["running"]
+
+
+def test_author_check_validates_bundled_data_and_distinguishes_manifest_only(tmp_path):
+    source = tmp_path / "local"
+    shutil.copytree(EXAMPLES / "layered-releases", source)
+    report = _cli(tmp_path, "check", source)["result"]
+    assert not report["manifestOnly"]
+    assert {"score", "mentions"} <= {r["id"] for r in report["contributions"]}
+    (source / "releases.json").write_bytes(b"not json")
+    summary = _cli(tmp_path, "check", source / "manifest.json")["result"]
+    assert summary["manifestOnly"] == ["example.layered-releases"]
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "backend/scripts/unified_plugin.py"), "check", source],
+        capture_output=True, cwd=tmp_path, timeout=30, check=False,
+    )
+    assert result.returncode == 2 and json.loads(result.stderr)["status"] == "rejected"
+    assert list(tmp_path.iterdir()) == [source]

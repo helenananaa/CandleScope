@@ -72,6 +72,7 @@ def _environment(root):
         "SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "PROCESSOR_ARCHITECTURE",
         "NUMBER_OF_PROCESSORS", "SYSTEMDRIVE", "PROGRAMFILES", "PROGRAMFILES(X86)",
     }}
+    env["PYTHON_DOTENV_DISABLED"] = "1"
     for name in ("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
                  "DATA_DIR", "CANDLE_DATA_DIR", "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT", "CANDLESCOPE_DESKTOP_USER_DATA"):
         child = root / ("tmp" if name in ("TEMP", "TMP", "TMPDIR") else name.lower())

@@ -44,3 +44,13 @@ These are current views of prior event periods. Strict replay and
 backtesting still require [verified release evidence](release-history.md).
 A caller cannot use a live cursor to cross a service, activation,
 publisher, credential or asset boundary.
+
+### TypeScript
+
+For a zero-permission published series use the `paged-activity-ts` template.
+`servePages(entryId, readPage)` receives the same bounds, cutoff and opaque
+cursor as the Python adapter. The third argument is an AbortSignal. Return
+a SeriesPage with a checkpoint and nullable nextCursor. Reply with
+`{error: "CHECKPOINT_EXPIRED"}` only for a stale incremental base. Existing
+`serveSeries` projects continue to use the original read operation. Both
+templates run the same `pages` fixture. This adds no Node network access.

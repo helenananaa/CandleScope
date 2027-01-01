@@ -28,7 +28,7 @@ from candlescope_plugin_sdk.unified import Manifest, PlanError
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="candlescope-plugin", description=__doc__)
     parser.add_argument(
         "--trust-policy",
         type=Path,
@@ -38,6 +38,11 @@ def main(argv=None) -> int:
     plugin_signing.register_commands(commands)
     plugin_author.register_commands(commands)
     plugin_market.register_commands(commands)
+    pair = commands.add_parser("lab-pair", help="exercise restricted paired projects offline")
+    pair.add_argument("provider", type=Path)
+    pair.add_argument("consumer", type=Path)
+    pair.add_argument("--upgrade-to", type=Path, help="also exercise a newer compatible provider and reapproval")
+    pair.add_argument("--commands", action="store_true", help="also invoke explicit test command widgets")
     lab = commands.add_parser("lab", help="exercise a restricted author project against offline fixtures")
     lab.add_argument("source", type=Path)
     lab.add_argument("--scenario", type=Path, required=True)
@@ -77,6 +82,9 @@ def main(argv=None) -> int:
             )
     args = parser.parse_args(argv)
     try:
+        if args.command == "lab-pair":
+            from scripts.plugin_lab_pair import run_pair
+            return run_pair(args.provider, args.consumer, commands=args.commands, upgrade_to=args.upgrade_to)
         if args.command == "lab":
             from scripts.plugin_lab import run
             return run(args.source, args.scenario, watch=args.watch)
@@ -168,12 +176,13 @@ def main(argv=None) -> int:
         return 2
     print(
         json.dumps(
-            {"status": "ok", "executorsAttached": False, "result": result},
+            {"status": "incompatible" if args.command == "check" and not result["compatible"] else "ok",
+             "executorsAttached": False, "result": result},
             ensure_ascii=False,
             indent=2,
         )
     )
-    return 0
+    return 2 if args.command == "check" and args.strict and not result["compatible"] else 0
 
 
 if __name__ == "__main__":

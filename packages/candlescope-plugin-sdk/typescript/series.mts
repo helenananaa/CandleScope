@@ -14,6 +14,15 @@ export interface Observation {
 export type Reader = (source: string, asset: string, signal: AbortSignal) =>
   readonly Observation[] | Promise<readonly Observation[]>;
 
+export interface PageRequest {
+  operation: "series.page"; asset: string; startMs: number; endMs: number;
+  asOfMs: number; limit: number; cursor: string | null; since: string | null;
+}
+export interface SeriesPage {
+  observations: readonly Observation[]; checkpoint: string; nextCursor: string | null;
+}
+type PageReply = SeriesPage | { error: "CHECKPOINT_EXPIRED" };
+export type PageReader = (source: string, page: PageRequest, signal: AbortSignal) => PageReply | Promise<PageReply>;
 type Dict = Record<string, unknown>;
 type Id = number | string;
 type Request = { id: Id; method: string; params: Dict; generation: number };
@@ -60,7 +69,30 @@ function refuse(r: Request, reason = "INVALID_CONTRACT", code = -32602) {
   send(r, { error: { code, message: reason, data: { code: reason } } });
 }
 
-type Fields = { assets: Set<string>; fields: string[] };
+type Fields = { assets: Set<string>; fields: string[];
+  paging?: { pageSize: number; lookbackMs: number; incremental: boolean } };
+const cursor = (x: unknown) => x === null || (typeof x === "string" && /^[A-Za-z0-9._~=-]{1,256}$/.test(x));
+function validPage(x: unknown, source: Fields): x is PageRequest {
+  const spec = source.paging;
+  return !!spec && exact(x, ["operation", "asset", "startMs", "endMs", "asOfMs", "limit", "cursor", "since"])
+    && x.operation === "series.page" && typeof x.asset === "string" && source.assets.has(x.asset)
+    && safe(x.startMs) && safe(x.endMs) && safe(x.asOfMs) && x.startMs <= x.endMs && x.endMs <= x.asOfMs
+    && x.endMs - x.startMs <= spec.lookbackMs && x.limit === spec.pageSize
+    && cursor(x.cursor) && (x.since === null || (spec.incremental && cursor(x.since)));
+}
+
+function checkedPage(page: unknown, input: PageRequest, allowed: Fields) {
+  if (exact(page, ["error"]) && page.error === "CHECKPOINT_EXPIRED" && input.since && !input.cursor)
+    return { error: "CHECKPOINT_EXPIRED" };
+  if (!exact(page, ["observations", "checkpoint", "nextCursor"]) || !page.checkpoint
+      || !cursor(page.checkpoint) || !cursor(page.nextCursor) || !Array.isArray(page.observations)
+      || page.observations.length > input.limit) return { error: "INVALID_DATA" };
+  const result = checked(page.observations, allowed);
+  if (result.error || page.observations.some(row => row.eventTimeMs < input.startMs
+      || row.eventTimeMs > input.endMs || row.availableAtMs > input.asOfMs)) return { error: "INVALID_DATA" };
+  return { ...result, checkpoint: page.checkpoint, nextCursor: page.nextCursor };
+}
+
 function checked(rows: readonly Observation[], allowed: Fields) {
   if (!Array.isArray(rows) || rows.length > 4096 || rows.length * allowed.fields.length > 16384)
     return { error: "INVALID_DATA" };
@@ -79,14 +111,22 @@ function checked(rows: readonly Observation[], allowed: Fields) {
 }
 
 /** Only the host supplies the entry identity, markets, generation and cancellation. */
-export async function serveSeries(entryId: string, read: Reader): Promise<void> {
+export function serveSeries(entryId: string, read: Reader) {
+  return serve(entryId, { read });
+}
+
+export function servePages(entryId: string, page: PageReader) {
+  return serve(entryId, { page });
+}
+
+async function serve(entryId: string, adapter: { read?: Reader; page?: PageReader }): Promise<void> {
   const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
   const sources = new Map<string, Fields>();
   for (const item of manifest.contributions) {
     if (item.kind !== "series-provider/1" || item.entryId !== entryId) continue;
     const c = item.configuration;
     sources.set(item.id, { assets: new Set(c.bindings.map((b: Dict) => b.asset)),
-      fields: c.fields.map((field: Dict) => field.id) });
+      fields: c.fields.map((field: Dict) => field.id), paging: c.paging });
   }
   const busy = new Map<Id, { request: Request; abort: AbortController }>();
   let generation = 0;
@@ -99,12 +139,14 @@ export async function serveSeries(entryId: string, read: Reader): Promise<void> 
     refuse(pending.request, "REQUEST_CANCELLED", -32800);
     return true;
   }
-  async function invoke(r: Request, source: string, asset: string, allowed: Fields) {
+  async function invoke(r: Request, source: string, input: string | PageRequest, allowed: Fields) {
     const abort = new AbortController();
     busy.set(r.id, { request: r, abort });
     try {
-      const rows = await read(source, asset, abort.signal);
-      if (!abort.signal.aborted) send(r, { result: checked(rows, allowed) });
+      const result = typeof input === "string"
+        ? checked(await adapter.read!(source, input, abort.signal), allowed)
+        : checkedPage(await adapter.page!(source, input, abort.signal), input, allowed);
+      if (!abort.signal.aborted) send(r, { result });
     } catch {
       if (!abort.signal.aborted) send(r, { result: { error: "SERVICE_UNAVAILABLE" } });
     } finally {
@@ -142,15 +184,18 @@ export async function serveSeries(entryId: string, read: Reader): Promise<void> 
         const { contributionId: source, input, requestContext: ctx } = p;
         const allowed = typeof source === "string" ? sources.get(source) : undefined;
         if (!exact(p, ["contributionId", "input", "requestContext"]) || typeof source !== "string" || !allowed
-          || !exact(input, ["operation", "asset"]) || input.operation !== "series.read"
-          || typeof input.asset !== "string" || !allowed.assets.has(input.asset)
           || !object(ctx) || ctx.contributionId !== source || ctx.generation !== generation
           || ctx.userAction !== false || typeof ctx.traceId !== "string" || !ctx.traceId) {
+          refuse(r);
+        } else if (!(adapter.page && validPage(input, allowed)) &&
+                   !(adapter.read && !allowed.paging && exact(input, ["operation", "asset"])
+                     && input.operation === "series.read" && typeof input.asset === "string"
+                     && allowed.assets.has(input.asset))) {
           refuse(r);
         } else if (busy.size >= 4) {
           send(r, { result: { error: "BUSY" } });
         } else {
-          void invoke(r, source, input.asset, allowed);
+          void invoke(r, source, validPage(input, allowed) ? input : (input as { asset: string }).asset, allowed);
         }
       } else if (r.method === "cancel" && exact(p, ["requestId"]) && validId(p.requestId)) {
         send(r, { result: { cancelled: cancel(p.requestId), requestId: p.requestId } });

@@ -116,7 +116,12 @@ class Fixtures:
         require(step["exchange"] in exchanges, "STREAM_SCOPE")
         self.target = endpoint(step["url"], "wss")
         self.connected.clear()
-        ingress = MarketDataIngress(IngestionConfig(proxy_mode="none"))
+        # The lab has only the signed provider and synthetic frames. Exchange
+        # capture and CCXT reconciliation belong to the desktop's native feeds.
+        ingress = MarketDataIngress(IngestionConfig(
+            proxy_mode="none", ccxt_fork_kline_enabled=False, ccxt_unified_stream_enabled=False,
+            market_source_capture_enabled=False,
+        ))
         rows = []
         done = asyncio.Event()
 
@@ -247,7 +252,9 @@ def main():
     context = {"stage": "setup", "trace": []}
     try:
         root = Path.cwd()
-        asyncio.run(run(root, Path(sys.argv[1]), sys.argv[2], context))
+        from app.exchanges.registry import offline_exchange_registry
+        with offline_exchange_registry():
+            asyncio.run(run(root, Path(sys.argv[1]), sys.argv[2], context))
         return {"status": "passed", "trace": context["trace"]}
     except LabError as exc:
         return {"status": "failed", **context, "error": exc.code, **exc.details}

@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
 from pathlib import Path
 
-from candlescope_plugin_sdk.unified import Manifest
-from candlescope_plugin_sdk.unified.manifest import identifier
-
-from app.plugins.lifecycle import verify_package
+from app.plugins.lifecycle import build_package, verify_package
 from app.plugins.lifecycle.publisher_preview import create_preview
 from app.plugins.trust import PluginTrust
+from candlescope_plugin_sdk.unified import Manifest
+from candlescope_plugin_sdk.unified.manifest import identifier
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "unified-plugins"
 TEMPLATES = {
@@ -18,10 +18,12 @@ TEMPLATES = {
     "social-data": ("source.py",),
     "live-feed": ("provider.py",),
     "paged-activity": ("source.py",),
+    "paged-activity-ts": ("source.mts",),
     "range-channel": ("channel.py",),
     "metrics-service": ("engine.py",),
     "metrics-desk": ("desk.json",),
     "public-releases": ("source.py", "releases.json"),
+    "layered-releases": ("source.py", "releases.json"),
     "economic-calendar": ("events.json",),
     "market-heatmap": ("source.py",),
     "funding-rates": ("source.py", "sbom/cyclonedx.json"),
@@ -31,10 +33,17 @@ TEMPLATES = {
     "practice-balance": ("view.json",),
     "practice-ticket": ("view.json",),
 }
-COMMANDS = {"scaffold", "preview-init", "verify-local", "scan-support"}
+COMMANDS = {"fixture", "check", "scaffold", "preview-init", "verify-local", "scan-support"}
 
 
 def register_commands(commands):
+    fixture = commands.add_parser("fixture", help="copy a bundled offline scenario to a new file")
+    fixture.add_argument("name", choices=("feed", "channel", "pages", "http", "denied"))
+    fixture.add_argument("destination", type=Path)
+    check = commands.add_parser("check", help="check source trees, data entries and service compatibility offline")
+    check.add_argument("projects", type=Path, nargs="+")
+    check.add_argument("--previous", type=Path, help="compare a previous source or archive of the same ID")
+    check.add_argument("--strict", action="store_true", help="fail on unresolved optional services")
     commands.add_parser("scan-support", help="inspect local scanner runtime prerequisites without executing a plugin")
     scaffold = commands.add_parser("scaffold", help="create a new source tree from a public SDK example")
     scaffold.add_argument("destination", type=Path)
@@ -51,7 +60,60 @@ def register_commands(commands):
     check.add_argument("--fingerprint", required=True)
 
 
+def _manifest(path):
+    from app.plugins.lifecycle.preflight import validate_data
+
+    if path.is_dir():
+        # Exercise the real bundle reader, including file and entry checks.
+        # No key, persistent registry, runtime or developer override is needed.
+        with tempfile.TemporaryDirectory(prefix="cs-check-") as scratch:
+            archive = Path(scratch) / "check.cspkg"
+            package = build_package(path, archive)
+            validate_data(archive, package)
+            return package.manifest
+    if path.suffix.lower() == ".cspkg":
+        package = verify_package(path)
+        validate_data(path, package)
+        return package.manifest
+    from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES
+
+    with path.open("rb") as stream:
+        return Manifest.from_json(stream.read(MAX_MANIFEST_BYTES + 1))
+
+
 def run_command(args):
+    if args.command == "fixture":
+        data = (EXAMPLES.parent / "plugin-lab" / (args.name + ".json")).read_bytes()
+        with args.destination.open("xb") as target:
+            target.write(data)
+        return {"scenario": args.name}
+    if args.command == "check":
+        from candlescope_plugin_sdk.unified.diagnostics import (
+            compare_manifests,
+            diagnose,
+        )
+
+        if len(args.projects) > 256:
+            raise ValueError("Too many projects")
+        packages = [_manifest(path) for path in args.projects]
+        result = diagnose(packages)
+        result["manifestOnly"] = [
+            spec.id for spec, path in zip(packages, args.projects, strict=True)
+            if not path.is_dir() and path.suffix.lower() != ".cspkg"
+        ]
+        if args.previous:
+            old = _manifest(args.previous)
+            new = next((p for p in packages if p.id == old.id), None)
+            if new is None:
+                raise ValueError("Missing replacement for previous plugin ID")
+            from app.plugins.lifecycle.local_publishers import _scope
+
+            result["upgrade"] = {
+                **compare_manifests(old, new),
+                "scopeChanged": _scope(old) != _scope(new),
+                "requiresServiceReview": any(old.id in (r["consumer"], r["provider"]) for r in result["links"]),
+            }
+        return result
     if args.command == "scan-support":
         return scan_support()
     if args.command == "preview-init":
@@ -67,8 +129,8 @@ def run_command(args):
     pid = identifier(args.plugin_id, "plugin id")
     if pid == "candlescope" or pid.startswith("candlescope."):
         raise ValueError("Choose an independent plugin ID")
-    typescript = args.template == "activity-scan-ts"
-    source = EXAMPLES / ("activity-scan" if typescript else args.template)
+    typescript = args.template.endswith("-ts")
+    source = EXAMPLES / args.template.removesuffix("-ts")
     files = {entry: (source / entry).read_bytes() for entry in TEMPLATES[args.template]}
     manifest = json.loads((source / "manifest.json").read_bytes())
     manifest.update(id=pid, name=args.name, version="0.1.0")

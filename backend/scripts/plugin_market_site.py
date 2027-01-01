@@ -14,7 +14,10 @@ from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA, verify_package
 from app.plugins.lifecycle.paths import is_link
 from app.plugins.marketplace import models
 from app.plugins.marketplace.history import filename
-from app.plugins.marketplace.service import MAX_REMOTE_ARTIFACT_BYTES, PluginMarketplaceService
+from app.plugins.marketplace.service import (
+    MAX_REMOTE_ARTIFACT_BYTES,
+    PluginMarketplaceService,
+)
 from scripts.plugin_market import _digest, _read, _write
 
 
