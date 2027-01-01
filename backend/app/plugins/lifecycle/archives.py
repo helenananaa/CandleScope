@@ -98,10 +98,28 @@ class ArchiveReviews:
         if (not preview or preview[1][0] != state["revision"] or digest not in preview[1][1]
                 or digest in used):
             raise ValueError("LOCAL_REVIEW_CHANGED")
-        path = store._archive(digest)
-        if path.stat().st_nlink != 1:
+        return self._release(store, [digest])
+
+    def remove_selection(self, store, state, token, digests, pending):
+        used = self.pinned(state, pending)
+        preview = self._previews.get(token)
+        if (not preview or preview[0] <= time.monotonic() or preview[1][0] != state["revision"]
+                or len(set(digests)) != len(digests)
+                or not set(digests) <= preview[1][1] or set(digests) & used):
             raise ValueError("LOCAL_REVIEW_CHANGED")
-        verified = store._package(digest)
-        path.unlink()
+        return self._release(store, digests)
+
+    def _release(self, store, digests):
+        # Revalidate the entire selection before deleting a single byte.
+        files = []
+        size = 0
+        for digest in digests:
+            path = store._archive(digest)
+            if path.stat().st_nlink != 1:
+                raise ValueError("LOCAL_REVIEW_CHANGED")
+            size += store._package(digest).size
+            files.append(path)
         self._previews.clear()
-        return {"releasedBytes": verified.size}
+        for path in files:
+            path.unlink()
+        return {"releasedBytes": size}

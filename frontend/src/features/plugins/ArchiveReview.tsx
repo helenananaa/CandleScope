@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ReadDecision } from "./ReadDecision.js";
 import { Badge, Button, Field, Input } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -10,6 +11,7 @@ export function ArchiveReview({ source, time }: { source: SeriesEntry | EventSou
   const locale = useLocale();
   const [digest, setDigest] = useState("");
   const [busy, setBusy] = useState(false);
+  const [remember, setRemember] = useState(false);
   const [error, setError] = useState("");
   const a = source.archive;
   if (!a) return null;
@@ -29,6 +31,8 @@ export function ArchiveReview({ source, time }: { source: SeriesEntry | EventSou
         <Input dir="ltr" value={digest} autoComplete="off" spellCheck={false} disabled={busy}
           onChange={event => setDigest(event.target.value)} />
       </Field>}
+      {a.remembered && <small>{t("unified.consent.remember")}</small>}
+      {!a.approved && a.remembered === false && <ReadDecision remember={remember} setRemember={setRemember} disabled={busy} />}
       <div className="extension-history-action">
         <Button size="sm" disabled={busy || (!a.approved && !matches)} onClick={() => {
           setBusy(true);
@@ -36,10 +40,11 @@ export function ArchiveReview({ source, time }: { source: SeriesEntry | EventSou
           void unifiedManagementRequest("/extensions/history", {
             pluginId: source.pluginId, id: source.id, instanceId: source.instanceId,
             sha256: a.approved ? a.sha256 : digest.trim().toLowerCase(), approved: !a.approved,
-          }).then(() => setDigest(""), reason => {
+            ...(!a.approved && remember && a.remembered === false ? { remember: true } : {}),
+          }).then(() => { setDigest(""); setRemember(false); }, reason => {
             setError(extensionMessage(extensionError(reason), source.configuration.title, locale));
           }).finally(() => setBusy(false));
-        }}>{t(a.approved ? "unified.history.revoke" : "unified.history.accept")}</Button>
+        }}>{t(a.approved ? "unified.history.revoke" : remember ? "unified.consent.remember" : "unified.history.accept")}</Button>
       </div>
       {error && <small role="alert">{error}</small>}
     </div>

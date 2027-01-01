@@ -6,7 +6,7 @@ import { parseUtc, screenKey, utcInput } from "./scanModel.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { getDateTimeLocale, getNumberLocale, t } from "../../i18n/index.js";
 import { eventSources } from "./presentationCatalog.js";
-import { ServiceReview } from "./ServiceReview.js";
+import { ReadGroup, ServiceReview } from "./ServiceReview.js";
 import { extensionError, extensionMessage, fetchSeries, numericProjections, useExtensionCatalog,
   type SeriesEntry, type SeriesRead } from "./extensionCatalog.js";
 
@@ -111,7 +111,10 @@ export function ExtensionPreview({ pluginId }: { pluginId: string }) {
   const links = [...catalog.services, ...catalog.methods].filter(link => link.pluginId === pluginId
     || (link.approved && link.provider?.pluginId === pluginId));
   if (!entries.length && !views.length && !links.length) return null;
+  const pending = links.filter(l => l.pluginId === pluginId && !l.approved && !l.reason
+    && (l.request.mode === "live" || l.request.mode === "query"));
   return <>
+    <ReadGroup key={JSON.stringify(pending.map(l => l.reviewId))} links={pending} />
     {links.map(link => <ServiceReview key={link.reviewId} link={link} owner={pluginId} />)}
     <div className="extension-actions">{entries.map(item => item.kind === "indicator/1"
       && !projections.has(pluginId + ":" + item.id)

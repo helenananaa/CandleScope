@@ -1,5 +1,9 @@
 export const unifiedMessages = {
   "en": {
+    "unified.consent.read": "Allow these reads. They may use API credits.",
+    "unified.consent.once": "This session only",
+    "unified.consent.remember": "Remember until this installation’s approval expires",
+    "unified.consent.group": "Review read access ({count})",
     "unified.outputExpiry": "Expires after {age}. Gaps stay blank.",
     "unified.reclaimable": "Space you can free",
     "unified.update.verifying": "Refresh again to verify the remaining history.",
@@ -148,6 +152,10 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.consent.read": "允许这些读取操作，可能消耗 API 额度。",
+    "unified.consent.once": "仅本次启用",
+    "unified.consent.remember": "记住到本次安装授权到期",
+    "unified.consent.group": "一起审核只读请求（{count} 项）",
     "unified.outputExpiry": "{age} 后失效，缺失值留空。",
     "unified.reclaimable": "可释放空间",
     "unified.update.verifying": "请再次刷新，继续核验剩余的历史索引。",
@@ -296,6 +304,10 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.consent.read": "السماح بعمليات القراءة هذه. قد تستهلك رصيد API.",
+    "unified.consent.once": "لهذه الجلسة فقط",
+    "unified.consent.remember": "تذكر حتى انتهاء صلاحية اعتماد التثبيت",
+    "unified.consent.group": "مراجعة إذن القراءة ({count})",
     "unified.outputExpiry": "تنتهي الصلاحية بعد {age}. تبقى الفجوات فارغة.",
     "unified.reclaimable": "المساحة التي يمكن تحريرها",
     "unified.update.verifying": "حدّث مجددًا للتحقق من بقية السجل.",
@@ -444,6 +456,10 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.consent.read": "Povolit tato čtení. Mohou čerpat kredit API.",
+    "unified.consent.once": "Jen v této relaci",
+    "unified.consent.remember": "Zapamatovat do vypršení schválení instalace",
+    "unified.consent.group": "Zkontrolovat přístup ke čtení ({count})",
     "unified.outputExpiry": "Platnost vyprší po {age}. Mezery zůstanou prázdné.",
     "unified.reclaimable": "Uvolnitelné místo",
     "unified.update.verifying": "Obnovte znovu pro ověření zbývající historie.",
@@ -592,6 +608,10 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.consent.read": "Diese Lesezugriffe erlauben. Sie können API-Kontingent verbrauchen.",
+    "unified.consent.once": "Nur diese Sitzung",
+    "unified.consent.remember": "Bis zum Ablauf der Installationsfreigabe merken",
+    "unified.consent.group": "Lesezugriff prüfen ({count})",
     "unified.outputExpiry": "Nach {age} ungültig. Lücken bleiben leer.",
     "unified.reclaimable": "Freigebbarer Speicherplatz",
     "unified.update.verifying": "Erneut aktualisieren, um den restlichen Verlauf zu prüfen.",
@@ -740,6 +760,10 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.consent.read": "Permitir estas lecturas. Pueden consumir créditos de API.",
+    "unified.consent.once": "Solo esta sesión",
+    "unified.consent.remember": "Recordar hasta que caduque la aprobación de instalación",
+    "unified.consent.group": "Revisar acceso de lectura ({count})",
     "unified.outputExpiry": "Caduca en {age}. Los huecos quedan en blanco.",
     "unified.reclaimable": "Espacio que se puede liberar",
     "unified.update.verifying": "Actualiza de nuevo para verificar el historial restante.",
@@ -888,6 +912,10 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.consent.read": "Autoriser ces lectures. Elles peuvent consommer des crédits API.",
+    "unified.consent.once": "Cette session uniquement",
+    "unified.consent.remember": "Mémoriser jusqu’à l’expiration de l’autorisation d’installation",
+    "unified.consent.group": "Examiner les accès en lecture ({count})",
     "unified.outputExpiry": "Expire après {age}. Les lacunes restent vides.",
     "unified.reclaimable": "Espace libérable",
     "unified.update.verifying": "Actualisez à nouveau pour vérifier le reste de l’historique.",
@@ -1036,6 +1064,10 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.consent.read": "לאפשר קריאות אלה. הן עשויות לנצל את מכסת ה־API.",
+    "unified.consent.once": "להפעלה זו בלבד",
+    "unified.consent.remember": "זכירה עד לפקיעת אישור ההתקנה",
+    "unified.consent.group": "בדיקת גישת קריאה ({count})",
     "unified.outputExpiry": "פג תוקף אחרי {age}. פערים נשארים ריקים.",
     "unified.reclaimable": "מקום שניתן לפנות",
     "unified.update.verifying": "רעננו שוב כדי לאמת את שאר ההיסטוריה.",
@@ -1184,6 +1216,10 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.consent.read": "इन रीड अनुरोधों की अनुमति दें। इनमें API क्रेडिट लग सकते हैं।",
+    "unified.consent.once": "केवल यह सत्र",
+    "unified.consent.remember": "इंस्टॉलेशन की अनुमति समाप्त होने तक याद रखें",
+    "unified.consent.group": "पढ़ने के अनुरोधों की समीक्षा करें ({count})",
     "unified.outputExpiry": "{age} बाद अमान्य। रिक्त मान खाली रहेंगे।",
     "unified.reclaimable": "खाली की जा सकने वाली जगह",
     "unified.update.verifying": "बाकी इतिहास की पुष्टि के लिए फिर से रीफ़्रेश करें।",
@@ -1332,6 +1368,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.consent.read": "Az olvasások engedélyezése API-kreditet használhat fel.",
+    "unified.consent.once": "Csak erre a munkamenetre",
+    "unified.consent.remember": "Megjegyzés a telepítési engedély lejártáig",
+    "unified.consent.group": "Olvasási engedélyek áttekintése ({count})",
     "unified.outputExpiry": "{age} után lejár. A hiányzó értékek üresen maradnak.",
     "unified.reclaimable": "Felszabadítható hely",
     "unified.update.verifying": "A fennmaradó előzmények ellenőrzéséhez frissítsen újra.",
@@ -1480,6 +1520,10 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.consent.read": "Izinkan pembacaan ini. Kredit API mungkin terpakai.",
+    "unified.consent.once": "Hanya sesi ini",
+    "unified.consent.remember": "Ingat hingga persetujuan pemasangan berakhir",
+    "unified.consent.group": "Tinjau akses baca ({count})",
     "unified.outputExpiry": "Kedaluwarsa setelah {age}. Data yang hilang tetap kosong.",
     "unified.reclaimable": "Ruang yang dapat dikosongkan",
     "unified.update.verifying": "Segarkan lagi untuk memverifikasi sisa riwayat.",
@@ -1628,6 +1672,10 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.consent.read": "Consenti queste letture. Possono consumare crediti API.",
+    "unified.consent.once": "Solo questa sessione",
+    "unified.consent.remember": "Ricorda fino alla scadenza dell’autorizzazione di installazione",
+    "unified.consent.group": "Esamina accessi in lettura ({count})",
     "unified.outputExpiry": "Scade dopo {age}. I valori mancanti restano vuoti.",
     "unified.reclaimable": "Spazio liberabile",
     "unified.update.verifying": "Aggiorna di nuovo per verificare la cronologia restante.",
@@ -1776,6 +1824,10 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.consent.read": "これらの読み取りを許可します。API 枠を消費する場合があります。",
+    "unified.consent.once": "今回のみ",
+    "unified.consent.remember": "インストールの承認期限まで記憶",
+    "unified.consent.group": "読み取り権限をまとめて確認（{count} 件）",
     "unified.outputExpiry": "{age} で失効します。欠損値は空白のままです。",
     "unified.reclaimable": "解放できる容量",
     "unified.update.verifying": "残りの履歴を検証するにはもう一度更新してください。",
@@ -1924,6 +1976,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.consent.read": "이 읽기를 허용합니다. API 사용량이 차감될 수 있습니다.",
+    "unified.consent.once": "이번 세션만",
+    "unified.consent.remember": "설치 승인 만료 시까지 기억",
+    "unified.consent.group": "읽기 권한 검토({count}개)",
     "unified.outputExpiry": "{age} 후 만료됩니다. 누락된 값은 비워 둡니다.",
     "unified.reclaimable": "확보 가능한 공간",
     "unified.update.verifying": "나머지 기록을 검증하려면 다시 새로 고치세요.",
@@ -2072,6 +2128,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.consent.read": "Benarkan bacaan ini. Kredit API mungkin digunakan.",
+    "unified.consent.once": "Sesi ini sahaja",
+    "unified.consent.remember": "Ingat sehingga kelulusan pemasangan tamat",
+    "unified.consent.group": "Semak akses baca ({count})",
     "unified.outputExpiry": "Tamat selepas {age}. Jurang dibiarkan kosong.",
     "unified.reclaimable": "Ruang yang boleh dikosongkan",
     "unified.update.verifying": "Muat semula untuk mengesahkan baki sejarah.",
@@ -2220,6 +2280,10 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.consent.read": "Deze leesacties toestaan. Ze kunnen API-tegoed verbruiken.",
+    "unified.consent.once": "Alleen deze sessie",
+    "unified.consent.remember": "Onthouden tot de installatiegoedkeuring verloopt",
+    "unified.consent.group": "Leestoegang controleren ({count})",
     "unified.outputExpiry": "Verloopt na {age}. Ontbrekende waarden blijven leeg.",
     "unified.reclaimable": "Vrij te maken ruimte",
     "unified.update.verifying": "Vernieuw opnieuw om de resterende geschiedenis te controleren.",
@@ -2368,6 +2432,10 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.consent.read": "Zezwól na te odczyty. Mogą zużywać limit API.",
+    "unified.consent.once": "Tylko w tej sesji",
+    "unified.consent.remember": "Zapamiętaj do wygaśnięcia zgody na instalację",
+    "unified.consent.group": "Sprawdź dostęp do odczytu ({count})",
     "unified.outputExpiry": "Wygasa po {age}. Braki pozostają puste.",
     "unified.reclaimable": "Miejsce do zwolnienia",
     "unified.update.verifying": "Odśwież ponownie, aby zweryfikować resztę historii.",
@@ -2516,6 +2584,10 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.consent.read": "Permitir estas leituras. Elas podem consumir créditos de API.",
+    "unified.consent.once": "Somente nesta sessão",
+    "unified.consent.remember": "Lembrar até expirar a aprovação da instalação",
+    "unified.consent.group": "Revisar acessos de leitura ({count})",
     "unified.outputExpiry": "Expira após {age}. As lacunas ficam em branco.",
     "unified.reclaimable": "Espaço que pode ser liberado",
     "unified.update.verifying": "Atualize novamente para verificar o restante do histórico.",
@@ -2664,6 +2736,10 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.consent.read": "Permitir estas leituras. Podem consumir créditos de API.",
+    "unified.consent.once": "Só nesta sessão",
+    "unified.consent.remember": "Memorizar até expirar a aprovação da instalação",
+    "unified.consent.group": "Rever acessos de leitura ({count})",
     "unified.outputExpiry": "Expira após {age}. As lacunas ficam em branco.",
     "unified.reclaimable": "Espaço que pode ser libertado",
     "unified.update.verifying": "Atualize novamente para verificar o resto do histórico.",
@@ -2812,6 +2888,10 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.consent.read": "Permite aceste citiri. Pot consuma credite API.",
+    "unified.consent.once": "Doar în această sesiune",
+    "unified.consent.remember": "Reține până la expirarea aprobării instalării",
+    "unified.consent.group": "Verifică accesul de citire ({count})",
     "unified.outputExpiry": "Expiră după {age}. Datele lipsă rămân necompletate.",
     "unified.reclaimable": "Spațiu care poate fi eliberat",
     "unified.update.verifying": "Reîmprospătați pentru a verifica restul istoricului.",
@@ -2960,6 +3040,10 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.consent.read": "Разрешить чтение. Оно может расходовать квоту API.",
+    "unified.consent.once": "Только в этом сеансе",
+    "unified.consent.remember": "Запомнить до истечения разрешения на установку",
+    "unified.consent.group": "Проверить доступ на чтение ({count})",
     "unified.outputExpiry": "Срок действия — {age}. Пропуски не заполняются.",
     "unified.reclaimable": "Можно освободить",
     "unified.update.verifying": "Обновите ещё раз, чтобы проверить оставшуюся историю.",
@@ -3108,6 +3192,10 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.consent.read": "Tillåt dessa läsningar. De kan förbruka API-krediter.",
+    "unified.consent.once": "Bara denna session",
+    "unified.consent.remember": "Kom ihåg tills installationsgodkännandet löper ut",
+    "unified.consent.group": "Granska läsåtkomst ({count})",
     "unified.outputExpiry": "Upphör efter {age}. Luckor lämnas tomma.",
     "unified.reclaimable": "Utrymme som kan frigöras",
     "unified.update.verifying": "Uppdatera igen för att verifiera resten av historiken.",
@@ -3256,6 +3344,10 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.consent.read": "อนุญาตการอ่านเหล่านี้ ซึ่งอาจใช้โควตา API",
+    "unified.consent.once": "เฉพาะเซสชันนี้",
+    "unified.consent.remember": "จดจำจนกว่าการอนุมัติการติดตั้งจะหมดอายุ",
+    "unified.consent.group": "ตรวจสอบสิทธิ์การอ่าน ({count})",
     "unified.outputExpiry": "หมดอายุหลัง {age} ค่าที่ขาดจะเว้นว่างไว้",
     "unified.reclaimable": "พื้นที่ที่เพิ่มได้",
     "unified.update.verifying": "รีเฟรชอีกครั้งเพื่อตรวจสอบประวัติที่เหลือ",
@@ -3404,6 +3496,10 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.consent.read": "Bu okumalara izin ver. API kotası kullanılabilir.",
+    "unified.consent.once": "Yalnızca bu oturum",
+    "unified.consent.remember": "Kurulum onayı sona erene kadar hatırla",
+    "unified.consent.group": "Okuma erişimini incele ({count})",
     "unified.outputExpiry": "{age} sonra geçerliliğini yitirir. Boşluklar doldurulmaz.",
     "unified.reclaimable": "Boşaltılabilecek alan",
     "unified.update.verifying": "Kalan geçmişi doğrulamak için tekrar yenileyin.",
@@ -3552,6 +3648,10 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.consent.read": "Дозволити ці запити на читання. Вони можуть витрачати квоту API.",
+    "unified.consent.once": "Лише в цьому сеансі",
+    "unified.consent.remember": "Запам’ятати до завершення дозволу на встановлення",
+    "unified.consent.group": "Переглянути доступ до читання ({count})",
     "unified.outputExpiry": "Термін дії — {age}. Пропуски не заповнюються.",
     "unified.reclaimable": "Можна звільнити",
     "unified.update.verifying": "Оновіть ще раз для перевірки решти історії.",
@@ -3700,6 +3800,10 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.consent.read": "Cho phép các lượt đọc này. Chúng có thể dùng hạn mức API.",
+    "unified.consent.once": "Chỉ phiên này",
+    "unified.consent.remember": "Ghi nhớ đến khi phê duyệt cài đặt hết hạn",
+    "unified.consent.group": "Xem xét quyền đọc ({count})",
     "unified.outputExpiry": "Hết hạn sau {age}. Giá trị thiếu được để trống.",
     "unified.reclaimable": "Dung lượng có thể giải phóng",
     "unified.update.verifying": "Làm mới lần nữa để xác minh phần lịch sử còn lại.",
@@ -3848,6 +3952,10 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
+    "unified.consent.once": "僅本次啟用",
+    "unified.consent.remember": "記住至本次安裝授權到期",
+    "unified.consent.group": "一起審核唯讀要求（{count} 項）",
     "unified.outputExpiry": "{age} 後失效，缺失值留空。",
     "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
@@ -3996,6 +4104,10 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
+    "unified.consent.once": "僅本次啟用",
+    "unified.consent.remember": "記住至本次安裝授權到期",
+    "unified.consent.group": "一起審核唯讀要求（{count} 項）",
     "unified.outputExpiry": "{age} 後失效，缺失值留空。",
     "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
@@ -4144,6 +4256,10 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
+    "unified.consent.once": "僅本次啟用",
+    "unified.consent.remember": "記住至本次安裝授權到期",
+    "unified.consent.group": "一起審核唯讀要求（{count} 項）",
     "unified.outputExpiry": "{age} 後失效，缺失值留空。",
     "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",
@@ -4292,6 +4408,10 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
+    "unified.consent.once": "僅本次啟用",
+    "unified.consent.remember": "記住至本次安裝授權到期",
+    "unified.consent.group": "一起審核唯讀要求（{count} 項）",
     "unified.outputExpiry": "{age} 後失效，缺失值留空。",
     "unified.reclaimable": "可釋放空間",
     "unified.update.verifying": "請再次重新整理，繼續驗證剩餘的歷史索引。",

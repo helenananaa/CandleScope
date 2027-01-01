@@ -6,7 +6,7 @@ export type Party = {
   publisherId: string | null; publisherKeyId: string | null;
 };
 export type ServiceLink = {
-  pluginId: string; id: string; reviewId: string; approved: boolean;
+  pluginId: string; id: string; reviewId: string; approved: boolean; remembered?: boolean;
   indicators: string[];
   reason: null | "SERVICE_UNAVAILABLE" | "SERVICE_VERSION" | "SERVICE_SCOPE";
   consumer: Party; provider: Party | null;
@@ -55,6 +55,7 @@ export function party(x: unknown): x is Party {
 
 function valid(value: unknown): value is ServiceLink {
   if (!record(value) || !name(value.pluginId) || !name(value.id) || typeof value.approved !== "boolean"
+    || (value.remembered !== undefined && (typeof value.remembered !== "boolean" || (value.remembered && !value.approved)))
     || !Array.isArray(value.indicators) || value.indicators.length > 16 || !value.indicators.every(name)
     || new Set(value.indicators).size !== value.indicators.length
     || typeof value.reviewId !== "string" || !/^[0-9a-f]{32}$/.test(value.reviewId)

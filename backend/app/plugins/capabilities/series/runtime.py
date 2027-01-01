@@ -13,6 +13,8 @@ from candlescope_plugin_sdk.unified.manifest import (
 
 from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
+from app.plugins.lifecycle.remembered import scope
+from app.plugins.security.errors import PlatformSecurityError
 
 from .contract import ExtensionError, bar_outputs, bar_request, calculation, market_asset, observations, values
 from . import paging
@@ -35,7 +37,12 @@ class _Read:
 
 
 class ExtensionRuntime:
-    def __init__(self, invoke, current, snapshot, dependency_current=None, *, data_clock=None):
+    def __init__(self, invoke, current, snapshot, dependency_current=None, *, data_clock=None, decisions=None):
+        self.decisions = decisions
+        self.review_lock = asyncio.Lock()
+        self._persistent = set()
+        self._denied = set()
+        self._dependencies = {}
         self._invoke = invoke
         self._current = current
         self._snapshot = snapshot
@@ -63,7 +70,13 @@ class ExtensionRuntime:
 
     def register(self, contributions, *, package=None, packages=None):
         if package is not None:
+            from .signals import _dependency_closure
+
             signals, archives = compile_signals(contributions, package, packages)
+            if self.decisions and contributions:
+                self._dependencies[package["manifest"].id] = [
+                    d.to_wire() for d in _dependency_closure(package, packages)
+                ]
             events, summaries, references = compile_presentations(contributions, package, packages)
             self.scanners.register(contributions, package)
             self._events.update(events)
@@ -92,6 +105,8 @@ class ExtensionRuntime:
             for key in list(table):
                 if key[0] == plugin_id:
                     del table[key]
+        self._persistent.difference_update({k for k in self._persistent if k[0] == plugin_id})
+        self._dependencies.pop(plugin_id, None)
         tasks = self.services.remove(plugin_id)
         tasks.extend(self.scanners.remove(plugin_id))
         tasks.extend(task for task, (owner, _) in self._running.items() if owner == plugin_id)
@@ -113,8 +128,49 @@ class ExtensionRuntime:
     async def discovery(self) -> tuple[list[dict], list[dict]]:
         if not self._items:
             return [], []
-        snapshot = await asyncio.to_thread(self._snapshot)
+        async with self.review_lock:
+            accepted = (await asyncio.to_thread(self.decisions.accepted) if self.decisions else set()) - self._denied
+            snapshot = await asyncio.to_thread(self._snapshot)
+            return self._discovery(snapshot, accepted)
+
+    def _archive_scope(self, key, snapshot):
+        if not self.decisions:
+            return None
+        return scope(snapshot, [key[0]], {
+            "archive": self._archives[key]["sha256"], "id": key[1],
+            "dependencies": self._dependencies.get(key[0], []),
+        })
+
+    async def persist(self, scopes, remember, snapshot):
+        if remember and not all(scopes):
+            raise ExtensionError("INVALID_TARGET")
+        scopes = [s for s in scopes if s]
+        if not scopes or (not remember and not self.decisions.path.exists()):
+            return
+        try:
+            await asyncio.to_thread(self.decisions.change, scopes, remember=remember, revision=snapshot["revision"])
+        except (OSError, ValueError, PlatformSecurityError) as exc:
+            if not remember:
+                self._denied.update(s[0] for s in scopes)
+            raise ExtensionError("APPROVAL_STORAGE") from exc
+        if remember:
+            self._denied.difference_update(s[0] for s in scopes)
+
+    def _discovery(self, snapshot, accepted):
         links = self.services.discover(snapshot)
+        self.services.restore(links, snapshot, accepted)
+        archive_states = {}
+        for key in self._archives:
+            decision = self._archive_scope(key, snapshot)
+            if decision and decision[0] in accepted and self._current(self._items[key], snapshot):
+                if key not in self._approved:
+                    self._approved[key] = uuid.uuid4().hex
+                    self._persistent.add(key)
+            elif key in self._persistent:
+                self._persistent.discard(key)
+                self._approved.pop(key, None)
+            if decision:
+                archive_states[key] = key in self._persistent
         result = []
         for item in self._items.values():
             identity = self._current(item, snapshot)
@@ -131,6 +187,8 @@ class ExtensionRuntime:
                     extra["approvalId"] = self._approved[key]
             if archive := self._archives.get(key):
                 extra["archive"] = {**archive, "approved": key in self._approved}
+                if key in archive_states:
+                    extra["archive"]["remembered"] = archive_states[key]
             signal = self._signals.get(key)
             if signal and self._valid(signal, snapshot):
                 extra["signalId"] = signal.signal_id
@@ -170,7 +228,13 @@ class ExtensionRuntime:
                 and all(self._dependency_current(dep, snapshot) for dep in signal.dependencies))
 
     async def review_history(self, body: dict) -> dict:
-        if (set(body) != {"pluginId", "id", "instanceId", "sha256", "approved"}
+        async with self.review_lock:
+            return await self._review_history(body)
+
+    async def _review_history(self, body):
+        remember = body.get("remember", False)
+        if (type(remember) is not bool or (remember and body.get("approved") is not True)
+                or set(body) - {"remember"} != {"pluginId", "id", "instanceId", "sha256", "approved"}
                 or type(body["approved"]) is not bool
                 or not all(isinstance(body[k], str) for k in ("pluginId", "id", "instanceId", "sha256"))):
             raise ExtensionError("INVALID_TARGET")
@@ -181,11 +245,23 @@ class ExtensionRuntime:
             raise ExtensionError("EVIDENCE_REQUIRED")
         if source is None or source.instance != body["instanceId"]:
             raise ExtensionError("ACTIVATION_CHANGED")
-        await self._check(source, self._epoch(source))
+        snapshot = await asyncio.to_thread(self._snapshot)
+        if self._current(source, snapshot) is None or self._items.get(key) is not source:
+            raise ExtensionError("ACTIVATION_CHANGED")
+        if any((snapshot.get(t) or {}).get("pluginId") == key[0] for t in ("localTrial", "marketplaceTrial")):
+            raise ExtensionError("ACTIVATION_CHANGED")
+        choice = self._archive_scope(key, snapshot)
         if body["approved"]:
-            self._approved.setdefault(key, uuid.uuid4().hex)
+            if key not in self._approved:
+                await self.persist([choice], remember, snapshot)
+                await self._check(source, self._epoch(source))
+                self._approved[key] = uuid.uuid4().hex
+                if remember:
+                    self._persistent.add(key)
         else:
             self._approved.pop(key, None)
+            self._persistent.discard(key)
+            await self.persist([choice], False, snapshot)
         return {"approved": key in self._approved}
 
     async def replay(self, training, body: dict):

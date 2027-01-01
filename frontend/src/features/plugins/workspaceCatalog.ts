@@ -38,6 +38,7 @@ function input(x: unknown): x is Input {
 
 function valid(value: unknown): value is Method {
   if (!record(value) || !name(value.pluginId) || !name(value.id) || typeof value.approved !== "boolean"
+    || (value.remembered !== undefined && (typeof value.remembered !== "boolean" || (value.remembered && !value.approved)))
     || typeof value.reviewId !== "string" || !/^[0-9a-f]{32}$/.test(value.reviewId)
     || !party(value.consumer) || value.consumer.pluginId !== value.pluginId
     || !(value.provider === null || party(value.provider))

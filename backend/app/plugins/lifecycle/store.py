@@ -115,7 +115,10 @@ class PackageStore:
         self.development = os.environ.get("CANDLESCOPE_PLUGIN_DEVELOPMENT") == "1"
         from .archives import ArchiveReviews
 
+        from .remembered import ReadDecisions
+
         self.archives = ArchiveReviews()
+        self.read_decisions = ReadDecisions(self) if local_publishers is not None else None
         self._trust = trust
         self.local_publishers = local_publishers
         self._cleanup = self.root / "retired-publisher-receipts.json"
@@ -575,6 +578,8 @@ class PackageStore:
         if self.local_publishers is None:
             return
         authority = self.local_publishers
+        self.read_decisions.prune(current)
+
         def records(state):
             yield from state["plugins"].items()
             if trial := state.get("localTrial"):
@@ -849,6 +854,10 @@ class PackageStore:
             if (set(body) == {"token", "digest"} and isinstance(body["token"], str)
                     and _sha256(body["digest"])):
                 return self.archives.remove(self, state, body["token"], body["digest"], pending)
+            if (set(body) == {"token", "digests"} and isinstance(body["token"], str)
+                    and isinstance(body["digests"], list) and 1 <= len(body["digests"]) <= 256
+                    and all(_sha256(value) for value in body["digests"])):
+                return self.archives.remove_selection(self, state, body["token"], body["digests"], pending)
             raise LifecycleError("Invalid archive request")
 
     def review_package(self, package: VerifiedPackage, *, reserve=False) -> dict:

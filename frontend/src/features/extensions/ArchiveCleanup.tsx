@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, InlineAlert } from "../../components/ui/index.js";
+import { Button, Checkbox, InlineAlert } from "../../components/ui/index.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
 import { unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { t } from "../../i18n/index.js";
@@ -11,17 +11,22 @@ interface Inventory { items: Item[]; token: string; bytes: number; count: number
 
 export function ArchiveCleanup({ disabled }: { disabled: boolean }) {
   const [inventory, setInventory] = useState<Inventory>();
+  const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function inspect(item?: Item) {
+  async function inspect(item?: Item | Item[]) {
     if (disabled || busy) return;
     setBusy(true); setError("");
     try {
       if (item && inventory) {
-        if (!await confirmAction({ title: t("unified.archives"), tone: "danger", confirmLabel: t("format.delete"),
-          message: [item.id, item.version, item.publisher, item.digest, item.size + " B"].filter(Boolean).join(" · ") })) return;
-        await unifiedManagementRequest("/archives", { digest: item.digest, token: inventory.token });
+        const items = Array.isArray(item) ? item : [item];
+        if (!items.length || !await confirmAction({ title: t("unified.archives"), tone: "danger", confirmLabel: t("format.delete"),
+          message: items.map(row => [row.id, row.version, row.publisher, row.digest, row.size + " B"]
+            .filter(Boolean).join(" · ")).join("\n") })) return;
+        const selection = Array.isArray(item) ? { digests: items.map(i => i.digest) } : { digest: item.digest };
+        await unifiedManagementRequest("/archives", { ...selection, token: inventory.token });
       }
+      setSelected([]);
       setInventory(await unifiedManagementRequest("/archives", {}) as Inventory);
     } catch (e) {
       setInventory(undefined);
@@ -37,8 +42,14 @@ export function ArchiveCleanup({ disabled }: { disabled: boolean }) {
       <small>{t("unified.reclaimable")} · {inventory.items.length} / {inventory.count} · {(inventory.items.reduce(
         (total, item) => total + item.size, 0) / 1048576).toFixed(2)} / {(inventory.bytes / 1048576).toFixed(2)} MiB</small>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => setInventory(undefined)}>{t("common.cancel")}</Button>
+      {inventory.items.length > 1 && <Button size="sm" disabled={!selected.length || busy || disabled} onClick={() =>
+        void inspect(inventory.items.filter(i => selected.includes(i.digest)))}>{t("format.delete")} ({selected.length})</Button>}
       {inventory.items.map(item => <div className="extension-actions" key={item.digest}>
-        <bdi>{item.id} · {item.version} · {item.publisher} · {item.size} B</bdi>
+        <Checkbox label={[item.id, item.version, item.publisher, item.size + " B"].filter(Boolean).join(" · ")}
+          checked={selected.includes(item.digest)}
+          disabled={busy || disabled || (selected.length >= 256 && !selected.includes(item.digest))}
+          onChange={() => setSelected(values => values.includes(item.digest)
+            ? values.filter(d => d !== item.digest) : [...values, item.digest])} />
         <code title={item.digest}>{item.digest.slice(7, 15)}</code>
         <Button size="sm" disabled={busy || disabled} onClick={() => void inspect(item)}>{t("format.delete")}</Button>
       </div>)}

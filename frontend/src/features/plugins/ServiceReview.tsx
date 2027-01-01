@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ReadDecision } from "./ReadDecision.js";
 import { Badge, Button, Checkbox } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
@@ -23,6 +24,7 @@ function Party({ party }: { party: ServiceLink["consumer"] }) {
 export function ServiceReview({ link, owner }: { link: ServiceLink | Method; owner: string }) {
   const locale = useLocale();
   const [busy, setBusy] = useState(false);
+  const [remember, setRemember] = useState(false);
   const [checked, setChecked] = useState(false);
   const [error, setError] = useState("");
   const { request, approved, reason } = link;
@@ -33,6 +35,7 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
     try {
       await unifiedManagementRequest("/extensions/service", {
         pluginId: link.pluginId, id: link.id, reviewId: link.reviewId, approved: !approved,
+        ...(remember && !approved && link.remembered === false ? { remember: true } : {}),
       });
     } catch (cause) {
       setChecked(false);
@@ -69,8 +72,11 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
           <Party party={link.consumer} />
         </details>
         {awaiting && owner === link.pluginId && <Checkbox checked={checked} disabled={busy}
-          label={t(request.mode === "live" ? "unified.service.consent" : "unified.method.consent")}
+          label={t(remember ? "unified.consent.read" : request.mode === "live" ? "unified.service.consent" : "unified.method.consent")}
           onChange={e => setChecked(e.target.checked)} />}
+        {link.remembered && <small>{t("unified.consent.remember")}</small>}
+        {awaiting && owner === link.pluginId && link.remembered === false &&
+          <ReadDecision remember={remember} setRemember={value => { setRemember(value); setChecked(false); }} disabled={busy} />}
         {(owner === link.pluginId || approved) && <div className="extension-history-action">
           <Button size="sm" disabled={busy || (awaiting && !checked)} onClick={() => void review()}>
             {t(approved ? "unified.service.revoke" : "unified.service.approve")}
@@ -79,4 +85,42 @@ export function ServiceReview({ link, owner }: { link: ServiceLink | Method; own
         {error && <small role="alert">{error}</small>}
       </div>}
   </section>;
+}
+
+/** A single decision for the visible read scopes. Commands and subscriptions stay separate. */
+export function ReadGroup({ links }: { links: (ServiceLink | Method)[] }) {
+  const [approved, setApproved] = useState(false);
+  const [remember, setRemember] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const locale = useLocale();
+  if (links.length < 2) return null;
+  const canRemember = links.every(link => link.remembered === false);
+  return <details className="extension-history" data-read-group="">
+    <summary>{t("unified.consent.group", { count: links.length })}</summary>
+    <div className="extension-series">
+      {links.map(({ provider, id, request: c }) => <div className="extension-ledger" key={id}>
+        <strong>{c.title}</strong>
+        <bdi>{c.provider}@{provider?.version} / {c.service} → {links[0]!.pluginId}/{id}</bdi>
+        <bdi>{c.mode === "live" ? [c.field, c.unit, ...c.bindings.map(b => [b.exchange, b.marketType, b.symbol, b.asset].join("/"))].join(" · ")
+          : [...c.inputs.map(f => f.id + "=" + f.choices.join("/")), ...c.outputs.map(f => f.id + " (" + f.unit + ")")].join(" · ")}</bdi>
+        {provider && <Party party={provider} />}
+      </div>)}
+      {canRemember && <ReadDecision remember={remember} setRemember={value => { setRemember(value); setApproved(false); }} disabled={busy} />}
+      <Checkbox checked={approved} disabled={busy} label={t("unified.consent.read")}
+        onChange={event => setApproved(event.target.checked)} />
+      <Button size="sm" disabled={busy || !approved} onClick={() => {
+        setBusy(true);
+        setError("");
+        void unifiedManagementRequest("/extensions/service", {
+          items: links.map(({ pluginId, id, reviewId }) => ({ pluginId, id, reviewId })),
+          approved: true, remember: canRemember && remember,
+        }).catch(reason => {
+          setApproved(false);
+          setError(extensionMessage(extensionError(reason), links[0]!.pluginId, locale));
+        }).finally(() => setBusy(false));
+      }}>{t("unified.service.approve")}</Button>
+      {error && <small role="alert">{error}</small>}
+    </div>
+  </details>;
 }

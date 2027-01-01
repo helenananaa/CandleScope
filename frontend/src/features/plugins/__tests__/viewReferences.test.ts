@@ -21,3 +21,10 @@ test("only inert view pins and chart IDs reach the host across documents", () =>
   assert.match(describeImpact(readImpact({ views: ["demo.calendar/list"] })), /demo.calendar\/list/);
   assert.throws(() => readImpact({ views: [null] }));
 });
+
+test("manual impact includes named alerts and never truncates the last affected user", () => {
+  const alerts = Array.from({ length: 13 }, (_, i) => "id-" + i);
+  const alertLabels = alerts.map((_, i) => "BTC close " + i);
+  assert.match(describeImpact(readImpact({ alerts, alertLabels })), /BTC close 12 \(id-12\)/);
+  assert.throws(() => readImpact({ alerts, alertLabels: ["short"] }));
+});

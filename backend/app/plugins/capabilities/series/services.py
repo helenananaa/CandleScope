@@ -20,6 +20,8 @@ from candlescope_plugin_sdk.unified.manifest import (
 )
 from candlescope_plugin_sdk.unified.services import imported_series
 
+from app.plugins.lifecycle.remembered import scope
+
 from .contract import ExtensionError, market_asset
 from .methods import MethodState
 
@@ -38,14 +40,17 @@ class Link:
     details: dict
     review_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     token: str = ""
+    remembered: bool | None = None
     jobs: set = field(default_factory=set)
     methods: MethodState = field(default_factory=MethodState)
 
     def wire(self):
-        return {**self.details, "reviewId": self.review_id, "approved": bool(self.token)}
+        return {**self.details, "reviewId": self.review_id, "approved": bool(self.token),
+                **({"remembered": self.remembered} if self.remembered is not None else {})}
 
     def revoke(self):
         self.token = ""
+        self.remembered = None
         self.methods.revoke()
         self.review_id = uuid.uuid4().hex
         for job in tuple(self.jobs):
@@ -185,11 +190,34 @@ class ServiceLinks:
             }
         return wire
 
-    async def review(self, body):
-        if (set(body) != {"pluginId", "id", "reviewId", "approved"} or type(body["approved"]) is not bool
-                or not all(isinstance(body[k], str) and 0 < len(body[k]) <= 128 for k in ("pluginId", "id", "reviewId"))):
+    def _scope(self, link, snapshot):
+        c = link.request.configuration
+        if (not self.owner.decisions or not link.source or link.epoch or link.source.configuration.get("credentials")
+                or c["mode"] not in ("query", "live")):
+            return None
+        parties = [link.request.plugin_id, c["provider"]]
+        return scope(snapshot, parties, {
+            "service": link.details,
+            "dependencies": [self.owner._dependencies.get(pid, []) for pid in parties],
+        })
+
+    def restore(self, links, snapshot, accepted):
+        for link in links.values():
+            choice = self._scope(link, snapshot)
+            if choice and choice[0] in accepted:
+                if not link.token:
+                    link.token = uuid.uuid4().hex
+                    link.review_id = uuid.uuid4().hex
+                    link.remembered = True
+            elif link.remembered:
+                link.revoke()
+            if choice and link.remembered is None:
+                link.remembered = False
+
+    def _checked(self, body, snapshot):
+        if (not isinstance(body, dict) or set(body) != {"pluginId", "id", "reviewId"}
+                or not all(isinstance(v, str) and 0 < len(v) <= 128 for v in body.values())):
             raise ExtensionError("INVALID_TARGET")
-        snapshot = await asyncio.to_thread(self.owner._snapshot)
         item = self.owner._items.get((body["pluginId"], body["id"]))
         if not item or item.kind not in (SERIES_IMPORT, METHOD_USE):
             raise ExtensionError("ACTIVATION_CHANGED")
@@ -198,15 +226,47 @@ class ServiceLinks:
             raise ExtensionError("ACTIVATION_CHANGED")
         if link.details["reason"]:
             raise ExtensionError(link.details["reason"])
-        if body["approved"]:
-            if not link.token:
+        return link
+
+    async def review(self, body):
+        async with self.owner.review_lock:
+            return await self._review(body)
+
+    async def _review(self, body):
+        approved, remember = body.get("approved"), body.get("remember", False)
+        if type(approved) is not bool or type(remember) is not bool or (remember and not approved):
+            raise ExtensionError("INVALID_TARGET")
+        request = {k: v for k, v in body.items() if k not in ("approved", "remember")}
+        group = "items" in request
+        entries = request.get("items") if group else [request]
+        if group and (set(request) != {"items"} or not isinstance(entries, list) or not 1 <= len(entries) <= 16):
+            raise ExtensionError("INVALID_TARGET")
+        snapshot = await asyncio.to_thread(self.owner._snapshot)
+        links = [self._checked(entry, snapshot) for entry in entries]
+        if group and (len(set(links)) != len(links) or len({link.request.plugin_id for link in links}) != 1
+                      or any(link.request.configuration["mode"] not in ("live", "query")
+                             or bool(link.token) == approved for link in links)):
+            raise ExtensionError("INVALID_TARGET")
+        choices = [self._scope(link, snapshot) for link in links]
+        if approved:
+            if not group and links[0].token:
+                return {"approved": True}
+            await self.owner.persist(choices, remember, snapshot)
+            fresh = await asyncio.to_thread(self.owner._snapshot)
+            if [self._checked(entry, fresh) for entry in entries] != links:
+                raise ExtensionError("ACTIVATION_CHANGED")
+            for link in links:
                 link.token = uuid.uuid4().hex
                 link.review_id = uuid.uuid4().hex
+                link.remembered = remember if link.remembered is not None else None
         else:
-            link.revoke()
-            if link.jobs:
-                await asyncio.gather(*tuple(link.jobs), return_exceptions=True)
-        return {"approved": body["approved"]}
+            for link in links:
+                link.revoke()
+            jobs = [job for link in links for job in link.jobs]
+            if jobs:
+                await asyncio.gather(*jobs, return_exceptions=True)
+            await self.owner.persist(choices, False, snapshot)
+        return {"approved": approved}
 
     def require(self, item, snapshot, token):
         link = self._resolve(item, snapshot)

@@ -184,6 +184,7 @@ class UnifiedProviders:
         self.extensions = ExtensionRuntime(
             self._invoke, self._current_extension, runtime.store.snapshot, self._dependency_current,
             data_clock=getattr(runtime, "series_clock", None),
+            decisions=getattr(runtime.store, "read_decisions", None),
         )
         self.registered: set[str] = set()
         # Removals that outlived the grace; they end once the entries stop.

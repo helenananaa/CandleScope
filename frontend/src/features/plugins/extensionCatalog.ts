@@ -33,6 +33,7 @@ export function extensionMessage(code: string, source: string, locale: LocaleId)
     case "INVALID_PARAMETERS": return t("unified.series.invalidParams", {}, locale);
     case "INVALID_DATA": return t("unified.series.invalidData", {}, locale);
     case "ACTIVATION_CHANGED": return t("unified.series.changed", {}, locale);
+    case "APPROVAL_STORAGE": return t("unified.update.vault", {}, locale);
     case "EVIDENCE_REQUIRED": return t("unified.history.required", {}, locale);
     case "CLOCK_HIDDEN": return t("unified.history.hidden", {}, locale);
     case "REPLAY_CHANGED": return t("unified.series.changed", {}, locale);

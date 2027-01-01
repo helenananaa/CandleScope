@@ -81,7 +81,12 @@ async def change_impact(runtime, plugin_id, *, automatic_version=None):
         alerts = [str(rule["id"]) for rule in rules if fields.intersection(extension_fields(rule.get("expression")))]
         archives = [pid + "/" + name for pid, name in ext._approved if pid in affected]
         views = _saved_views(runtime, ext, affected)
-    return {kind: sorted(names) for kind, names in (
+    result = {kind: sorted(names) for kind, names in (
         ("dependents", affected - {plugin_id}), ("services", users), ("alerts", alerts),
         ("archives", archives), ("views", views),
     ) if names}
+    if alerts and automatic_version is None:
+        # Only local interactive reviews show private names. Update policy state keeps IDs.
+        labels = {str(rule["id"]): " ".join(str(rule.get("name", "")).split())[:120] for rule in rules}
+        result["alertLabels"] = [labels.get(identifier) or identifier for identifier in result["alerts"]]
+    return result

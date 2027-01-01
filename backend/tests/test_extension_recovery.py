@@ -80,3 +80,23 @@ async def test_explicit_cleanup_rechecks_leases_installs_history_and_unknown_byt
             store.archive_action({"token": preview["token"], "digest": new.sha256})
         assert path.read_bytes() == b"damaged"
         assert new.sha256 not in {row["digest"] for row in store.archive_action({})["items"]}
+
+
+async def test_cleanup_entire_selection_validated_before_removing_any_member(tmp_path):
+    async with owner(tmp_path) as (runtime, _):
+        store = runtime.store
+        a = store.stage(bundle(tmp_path, plugin_id="example.good"))
+        b = store.stage(bundle(tmp_path, plugin_id="example.multi"))
+        preview = store.archive_action({})
+        request = {"token": preview["token"], "digests": [a.sha256, b.sha256]}
+        hold = store.review_package(b, reserve=True)["lease"]
+        with pytest.raises(ValueError, match="LOCAL_REVIEW_CHANGED"):
+            store.archive_action(request)
+        assert all(store._archive(i).exists() for i in request["digests"])
+        store.archive_action({"release": hold})
+        with pytest.raises(ValueError, match="LOCAL_REVIEW_CHANGED"):
+            store.archive_action({**request, "digests": [a.sha256, a.sha256]})
+        assert store.archive_action(request) == {"releasedBytes": a.size + b.size}
+        assert not store.archive_action({})["items"]
+        with pytest.raises(ValueError, match="LOCAL_REVIEW_CHANGED"):
+            store.archive_action(request)
