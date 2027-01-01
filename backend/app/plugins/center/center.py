@@ -66,6 +66,7 @@ class PluginCenter(DisabledCorePluginPlatform):
         root: Path | str,
         host_version: str,
         marketplace_enabled: bool = False,
+        marketplace_switchable: bool = True,
         marketplace_roots: Iterable[MarketplaceRoot] = (),
         notices: Iterable[dict[str, Any]] = (),
         marketplace_fetcher: Any | None = None,
@@ -81,6 +82,7 @@ class PluginCenter(DisabledCorePluginPlatform):
             host_version=host_version,
             roots=tuple(marketplace_roots),
             enabled=marketplace_enabled,
+            switchable=marketplace_switchable,
             fetcher=marketplace_fetcher,
             now_provider=marketplace_now_provider,
         )

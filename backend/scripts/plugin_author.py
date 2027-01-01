@@ -19,6 +19,8 @@ TEMPLATES = {
     "public-releases": ("source.py", "releases.json"),
     "economic-calendar": ("events.json",),
     "market-heatmap": ("source.py",),
+    "funding-rates": ("source.py", "sbom/cyclonedx.json"),
+    "funding-board": ("data.json", "sbom/cyclonedx.json"),
 }
 COMMANDS = {"scaffold", "preview-init", "verify-local"}
 
@@ -29,6 +31,7 @@ def register_commands(commands):
     scaffold.add_argument("--plugin-id", required=True)
     scaffold.add_argument("--name", required=True)
     scaffold.add_argument("--template", choices=sorted(TEMPLATES), default="close-average")
+    scaffold.add_argument("--peer-id", help="other plugin ID for a funding service example")
     preview = commands.add_parser("preview-init", help="create a clean desktop publisher preview profile")
     preview.add_argument("destination", type=Path)
     check = commands.add_parser("verify-local", help="check an independent identity without trusting or running it")
@@ -56,11 +59,23 @@ def run_command(args):
     files = {entry: (source / entry).read_bytes() for entry in TEMPLATES[args.template]}
     manifest = json.loads((source / "manifest.json").read_bytes())
     manifest.update(id=pid, name=args.name, version="0.1.0")
+    if args.peer_id:
+        if args.template == "funding-board":
+            manifest["contributions"][0]["configuration"]["provider"] = args.peer_id
+        elif args.template == "funding-rates":
+            manifest["contributions"][1]["configuration"]["consumers"] = [args.peer_id]
+        else:
+            raise ValueError("--peer-id requires a funding service example")
     Manifest.from_wire(manifest)
     args.destination.mkdir(parents=True, exist_ok=False)
     with (args.destination / "manifest.json").open("x", encoding="utf8") as output:
         output.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     for entry, contents in files.items():
+        if entry == "sbom/cyclonedx.json":
+            sbom = json.loads(contents)
+            sbom["metadata"]["component"].update(name=pid, version=manifest["version"])
+            contents = (json.dumps(sbom, ensure_ascii=False, indent=2) + "\n").encode()
+            (args.destination / "sbom").mkdir()
         with (args.destination / entry).open("xb") as output:
             output.write(contents)
     result = {"id": pid, "template": args.template, "executorsAttached": False}

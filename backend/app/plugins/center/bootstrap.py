@@ -189,6 +189,7 @@ def build_plugin_center_from_environment(
             default=False,
         ),
         marketplace_roots=marketplace_roots_from_environment(env),
+        marketplace_switchable=PLUGIN_PLATFORM_V2_MARKETPLACE_ENV not in env,
         notices=notices,
     )
 

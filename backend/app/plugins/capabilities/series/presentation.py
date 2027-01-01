@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
-from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, PANEL, PRESENTATION_KINDS
+from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, PANEL, PRESENTATION_KINDS, SERVICE_KINDS
 from candlescope_plugin_sdk.unified.presentation import validate_events
 
 from .contract import ExtensionError, _clock, market_asset
@@ -14,7 +14,7 @@ from .signals import _dependency_closure, archive_summary
 
 def compile_presentations(contributions, package, packages):
     events, archives, references = {}, {}, {}
-    menu = [item for item in contributions if item.kind in PRESENTATION_KINDS]
+    menu = [item for item in contributions if item.kind in PRESENTATION_KINDS | SERVICE_KINDS]
     if not menu:
         return events, archives, references
     entries = {e.id: e for e in package["manifest"].entries}

@@ -113,7 +113,8 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
       {section === "installed" && <Select aria-label={t("pc.filter")} value={filter} onChange={(event) => { setFilter(event.target.value as PluginFilter); setMobileDetail(false); }}>{(["all", "active", "disabled", "attention"] as const).map((value) => <option key={value} value={value}>{t(value === "all" ? "trade.all" : `pc.${value}`)}</option>)}</Select>}
     </div>}
     {sectionBody(<>
-      {section === "installed" && <UnifiedPluginManager onCountChange={setUnifiedCount} query={query} filter={filter} />}
+      {section === "installed" && <UnifiedPluginManager onCountChange={setUnifiedCount} query={query} filter={filter}
+        onDiscover={() => navigate("discover")} />}
       {runtime.view.loading && !runtime.view.catalog && <p role="status">{t("plugin.loadingDetail")}</p>}
       {section === "installed" && runtime.view.catalog && <>
         <div className={`pc-library ${mobileDetail ? "pc-show-detail" : ""} ${visible.length ? "" : "pc-library-empty"}`}>

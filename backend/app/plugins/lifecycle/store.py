@@ -30,6 +30,7 @@ from candlescope_plugin_sdk.unified.manifest import (
     identifier,
     version,
 )
+from candlescope_plugin_sdk.unified.planning import activation_edges
 
 from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.storage import (
@@ -421,7 +422,7 @@ class PackageStore:
             manifest = package.manifest
             # A local activation must not silently satisfy an existing
             # dependency of another publisher or channel. Cross-package
-            # delegation needs its own approval protocol.
+            # series use optional, explicitly reviewed service pins instead.
             if any("localPublisher" in state["plugins"].get(dep, {})
                    for dep, _ in manifest.dependencies):
                 failed[plugin_id] = LifecycleError("LOCAL_DEPENDENCY_NOT_ALLOWED")
@@ -1399,7 +1400,7 @@ def _plan_failures(
 
     def visit(plugin_id: str) -> None:
         stack.append(plugin_id)
-        for dep_id, _ in live[plugin_id].dependencies:
+        for dep_id in activation_edges(live[plugin_id], live):
             if dep_id in stack:
                 for member in stack[stack.index(dep_id) :]:
                     more.setdefault(
@@ -1457,7 +1458,7 @@ def _dependency_order(live: dict[str, Manifest]) -> list[Manifest]:
     def visit(plugin_id: str) -> None:
         if plugin_id not in seen:
             seen.add(plugin_id)
-            for dep_id, _ in live[plugin_id].dependencies:
+            for dep_id in activation_edges(live[plugin_id], live):
                 visit(dep_id)
             order.append(live[plugin_id])
 

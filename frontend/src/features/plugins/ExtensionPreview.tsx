@@ -4,6 +4,7 @@ import { unifiedManagementRequest } from "./pluginPlatformApi.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { getDateTimeLocale, getNumberLocale, t } from "../../i18n/index.js";
 import { eventSources, type EventSource } from "./presentationCatalog.js";
+import { ServiceReview } from "./ServiceReview.js";
 import { extensionError, extensionMessage, fetchSeries, useExtensionCatalog,
   type SeriesEntry, type SeriesRead } from "./extensionCatalog.js";
 
@@ -122,8 +123,11 @@ export function ExtensionPreview({ pluginId }: { pluginId: string }) {
   const catalog = useExtensionCatalog(true);
   const entries = catalog.items.filter(item => item.pluginId === pluginId);
   const views = catalog.presentations.filter(item => item.pluginId === pluginId);
-  if (!entries.length && !views.length) return null;
+  const links = catalog.services.filter(link => link.pluginId === pluginId
+    || (link.approved && link.provider?.pluginId === pluginId));
+  if (!entries.length && !views.length && !links.length) return null;
   return <>
+    {links.map(link => <ServiceReview key={link.reviewId} link={link} owner={pluginId} />)}
     <div className="extension-actions">{entries.map(item => item.kind === "indicator/1"
       ? <Badge key={item.id}>{item.configuration.title}</Badge> : null)}
       {views.map(item => <Badge key={item.viewKey}>{item.command}</Badge>)}

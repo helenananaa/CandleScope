@@ -6,13 +6,25 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from .manifest import Manifest, ManifestError, identifier, version
+from .manifest import SERIES_IMPORT, Manifest, ManifestError, identifier, version
 
 MAX_PLAN_PLUGINS = 256
 
 
 class PlanError(ValueError):
     """The complete proposed enabled set cannot activate as one plan."""
+
+
+def activation_edges(manifest: Manifest, plugins: dict[str, Manifest]) -> tuple[str, ...]:
+    """Hard pins are mandatory. Present, matching service pins also participate in cycle checks."""
+    edges = {dep_id for dep_id, _ in manifest.dependencies}
+    for item in manifest.contributions:
+        if item.kind == SERIES_IMPORT:
+            config = item.configuration
+            provider = plugins.get(config["provider"])
+            if provider is not None and provider.version == config["version"]:
+                edges.add(provider.id)
+    return tuple(sorted(edges))
 
 
 def activation_order(manifests: Iterable[Manifest]) -> tuple[Manifest, ...]:
@@ -58,7 +70,7 @@ def activation_order(manifests: Iterable[Manifest]) -> tuple[Manifest, ...]:
         if plugin_id in visiting:
             raise PlanError(f"dependency cycle includes {plugin_id}")
         visiting.add(plugin_id)
-        for dep_id, _ in plugins[plugin_id].dependencies:
+        for dep_id in activation_edges(plugins[plugin_id], plugins):
             visit(dep_id)
         visiting.remove(plugin_id)
         visited.add(plugin_id)

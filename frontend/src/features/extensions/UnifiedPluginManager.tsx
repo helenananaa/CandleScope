@@ -67,7 +67,8 @@ interface Catalog {
   localPublisherPreview?: boolean;
   revision: number; safeMode: boolean; errors: Record<string,string>; appearance?: Partial<Record<AppearanceKind, string | null>>;
   orphaned?: {pluginId:string;entryId:string;state:string}[];
-  plugins: { id: string; manifest?: UnifiedManifest; error?: string; desired: {enabled:boolean;packageSha256:string;history:string[];development?:boolean;localPublisher?:LocalApproval};
+  plugins: { id: string; manifest?: UnifiedManifest; error?: string; desired: {enabled:boolean;packageSha256:string;history:string[];development?:boolean;localPublisher?:LocalApproval;
+    marketplace?: { marketplaceId: string; publisherId: string; publisherKeyId: string }};
     entries: {id:string;kind:string; observed:{state:string;identity:UnifiedIdentity;instanceId:string}[]}[] }[];
 }
 
@@ -81,9 +82,10 @@ function SandboxView({ item }: {item: UnifiedItem}) {
     onLoad={() => reportUnifiedView(item, "running")} />;
 }
 
-export default function UnifiedPluginManager({ onCountChange, query = "", filter = "all", showAppearance = false, installOnly = false, onPendingChange, onInstalled }: {
+export default function UnifiedPluginManager({ onCountChange, query = "", filter = "all", showAppearance = false, installOnly = false, onPendingChange, onInstalled, onDiscover }: {
   onCountChange?: (count: number) => void; query?: string; filter?: string; showAppearance?: boolean;
   installOnly?: boolean; onPendingChange?: (pending: boolean) => void; onInstalled?: () => void;
+  onDiscover?: () => void;
 }) {
   useLocale();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -209,11 +211,14 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     {!!catalog?.plugins.length && !visible.length && <p role="status">{t("pc.noResults")}</p>}
     {visible.map((plugin) => <article className="extension-item" key={plugin.id}>
       <header><strong>{plugin.manifest?.name ?? plugin.id} · {plugin.manifest?.version}</strong>
+        {plugin.desired.marketplace && <Badge>{t("plugin.marketplace")} · {plugin.desired.marketplace.marketplaceId}</Badge>}
         {needsSignature(plugin.error)
           ? <Badge tone="warning">{t("unified.signatureUpdate")}</Badge>
+          : plugin.desired.marketplace && plugin.error ? <Badge tone="warning">{t("pc.attention")}</Badge>
           : <Badge tone={enabled(plugin.desired) ? "success" : "neutral"}>{t(enabled(plugin.desired) ? "extensions.enabled" : "extensions.disabled")}</Badge>}
         {plugin.desired.development && <Badge tone="warning">{t("unified.development")}</Badge>}</header>
-      {plugin.error && <InlineAlert tone="danger">{problem(plugin.error)}</InlineAlert>}
+      {plugin.error && <InlineAlert tone="danger">{plugin.error === "signed marketplace release is unavailable or revoked"
+        ? t("unified.market.stopped") : problem(plugin.error)}</InlineAlert>}
       {plugin.desired.localPublisher && <PublisherStatus key={catalog!.revision} approval={plugin.desired.localPublisher}
         busy={busy} revoke={() => void run(async () => {
           setReview(null); setAccepted(false); setFingerprint("");
@@ -221,6 +226,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         })} />}
       {enabled(plugin.desired) && plugin.manifest?.contributions?.some(item =>
         item.kind === "series-provider/1" || item.kind === "indicator/1" || item.kind === "event-source/1"
+          || item.kind === "series-import/1"
       ) && <ExtensionPreview pluginId={plugin.id} />}
       <dl className="extension-realms">{plugin.entries.map((entry) => <div key={entry.id}>
         <dt>{realmNames[entry.kind] ?? (entry.kind === "sandbox-view" ? t("plugin.host.sandboxOpaque") : t("plugin.runtime"))}</dt>
@@ -228,13 +234,16 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           : t(plugin.desired.enabled ? "extensions.status.pendingStart" : "extensions.status.stopped")}</dd>
       </div>)}</dl>
       <div className="extension-actions">
-        <Button size="sm" disabled={busy || (!enabled(plugin.desired) && needsSignature(plugin.error))} onClick={() => void run(() => enabled(plugin.desired)
+        {plugin.desired.marketplace && onDiscover &&
+          <Button size="sm" disabled={busy} onClick={onDiscover}>{t("pc.discover")}</Button>}
+        {(!plugin.desired.marketplace || enabled(plugin.desired)) &&
+          <Button size="sm" disabled={busy || (!enabled(plugin.desired) && needsSignature(plugin.error))} onClick={() => void run(() => enabled(plugin.desired)
           ? unifiedManagementRequest("/change", { action: "disable", id: plugin.id, revision: catalog!.revision })
-          : openReview(plugin.desired.packageSha256))}>{t(enabled(plugin.desired) ? "extensions.disable" : "extensions.enable")}</Button>
+          : openReview(plugin.desired.packageSha256))}>{t(enabled(plugin.desired) ? "extensions.disable" : "extensions.enable")}</Button>}
         <Button size="sm" disabled={busy} onClick={() => void run(() => unifiedManagementRequest("/change", { action: "uninstall", id: plugin.id, revision: catalog!.revision }))}>{t("extensions.uninstall")}</Button>
         {/* Newest first. The catalog keeps only digests, so the digest tells the links apart;
             the review it opens shows the version. */}
-        {plugin.desired.history.map((digest) => <Button key={digest} size="sm" variant="ghost" disabled={busy}
+        {!plugin.desired.marketplace && plugin.desired.history.map((digest) => <Button key={digest} size="sm" variant="ghost" disabled={busy}
           title={digest} onClick={() => void run(() => openReview(digest))}>
           {t("extensions.reviewPrevious")} · <code>{shortDigest(digest)}</code></Button>)}
       </div>

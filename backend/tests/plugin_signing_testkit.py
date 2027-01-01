@@ -64,6 +64,8 @@ def policy():
             "example.public-releases",
             "example.economic-calendar",
             "example.market-heatmap",
+            "example.funding-rates",
+            "example.funding-board",
             "example.close-average",
             "local.completed-adapter",
         ]

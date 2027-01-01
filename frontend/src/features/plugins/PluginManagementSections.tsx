@@ -1,10 +1,12 @@
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
 import { Button } from "../../components/ui/Button.js";
+import { FileDrop } from "../../components/ui/Inputs.js";
 import { Badge } from "../../components/ui/Display.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { PluginMarketplaceStatus, PluginPlatformRuntime, PluginRuntimeRegistryStatus } from "./pluginPlatformTypes.js";
 import { releaseChannelLabel, releaseChannelOrder, runtimeVerificationLabel } from "./pluginLabels.js";
+import { importMarketplaceFile, setMarketplaceSession } from "./pluginPlatformApi.js";
 export function MarketplacePanel({
   runtime,
   status,
@@ -28,6 +30,11 @@ export function MarketplacePanel({
     );
   }
   const entries = catalog.plugins.filter((entry) => `${entry.pluginId} ${entry.publisher.displayName}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const accessId = status?.accessId;
+  const change = (key: string, perform: () => Promise<void>) => run(key, async () => {
+    await perform();
+    await runtime.actions.refresh();
+  });
   return (
     <section className="plugin-marketplace-panel plugin-settings-card" data-plugin-marketplace>
       <header className="plugin-settings-card-header">
@@ -39,9 +46,17 @@ export function MarketplacePanel({
           className={`plugin-state-pill ${catalog.enabled ? "is-ready" : "is-muted"}`}
           data-plugin-marketplace-state
         >
-          {catalog.enabled ? t("plugin.on") : t("plugin.unconfigured")}
+          {catalog.enabled ? t("plugin.on") : catalog.marketplaces.length ? t("unified.market.stopped") : t("plugin.unconfigured")}
         </span>
       </header>
+      {accessId && runtime.view.managementAvailable && <div className="plugin-action-row">
+        <Button size="sm" data-marketplace-access={catalog.enabled ? "pause" : "enable"}
+          disabled={busy !== null || catalog.enabled !== status.enabled}
+          onClick={() => void change("marketplace-session", () => setMarketplaceSession(accessId, !catalog.enabled))}>
+          {t(catalog.enabled ? "unified.market.stop" : "unified.market.start")}
+        </Button>
+        {!catalog.enabled && <small>{t("unified.market.resume")}</small>}
+      </div>}
       {!catalog.enabled && !catalog.marketplaces.length && (
         <div className="plugin-empty-state plugin-marketplace-empty">
           <strong>{t("plugin.market.missing")}</strong>
@@ -62,15 +77,21 @@ export function MarketplacePanel({
       </details>
       <div className="plugin-marketplace-roots">
         {catalog.marketplaces.map((marketplace) => (
-          <article key={marketplace.marketplaceId}>
+          <article key={marketplace.marketplaceId} data-marketplace-source={marketplace.marketplaceId}>
             <div>
               <strong>{marketplace.marketplaceId}</strong>
-              <small>
+              <small className="extension-detail" dir="ltr">{marketplace.indexUrl}</small>
+              <small className="extension-detail" dir="ltr">{marketplace.keyId}</small>
+              {catalog.enabled && <small>
                 {marketplace.cache.status === "valid"
                   ? t("plugin.market.cacheVerified", { sequence: marketplace.cache.sequence, expires: marketplace.cache.expiresAt })
                   : t("plugin.market.cacheUnavailable", { reason: marketplace.cache.reason ?? t("plugin.market.noVerifiedIndex") })}
-              </small>
+              </small>}
             </div>
+            {catalog.enabled && marketplace.enabled && runtime.view.managementAvailable &&
+              <FileDrop compact label={t("unified.market.index")} accept=".json" disabled={busy !== null}
+                onFiles={files => { const file = files[0]; if (file) void change("marketplace-index",
+                  () => importMarketplaceFile({ marketplaceId: marketplace.marketplaceId }, file)); }} />}
             <Button size="sm"
               data-marketplace-refresh={marketplace.marketplaceId}
               disabled={!runtime.view.managementAvailable || !catalog.enabled || !marketplace.enabled || busy !== null}
@@ -165,6 +186,10 @@ export function MarketplacePanel({
                       ))}
                     </ul>
                   )}
+                  {approval?.contributions && <div data-marketplace-contributions>
+                    <strong>{t("unified.provides")}</strong>
+                    <ul>{approval.contributions.map(c => <li key={c.id} dir="ltr">{c.id} · {c.kind} · {c.entryId}</li>)}</ul>
+                  </div>}
                   {candidate.observation.status !== "not-started" && (
                     <p>{t("plugin.market.healthObservation", { status: candidate.observation.status, detail: candidate.observation.detail ? ` · ${candidate.observation.detail}` : "" })}</p>
                   )}
@@ -174,6 +199,11 @@ export function MarketplacePanel({
                 </div>
               )}
               <div className="plugin-action-row">
+                {catalog.enabled && entry.installable && unifiedRelease && runtime.view.managementAvailable &&
+                  <FileDrop compact label={t("unified.market.artifact")} accept=".cspkg" disabled={busy !== null}
+                    onFiles={files => { const file = files[0]; if (file) void change("marketplace-artifact",
+                      () => importMarketplaceFile({ pluginId: entry.pluginId, version: entry.latest.version,
+                        sha256: selectedArtifact.sha256 }, file)); }} />}
                 <Button size="sm"
                   data-marketplace-prepare={entry.pluginId}
                   disabled={!runtime.view.managementAvailable || !catalog.enabled || !entry.installable || !unifiedRelease || busy !== null}
@@ -210,6 +240,7 @@ export function MarketplacePanel({
                               ? `${t("plugin.market.chartScope")} (${approval.permissions.join(", ")})`
                               : t("format.none"),
                           }),
+                          approval.contributions?.map(c => c.id + " · " + c.kind).join(", ") ?? "",
                           approval.legacy ? t("plugin.market.copyLegacyData") : "",
                         ].filter(Boolean).join(" "),
                         confirmLabel: t("plugin.market.activateObserve"),

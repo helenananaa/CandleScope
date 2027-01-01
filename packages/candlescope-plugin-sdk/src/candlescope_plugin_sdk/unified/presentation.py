@@ -6,7 +6,7 @@ import re
 
 from .history import _MAX_CLOCK, _reference
 from .manifest import (
-    CHART_LAYER, EVENT_SOURCE, MENU_ITEM, PANEL, PRESENTATION_KINDS, SERIES_PROVIDER,
+    CHART_LAYER, EVENT_SOURCE, MENU_ITEM, PANEL, PRESENTATION_KINDS, SERIES_IMPORT, SERIES_PROVIDER,
     ManifestError, _object, identifier,
 )
 from .series import _bindings, _integer, _label, _list
@@ -61,8 +61,13 @@ def validate_presentations(contributions, entries) -> None:
                 raise ManifestError("invalid event marker")
         elif c.get("view") == "events" and source.kind == EVENT_SOURCE:
             _object(c, {"title", "source", "view"}, set(), PANEL)
-        elif c.get("view") == "heatmap" and source.kind == SERIES_PROVIDER:
-            _heatmap(c, source.configuration)
+        elif c.get("view") == "heatmap" and source.kind in (SERIES_PROVIDER, SERIES_IMPORT):
+            if source.kind == SERIES_IMPORT:
+                from .services import imported_series
+
+                _heatmap(c, imported_series(source.configuration))
+            else:
+                _heatmap(c, source.configuration)
         else:
             raise ManifestError("unsupported panel view or source")
     if targets != visuals or not calendars <= sources:

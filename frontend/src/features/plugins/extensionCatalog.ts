@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
 import { presentationsFor, type Presentation } from "./presentationCatalog.js";
+import { serviceLinks, type ServiceLink } from "./serviceLinks.js";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { PluginPlatformApiError, pluginManagementAvailable, unifiedBackgroundRequest } from "./pluginPlatformApi.js";
 
@@ -23,6 +24,9 @@ export function extensionMessage(code: string, source: string, locale: LocaleId)
     case "EVIDENCE_REQUIRED": return t("unified.history.required", {}, locale);
     case "CLOCK_HIDDEN": return t("unified.history.hidden", {}, locale);
     case "REPLAY_CHANGED": return t("unified.series.changed", {}, locale);
+    case "SERVICE_SCOPE": return t("unified.service.scope", {}, locale);
+    case "SERVICE_VERSION": return t("unified.service.version", {}, locale);
+    case "SERVICE_APPROVAL": return t("unified.service.required", {}, locale);
     case "TIMEOUT": return t("serverError.timeout", {}, locale);
     case "BUSY": return t("unified.series.busy", {}, locale);
     default: return t("plugin.unavailable", {}, locale);
@@ -210,9 +214,10 @@ export async function computeClose(
 
 // A single demand-driven catalog for open pickers, previews and active charts.
 // No desktop credentials or stale activation ids are persisted in a workspace.
-type Catalog = { items: Extension[]; presentations: Presentation[]; state: "loading" | "ready" | "unavailable" };
-const unavailable: Catalog = { items: [], presentations: [], state: "unavailable" };
-const loading: Catalog = { items: [], presentations: [], state: "loading" };
+type Catalog = { items: Extension[]; presentations: Presentation[]; services: ServiceLink[];
+  state: "loading" | "ready" | "unavailable" };
+const unavailable: Catalog = { items: [], presentations: [], services: [], state: "unavailable" };
+const loading: Catalog = { ...unavailable, state: "loading" };
 const listeners = new Set<() => void>();
 let snapshot = loading;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -235,7 +240,8 @@ function refresh() {
   void unifiedBackgroundRequest("/extensions", {}, controller.signal)
     .then(raw => {
       const items = parseExtensions(raw);
-      publish({ state: "ready", items, presentations: presentationsFor(record(raw) ? raw.presentations : null, items) });
+      publish({ state: "ready", items, presentations: presentationsFor(record(raw) ? raw.presentations : null, items),
+        services: serviceLinks(record(raw) ? raw.services : null) });
     })
     .catch(() => publish(unavailable));
 }

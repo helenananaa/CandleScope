@@ -7,7 +7,9 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import (
+    EVENT_SOURCE, INDICATOR, PRESENTATION_KINDS, SERIES_IMPORT, SERIES_PROVIDER, SERVICE_KINDS,
+)
 
 from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
@@ -15,6 +17,7 @@ from app.data_sources.registry import series_source_id
 from .contract import ExtensionError, calculation, market_asset, observations, values
 from .presentation import compile_presentations, heatmap_cell, read_events
 from .projection import Timeline
+from .services import ServiceLinks
 from .signals import FrozenSignal, Signal, compile_signals
 
 MAX_CONCURRENT = 4
@@ -43,6 +46,7 @@ class ExtensionRuntime:
         self._approved: dict[tuple[str, str], str] = {}
         self._events: dict[tuple[str, str], dict] = {}
         self._references: dict[tuple[str, str], tuple] = {}
+        self.services = ServiceLinks(self)
         self._history_slots = asyncio.Semaphore(MAX_CONCURRENT)
         self._history_pending = 0
         self._cache = OrderedDict()
@@ -63,7 +67,7 @@ class ExtensionRuntime:
                 for frozen in signal.frozen.values():
                     self._pins[frozen.snapshot_id] = signal
         for item in contributions:
-            if item.kind in (SERIES_PROVIDER, INDICATOR) or item.kind in PRESENTATION_KINDS:
+            if item.kind in (SERIES_PROVIDER, INDICATOR) or item.kind in PRESENTATION_KINDS | SERVICE_KINDS:
                 self._items[item.plugin_id, item.id] = item
 
     async def remove(self, plugin_id):
@@ -79,7 +83,8 @@ class ExtensionRuntime:
             for key in list(table):
                 if key[0] == plugin_id:
                     del table[key]
-        tasks = [task for task, (owner, _) in self._running.items() if owner == plugin_id]
+        tasks = self.services.remove(plugin_id)
+        tasks.extend(task for task, (owner, _) in self._running.items() if owner == plugin_id)
         for task in tasks:
             task.cancel()
         if tasks:
@@ -92,9 +97,13 @@ class ExtensionRuntime:
         return credential_epoch(series_source_id(item.plugin_id, item.id, getattr(item, "isolation_id", None)))
 
     async def catalog(self) -> list[dict]:
+        return (await self.discovery())[0]
+
+    async def discovery(self) -> tuple[list[dict], list[dict]]:
         if not self._items:
-            return []
+            return [], []
         snapshot = await asyncio.to_thread(self._snapshot)
+        links = self.services.discover(snapshot)
         result = []
         for item in self._items.values():
             identity = self._current(item, snapshot)
@@ -129,13 +138,15 @@ class ExtensionRuntime:
                         source = self._items[item.plugin_id, source.configuration[field]]
                 if source.kind == EVENT_SOURCE:
                     modes = ["live", "replay"] if (item.plugin_id, source.id) in self._approved else []
-            result.append({
+            visible = self.services.project(links, item, {
                 "pluginId": item.plugin_id, "id": item.id, "kind": item.kind,
                 "identity": identity, "entryId": item.entrypoint_id, "instanceId": item.instance,
                 "credentialRevision": self._epoch(item), "configuration": config,
                 "modes": modes, **extra,
             })
-        return result
+            if visible is not None:
+                result.append(visible)
+        return result, [link.wire() for link in links.values()]
 
     def _reference_current(self, item, snapshot):
         ref = self._references.get((item.plugin_id, item.id))
@@ -247,6 +258,9 @@ class ExtensionRuntime:
 
     async def _check(self, item, epoch):
         snapshot = await asyncio.to_thread(self._snapshot)
+        if item.kind == SERIES_IMPORT:
+            self.services.require(item, snapshot, epoch)
+            return
         if (self._items.get((item.plugin_id, item.id)) is not item
                 or (item.kind in PRESENTATION_KINDS and not self._reference_current(item, snapshot))
                 or self._current(item, snapshot) is None or epoch != self._epoch(item)):
@@ -277,6 +291,8 @@ class ExtensionRuntime:
         return task
 
     async def _series(self, item, market, epoch):
+        if item.kind == SERIES_IMPORT:
+            return await self.services.read(item, market, epoch)
         config = item.configuration
         asset = market_asset(config, market)
         key = (item.plugin_id, item.id, item.instance, epoch, asset)
@@ -330,9 +346,9 @@ class ExtensionRuntime:
         epoch = body["credentialRevision"]
         await self._check(item, epoch)
         try:
-            if item.kind == SERIES_PROVIDER and set(body) == target | {"market", "panelId"}:
+            if item.kind in (SERIES_PROVIDER, SERIES_IMPORT) and set(body) == target | {"market", "panelId"}:
                 result = await heatmap_cell(self, item, body, epoch)
-            elif item.kind == SERIES_PROVIDER:
+            elif item.kind in (SERIES_PROVIDER, SERIES_IMPORT):
                 if set(body) != target | {"market"}:
                     raise ExtensionError("INVALID_MARKET")
                 result = await self._series(item, body["market"], epoch)

@@ -2241,7 +2241,7 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
   exact(observation, ["status", "observedAt", "detail"], [], `${path}.observation`);
   const approval = data.unifiedApproval === undefined ? null : record(data.unifiedApproval, `${path}.unifiedApproval`);
   const unifiedApproval = approval === null ? undefined : (() => {
-    exact(approval, ["packageSha256", "permissions", "previousGeneration"], ["legacy"], `${path}.unifiedApproval`);
+    exact(approval, ["packageSha256", "permissions", "previousGeneration"], ["legacy", "contributions"], `${path}.unifiedApproval`);
     const packageSha256 = digest(approval.packageSha256, `${path}.unifiedApproval.packageSha256`);
     const permissions = exactAcknowledgements(approval.permissions, `${path}.unifiedApproval.permissions`);
     if (packageSha256 !== bundleSha256 || permissions.some((permission) => permission !== "chart.compute/1")) {
@@ -2251,6 +2251,21 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
     if (required.map((permission) => permission.permissionId).join("\0") !== permissions.join("\0")) {
       fail(`${path}.unifiedApproval.permissions`);
     }
+    const contributionPath = `${path}.unifiedApproval.contributions`;
+    const contributions = approval.contributions === undefined ? null
+      : array(approval.contributions, contributionPath, 16).map(raw => {
+        const c = record(raw, contributionPath);
+        exact(c, ["id", "entryId", "kind"], [], contributionPath);
+        const id = string(c.id, contributionPath, 128);
+        const entryId = string(c.entryId, contributionPath, 128);
+        const kind = string(c.kind, contributionPath, 64);
+        if (![id, entryId].every(v => /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(v))
+          || !["series-provider/1", "indicator/1", "series-import/1", "series-export/1", "event-source/1",
+            "panel/1", "menu-item/1", "chart-layer/1"].includes(kind)) fail(contributionPath);
+        return { id, entryId, kind };
+      });
+    if (contributions && (!contributions.length || permissions.length
+      || new Set(contributions.map(c => c.id)).size !== contributions.length)) fail(contributionPath);
     const legacy = approval.legacy === undefined ? null : record(approval.legacy, `${path}.unifiedApproval.legacy`);
     if (legacy) {
       exact(legacy, ["legacyActivationId", "legacyBundleSha256", "legacyGrantSha256"], [], `${path}.unifiedApproval.legacy`);
@@ -2262,6 +2277,7 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
     return {
       packageSha256,
       permissions,
+      ...(contributions ? { contributions } : {}),
       ...(legacy ? {
         legacy: {
           legacyActivationId: string(legacy.legacyActivationId, `${path}.unifiedApproval.legacy.legacyActivationId`, 43),
@@ -2592,7 +2608,9 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
     "cacheErrors",
     "candidates",
     "updates",
-  ], [], "marketplaceStatus");
+  ], ["accessId"], "marketplaceStatus");
+  const accessId = data.accessId === undefined ? null : string(data.accessId, "marketplaceStatus.accessId", 32);
+  if (accessId !== null && !/^[a-f0-9]{32}$/.test(accessId)) fail("marketplaceStatus.accessId");
   const cacheErrorsRaw = record(data.cacheErrors, "marketplaceStatus.cacheErrors");
   if (Object.keys(cacheErrorsRaw).length > 32) fail("marketplaceStatus.cacheErrors");
   const cacheErrors = Object.fromEntries(Object.entries(cacheErrorsRaw).map(([marketplaceId, error]) => {
@@ -2692,6 +2710,7 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
   return {
     schemaVersion,
     enabled: boolean(data.enabled, "marketplaceStatus.enabled"),
+    ...(accessId ? { accessId } : {}),
     automaticUpdates: data.automaticUpdates === false ? false : fail("marketplaceStatus.automaticUpdates"),
     rootCount: integer(data.rootCount, "marketplaceStatus.rootCount", 0, 32),
     validCacheCount: integer(data.validCacheCount, "marketplaceStatus.validCacheCount", 0, 32),

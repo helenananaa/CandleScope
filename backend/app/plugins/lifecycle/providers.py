@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError, RequestContext
-from candlescope_plugin_sdk.unified.manifest import INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER, SERVICE_KINDS
 
 from app.plugins.center.contracts import validate_network_scope
 from app.plugins.center.errors import CorePluginError
@@ -61,7 +61,7 @@ def entry_calls(contributions, entry_id: str) -> int:
     total = 0
     has_extensions = False
     for item in contributions:
-        if item.entrypoint_id != entry_id or item.kind in PRESENTATION_KINDS:
+        if item.entrypoint_id != entry_id or item.kind in PRESENTATION_KINDS | SERVICE_KINDS:
             continue
         if item.kind in (SERIES_PROVIDER, INDICATOR):
             has_extensions = True
@@ -107,7 +107,7 @@ def provider_contributions(manifest) -> tuple[ProviderContribution, ...]:
                 raise LifecycleError(
                     f"contribution {item.id} cannot be invoked: {exc.message}"
                 ) from exc
-            if item.kind in PRESENTATION_KINDS:
+            if item.kind in PRESENTATION_KINDS | SERVICE_KINDS:
                 # No executable request, gateway grant or provider pair for this UI.
                 configuration = item.configuration
             elif item.kind in (SERIES_PROVIDER, INDICATOR):
@@ -210,7 +210,8 @@ class UnifiedProviders:
 
     def _current_extension(self, contribution, snapshot):
         package = self.runtime.packages.get(contribution.plugin_id)
-        if (not self.runtime.safe_mode and package and contribution.kind in PRESENTATION_KINDS
+        if (not self.runtime.safe_mode and package and contribution.kind in PRESENTATION_KINDS | SERVICE_KINDS | {INDICATOR}
+                and contribution.instance
                 and package.get("dataInstances", {}).get(contribution.entrypoint_id) == contribution.instance
                 and self._dependency_current(package["identity"], snapshot)):
             return package["identity"].to_wire()

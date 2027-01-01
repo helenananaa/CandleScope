@@ -185,6 +185,8 @@ async function managementRequest(
   });
   const payload = await responseJson(response);
   if (method !== "GET") invalidatePluginControlReads();
+  if (method !== "GET" && path.startsWith("/manage/marketplace/"))
+    globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
   return payload;
 }
 
@@ -193,7 +195,7 @@ export async function unifiedManagementRequest(path: string, body?: unknown): Pr
   const result = await managementRequest(`/manage/unified${path}`, body === undefined ? {} : {
     method: "POST", body, action: "unified-plugin-ui",
   });
-  if (path === "/change" || path === "/extensions/history") {
+  if (path === "/change" || path === "/extensions/history" || path === "/extensions/service") {
     globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
   }
   return result;
@@ -322,8 +324,39 @@ export async function fetchPluginMarketplaceStatus(): Promise<PluginMarketplaceS
   return parsePluginMarketplaceStatus(await managementRequest("/manage/marketplace/status"));
 }
 
+export async function setMarketplaceSession(accessId: string, enabled: boolean) {
+  await managementRequest("/manage/marketplace/session", {
+    method: "POST", action: "marketplace-session", body: { accessId, enabled },
+  });
+}
+
+type OfflineImport = { marketplaceId: string } | { pluginId: string; version: string; sha256: string };
+
+/** Preserve canonical index bytes. The reviewed signed artifact digest must
+ * match both the upload and the current host-side release before staging. */
+export async function importMarketplaceFile(target: OfflineImport, file: Blob) {
+  const session = consumeManagementSession();
+  if (!session) throw new PluginPlatformApiError("A trusted desktop session is required", 403);
+  const index = "marketplaceId" in target;
+  const id = index ? target.marketplaceId : target.pluginId;
+  if (!/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(id) || (!index
+    && (!/^sha256:[0-9a-f]{64}$/.test(target.sha256) || !/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(target.version))))
+    throw new PluginPlatformApiError("Invalid marketplace target", 400);
+  const path = index ? id + "/index" : id + "/" + encodeURIComponent(target.version) + "/artifact";
+  const response = await fetch(session.apiBase + "/manage/marketplace/" + path, {
+    method: "POST", credentials: "omit", body: file,
+    headers: { "X-CandleScope-Plugin-Session": session.sessionToken, "X-CandleScope-CSRF": session.csrfToken,
+      "X-CandleScope-User-Action": actionId("marketplace-import"),
+      ...(index ? { "Content-Type": "application/json" }
+        : { "Content-Type": "application/octet-stream", "X-CandleScope-Bundle-SHA256": target.sha256 }) },
+  });
+  await responseJson(response);
+  invalidatePluginControlReads();
+  globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
+}
+
 export async function refreshPluginMarketplace(marketplaceId: string): Promise<void> {
-  if (!/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/.test(marketplaceId)) {
+  if (!/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(marketplaceId)) {
     throw new PluginPlatformApiError("Marketplace identity is invalid", 400);
   }
   await managementRequest(`/manage/marketplace/${encodeURIComponent(marketplaceId)}/refresh`, {

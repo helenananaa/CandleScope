@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .manifest import INDICATOR, SERIES_PROVIDER, ManifestError, _object, _text, identifier
+from .manifest import INDICATOR, SERIES_IMPORT, SERIES_PROVIDER, ManifestError, _object, _text, identifier
 
 CLOSE_PERMISSION = "indicator.input/1"
 CLOSE_SCOPE = {"data": "live-close"}
@@ -119,6 +119,8 @@ def validate_extensions(contributions, permissions, permission_scope, entries) -
         item.id: (item.entry_id, _source(item.configuration, data_entries))
         for item in contributions if item.kind == SERIES_PROVIDER
     }
+    sources.update({item.id: (item.entry_id, {identifier(item.configuration.get("field"), "service field")})
+                    for item in contributions if item.kind == SERIES_IMPORT})
     calculations = set()
     acquisition = set()
     for item in contributions:

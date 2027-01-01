@@ -28,6 +28,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     canonical_sha256,
     loads_strict,
 )
+from candlescope_plugin_sdk.unified.manifest import CONTRIBUTION_KINDS, ID_PATTERN
 
 from app.plugins.legacy_v2.bundle import (
     MAX_BUNDLE_BYTES,
@@ -383,7 +384,7 @@ def _validate_state(state: dict[str, Any]) -> None:
             approval = raw["unifiedApproval"]
             if (
                 not isinstance(approval, dict)
-                or set(approval) - {"legacy"}
+                or set(approval) - {"legacy", "contributions"}
                 != {"packageSha256", "permissions", "previousGeneration"}
                 or approval["packageSha256"] != raw["bundleSha256"]
                 or approval["permissions"] not in ([], [CHART_PERMISSION])
@@ -398,6 +399,17 @@ def _validate_state(state: dict[str, Any]) -> None:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_STATE_INVALID", f"{label} approval is invalid"
                 )
+            if "contributions" in approval:
+                items = approval["contributions"]
+                if (approval["permissions"] or not isinstance(items, list) or not 1 <= len(items) <= 16
+                        or any(not isinstance(c, dict) or set(c) != {"id", "entryId", "kind"}
+                               or not isinstance(c["kind"], str) or c["kind"] not in CONTRIBUTION_KINDS
+                               or not all(isinstance(c[k], str) and re.fullmatch(ID_PATTERN, c[k])
+                                          for k in ("id", "entryId")) for c in items)
+                        or len({c["id"] for c in items}) != len(items)):
+                    raise MarketplaceError(
+                        "PLUGIN_MARKETPLACE_STATE_INVALID", f"{label} contribution review is invalid"
+                    )
             if "legacy" in approval:
                 legacy = approval["legacy"]
                 if (
@@ -650,6 +662,11 @@ def _host_platform() -> tuple[str | None, str | None]:
     return operating_system, architecture
 
 
+def _contributions(manifest):
+    return [{"id": item.id, "entryId": item.entry_id, "kind": item.kind}
+            for item in manifest.contributions]
+
+
 class PluginMarketplaceService:
     """Own signed metadata and updates without owning grants or activation policy."""
 
@@ -661,6 +678,7 @@ class PluginMarketplaceService:
         host_version: str,
         roots: tuple[MarketplaceRoot, ...] = (),
         enabled: bool = False,
+        switchable: bool = True,
         fetcher: MarketplaceFetcher | None = None,
         operating_system: str | None = None,
         architecture: str | None = None,
@@ -677,6 +695,9 @@ class PluginMarketplaceService:
         self.predecessor = predecessor
         self.roots = {item.marketplace_id: item for item in roots}
         self.enabled = enabled
+        # Only pre-provisioned, build-pinned roots can be enabled. A deployment
+        # with an explicit on/off setting remains operator controlled.
+        self._access_id = uuid.uuid4().hex if switchable and any(r.enabled for r in roots) else None
         self.fetcher = fetcher or PinnedMarketplaceFetcher()
         detected_os, detected_arch = _host_platform()
         self.operating_system = operating_system or detected_os
@@ -720,6 +741,18 @@ class PluginMarketplaceService:
         self.reload_cache()
 
     unified: UnifiedRuntime | None = None
+
+    def set_session_access(self, enabled: bool, review_id: str) -> None:
+        """Pause activation as well as distribution without deleting grants or anti-rollback pins."""
+        with security_lock(self.lock_path):
+            if (not self._access_id or review_id != self._access_id or type(enabled) is not bool
+                    or self.enabled == enabled):
+                raise MarketplaceError("PLUGIN_MARKETPLACE_ACCESS_CHANGED",
+                                       "marketplace access is unavailable or changed", status_code=409)
+            if enabled:
+                self.reload_cache()
+            self.enabled = enabled
+            self._access_id = uuid.uuid4().hex
 
     def bind_unified(self, runtime: UnifiedRuntime) -> None:
         self.unified = runtime
@@ -1265,11 +1298,13 @@ class PluginMarketplaceService:
         *,
         now: datetime | None = None,
     ) -> dict[str, VerifiedMarketplaceIndex]:
+        if not self.enabled:
+            return {}
         current = now or self._now()
         return {
             marketplace_id: index
             for marketplace_id, index in self._indexes.items()
-            if index.expires_datetime > current
+            if index.expires_datetime > current and self.roots[marketplace_id].enabled
         }
 
     def _current_cache_errors(
@@ -1278,7 +1313,8 @@ class PluginMarketplaceService:
     ) -> dict[str, str]:
         errors = dict(self._cache_errors)
         for marketplace_id in self._indexes.keys() - current_indexes.keys():
-            errors[marketplace_id] = "PLUGIN_MARKETPLACE_INDEX_EXPIRED"
+            errors[marketplace_id] = ("PLUGIN_MARKETPLACE_INDEX_EXPIRED" if self.enabled
+                                      else "PLUGIN_MARKETPLACE_DISABLED")
         return errors
 
     def _release_visible(self, release: ReleaseRecord) -> bool:
@@ -1656,7 +1692,7 @@ class PluginMarketplaceService:
                 status_code=404,
             )
         root = self.roots.get(marketplace_id)
-        if root is None:
+        if root is None or not root.enabled:
             raise MarketplaceError(
                 "PLUGIN_MARKETPLACE_ROOT_NOT_FOUND",
                 "marketplace root is not build-pinned",
@@ -1664,6 +1700,8 @@ class PluginMarketplaceService:
             )
         verified = verify_marketplace_index(data, root=root, now=self._now())
         with security_lock(self.lock_path):
+            if not self.enabled:
+                raise MarketplaceError("PLUGIN_MARKETPLACE_DISABLED", "signed Marketplace is disabled")
             self.reload_cache()
             current = self._known_indexes.get(marketplace_id)
             # A missing or rejected cache is not a fresh installation. Only
@@ -1973,6 +2011,7 @@ class PluginMarketplaceService:
             candidate["unifiedApproval"] = {
                 "packageSha256": artifact.sha256,
                 "permissions": list(manifest.permissions),
+                **({"contributions": _contributions(manifest)} if manifest.contributions else {}),
                 "previousGeneration": current["generation"] if current else None,
                 **({"legacy": legacy_review} if legacy_review else {}),
             }
@@ -2031,7 +2070,12 @@ class PluginMarketplaceService:
                 "PLUGIN_MARKETPLACE_CACHE_INVALID",
                 "staged marketplace artifact failed its content-addressed check",
             )
-        self._verify_artifact(path, release, artifact)
+        manifest = self._verify_artifact(path, release, artifact)["manifest"]
+        approval = candidate["unifiedApproval"]
+        if (approval.get("contributions", []) != _contributions(manifest)
+                or approval["permissions"] != list(manifest.permissions)):
+            raise MarketplaceError("PLUGIN_MARKETPLACE_APPROVAL_MISMATCH",
+                                   "reviewed capabilities do not match the signed manifest", status_code=409)
         return dict(candidate), release, publisher, path
 
     def _replace_candidate_in_state(
@@ -2639,6 +2683,7 @@ class PluginMarketplaceService:
             ),
             "enabled": self.enabled,
             "automaticUpdates": False,
+            **({"accessId": self._access_id} if self._access_id else {}),
             "rootCount": len(self.roots),
             "validCacheCount": len(current_indexes),
             "cacheErrors": dict(sorted(cache_errors.items())),

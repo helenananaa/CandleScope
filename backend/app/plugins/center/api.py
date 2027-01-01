@@ -432,6 +432,26 @@ def create_core_plugin_router() -> APIRouter:
         except Exception as exc:
             _raise_api_error(exc)
 
+    @router.post("/manage/marketplace/session")
+    async def marketplace_session(request: Request) -> dict[str, Any]:
+        platform = await _guarded_center(request)
+        body = await _body(request, required={"enabled", "accessId"})
+        if type(body["enabled"]) is not bool or not isinstance(body["accessId"], str):
+            raise HTTPException(400, "invalid marketplace session decision")
+        market = platform.marketplace
+
+        async def change():
+            async with market.cutover_lock:
+                await asyncio.to_thread(market.set_session_access, body["enabled"], body["accessId"])
+                return {"enabled": market.enabled, "disabledPlugins": await _reconcile_marketplace_policy(platform)}
+
+        try:
+            task = asyncio.create_task(change())
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+            return await asyncio.shield(task)
+        except Exception as exc:
+            _raise_api_error(exc)
+
     @router.post("/manage/marketplace/{marketplace_id}/refresh")
     async def refresh_marketplace(
         marketplace_id: str,
@@ -553,7 +573,7 @@ def create_core_plugin_router() -> APIRouter:
                 approval = await _body(
                     request,
                     required={"packageSha256", "permissions", "previousGeneration"},
-                    optional={"legacy"},
+                    optional={"legacy", "contributions"},
                 )
                 # Complete health compensation even if the HTTP client disconnects.
                 task = asyncio.create_task(

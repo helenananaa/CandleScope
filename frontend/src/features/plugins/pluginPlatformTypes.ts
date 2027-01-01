@@ -740,6 +740,7 @@ export interface PluginMarketplaceApproval {
   packageSha256: string;
   permissions: string[];
   previousGeneration: number | null;
+  contributions?: { id: string; kind: string; entryId: string }[];
   legacy?: {
     legacyActivationId: string;
     legacyBundleSha256: string;
@@ -865,6 +866,7 @@ export interface PluginMarketplaceCatalog {
 export interface PluginMarketplaceStatus {
   schemaVersion: "candlescope.marketplace-status/1" | "candlescope.marketplace-status/2";
   enabled: boolean;
+  accessId?: string;
   automaticUpdates: false;
   rootCount: number;
   validCacheCount: number;

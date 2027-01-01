@@ -19,7 +19,8 @@ from app.plugins.lifecycle import (
 )
 from app.plugins.lifecycle import grants
 from app.plugins.trust import PluginTrust
-from scripts import plugin_author, plugin_signing
+from scripts import plugin_author, plugin_market, plugin_signing
+from app.plugins.marketplace.errors import MarketplaceError
 from app.plugins.lifecycle.store import ACTIVATED_API_VERSIONS
 from app.plugins.security.errors import PlatformSecurityError
 from candlescope_plugin_sdk.platform_v2 import PlatformContractError
@@ -36,6 +37,7 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     plugin_signing.register_commands(commands)
     plugin_author.register_commands(commands)
+    plugin_market.register_commands(commands)
     verify = commands.add_parser(
         "verify",
         help="require a trusted offline package, never accept development mode",
@@ -73,6 +75,8 @@ def main(argv=None) -> int:
     try:
         if args.command in plugin_author.COMMANDS:
             result = plugin_author.run_command(args)
+        elif args.command in plugin_market.COMMANDS:
+            result = plugin_market.run_command(args)
         elif args.command in {
             "keygen",
             "sign",
@@ -145,6 +149,7 @@ def main(argv=None) -> int:
     except (
         OSError,
         ValueError,
+        MarketplaceError,
         PlanError,
         PlatformContractError,
         PlatformSecurityError,

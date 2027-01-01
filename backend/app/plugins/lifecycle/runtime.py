@@ -259,20 +259,35 @@ class UnifiedRuntime:
             and self.marketplace_policy(plugin_id, record)
         )
 
-    def validate_marketplace(self, manifest):
+    @staticmethod
+    def validate_marketplace_scope(manifest):
+        from candlescope_plugin_sdk.unified.manifest import (
+            INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER, SERVICE_KINDS,
+        )
+
         if manifest.trust != "restricted" or any(
             entry.kind not in {"data", "sidecar"} for entry in manifest.entries
         ):
             raise LifecycleError(
                 "marketplace observation requires restricted data or sidecar entries"
             )
-        if (manifest.permissions and (
+        if manifest.contributions:
+            # Public data, field projections and views spend no ambient grant.
+            # An import still requires a separate live service review.
+            allowed = PRESENTATION_KINDS | SERVICE_KINDS | {SERIES_PROVIDER, INDICATOR}
+            if (manifest.permissions or manifest.permission_scopes or manifest.commands
+                    or any(item.kind not in allowed for item in manifest.contributions)):
+                raise LifecycleError("marketplace extensions require a restricted, permission-free package")
+        elif (manifest.permissions and (
             manifest.permissions != (CHART_PERMISSION,)
             or not any(entry.kind == "sidecar" for entry in manifest.entries)
-        )) or manifest.permission_scopes or manifest.contributions:
+        )) or manifest.permission_scopes:
             raise LifecycleError(
                 "marketplace package requests an unsupported capability"
             )
+
+    def validate_marketplace(self, manifest):
+        self.validate_marketplace_scope(manifest)
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):

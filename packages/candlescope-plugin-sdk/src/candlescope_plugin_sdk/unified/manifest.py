@@ -22,6 +22,9 @@ SUPPORTED_API_VERSIONS = frozenset({1, 2})
 # Capabilities a contribution can offer the host. The host validates each
 # configuration against its own contract.
 SERIES_PROVIDER = "series-provider/1"
+SERIES_EXPORT = "series-export/1"
+SERIES_IMPORT = "series-import/1"
+SERVICE_KINDS = frozenset({SERIES_EXPORT, SERIES_IMPORT})
 INDICATOR = "indicator/1"
 EVENT_SOURCE = "event-source/1"
 PANEL = "panel/1"
@@ -30,7 +33,7 @@ MENU_ITEM = "menu-item/1"
 PRESENTATION_KINDS = frozenset({EVENT_SOURCE, PANEL, CHART_LAYER, MENU_ITEM})
 CONTRIBUTION_KINDS = frozenset({
     "symbol-provider/2", "market-data-provider/2", SERIES_PROVIDER, INDICATOR,
-    *PRESENTATION_KINDS,
+    *PRESENTATION_KINDS, *SERVICE_KINDS,
 })
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
@@ -357,21 +360,31 @@ class Manifest:
         if len({item.id for item in contributions}) != len(contributions):
             raise ManifestError("duplicate contribution id")
         sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
-        services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS)
-        if any(item.entry_id not in sidecars for item in services):
-            raise ManifestError("contribution must target a sidecar entry in the same package")
+        services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS
+                         and item.kind != SERIES_EXPORT)
+        imported = {item.id for item in services if item.kind == SERIES_IMPORT}
         if "indicator.input/1" in permissions or any(
-            item.kind in (SERIES_PROVIDER, INDICATOR) for item in contributions
+            item.kind in (SERIES_PROVIDER, SERIES_IMPORT, INDICATOR) for item in contributions
         ):
             from .series import validate_extensions
 
             validate_extensions(services, permissions, self.permission_scope, entries)
-        if len(services) != len(contributions):
+        projections = set()
+        if any(item.kind in SERVICE_KINDS for item in contributions):
+            from .services import validate_services
+
+            projections = validate_services(self.id, self.trust, entries, contributions, dict(dependencies))
+        if any(item.entry_id not in sidecars and item.id not in projections and item.id not in imported
+               for item in services):
+            raise ManifestError("contribution must target a sidecar entry in the same package")
+        if any(item.kind in PRESENTATION_KINDS for item in contributions):
             from .presentation import validate_presentations
 
             validate_presentations(contributions, entries)
             if not services and permissions:
                 raise ManifestError("declarative presentations cannot use host permissions")
+        if imported and permissions and not any(item.entry_id in sidecars for item in services):
+            raise ManifestError("service imports do not grant sidecar permissions")
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))
