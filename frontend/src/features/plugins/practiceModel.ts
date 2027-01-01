@@ -22,7 +22,7 @@ export type Grant = {
 export type Card = { actor: Actor; title: string; sections: Section[]; ticket: Offer | null; grant: Grant | null };
 export type Control = { change: string; stopped: boolean; controlRevision: number };
 export type Overview = Control & {
-  nowMs: number; cards: Card[]; accounts: { id: string; name: string; quote: string }[];
+  nowMs: number; restartRequired: boolean; cards: Card[]; accounts: { id: string; name: string; quote: string }[];
   limits: { perOrder: string; minimum: string; remaining: string; daily: string };
 };
 export type Funds = { balance: string; equity: string; available: string; usedMargin: string; unrealizedPnl: string };
@@ -53,7 +53,7 @@ const sha = (s: unknown) => typeof s === "string" && /^sha256:[0-9a-f]{64}$/.tes
 const integer = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const time = (n: unknown): n is number => integer(n) && n <= 8_640_000_000_000_000;
 const amount = (s: unknown): s is string => typeof s === "string" && /^-?(?:0|[1-9]\d{0,47})(?:\.\d{1,64})?$/.test(s);
-const text = (s: unknown) => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(s);
+const text = (s: unknown): s is string => typeof s === "string" && s.length > 0 && s.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(s);
 const asset = (s: unknown) => typeof s === "string" && /^[A-Z][A-Z0-9]{1,9}$/.test(s) && s !== "USDT";
 const account = (s: unknown) => typeof s === "string" && /^acc_[0-9a-f]{20}$/.test(s);
 const listed = (a: unknown, options: string[]): a is string[] => Array.isArray(a) && a.length > 0
@@ -62,6 +62,7 @@ const sided = (s: unknown) => s === "buy" || s === "sell";
 const cursor = (c: unknown) => record(c) && token(c.epoch) && integer(c.sequence);
 const items = (a: unknown, max: number): a is Record<string, unknown>[] =>
   Array.isArray(a) && a.length <= max && a.every(record);
+const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(k => keys.includes(k));
 
 export const validInput = (s: unknown): s is string => typeof s === "string"
   && /^(?:0|[1-9]\d{0,7})(?:\.\d{1,8})?$/.test(s) && /[1-9]/.test(s);
@@ -85,44 +86,57 @@ function card(c: Record<string, unknown>, ids: Set<unknown>) {
   const cfg = c.ticket.configuration;
   return record(cfg) && text(cfg.title) && cfg.account === c.actor.id && listed(cfg.sides, ["buy", "sell"])
     && items(cfg.assets, 8) && cfg.assets.length > 0 && new Set(cfg.assets.map(a => a.base)).size === cfg.assets.length
-    && cfg.assets.every(a => asset(a.base) && validInput(a.quantity)) && validInput(cfg.maxNotional);
+    && cfg.assets.every(a => asset(a.base) && validInput(a.quantity)) && validInput(cfg.maxNotional)
+    && units(cfg.maxNotional) >= unit && units(cfg.maxNotional) <= 1000n * unit
+    && c.sections.includes("funds") && c.sections.includes("positions");
 }
 
 export function control(v: unknown): Control {
-  check(record(v) && sha(v.change) && typeof v.stopped === "boolean" && integer(v.controlRevision));
+  check(record(v) && sha(v.change) && typeof v.stopped === "boolean" && integer(v.controlRevision) && v.controlRevision > 0);
   return v as Control;
 }
 
 export function overview(v: unknown): Overview {
   control(v);
   check(record(v) && time(v.nowMs) && items(v.accounts, 1024) && items(v.cards, 512)
-    && record(v.limits) && validInput(v.limits.daily) && validInput(v.limits.minimum)
-    && validInput(v.limits.perOrder) && amount(v.limits.remaining));
+    && typeof v.restartRequired === "boolean" && (!v.restartRequired || v.stopped)
+    && record(v.limits) && v.limits.daily === "5000" && v.limits.minimum === "1" && v.limits.perOrder === "1000"
+    && amount(v.limits.remaining) && units(v.limits.remaining) <= 5000n * unit);
   const ids = new Set(v.accounts.map(a => a.id));
   check(ids.size === v.accounts.length && ids.has("rehearsal") && v.accounts.every(a =>
     text(a.quote) && (a.id === "rehearsal" ? a.quote === "USDT" : account(a.id) && text(a.name))));
   check(v.cards.every(c => card(c, ids)));
   const cards = v.cards as unknown as Card[];
-  check(new Set(cards.map(c => c.actor.pluginId)).size === cards.length);
+  const now = v.nowMs;
+  check(new Set(cards.map(c => c.actor.pluginId)).size === cards.length && cards.every(({ grant: g }) =>
+    !g || (now < g.readUntilMs && g.readUntilMs - now <= 900_000
+      && (!g.armId || (!v.stopped && g.armedUntilMs! > now && g.armedUntilMs! - now <= 300_000)))));
   return v as Overview;
 }
 
 export function projection(v: unknown, g: Grant, quote: string): Snapshot {
   check(record(v) && v.account === g.account && v.grantId === g.grantId && cursor(v.cursor)
-    && time(v.asOfMs) && v.quote === quote);
+    && time(v.asOfMs) && v.asOfMs < g.readUntilMs && v.quote === quote
+    && only(v, ["account", "grantId", "cursor", "asOfMs", "quote", "valuation", "positionCount", ...g.sections])
+    && ("positionCount" in v) === g.sections.includes("positions")
+    && ("valuation" in v) === (g.sections.includes("funds") || g.sections.includes("positions")));
   for (const k of ["funds", "positions", "fills"] as const) check((k in v) === g.sections.includes(k));
   if (v.funds || v.positions) check(v.valuation === "unknown" || v.valuation === "stale" || v.valuation === "current");
   if ("funds" in v) {
     const f = v.funds;
-    check(record(f) && ["balance", "equity", "available", "usedMargin", "unrealizedPnl"].every(k => amount(f[k])));
+    const fields = ["balance", "equity", "available", "usedMargin", "unrealizedPnl"];
+    check(record(f) && only(f, fields) && fields.every(k => amount(f[k])));
   }
   if ("positions" in v) check(items(v.positions, 32) && integer(v.positionCount) && v.positionCount >= v.positions.length
-    && v.positions.every(p => text(p.exchange) && text(p.marketType) && text(p.symbol) && text(p.direction)
+    && v.positions.every(p => only(p, ["exchange", "marketType", "symbol", "direction", "openQty", "avgEntryPrice",
+      "markPrice", "markAtMs", "markSource", "unrealizedPnl"]) && text(p.exchange) && text(p.marketType)
+      && text(p.symbol) && (p.direction === "short" || p.direction === "long")
       && amount(p.openQty) && (p.avgEntryPrice === null || amount(p.avgEntryPrice))
       && (p.markPrice === null || amount(p.markPrice)) && (p.markAtMs === null || time(p.markAtMs))
       && text(p.markSource) && (p.unrealizedPnl === null || amount(p.unrealizedPnl))));
   if ("fills" in v) check(items(v.fills, 20) && v.fills.every(f =>
-    text(f.symbol) && text(f.exchange) && text(f.marketType) && sided(f.side) && amount(f.price)
+    only(f, ["symbol", "exchange", "marketType", "side", "price", "quantity", "fee", "feeCurrency", "timeMs"])
+    && text(f.symbol) && text(f.exchange) && text(f.marketType) && sided(f.side) && amount(f.price)
     && amount(f.quantity) && amount(f.fee) && text(f.feeCurrency) && time(f.timeMs)));
   return v as Snapshot;
 }
@@ -145,12 +159,19 @@ function review(v: unknown): v is Review {
       || !amount(t.availableBefore) || !amount(t.availableAfter) || !amount(t.holdingAfter) || !amount(t.remainingAfter))
     return false;
   const gross = units(t.notional);
+  const sign = t.side === "buy" ? 1n : -1n;
   return gross >= unit && gross <= 1000n * unit && gross * unit === units(t.quantity) * units(t.price)
-    && gross === units(t.fee) * 1000n && units(t.net) === gross + (t.side === "buy" ? 1n : -1n) * units(t.fee);
+    && gross === units(t.fee) * 1000n && units(t.net) === gross + sign * units(t.fee)
+    && units(t.availableAfter) === units(t.availableBefore) - sign * units(t.net)
+    && units(t.holdingAfter) >= 0n && units(t.remainingAfter) + gross <= 5000n * unit;
 }
 
 export function bindReview(v: unknown, selected: Card, view: Snapshot, draft: Draft): Review {
   check(review(v) && selected.ticket && selected.grant?.armId && view.account === "rehearsal"
+    && selected.grant.account === view.account && view.quote === v.quote && view.funds && view.positions
+    && units(view.funds.available) === units(v.terms.availableBefore)
+    && selected.ticket.configuration.assets.some(a => a.base === draft.base)
+    && selected.ticket.configuration.sides.includes(draft.side)
     && selected.grant.grantId === view.grantId && view.cursor.epoch === v.cursor.epoch
     && view.cursor.sequence === v.cursor.sequence && Object.keys(selected.actor).every(k =>
       selected.actor[k as keyof Actor] === v.actor[k as keyof Actor])
@@ -158,6 +179,9 @@ export function bindReview(v: unknown, selected: Card, view: Snapshot, draft: Dr
     && units(v.terms.price) === units(draft.price) && units(v.terms.quantity) === units(draft.quantity)
     && units(v.terms.notional) <= units(selected.ticket.configuration.maxNotional)
     && v.expiresMs <= selected.grant.armedUntilMs!);
+  const position = view.positions.find(p => p.symbol === draft.base + view.quote);
+  check(units(v.terms.holdingAfter) === units(position?.openQty ?? "0")
+    + (draft.side === "buy" ? 1n : -1n) * units(draft.quantity));
   return v;
 }
 
@@ -165,11 +189,16 @@ export function activity(v: unknown): Page {
   check(record(v) && (v.next === null || integer(v.next)) && items(v.records, 20));
   let previous = Number.MAX_SAFE_INTEGER;
   for (const r of v.records) {
-    check(integer(r.number) && r.number < previous && time(r.createdMs) && (r.finishedMs === null || time(r.finishedMs))
-      && (r.pluginId === null || name(r.pluginId)) && text(r.event)
-      && (r.review === null || (review(r.review) && r.review.actor.pluginId === r.pluginId))
-      && (r.event === "filled" ? r.review !== null && typeof r.orderId === "string"
-        && /^ord_[a-f0-9]{20}$/.test(r.orderId) : r.orderId === null));
+    check(integer(r.number) && r.number > 0 && r.number < previous && time(r.createdMs) && (r.finishedMs === null || time(r.finishedMs))
+      && (r.pluginId === null || name(r.pluginId)) && text(r.event));
+    if (r.review === null) {
+      check(["granted", "revoked", "armed", "disarmed", "stopped", "resumed"].includes(r.event) && r.orderId === null);
+    } else {
+      check(review(r.review) && r.review.actor.pluginId === r.pluginId && r.review.createdMs === r.createdMs
+        && ["pending", "filled", "cancelled", "expired", "stale", "replaced", "revoked", "interrupted", "stopped"].includes(r.event));
+      check(r.event === "filled" ? r.orderId === "ord_" + r.review.reviewId.slice(0, 20)
+        && r.finishedMs !== null && r.finishedMs >= r.createdMs && r.finishedMs < r.review.expiresMs : r.orderId === null);
+    }
     previous = r.number;
   }
   check(v.next === null || v.next === previous);

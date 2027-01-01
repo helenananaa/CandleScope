@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import secrets
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
@@ -16,8 +18,20 @@ from .contract import Access, Card, DAILY_CAP, DAY_MS, REVIEW_MS, money, require
 class Journal:
     def __init__(self, path):
         self.owner = secrets.token_hex(16)
-        self.book = Rehearsal(path)
+        # Only an entirely new exercise directory may acquire new funds. A
+        # missing ledger or missing control state must never reset the pause.
+        create = not path.parent.exists()
+        if not create:
+            require(path.is_file() and path.stat().st_size > 0, "PRACTICE_STORAGE")
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as prior:
+                require(prior.execute("SELECT 1 FROM exercise_control WHERE id=1").fetchone()
+                        and prior.execute("SELECT count(*) FROM accounts").fetchone()[0] == 1
+                        and prior.execute("SELECT 1 FROM ledger_state_revision WHERE id=1").fetchone(),
+                        "PRACTICE_STORAGE")
+                prior.execute("SELECT seq FROM exercise_records LIMIT 1")
+        self.book = Rehearsal(path, create=create)
         try:
+            self._identity = path.stat()
             with self.store.transaction() as db:
                 db.execute("""CREATE TABLE IF NOT EXISTS exercise_control (
                     id INTEGER PRIMARY KEY CHECK (id=1), owner TEXT NOT NULL,
@@ -40,6 +54,10 @@ class Journal:
     @property
     def store(self):
         return self.book.store
+
+    def matches(self, path):
+        current = path.stat()
+        return (current.st_dev, current.st_ino) == (self._identity.st_dev, self._identity.st_ino)
 
     def state(self, db):
         row = db.execute("SELECT * FROM exercise_control WHERE id=1").fetchone()
@@ -74,8 +92,8 @@ class Journal:
     @staticmethod
     def remaining(db, now):
         day = now // DAY_MS * DAY_MS
-        rows = db.execute("SELECT notional FROM exercise_records WHERE event='filled' AND finished_ms>=?",
-                          (day,))
+        rows = db.execute("SELECT notional FROM exercise_records WHERE event='filled' "
+                          "AND finished_ms>=? AND finished_ms<?", (day, day + DAY_MS))
         return DAILY_CAP - sum((Decimal(r["notional"]) for r in rows), Decimal(0))
 
     def _match(self, db, card, review_id, now, base, side, quantity, price):

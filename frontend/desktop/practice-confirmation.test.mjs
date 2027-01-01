@@ -3,14 +3,18 @@ import assert from "node:assert/strict";
 import { practiceDecision, practicePrompt } from "./practice-confirmation.mjs";
 
 const key = "test-editor-only";
-const ref = { reviewId: "a".repeat(32), digest: "sha256:" + "b".repeat(64), locale: "zh-CN" };
+// Digest computed by candlescope_plugin_sdk.platform_v2.canonical_sha256.
+const ref = { reviewId: "a".repeat(32), digest: "sha256:59816560ac8004b8b3118fbbfd7a061e8a441419b903766e65bb623aa09d5efc", locale: "zh-CN" };
 const quote = {
   schema: "candlescope.practice-review/1", quote: "USDT", createdMs: 1000, expiresMs: 61000,
   accountId: "acc_" + "a".repeat(20), reviewId: ref.reviewId, digest: ref.digest,
   actor: { pluginId: "example.practice", publisherId: "lab.studies", ticketId: "spot",
+    id: "view", instanceId: "f".repeat(32), generation: 1, publisherKeyId: "hybrid1:" + "d".repeat(64),
     version: "0.1.0", packageSha256: "sha256:" + "1".repeat(64) },
+  cursor: { epoch: "9".repeat(32), sequence: 2 },
   terms: { base: "BTC", side: "buy", quantity: "0.005", price: "60000", fee: "0.3",
-    notional: "300", net: "300.3", remainingAfter: "4700", availableAfter: "9699.7" },
+    feeRate: "0.001", notional: "300", net: "300.3", remainingAfter: "4700", availableBefore: "10000",
+    availableAfter: "9699.7", holdingAfter: "0.005" },
 };
 
 function setup({ answer = 0, active = () => true, change, inspect = quote,
@@ -28,7 +32,7 @@ function setup({ answer = 0, active = () => true, change, inspect = quote,
       if (msg.action === fail) throw Error("network interrupted");
       return { ok: true, json: async () => msg.action === "inspect" ? inspect
         : { status: msg.action === "confirm" ? "filled" : "cancelled", reviewId: ref.reviewId,
-          orderId: "ord_" + "c".repeat(20), unexpected: key } };
+          orderId: "ord_" + ref.reviewId.slice(0, 20), unexpected: key } };
     },
     show: async (options, owner) => {
       assert.equal(owner, "originating-window");
@@ -64,6 +68,7 @@ test("reject renderer terms, invalid source data, stale sessions, redirects and 
   assert.equal(bad.sent.length, 0);
   assert.equal(practicePrompt(quote, ref, "en", quote.expiresMs), null);
   for (const change of [{ quote: "EUR" }, { digest: "changed" }, { createdMs: 5010 },
+    { terms: { ...quote.terms, price: "60010" } }, { cursor: { ...quote.cursor, sequence: 3 } },
     { actor: { ...quote.actor, publisherId: "vendor\nclaim" } },
     { terms: { ...quote.terms, net: 300.3 } }, { terms: { ...quote.terms, base: "USDT\ntrusted" } }]) {
     const attempt = setup({ inspect: { ...quote, ...change }, answer: 1 });

@@ -6,6 +6,7 @@ concurrent installs. The isolated ledger never sends a request to a plugin.
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 from decimal import localcontext
@@ -16,13 +17,14 @@ from app.trading_accounts.models import TradingAccountError, dec_str
 
 from . import accounts
 from .contract import (
-    ARM_MS, DAILY_CAP, EXERCISE, HOST_CAP, MIN_NOTIONAL, READ_MS, REVIEW_MS,
+    ARM_MS, DAILY_CAP, DAY_MS, EXERCISE, HOST_CAP, MIN_NOTIONAL, READ_MS, REVIEW_MS,
     SESSION, TARGET, TRADING, Access, Lease, Refused, reference, require, shape,
 )
 from .journal import Journal
 
 NATIVE = ("inspect", "confirm", "decline")
 MAX_WAITERS = 8
+logger = logging.getLogger(__name__)
 
 
 class PracticeDesk:
@@ -54,8 +56,10 @@ class PracticeDesk:
             store._check_path(entry)
             if entry.exists():
                 require(entry.is_file() and entry.stat().st_nlink == 1, "PRACTICE_STORAGE")
-        if not self.journal:
+        if self.journal is None:
             self.journal = Journal(path)
+        else:
+            require(path.is_file() and self.journal.matches(path), "PRACTICE_STORAGE")
         return self.journal
 
     async def dispatch(self, body, *, native_key=None, background=False):
@@ -92,6 +96,17 @@ class PracticeDesk:
 
     def _dispatch(self, body):
         try:
+            if body["action"] == "stop":
+                # A broken publisher registry or archived ordinary account must
+                # never prevent an emergency pause of this independent ledger.
+                for grant in self.grants.values():
+                    grant.disarm()
+                book = self._ledger()
+                with book.store.transaction() as db:
+                    book.state(db)
+                    book.stop(db, self.clock(), True)
+                    state = book.state(db)
+                    return {"stopped": True, "controlRevision": state["controlRevision"]}
             with self.runtime.store.locked_snapshot() as registry, localcontext() as ctx:
                 ctx.prec = 48
                 book = self._ledger()
@@ -103,12 +118,16 @@ class PracticeDesk:
                     book.expire(db, now, {g.pending[0] for g in self.grants.values() if g.pending})
                     result = self._operate(db, registry, cards, body, now, mono)
                 return result
-        except Refused:
+        except Refused as exc:
+            if str(exc) in ("PRACTICE_STORAGE", "PRACTICE_OWNER_CHANGED"):
+                self.grants.clear()
+                self.failure = True
             raise
         except TradingAccountError as exc:
             raise Refused(exc.code) from None
-        except Exception:
+        except Exception as exc:
             # Uncertain persistence cannot leave a still-armed session.
+            logger.error("Practice ledger unavailable (%s). Exercise stopped.", type(exc).__name__)
             self.grants.clear()
             self.failure = True
             raise Refused("PRACTICE_STORAGE") from None
@@ -125,6 +144,15 @@ class PracticeDesk:
     def _status(self, db, cards):
         j = self.journal
         state = j.state(db)
+        granted = [(p, g) for p, g in self.grants.items() if g.account != EXERCISE]
+        native = None
+        if granted:
+            native, eligible = accounts.native_state(accounts.native_accounts(self.runtime))
+            for pid, grant in granted:
+                if not native or grant.account not in eligible or native["epoch"] != grant.epoch:
+                    self.forget(pid)
+            if not any(g.account != EXERCISE for g in self.grants.values()):
+                native = None
         # The background status endpoint never publishes balances, selectors
         # or reusable grants. It only signals when the open UI must refresh.
         return {
@@ -132,7 +160,7 @@ class PracticeDesk:
                 "cards": [c.actor for c in cards.values()], "owner": j.owner,
                 "grants": [g.wire() for g in self.grants.values()],
                 "revision": state["controlRevision"], "cursor": j.store.state_cursor(),
-                "failed": self.failure,
+                "failed": self.failure, "native": native, "day": self.clock() // DAY_MS,
             }),
             "stopped": state["stopped"] or self.failure, "controlRevision": state["controlRevision"],
         }
@@ -146,7 +174,7 @@ class PracticeDesk:
         if action == "open":
             shape(body, set())
             return {
-                **self._status(db, cards), "nowMs": now,
+                **self._status(db, cards), "nowMs": now, "restartRequired": self.failure,
                 "accounts": accounts.choices(accounts.native_accounts(self.runtime)),
                 "cards": [
                     {"actor": c.actor, "title": c.title, "sections": c.sections, "ticket": c.ticket,
@@ -161,17 +189,16 @@ class PracticeDesk:
             shape(body, {"before"}, other={"before"})
             require(type(body["before"]) is int and 0 <= body["before"] < 2**53)
             return j.history(db, body["before"])
-        if action in ("stop", "resume"):
+        if action == "resume":
             shape(body, {"controlRevision"}, other={"controlRevision"})
-            # Stale windows may still stop trading. Resuming requires today's
+            # Stale windows may still stop trading. Resuming requires the
             # exact control state and never restores an existing arm.
-            if action == "resume":
-                control = j.state(db)
-                require(not self.failure and control["stopped"] and type(body["controlRevision"]) is int
-                        and body["controlRevision"] == control["controlRevision"], "PRACTICE_STALE")
+            control = j.state(db)
+            require(not self.failure and control["stopped"] and type(body["controlRevision"]) is int
+                    and body["controlRevision"] == control["controlRevision"], "PRACTICE_STALE")
             for grant in self.grants.values():
                 grant.disarm()
-            j.stop(db, now, action == "stop")
+            j.stop(db, now, False)
             return self._status(db, cards)
         if action in NATIVE or action == "discard":
             return self._decision(db, registry, cards, body, now, mono)

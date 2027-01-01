@@ -1,9 +1,21 @@
 /** No renderer-controlled labels, prices, account IDs, destinations or callbacks.
  * The main process reads the proposed trade again from its supervised host. */
+import { createHash } from "node:crypto";
+
 const id = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const digest = /^sha256:[0-9a-f]{64}$/;
 const value = /^(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,48})?$/;
 const safe = (v, pattern) => typeof v === "string" && pattern.test(v);
+
+// The review schema has ASCII field names, plain decimals as strings, and
+// safe integer times/counters. Match the SDK's canonical JSON for this subset.
+function fingerprint(data) {
+  const payload = { ...data };
+  delete payload.digest;
+  const encoded = JSON.stringify(payload, (_, v) => v && typeof v === "object" && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
+  return "sha256:" + createHash("sha256").update(encoded, "utf8").digest("hex");
+}
 
 export function practicePrompt(data, ref, locale, now) {
   const a = data?.actor;
@@ -12,11 +24,14 @@ export function practicePrompt(data, ref, locale, now) {
     || data.quote !== "USDT" || !safe(data.accountId, /^acc_[a-f0-9]{20}$/)
     || !Number.isSafeInteger(data.createdMs) || !Number.isSafeInteger(data.expiresMs)
     || data.createdMs > now || now >= data.expiresMs || data.expiresMs - data.createdMs > 60_000
-    || !safe(a?.pluginId, id) || !safe(a.publisherId, id) || !safe(a.ticketId, id)
+    || !safe(a?.pluginId, id) || !safe(a.publisherId, id) || !safe(a.ticketId, id) || !safe(a.id, id)
+    || !safe(a.publisherKeyId, /^hybrid1:[0-9a-f]{64}$/) || !safe(a.instanceId, /^[a-f0-9]{32}$/)
+    || !Number.isSafeInteger(a.generation) || a.generation < 1
     || !safe(a.version, /^[0-9][a-zA-Z0-9.+-]{0,127}$/) || !safe(a.packageSha256, digest)
-    || !safe(p?.base, /^[A-Z][A-Z0-9]{1,9}$/) || !["buy", "sell"].includes(p.side)
-    || !["quantity", "price", "notional", "fee", "net", "remainingAfter", "availableAfter"]
-      .every(key => safe(p[key], value))) return null;
+    || !safe(p?.base, /^[A-Z][A-Z0-9]{1,9}$/) || p.base === "USDT" || !["buy", "sell"].includes(p.side)
+    || p.feeRate !== "0.001" || !["quantity", "price", "notional", "fee", "net", "remainingAfter",
+      "availableBefore", "availableAfter", "holdingAfter"].every(key => safe(p[key], value))
+    || fingerprint(data) !== ref.digest) return null;
   const cn = locale.startsWith("zh");
   const buy = p.side === "buy";
   const line = (zh, en) => cn ? zh : en;
@@ -34,7 +49,7 @@ export function practicePrompt(data, ref, locale, now) {
       line("今日剩余额度", "Daily limit left") + "  " + p.remainingAfter + " USDT",
       "",
       line("演练账户", "Rehearsal account") + "  " + data.accountId,
-      line("发布者", "Publisher") + "  " + a.publisherId,
+      line("发布者", "Publisher") + "  " + a.publisherId + " · " + a.publisherKeyId.slice(8, 20) + "…" + a.publisherKeyId.slice(-8),
       a.pluginId + " · " + a.version + " · " + a.ticketId,
       line("提案", "Proposal") + "  " + ref.reviewId,
       line("有效期至", "Valid until") + "  " + new Date(data.expiresMs).toISOString(),
@@ -80,7 +95,7 @@ export function practiceDecision({ key, management, endpoint, show, now = Date.n
       const result = await send(accept ? "confirm" : "decline");
       if (result.code) return { code: result.code };
       if (result.reviewId !== ref.reviewId || result.status !== (accept ? "filled" : "cancelled")
-          || (accept && !safe(result.orderId, /^ord_[a-f0-9]{20}$/))) return { code: "PRACTICE_UNCERTAIN" };
+          || (accept && result.orderId !== "ord_" + ref.reviewId.slice(0, 20))) return { code: "PRACTICE_UNCERTAIN" };
       return { status: result.status, reviewId: ref.reviewId, ...(accept ? { orderId: result.orderId } : {}) };
     } catch {
       // Lost response after a write? Never retry on behalf of the user.

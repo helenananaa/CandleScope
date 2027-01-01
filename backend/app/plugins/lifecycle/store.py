@@ -27,6 +27,7 @@ from candlescope_plugin_sdk.unified import (
 )
 from candlescope_plugin_sdk.unified.manifest import (
     MAX_MANIFEST_BYTES,
+    PRACTICE_KINDS,
     identifier,
     version,
 )
@@ -135,6 +136,10 @@ class PackageStore:
                 self.trust.check_local_candidate(package)
                 self.local_publishers.verify(package, record)
                 return
+            # Practice cards must pass the independent publisher review. No
+            # bundled signer, development install or marketplace grant substitutes.
+            if any(item.kind in PRACTICE_KINDS for item in package.manifest.contributions):
+                raise LifecycleError("PRACTICE_DISABLED")
             self.trust.admit(
                 package,
                 marketplace=marketplace,

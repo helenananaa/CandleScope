@@ -57,6 +57,14 @@ def choices(service):
             + (rehearsal.accounts(service) if service else []))
 
 
+def native_state(service):
+    """Only check eligibility and ledger revision, never marks or financial details."""
+    if not service:
+        return None, set()
+    with service.store.read_snapshot():
+        return service.store.state_cursor(), {a["id"] for a in rehearsal.accounts(service)}
+
+
 def account_epoch(book, service, target):
     if target == EXERCISE:
         return book.store.state_cursor()["epoch"]

@@ -194,7 +194,27 @@ async def test_browser_scanners(tmp_path, record_property, monkeypatch):
             record_property(name, value)
 
 
-async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, services=False, scanners=False):
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
+async def test_browser_practice(tmp_path, record_property):
+    from tests.test_extension_practice import session
+
+    async with session(tmp_path) as (runtime, desk):
+        result = await _run_browser(tmp_path / "browser", runtime, practice=True)
+        assert result["denied"] == 403 and result["aborted"] and result["previews"] == 1
+        assert not desk.waiters and not desk.grants
+        assert not desk.journal.store.fills(desk.journal.book.account_id)
+        assert not desk.journal.store.orders(desk.journal.book.account_id)
+        assert not desk.journal.store.all("SELECT 1 FROM exercise_records WHERE event='pending'")
+        for name, value in result.items():
+            record_property(name, value)
+
+
+async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None,
+                       services=False, scanners=False, practice=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock:
@@ -209,7 +229,8 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         for route in create_unified_router().routes:
             if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
-                              base + "/extensions/service", base + "/extensions/scan"}:
+                              base + "/extensions/service", base + "/extensions/scan", base + "/extensions/practice",
+                              base + "/extensions/practice/status", base + "/extensions/practice/decision"}:
                 app.router.routes.append(route)
         app.mount("/", StaticFiles(directory=dist))
         headers = guard.trusted_headers()
@@ -223,6 +244,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"presentations": presentations} if presentations else {}),
                 **({"services": True} if services else {}),
                 **({"scanners": True} if scanners else {}),
+                **({"practice": True} if practice else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(

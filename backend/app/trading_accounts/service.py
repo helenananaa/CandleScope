@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
@@ -491,16 +492,29 @@ class TradingAccountService(JournalService):
             return cursor.last_close, cursor.observed_ms, "stale"
         return None, None, "none"
 
-    @_ledger_snapshot
-    def account_state(self, account_id: str) -> dict[str, Any]:
-        # Pin the cursor and every financial projection to the same WAL read.
-        cursor = self.store.state_cursor()
+    @contextmanager
+    def _pinned_account_view(self):
+        """Freeze the in-memory marks alongside the caller's current WAL snapshot."""
+        if hasattr(self._projection_state, "feeds"):
+            yield
+            return
         with self.store.locked():
             self._projection_state.feeds = {key: replace(feed, timing=dict(feed.timing))
                                             for key, feed in self._feeds.items()}
         self._projection_state.marks = {}
         self._projection_state.trades = {}
         try:
+            yield
+        finally:
+            del self._projection_state.marks
+            del self._projection_state.feeds
+            del self._projection_state.trades
+
+    @_ledger_snapshot
+    def account_state(self, account_id: str) -> dict[str, Any]:
+        # Pin the cursor and every financial projection to the same WAL read.
+        cursor = self.store.state_cursor()
+        with self._pinned_account_view():
             summary = self.account_summary(account_id)
             try:
                 trades, journal_error = self.list_trades(account_id)["trades"], None
@@ -516,10 +530,6 @@ class TradingAccountService(JournalService):
             return {"cursor": cursor, "summary": summary, "trades": trades,
                     "journalRevision": self._journal_revision(account_id, cursor["epoch"]),
                     "journalError": journal_error}
-        finally:
-            del self._projection_state.marks
-            del self._projection_state.feeds
-            del self._projection_state.trades
 
     def _journal_revision(self, account_id: str, epoch: str) -> str:
         """Changes whenever list_entries for this account may read differently.

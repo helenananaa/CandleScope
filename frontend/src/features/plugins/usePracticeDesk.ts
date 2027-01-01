@@ -16,6 +16,10 @@ const ref = (r: Review) => ({ reviewId: r.reviewId, digest: r.digest });
 const target = (c: Card) => ({ pluginId: c.actor.pluginId, id: c.actor.id, instanceId: c.actor.instanceId });
 const session = (c: Card) => ({ ...target(c), grantId: c.grant!.grantId });
 
+async function current(change: string, signal: AbortSignal) {
+  return control(await unifiedBackgroundRequest(endpoint + "/status", {}, signal)).change === change;
+}
+
 export function practiceError(code: string, locale: LocaleId) {
   switch (code) {
     case "PRACTICE_AMOUNT": case "PRACTICE_INVALID": return t("unified.practice.amount", {}, locale);
@@ -43,6 +47,7 @@ export function usePracticeDesk(initial?: string) {
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now);
   const pending = useRef<AbortController | null>(null);
+  const [lastRevision, setLastRevision] = useState<number>();
   const mounted = useRef(true);
   const card = data.overview?.cards.find(c => c.actor.pluginId === data.selected);
   const clear = useCallback((code: string) => {
@@ -60,6 +65,8 @@ export function usePracticeDesk(initial?: string) {
     try {
       const result = await work(controller.signal);
       if (controller.signal.aborted || !mounted.current) return;
+      if (result.data.overview) setLastRevision(result.data.overview.controlRevision);
+      setNow(Date.now());
       setData(result.data);
       setNotice(result.notice ?? {});
     } catch (e) {
@@ -85,6 +92,8 @@ export function usePracticeDesk(initial?: string) {
     if (expectedGrant && c?.grant?.grantId === expectedGrant) {
       const quote = index.accounts.find(a => a.id === c.grant!.account)!.quote;
       next.view = projection(await request({ action: "read", ...session(c) }, signal), c.grant, quote);
+      // The response can be in flight when a second window revokes access.
+      if (!await current(index.change, signal)) throw new Error("PRACTICE_INVALID");
     }
     return next;
   }, []);
@@ -109,8 +118,8 @@ export function usePracticeDesk(initial?: string) {
       if (pending.current || check) return;
       const job = new AbortController();
       check = job;
-      void unifiedBackgroundRequest(endpoint + "/status", {}, job.signal).then(result => {
-        if (!job.signal.aborted && !pending.current && control(result).change !== expected) clear("PRACTICE_STALE");
+      void current(expected, job.signal).then(matches => {
+        if (!job.signal.aborted && !pending.current && !matches) clear("PRACTICE_STALE");
       }).catch(() => {
         if (!job.signal.aborted && !pending.current) clear("SERVICE_UNAVAILABLE");
       }).finally(() => { if (check === job) check = null; });
@@ -136,7 +145,7 @@ export function usePracticeDesk(initial?: string) {
     data: { ...await load(signal, data.selected), page: activity(await request({ action: "history", before }, signal)) },
   }));
   const stop = (resume = false) => run(async signal => {
-    await request({ action: resume ? "resume" : "stop", controlRevision: data.overview?.controlRevision }, signal);
+    await request({ action: resume ? "resume" : "stop", controlRevision: data.overview?.controlRevision ?? lastRevision }, signal);
     return { data: await load(signal, data.selected) };
   }, !resume);
   const decideAccess = (action: "grant" | "arm" | "disarm" | "revoke", fields: object = {}) => run(async signal => {
@@ -153,6 +162,7 @@ export function usePracticeDesk(initial?: string) {
     const c = card!;
     const proposed = await request({ action: "prepare", ...session(c), armId: c.grant!.armId,
       ticketId: c.actor.ticketId, sequence: data.view!.cursor.sequence, ...draft }, signal);
+    if (!await current(data.overview!.change, signal)) throw new Error("PRACTICE_INVALID");
     return { data: { ...data, review: bindReview(proposed, c, data.view!, draft) } };
   });
   const discard = () => run(async signal => {
@@ -165,7 +175,10 @@ export function usePracticeDesk(initial?: string) {
     let outcome: Notice = { error: "PRACTICE_UNCERTAIN" };
     try {
       const v = native ? await native({ ...ref(proposal), locale }) : { code: "PRACTICE_NATIVE_REQUIRED" };
-      if (record(v) && typeof v.code === "string") outcome = { error: v.code };
+      if (record(v) && typeof v.code === "string") {
+        outcome = { error: v.code };
+        if (v.code === "PRACTICE_NATIVE_REQUIRED") await request({ action: "discard", ...ref(proposal) }, signal);
+      }
       else if (record(v) && v.reviewId === proposal.reviewId) {
         if (v.status === "filled" && typeof v.orderId === "string" && /^ord_[a-f0-9]{20}$/.test(v.orderId))
           outcome = { result: "filled", order: v.orderId };
@@ -177,7 +190,7 @@ export function usePracticeDesk(initial?: string) {
     }
   });
 
-  return { data, card, busy, now, notice, refresh, select, history, stop, decideAccess, prepare, discard, confirm,
+  return { data, card, busy, now, notice, lastRevision, refresh, select, history, stop, decideAccess, prepare, discard, confirm,
     abandon: () => { if (data.review) void request({ action: "discard", ...ref(data.review) }).catch(() => {}); } };
 }
 

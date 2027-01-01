@@ -194,8 +194,17 @@ async def test_limited_declared_fields_and_native_profile_are_strictly_read_only
             refreshed = await grant(call, account=real, sections=["fills"])
             assert set(await portfolio(desk, refreshed)) == {"asOfMs", "grantId", "account", "fills", "cursor", "quote"}
             assert local.store.state_cursor() == cursor
+            old = await call({"action": "status"}, background=True)
+            local.update_account(real, {"name": "Renamed"})
+            changed = await call({"action": "status"}, background=True)
+            assert changed["change"] != old["change"] and "Renamed" not in json.dumps(changed)
             local.update_account(real, {"archived": True})
             with pytest.raises(Refused, match="ACCOUNT_CHANGED"):
+                await portfolio(desk, refreshed)
+            assert (await call({"action": "status"}, background=True))["change"] != changed["change"]
+            assert not (await call({"action": "open"}))["cards"][0]["grant"]
+            local.update_account(real, {"archived": False})
+            with pytest.raises(Refused, match="GRANT"):
                 await portfolio(desk, refreshed)
         finally:
             local.store.close()
@@ -215,6 +224,12 @@ async def test_no_account_or_order_activation_without_qualified_preview(tmp_path
             host.validate_activation(manifest)
     with pytest.raises(LifecycleError, match="marketplace"):
         UnifiedRuntime.validate_marketplace_scope(manifest)
+    store = independent(tmp_path / "testing", _Vault())
+    store.development = True
+    package = tmp_path / "development.cspkg"
+    build_package(ROOT / "practice-ticket", package)
+    with pytest.raises(LifecycleError, match="PRACTICE_DISABLED"):
+        stage(store, package)
 
 
 @pytest.mark.asyncio
@@ -387,6 +402,7 @@ async def test_failure_after_native_fill_rolls_everything_back(tmp_path):
                          WHEN NEW.event='filled' BEGIN SELECT RAISE(ABORT, 'fault'); END""")
         with pytest.raises(Refused, match="STORAGE"):
             await native(desk, quote)
+        assert (await call({"action": "open"}))["restartRequired"]
         assert store.state_cursor() == quote["cursor"]
         assert not store.fills(desk.journal.book.account_id)
         assert not store.orders(desk.journal.book.account_id)
@@ -492,3 +508,136 @@ async def test_last_view_change_and_mutual_exclusion_across_independent_authors(
         # Independent read approvals can both see the one committed order.
         for selected in (a, b):
             assert len((await portfolio(desk, selected))["fills"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_partial_sales_and_eight_place_inputs_have_exact_cash_flows(tmp_path):
+    from decimal import Decimal
+
+    async with session(tmp_path) as (_, desk):
+        selected = await grant(desk.dispatch)
+        trading = await arm(desk.dispatch, selected)
+        cash = Decimal(10000)
+        holding = Decimal(0)
+        for quantity, price, side in (
+            ("1", "99", "buy"), ("2", "103", "buy"), ("1", "100", "sell"),
+            ("0.55", "111.58", "buy"), ("0.17234567", "111.98765439", "sell"),
+            ("0.43123456", "90.51627384", "sell"), ("0.55", "111.58", "buy"),
+            ("0.17234567", "111.98765439", "sell"),
+        ):
+            order = await preview(desk.dispatch, trading, quantity=quantity, price=price, side=side)
+            terms = order["terms"]
+            qty, gross = Decimal(quantity), Decimal(quantity) * Decimal(price)
+            fee = gross / 1000
+            assert Decimal(terms["availableBefore"]) == cash
+            holding += qty if side == "buy" else -qty
+            cash += -gross - fee if side == "buy" else gross - fee
+            assert Decimal(terms["fee"]) == fee and Decimal(terms["holdingAfter"]) == holding
+            assert Decimal(terms["availableAfter"]) == cash
+            await native(desk, order)
+            assert Decimal((await portfolio(desk, selected))["funds"]["available"]) == cash
+
+
+@pytest.mark.asyncio
+async def test_budget_rollover_cannot_spend_the_cash_reserved_for_fees(tmp_path):
+    async with session(tmp_path) as (_, desk):
+        now = 1_767_225_600_000
+        desk.clock = lambda: now
+        for orders in (10, 9):
+            now += 86_400_000
+            selected = await grant(desk.dispatch)
+            trading = await arm(desk.dispatch, selected)
+            for _ in range(orders):
+                await native(desk, await preview(desk.dispatch, trading, quantity="1", price="500"))
+        before = await portfolio(desk, selected)
+        assert before["funds"]["available"] == "490.5"
+        with pytest.raises(Refused, match="TRADING_INSUFFICIENT_BALANCE"):
+            await preview(desk.dispatch, trading, quantity="1", price="490.5")
+        assert await portfolio(desk, selected) == before
+        page = await desk.dispatch({"action": "history", "before": 0})
+        assert len(page["records"]) == 20 and page["next"] == page["records"][-1]["number"]
+        last = await desk.dispatch({"action": "history", "before": page["next"]})
+        assert last["records"][0]["number"] < page["next"] and not last["next"]
+        assert sum(r["event"] == "filled" for r in page["records"] + last["records"]) == 19
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing", "empty", "lost-control", "lost-journal", "lost-account"])
+async def test_damaged_ledger_is_not_reseeded_or_unpaused(tmp_path, fault):
+    import sqlite3
+    from contextlib import closing
+
+    async with session(tmp_path) as (runtime, desk):
+        await desk.dispatch({"action": "stop", "controlRevision": 1})
+        path = desk.journal.store.path
+        store = runtime.store
+    if fault == "missing":
+        path.rename(path.with_name("preserved.sqlite3"))
+    elif fault == "empty":
+        path.write_bytes(b"")
+    else:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute({"lost-control": "DELETE FROM exercise_control",
+                        "lost-journal": "DROP TABLE exercise_records",
+                        "lost-account": "DELETE FROM accounts"}[fault])
+    before = path.read_bytes() if path.exists() else None
+    async with session(tmp_path, store=store) as (_, desk):
+        with pytest.raises(Refused, match="PRACTICE_STORAGE"):
+            await desk.dispatch({"action": "open"})
+        assert not desk.grants and not desk.journal and desk.failure
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+@pytest.mark.asyncio
+async def test_stop_does_not_depend_on_publisher_metadata_or_a_free_normal_slot(tmp_path, monkeypatch):
+    from app.plugins.capabilities.practice import desk as module
+
+    async with session(tmp_path) as (runtime, desk):
+        quota = module.MAX_WAITERS
+        selected = await grant(desk.dispatch)
+        trading = await arm(desk.dispatch, selected)
+        pending = await preview(desk.dispatch, trading)
+        with monkeypatch.context() as m:
+            def inaccessible():
+                raise RuntimeError("publisher metadata unavailable")
+
+            m.setattr(runtime.store, "locked_snapshot", inaccessible)
+            m.setattr(module, "MAX_WAITERS", 0)
+            with pytest.raises(Refused, match="BUSY"):
+                await desk.dispatch({"action": "open"})
+            stopped = await desk.dispatch({"action": "stop", "controlRevision": 999})
+        assert stopped["stopped"] and not desk.stop_requests and not desk.waiters and module.MAX_WAITERS == quota
+        assert (await desk.dispatch({"action": "open"}))["stopped"]
+        with pytest.raises(Refused):
+            await native(desk, pending)
+        assert not (await portfolio(desk, selected))["fills"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiter_keeps_ownership_until_the_transaction_releases(tmp_path, monkeypatch):
+    import threading
+
+    async with session(tmp_path) as (runtime, desk):
+        selected = await grant(desk.dispatch)
+        match = desk.journal.book.snapshot
+        running, release = threading.Event(), threading.Event()
+
+        def slow(*args):
+            running.set()
+            assert release.wait(5)
+            return match(*args)
+
+        monkeypatch.setattr(desk.journal.book, "snapshot", slow)
+        async with asyncio.timeout(10):
+            task = asyncio.create_task(portfolio(desk, selected))
+            try:
+                assert await asyncio.to_thread(running.wait, 5)
+                task.cancel()
+                await asyncio.sleep(0)
+                assert desk.waiters == 1 and runtime.lock.locked()
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not desk.waiters and not runtime.lock.locked()
+        assert not (await portfolio(desk, selected))["fills"]

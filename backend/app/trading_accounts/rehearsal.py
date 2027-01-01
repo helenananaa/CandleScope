@@ -26,11 +26,10 @@ def _reject(code: str):
 
 
 def accounts(service: TradingAccountService) -> list[dict]:
-    return [
-        {"id": a["id"], "name": a["name"], "quote": a["quote_currency"]}
-        for a in service.store.accounts()
-        if a["kind"] == "practice" and not a["archived"]
-    ]
+    return service.store.all(
+        "SELECT id,name,quote_currency AS quote FROM accounts "
+        "WHERE kind='practice' AND archived=0 ORDER BY created_at_ms,id"
+    )
 
 
 def projection(service: TradingAccountService, account_id: str, sections: list[str]) -> dict:
@@ -42,7 +41,10 @@ def projection(service: TradingAccountService, account_id: str, sections: list[s
             _reject("PRACTICE_ACCOUNT_CHANGED")
         result = {"cursor": store.state_cursor(), "quote": account["quote_currency"]}
         if "funds" in sections or "positions" in sections:
-            view = service.account_summary(account_id)
+            # Pin mark observations like the account stream without asking for
+            # any journal records, trade legs or optional linked entries.
+            with service._pinned_account_view():
+                view = service.account_summary(account_id)
             result["valuation"] = view["valuationStatus"]
             if "funds" in sections:
                 result["funds"] = {key: view[key] for key in
@@ -71,15 +73,15 @@ def projection(service: TradingAccountService, account_id: str, sections: list[s
 class Rehearsal:
     """This instance owns only the private exercise database, never a regular service."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, create: bool):
         self.store = TradingStore(path)
         try:
             entries = self.store.accounts()
-            if not entries:
+            if create and not entries:
                 self.account_id = self._service().create_account({
                     "kind": "practice", "name": "Rehearsal", "quoteCurrency": "USDT", "settings": TERMS,
                 })["id"]
-            elif len(entries) == 1:
+            elif not create and len(entries) == 1:
                 self.account_id = entries[0]["id"]
             else:
                 _reject("PRACTICE_ACCOUNT_CHANGED")
@@ -140,13 +142,23 @@ class Rehearsal:
             after = service.account_summary(self.account_id)
             if Decimal(after["available"]) < 0 or len(after["positions"]) > MAX_POSITIONS:
                 _reject("PRACTICE_EXPOSURE")
+            # A cash spot fill cannot mint credit or leave a short position.
+            # Check the native result independently before it becomes a quote.
+            def holding(view):
+                return next((Decimal(p["openQty"]) for p in view["positions"] if p["symbol"] == instrument[2]),
+                            Decimal(0))
+
+            net = gross + fee if side == "buy" else gross - fee
+            if (Decimal(after["available"]) != Decimal(before["available"]) + (-net if side == "buy" else net)
+                    or holding(after) != holding(before) + (quantity if side == "buy" else -quantity)
+                    or any(p["direction"] != "long" for p in after["positions"])):
+                _reject("PRACTICE_MATCH_CHANGED")
             return {
                 "base": base, "side": side, "quantity": dec_str(quantity), "price": dec_str(price),
                 "notional": dec_str(gross), "fee": dec_str(fee),
-                "net": dec_str(gross + fee if side == "buy" else gross - fee),
+                "net": dec_str(net),
                 "availableBefore": before["available"], "availableAfter": after["available"],
-                "holdingAfter": next((p["openQty"] for p in after["positions"]
-                                      if p["symbol"] == instrument[2]), "0"),
+                "holdingAfter": dec_str(holding(after)),
             }
 
     def close(self) -> None:

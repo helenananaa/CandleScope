@@ -75,13 +75,14 @@ export function PracticeDesk({ initial, onClose }: { initial: string | undefined
           <Badge tone="accent">{t("trading.mode.practice")}</Badge>
           <Button size="sm" data-exercise-refresh disabled={desk.busy || !!review}
             onClick={() => void (page ? desk.history() : desk.refresh())}>{t("extensions.refresh")}</Button>
-          {index && <Button size="sm" variant={index.stopped ? "secondary" : "danger"} data-exercise-stop
-            disabled={index.stopped && desk.busy} onClick={() => void desk.stop(index.stopped)}>
-            {t(index.stopped ? "unified.practice.resume" : "unified.practice.stop")}
+          {desk.lastRevision && <Button size="sm" variant={index?.stopped ? "secondary" : "danger"} data-exercise-stop
+            disabled={!!index?.restartRequired || (!!index?.stopped && desk.busy)} onClick={() => void desk.stop(index?.stopped)}>
+            {t(index?.stopped ? "unified.practice.resume" : "unified.practice.stop")}
           </Button>}
         </div>
       </header>
-      {index?.stopped && <InlineAlert tone="warning">{t("common.state.paused")} · {t("trading.ticket.title")}</InlineAlert>}
+      {index?.stopped && <InlineAlert tone="warning">{t("common.state.paused")} · {t("trading.ticket.title")}
+        {index.restartRequired && <> · {t("unified.practice.uncertain")} · {t("backend.restart")}</>}</InlineAlert>}
       {notice.error && <InlineAlert tone="danger">{practiceError(notice.error, locale)}</InlineAlert>}
       {notice.result && <InlineAlert tone={notice.result === "filled" ? "success" : "info"}>
         <span data-exercise-outcome={notice.result}>{t(notice.result === "filled" ? "common.state.filled" : "common.state.cancelled")}
