@@ -189,8 +189,9 @@ function createSupervisor() {
         CANDLESCOPE_DISABLE_UNIFIED_PLUGIN: disableUnifiedFlag.slice("--disable-unified-plugin=".length),
       } : {}),
       PYTHONPATH: [
-        path.join(runtimeRoot, "python-runtime", "site-packages"),
+        // Resolve the SDK shipped with this host before any prepared runtime copy.
         path.join(runtimeRoot, "packages", "candlescope-plugin-sdk", "src"),
+        path.join(runtimeRoot, "python-runtime", "site-packages"),
         process.env.PYTHONPATH,
       ].filter(Boolean).join(path.delimiter),
     },

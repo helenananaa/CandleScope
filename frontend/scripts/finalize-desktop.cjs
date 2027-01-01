@@ -7,6 +7,7 @@ module.exports = async (context) => {
     ? path.join(context.appOutDir, context.packager.appInfo.productFilename + ".app", "Contents", "Resources")
     : path.join(context.appOutDir, "resources");
   const runtime = path.join(resources, "python-runtime");
+  require("./desktop-plugin-sdk.cjs")(resources, runtime);
   const python = path.join(runtime, "python", ...(context.electronPlatformName === "win32" ? ["python.exe"] : ["bin", "python3"]));
   // Verify the copied archives and install this build's public policy before
   // bytecode compilation and platform code signing. No signing secrets here.

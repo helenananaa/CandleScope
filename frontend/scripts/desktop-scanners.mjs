@@ -1,5 +1,6 @@
 /** P7 acceptance against a relocated, packaged application with a fresh profile. */
 import assert from "node:assert/strict";
+import { uninstallWithImpact } from "./desktop-impact.mjs";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 
@@ -182,7 +183,7 @@ export async function exerciseScanners({
 
   step("uninstall both independent scanners and remove the visible actions");
   for (const pkg of [ts, py]) {
-    await card(pkg).getByRole("button", { name: /^(卸载|Uninstall)$/ }).click();
+    await uninstallWithImpact(page, card(pkg));
     await card(pkg).waitFor({ state: "hidden" });
     assert.equal(await installed(pkg.pluginId), undefined);
   }

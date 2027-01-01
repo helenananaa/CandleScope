@@ -9,6 +9,7 @@
  * Pass --installed-extensions for installed-profile restart coverage (no upgrade claim).
  * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
 import assert from "node:assert/strict";
+import { uninstallWithImpact } from "./desktop-impact.mjs";
 import { exercisePresentations } from "./desktop-presentations.mjs";
 import { exerciseServices } from "./desktop-services.mjs";
 import { exerciseScanners } from "./desktop-scanners.mjs";
@@ -329,7 +330,7 @@ async function exerciseHistory() {
   assert.equal(active.generation, (await running(pkg)).generation);
   await item.locator(".extension-history summary").click();
   assert.equal(await item.locator(".extension-history input").inputValue(), "");
-  await item.getByRole("button", { name: /^(卸载|Uninstall)$/ }).click();
+  await uninstallWithImpact(page, item);
   await item.waitFor({ state: "hidden" });
   assert.equal(await installed(), undefined);
   await close();
@@ -342,6 +343,11 @@ async function exerciseAverage() {
   const author = generate("first"), rotated = generate("second");
   const first = await build("0.1.0", 256, author);
   const next = await build("0.1.1", 256, author);
+  const module = path.join(source, "average.py");
+  const valid = await readFile(module);
+  await writeFile(module, "raise SystemExit(1)\n");
+  const broken = await build("0.1.2", 256, author);
+  await writeFile(module, valid);
   const expanded = await build("0.2.0", 2048, author);
   const replacement = await build("1.0.0", 2048, rotated);
   await Promise.all([unlink(author.key), unlink(rotated.key)]);
@@ -396,8 +402,34 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
   assert.equal(updated.localPublisher.isolationId, original.localPublisher.isolationId);
   assert.equal(updated.localPublisher.expiresAtMs, original.localPublisher.expiresAtMs);
   pass();
+  step("a signed candidate that exits on startup restores the working version");
+  await stage(broken);
+  await authorize();
+  await center.getByRole("alert").filter({ hasText: /插件已回滚|rolled back/i }).waitFor();
+  const restored = await installed();
+  assert.equal(restored.packageSha256, next.packageSha256);
+  assert.equal(restored.localPublisher.receiptId, updated.localPublisher.receiptId);
+  assert.equal((await readJson(registry)).localTrial, undefined);
+  await center.getByRole("alert").getByRole("button", { name: /我的插件|My plugins/i }).click();
+  await running(next);
+  await page.getByText(/有扩展加载失败|extensions? failed to load/i).waitFor({ state: "hidden", timeout: 15_000 });
+  assert.equal(await item.locator("[data-local-approval]").count(), 1);
+  pass();
+  step("release the unreferenced candidate only after the user confirms");
+  await center.getByRole("button", { name: /未引用的插件归档|Unused plugin archives/i }).click();
+  const candidate = center.locator(".extension-actions").filter({ hasText: broken.version });
+  await candidate.getByRole("button", { name: /^(删除|Delete)$/i }).click();
+  const dialog = page.getByRole("alertdialog").filter({ hasText: broken.packageSha256 });
+  await dialog.getByRole("button", { name: /^(删除|Delete)$/i }).click();
+  await candidate.waitFor({ state: "hidden" });
+  assert.equal((await installed()).packageSha256, next.packageSha256);
+  pass();
   step("review and roll back via the retained package");
-  await item.getByRole("button", { name: /查看旧版本|Review previous version/i }).first().click();
+  const history = item.locator("[data-extension-history]");
+  await history.locator("summary").click();
+  await history.getByText(publisher, { exact: true }).first().waitFor();
+  assert.ok((await history.innerText()).includes(next.version + " → " + first.version));
+  await history.getByRole("button", { name: /查看旧版本|Review previous version/i }).first().click();
   await review.getByText(/回滚|回退|Roll back/i).first().waitFor();
   await authorize();
   await running(first);
@@ -442,7 +474,7 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
   await authorize(replacement.fingerprint);
   const recovered = await running(replacement);
   assert.notEqual(recovered.localPublisher.isolationId, newer.localPublisher.isolationId);
-  await item.getByRole("button", { name: /^(卸载|Uninstall)$/ }).click();
+  await uninstallWithImpact(page, item);
   await item.waitFor({ state: "hidden" });
   assert.equal(await installed(), undefined);
   await close();

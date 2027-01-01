@@ -13,6 +13,7 @@ module.exports = async (context) => {
   if (manifest.platform !== context.electronPlatformName || manifest.arch !== Arch[context.arch]) {
     throw new Error("Python runtime does not match the desktop target. Prepare and package on the target platform and architecture.");
   }
+  require("./desktop-plugin-sdk.cjs")(path.dirname(context.packager.projectDir), root);
   const pluginsRoot = path.join(root, "plugins");
   if (fs.existsSync(path.join(pluginsRoot, "manifest.json"))) {
     throw new Error("Retired script runtime manifest found in desktop build.");

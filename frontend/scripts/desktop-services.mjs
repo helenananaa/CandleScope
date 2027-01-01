@@ -1,5 +1,6 @@
 /** P6 smoke for an offline static market. Only the installed UI grants access. */
 import assert from "node:assert/strict";
+import { uninstallWithImpact } from "./desktop-impact.mjs";
 import path from "node:path";
 
 const board = "example.funding-board";
@@ -219,7 +220,7 @@ export async function exerciseServices({
 
   step("remove the active source first and retire both market packages and the local control");
   for (const [name, id] of [["Funding data", rates], ["Funding board", board], ["Independent average", local]]) {
-    await entry(name).getByRole("button", { name: /^(卸载|Uninstall)$/ }).click();
+    await uninstallWithImpact(page, entry(name));
     await entry(name).waitFor({ state: "detached" });
     if (id === rates) await link("SERVICE_UNAVAILABLE").waitFor();
     assert.equal(await installed(id), undefined);

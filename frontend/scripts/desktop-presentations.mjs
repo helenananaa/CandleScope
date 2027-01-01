@@ -1,5 +1,6 @@
 /** P5 Windows acceptance exercise. Use the common private profile and author CLI. */
 import assert from "node:assert/strict";
+import { uninstallWithImpact } from "./desktop-impact.mjs";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 
@@ -229,7 +230,7 @@ export async function exercisePresentations({
   await page.locator(".settings-btn:visible").first().click();
   await page.locator(".st-nav-item").filter({ hasText: /插件与扩展|Plugins/i }).first().click();
   for (const pkg of [calendar, heat]) {
-    await card(pkg).getByRole("button", { name: /^(卸载|Uninstall)$/ }).click();
+    await uninstallWithImpact(page, card(pkg));
     await card(pkg).waitFor({ state: "hidden" });
     assert.equal(await installed(pkg.pluginId), undefined);
   }

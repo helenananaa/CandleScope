@@ -1,5 +1,6 @@
 /** P14. Exercise existing applications, never install or publish them. */
 import assert from "node:assert/strict";
+import { uninstallWithImpact } from "./desktop-impact.mjs";
 import { cp, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { readReceipt } from "../desktop/update/windows.mjs";
@@ -128,6 +129,15 @@ export async function exercisePublicExtensions({
   assert.equal(current.localPublisher.receiptId, oldReceipt.localPublisher.receiptId);
   assert.equal(current.generation, oldReceipt.generation);
   await running(calendar, card(calendar));
+  const filter = center.locator(".pc-tools select");
+  await filter.selectOption("active");
+  await card(calendar).waitFor();
+  await card(average).waitFor();
+  await filter.selectOption("disabled");
+  await card(calendar).waitFor({ state: "hidden" });
+  await card(average).waitFor({ state: "hidden" });
+  await filter.selectOption("all");
+  await card(calendar).waitFor();
   await calendarPanel().waitFor();
   assert.equal(await calendarPanel().locator("[data-ext-event]").count(), 0);
   await stale(page, oldResult.body);
@@ -228,7 +238,7 @@ export async function exercisePublicExtensions({
 
   step("remove test packages and exit without leftover workers");
   for (const pkg of [desk, service, range, activity, calendar, average]) {
-    await card(pkg).getByRole("button", { name: /^(卸载|Uninstall)$/i }).click();
+    await uninstallWithImpact(page, card(pkg), { expectView: pkg === desk });
     await card(pkg).waitFor({ state: "hidden" });
     assert.equal(await installed(pkg.pluginId), undefined);
   }

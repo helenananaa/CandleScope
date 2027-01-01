@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import checkPluginSdk from "./desktop-plugin-sdk.cjs";
 import { readReceipt } from "../desktop/update/windows.mjs";
 
 const sha256 = async file => createHash("sha256").update(await readFile(file)).digest("hex");
@@ -113,6 +114,7 @@ export async function verifyEvidence(report, binary, previous, portable) {
     const nsis = await readFile(path.join(resources, "windows-install.txt"));
     assert.ok(readReceipt(nsis, report.starts[0].version, binary));
   }
+  checkPluginSdk(resources, path.join(resources, "python-runtime"));
   const shipped = await json(path.join(resources, "backend", "app", "official-plugin-trust.json"));
   const source = await json(new URL("../../backend/app/official-plugin-trust.json", import.meta.url));
   assert.deepEqual(shipped.marketKeys, source.marketKeys, "An offline test pin must never ship");
