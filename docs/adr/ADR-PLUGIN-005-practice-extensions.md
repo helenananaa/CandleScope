@@ -4,7 +4,7 @@
 | --- | --- |
 | 依据 | [ADR-PLUGIN-003](ADR-PLUGIN-003-public-extension-platform.md) 的外部操作和 P8 门槛 |
 | 分开立项 | [P8A 读取](https://github.com/helenananaa/CandleScope/issues/1052) 与 [P8B 练习执行](https://github.com/helenananaa/CandleScope/issues/1053) |
-| 状态 | 本分支的隔离验收决策。下列检查通过后，具备条件的 Windows x64 本机发布者预览才可试用。产品默认关闭 |
+| 状态 | 通过本分支的 [Windows x64 隔离演练验收](../PLUGIN_PRACTICE_zh.md)。具备条件的本机发布者预览可显式试用，产品默认关闭 |
 | 排除项 | 实盘、交易所私有账户、自动下单、网络执行器、已退役的 Paper 和 Live Broker、替换现有账户服务 |
 
 ## 能力和信任

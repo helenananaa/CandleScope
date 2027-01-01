@@ -20,6 +20,8 @@ from scripts.plugin_signing import SigningKey
 from tests.test_local_publishers import independent, request, stage
 from tests.test_plugin_provider_credentials import _Vault
 
+pytestmark = pytest.mark.anyio
+
 API = "/api/v2/plugins/manage/unified/extensions/practice"
 ROOT = Path(__file__).resolve().parents[2] / "examples/unified-plugins"
 EXERCISE_KEY = "b" * 64
@@ -91,7 +93,6 @@ def ref(proposal, action="confirm"):
     return {"action": action, "reviewId": proposal["reviewId"], "digest": proposal["digest"]}
 
 
-@pytest.mark.asyncio
 async def test_review_and_native_confirmation_over_guarded_http(tmp_path):
     async with session(tmp_path, keys={PID: SigningKey.generate(), VIEW: SigningKey.generate()}) as (runtime, desk):
         app = runtime.app
@@ -155,7 +156,6 @@ async def portfolio(desk, selected):
     return await desk.dispatch({"action": "read", **selected})
 
 
-@pytest.mark.asyncio
 async def test_limited_declared_fields_and_native_profile_are_strictly_read_only(tmp_path):
     from app.data_engine.data_manager.core import DataManagerCore
     from app.trading_accounts.service import TradingAccountService
@@ -210,7 +210,6 @@ async def test_limited_declared_fields_and_native_profile_are_strictly_read_only
             local.store.close()
 
 
-@pytest.mark.asyncio
 async def test_no_account_or_order_activation_without_qualified_preview(tmp_path):
     raw = json.loads((ROOT / "practice-ticket" / "manifest.json").read_bytes())
     manifest = Manifest.from_wire(raw)
@@ -232,7 +231,6 @@ async def test_no_account_or_order_activation_without_qualified_preview(tmp_path
         stage(store, package)
 
 
-@pytest.mark.asyncio
 async def test_amount_scope_liquidity_and_exact_net_at_flat(tmp_path):
     async with session(tmp_path) as (_, desk):
         call = desk.dispatch
@@ -262,7 +260,6 @@ async def test_amount_scope_liquidity_and_exact_net_at_flat(tmp_path):
         assert [r["fee"] for r in flat["fills"]] == ["0.1806", "0.122", "0.3"]
 
 
-@pytest.mark.asyncio
 async def test_authority_changes_expiry_and_switching_discard_pending_tickets(tmp_path):
     async with session(tmp_path) as (runtime, desk):
         call = desk.dispatch
@@ -294,7 +291,6 @@ async def test_authority_changes_expiry_and_switching_discard_pending_tickets(tm
         assert not desk.journal.store.fills(desk.journal.book.account_id)
 
 
-@pytest.mark.asyncio
 async def test_wall_clock_and_monotonic_expiry_and_daily_budget(tmp_path):
     async with session(tmp_path) as (_, desk):
         now = 1_767_225_600_000
@@ -334,7 +330,6 @@ async def test_wall_clock_and_monotonic_expiry_and_daily_budget(tmp_path):
         assert (await preview(call, trading))["terms"]["remainingAfter"] == "4700"
 
 
-@pytest.mark.asyncio
 async def test_crash_recovery_halt_and_audit_survive_reinstall_without_replaying(tmp_path):
     key = SigningKey.generate()
     async with session(tmp_path, keys={PID: key}) as (runtime, desk):
@@ -389,7 +384,6 @@ async def test_crash_recovery_halt_and_audit_survive_reinstall_without_replaying
         assert active["armId"] not in json.dumps(history) and active["grantId"] not in json.dumps(history)
 
 
-@pytest.mark.asyncio
 async def test_failure_after_native_fill_rolls_everything_back(tmp_path):
     async with session(tmp_path) as (runtime, desk):
         call = desk.dispatch
@@ -418,7 +412,6 @@ async def test_failure_after_native_fill_rolls_everything_back(tmp_path):
         assert not summary["fills"]
 
 
-@pytest.mark.asyncio
 async def test_revoke_or_expire_during_matching_prevents_commit(tmp_path, monkeypatch):
     async with session(tmp_path) as (_, desk):
         selected = await grant(desk.dispatch)
@@ -438,7 +431,6 @@ async def test_revoke_or_expire_during_matching_prevents_commit(tmp_path, monkey
         assert desk.journal.store.state_cursor() == previewed["cursor"]
 
 
-@pytest.mark.asyncio
 async def test_stop_during_tentative_fill_wins_and_cancels_the_armed_session(tmp_path, monkeypatch):
     import threading
 
@@ -474,7 +466,6 @@ async def test_stop_during_tentative_fill_wins_and_cancels_the_armed_session(tmp
         assert (await call({"action": "open"}))["cards"][0]["grant"]["armId"] is None
 
 
-@pytest.mark.asyncio
 async def test_last_view_change_and_mutual_exclusion_across_independent_authors(tmp_path):
     async with session(tmp_path) as (runtime, desk):
         other = "example.practice-second"
@@ -510,7 +501,6 @@ async def test_last_view_change_and_mutual_exclusion_across_independent_authors(
             assert len((await portfolio(desk, selected))["fills"]) == 1
 
 
-@pytest.mark.asyncio
 async def test_partial_sales_and_eight_place_inputs_have_exact_cash_flows(tmp_path):
     from decimal import Decimal
 
@@ -538,7 +528,6 @@ async def test_partial_sales_and_eight_place_inputs_have_exact_cash_flows(tmp_pa
             assert Decimal((await portfolio(desk, selected))["funds"]["available"]) == cash
 
 
-@pytest.mark.asyncio
 async def test_budget_rollover_cannot_spend_the_cash_reserved_for_fees(tmp_path):
     async with session(tmp_path) as (_, desk):
         now = 1_767_225_600_000
@@ -561,7 +550,6 @@ async def test_budget_rollover_cannot_spend_the_cash_reserved_for_fees(tmp_path)
         assert sum(r["event"] == "filled" for r in page["records"] + last["records"]) == 19
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["missing", "empty", "lost-control", "lost-journal", "lost-account"])
 async def test_damaged_ledger_is_not_reseeded_or_unpaused(tmp_path, fault):
     import sqlite3
@@ -588,7 +576,6 @@ async def test_damaged_ledger_is_not_reseeded_or_unpaused(tmp_path, fault):
     assert (path.read_bytes() if path.exists() else None) == before
 
 
-@pytest.mark.asyncio
 async def test_stop_does_not_depend_on_publisher_metadata_or_a_free_normal_slot(tmp_path, monkeypatch):
     from app.plugins.capabilities.practice import desk as module
 
@@ -613,7 +600,6 @@ async def test_stop_does_not_depend_on_publisher_metadata_or_a_free_normal_slot(
         assert not (await portfolio(desk, selected))["fills"]
 
 
-@pytest.mark.asyncio
 async def test_cancelled_waiter_keeps_ownership_until_the_transaction_releases(tmp_path, monkeypatch):
     import threading
 
@@ -643,7 +629,6 @@ async def test_cancelled_waiter_keeps_ownership_until_the_transaction_releases(t
         assert not (await portfolio(desk, selected))["fills"]
 
 
-@pytest.mark.asyncio
 async def test_repricing_after_partial_sale_preserves_exact_cash_despite_repeating_average_cost(tmp_path):
     # A 301 USDT cost split across three units has a repeating average.
     # After the first sale, a 61 USDT mark carries equity below 10000
@@ -662,7 +647,6 @@ async def test_repricing_after_partial_sale_preserves_exact_cash_despite_repeati
         assert funds["available"] == "9861.536" and funds["equity"] == "9922.536"
 
 
-@pytest.mark.asyncio
 async def test_even_one_cash_unit_of_actual_disagreement_rolls_back(tmp_path, monkeypatch):
     from app.trading_accounts.service import TradingAccountService
 
@@ -686,7 +670,6 @@ async def test_even_one_cash_unit_of_actual_disagreement_rolls_back(tmp_path, mo
         assert actual["funds"]["available"] == "10000"
 
 
-@pytest.mark.asyncio
 async def test_multi_day_mixed_asset_cash_and_receipts_match_an_independent_reference(tmp_path):
     import random
     from decimal import Decimal, localcontext
@@ -771,3 +754,88 @@ async def test_multi_day_mixed_asset_cash_and_receipts_match_an_independent_refe
                 break
             before = page["next"]
         assert seen == orders and cancelled == 18 and pages == 15
+
+
+async def test_rollback_same_package_and_rotated_signer_cannot_inherit_trade_authority(tmp_path):
+    key = SigningKey.generate()
+    async with session(tmp_path, keys={PID: key}) as (runtime, desk):
+        call = desk.dispatch
+        store = runtime.store
+        first = (await call({"action": "open"}))["cards"][0]["actor"]
+        selected = await grant(call)
+        original = await preview(call, await arm(call, selected))
+        install(runtime, tmp_path, PID, key, version="0.1.1")
+        await runtime.reconcile()
+        newer = await preview(call, await arm(call, await grant(call)))
+        rollback = store.review(first["packageSha256"])
+        assert rollback["localReview"]["rollback"]
+        store.activate(first["packageSha256"], **request(rollback))
+        await runtime.reconcile()
+        card = (await call({"action": "open"}))["cards"][0]
+        assert card["actor"]["packageSha256"] == first["packageSha256"]
+        assert card["actor"]["instanceId"] != first["instanceId"]
+        assert card["actor"]["generation"] > first["generation"] and card["grant"] is None
+        for order in original, newer:
+            with pytest.raises(Refused):
+                await native(desk, order)
+        rotated = await preview(call, await arm(call, await grant(call)))
+        update = install(runtime, tmp_path, PID, SigningKey.generate(), version="0.2.0")
+        assert update["localReview"]["keyChanged"]
+        await runtime.reconcile()
+        final = (await call({"action": "open"}))["cards"][0]
+        assert final["actor"]["publisherKeyId"] != first["publisherKeyId"] and final["grant"] is None
+        with pytest.raises(Refused):
+            await native(desk, rotated)
+        assert not (await portfolio(desk, await grant(call)))["fills"]
+
+
+async def test_only_one_runtime_may_own_the_profile_and_the_successor_cannot_confirm(tmp_path):
+    from app.plugins.security.errors import PlatformSecurityError
+
+    async with session(tmp_path) as (runtime, original):
+        call = original.dispatch
+        pending = await preview(call, await arm(call, await grant(call)))
+        store = runtime.store
+        with pytest.raises(PlatformSecurityError) as conflict:
+            async with session(tmp_path, store=store):
+                pytest.fail("Concurrent profile owner")
+        assert conflict.value.code == "PLUGIN_SECURITY_LOCK_TIMEOUT"
+        assert await native(original, pending, "inspect") == pending
+    async with session(tmp_path, store=store) as (_, successor):
+        history = await successor.dispatch({"action": "history", "before": 0})
+        assert history["records"][0]["event"] == "interrupted"
+        with pytest.raises(Refused):
+            await native(successor, pending)
+        assert not (await portfolio(successor, await grant(successor.dispatch)))["fills"]
+
+
+async def test_unexpected_journal_owner_change_invalidates_an_inflight_ticket(tmp_path):
+    async with session(tmp_path) as (_, desk):
+        call = desk.dispatch
+        pending = await preview(call, await arm(call, await grant(call)))
+        with desk.journal.store.transaction() as db:
+            db.execute("UPDATE exercise_control SET owner='different' WHERE id=1")
+        with pytest.raises(Refused, match="PRACTICE_OWNER_CHANGED"):
+            await native(desk, pending)
+        assert not desk.grants and desk.failure
+        assert not desk.journal.store.fills(desk.journal.book.account_id)
+
+
+async def test_a_second_file_link_invalidates_the_grant_until_restart(tmp_path):
+    async with session(tmp_path) as (_, desk):
+        call = desk.dispatch
+        pending = await preview(call, await arm(call, await grant(call)))
+        link = tmp_path / "duplicate.sqlite3"
+        link.hardlink_to(desk.journal.store.path)
+        try:
+            with pytest.raises(Refused, match="PRACTICE_STORAGE"):
+                await native(desk, pending)
+        finally:
+            link.unlink()
+        assert not desk.grants
+        overview = await call({"action": "open"})
+        assert overview["stopped"] and overview["restartRequired"]
+        selected = await grant(call)
+        with pytest.raises(Refused, match="PRACTICE_STOPPED"):
+            await arm(call, selected)
+        assert not (await portfolio(desk, selected))["fills"]

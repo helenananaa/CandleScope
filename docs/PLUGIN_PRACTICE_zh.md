@@ -62,3 +62,46 @@ $env:CANDLESCOPE_PLUGIN_PREVIEW_ROOT = Join-Path $env:LOCALAPPDATA 'CandleScope 
 | `/decision` | `inspect`、`decline`、`confirm` | 额外的桌面确认凭据，只接受已生成的提案 ID 和摘要 |
 
 `PRACTICE_NATIVE_REQUIRED` 表示没有合格的系统确认路径。遇到 `PRACTICE_STALE`、`PRACTICE_EXPIRED` 或 `PRACTICE_GRANT` 应刷新并重新核对。`PRACTICE_LIMIT`、`PRACTICE_DAILY_LIMIT` 或原生资金、持仓不足会拒绝本次请求。`PRACTICE_STORAGE` 和 `PRACTICE_UNCERTAIN` 必须先查记录，禁止自动重试。
+
+
+## Windows 验收记录
+
+本机程序对应 `8b7f13d3d21fb2dc0dc0918c3ed0d6088b411ad6`，从 P7 的 `e8084b08a80ae896b5c38d5b161c5a0fe5a24f4f` 接续。产品版本仍是 1.2.0。环境为 Windows 11 x64、CPython 3.12.16、Node.js 24.22.3、Electron 43.3.0、Chrome 159.0.8154.113 与 Playwright Core 1.56.1。校验过打包版本号、13 个变更 Python 文件和预览策略。没有上传、合并、签发正式程序或连接真实交易账户。
+
+| 交付物 | 本次 SHA-256 |
+| --- | --- |
+| `CandleScope.exe` | `613b910c8ebd9956814a0b3e501d4d02083212ab7017d0a28e22cfc231dabdda` |
+| `resources/app.asar` | `9dbc5f6fe6d46baab792b8243a986e83cfecd0b18bdf0e48d30668dcf4148262` |
+| 交付版宿主信任策略 | `d0cbc89afa976e5d041097a263e7a84501dc30e8afd12e74e08853b96192fbfd` |
+| `practice-balance-0.1.0.cspkg` | `0e45acf50a143ccce30434a37cfea2883b64baf987c2fc0b47d467b03cba09ec` |
+| `practice-ticket-0.1.0.cspkg` | `4d1c3c2d84846838afbc6be64c7aac2d2eec53a089bbe934adb175c9a873d7c2` |
+
+### 桌面与独立签名
+
+先使用 [独立发布者验收脚本](../frontend/scripts/desktop-publisher-smoke.mjs)的 `--practice` 模式生成两组临时密钥，分别构建和核实对应样例。打包修订后使用固定摘要的原验收记录和同一对安装包重验。测试配置与供用户试用的目录不同。私钥不随包分发。重做测试会产生新的临时发布者，文件摘要也会改变。
+
+- 在交付目录上完成 [12 步实机检查](../frontend/scripts/desktop-practice.mjs)。仅打开发布者预览时禁止激活。分别批准两个作者时不读账户，不会生成提案。只读卡只授予资金后看不到持仓与成交，撤销后余额消失。
+- 在同一独立配置另建资金为 4,321.12 USDT 的普通练习账户、一个手工账户和一个已归档账户。只有前者出现在普通账户选择中。带模板的卡显示只读。测试结束后直接查询该普通账本，保留唯一的初始资金流水，没有订单或成交。
+- 隔离演练账户先拒绝 600 USDT 的超限提案。再按上述 300 USDT 例子核对预览，通过 [Windows 原生窗口](../frontend/scripts/desktop-practice-prompt.ps1)先取消、再确认一笔新提案。自动化只对该测试进程和对应提案执行操作。第一次余额不变，第二次恰有一笔成交，手续费和可用资金符合预期。另一个未确认提案被全局暂停作废。重启后仍暂停且无自动读取。卸载后可以查看回执，已核实系统凭据库没有遗留本次发布者许可。
+- 本轮共 7 次账户读取、4 次提案请求，含拒绝请求。实测从点击模板读授权到余额显示 512 毫秒，首次成功核对至显示提案 63 毫秒。两者都是单次 UI 观测，不构成性能承诺。
+- [源码集成](../backend/tests/test_extension_practice.py)中的固定种子 `1053` 对三个合成资产做 18 个模拟日、252 次提案。用独立整数参考模型逐笔核对，234 笔成交、18 次取消。重复确认 234 次均返回原回执。重启核实 15 页操作记录。再用交付目录中的交易服务、练习宿主和 SDK 对照独立 Decimal 计算，同样得到总手续费 `13.6483705276232197432` USDT、可用现金 `9389.1395771092815402568` USDT。另测 `1 × 97` 和 `2 × 102` 分批买入、卖出 `1 × 102` 后再按 61 卖出 1 单位，可用现金从 `9800.597` 变为 `9861.536` USDT。篡改一个最小现金单位的故障注入会回滚。
+
+### 兼容性与复核
+
+- 在同一解包目录上复测 [P3](PLUGIN_LOCAL_PUBLISHERS_zh.md) 13 步、[P4](PLUGIN_RELEASE_HISTORY_zh.md) 8 步、[P5](PLUGIN_PRESENTATIONS_zh.md) 9 步与 [P7](PLUGIN_SCANNERS_zh.md) 8 步，分别覆盖作者审批及恢复、发布历史、共存展示、Python 和 TypeScript 的扫描与时点对比。P7 复测使用已核验的 Windows x64 Node，发生 3 次实时扫描、6 次历史查询、0 次单项回退查询。练习包本身没有 Node 依赖。
+- [P6](PLUGIN_SERVICES_MARKET_zh.md) 离线市场 9 步通过，6 个展示单元、8 次读取、0 次远程请求。另建同一提交的临时测试程序，主程序和 `app.asar` 均与交付版逐字节一致，单独加入离线测试市场公钥的宿主策略 SHA-256 为 `bbab3e9b1fd71c428c416cba8d70cde606f9b175b89d017b85143e6041d1facd`。交付程序没有此测试市场公钥。共 47 步先前阶段的桌面复测，和 P8 的 12 步分开计数。
+- 前端 6,318 项功能检查和单独的性能测试通过，跳过 1 项 POSIX 迁移用例。桌面进程测试 174 项通过，跳过 1 项 POSIX 进程组用例。两套 TypeScript 配置、变更文件 ESLint、插件边界、前端架构、30 种语言、样式与级联层检查通过。SDK 470 项通过。
+- 最终相关后端复测 228 项通过，含 27 项 P8 专项检查、账户与模拟、独立发布者脚手架、权限与账本故障、Chrome 集成及退役回归。将资源泄漏和无法上报的异常警告视为错误后通过，另有 Starlette 与 FastAPI 的 4 条弃用提示。独立 Chrome 检查中只有一次预览，直接确认返回 HTTP 403，暂停时中断迟到的读取。单次首次显示账户为 49 毫秒、首次显示提案为 18 毫秒。停用后无可用授权，原生账本没有新增订单或成交。
+- 程序目录外同级 `p8-demo` 中保留两份签名包、指纹核对说明、账户和按字段授权的截图、提案、成交及操作记录截图。桌面步骤与兼容性明细分别在 `Windows-QA.json` 和 `Windows-compatibility.json`。这些都是本机产物，不随源码提交。
+
+### 如何重验
+
+1. 安装本分支后端和前端测试依赖。运行 [SDK 清单测试](../packages/candlescope-plugin-sdk/tests/test_unified_practice.py)、[宿主测试](../backend/tests/test_extension_practice.py)、[界面模型测试](../frontend/src/features/plugins/__tests__/practiceModel.test.ts)与[桌面确认测试](../frontend/desktop/practice-confirmation.test.mjs)。后端的 `plugins` CI 阶段已包含练习扩展测试。
+2. 在具备 Chrome 与 Node 的 Windows 测试环境，仅对本次测试进程设置 `CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER=1`，运行 [浏览器测试](../backend/tests/test_public_studies_browser.py) 的 `test_browser_practice`。未打开该测试开关时此项会跳过。浏览器不注入模拟系统确认。
+3. 在交互式 Windows 桌面准备本分支打包的 `CandleScope.exe`、后端 Python 和 `playwright-core@1.56.1`。从 `frontend` 运行下方命令，传入绝对路径，输出目录必须尚不存在。测试会自动核对并操作它自己创建的两次系统确认。仅在专用测试配置执行。
+
+```powershell
+node scripts/desktop-publisher-smoke.mjs --practice --out $freshOutput --executable $exe --python $python --playwright-module $playwright
+```
+
+需要沿用原测试包时，可追加 `--practice-receipt $previousReport --practice-receipt-sha256 $pinnedDigest`。传入上次通过验收的 JSON 报告、独立保存的报告 SHA-256 小写十六进制值，并把相应的两份签名包留在原报告同一目录。脚本仍会核对原发布者、指纹和两个摘要。不要使用来自未知发布者的验收记录。
