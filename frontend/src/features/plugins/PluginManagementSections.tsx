@@ -298,7 +298,7 @@ export function MarketplacePanel({
                           approval.contributions?.map(c => c.id + " · " + c.kind).join(", ") ?? "",
                           approval.legacy ? t("plugin.market.copyLegacyData") : "",
                           describeImpact(impact),
-                        ].filter(Boolean).join(" "),
+                        ].filter(Boolean).join("\n"),
                         confirmLabel: t("plugin.market.activateObserve"),
                       }))) return;
                       await runtime.actions.activateMarketplaceRelease(entry.pluginId, approval);

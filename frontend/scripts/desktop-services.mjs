@@ -81,14 +81,39 @@ export async function exerciseServices({
     await post(prefix + version + "/artifact", () => item.locator("input[type=file]:enabled").setInputFiles(file(name)));
     await item.locator("[data-marketplace-contributions]").waitFor();
     await post(prefix + "apply", () => item.locator("[data-marketplace-apply]").click());
-    assert.notEqual((await installed(id))?.version, version);
-    await item.locator("[data-marketplace-activate]").click();
-    await post(prefix + "activate", () => page.getByRole("button", { name: /激活并观察|Activate and observe/i }).last().click());
+    const previous = await installed(id);
+    assert.notEqual(previous?.version, version);
+    const release = report.marketReleases.find(r => r.pluginId === id && r.version === version);
+    const dialog = page.getByRole("alertdialog").filter({ hasText: id });
+    async function review() {
+      await item.locator("[data-marketplace-activate]").click();
+      await dialog.waitFor();
+      const message = await dialog.innerText();
+      assert.ok(message.includes(version) && message.includes(release.packageSha256));
+      assert.ok(await dialog.locator(".ui-dialog-body").evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+        "The approval must not require horizontal scrolling");
+      if (id === board && version === "0.1.1") {
+        assert.ok(message.includes(board + "/rates") && message.includes(board + "/board"));
+      }
+    }
+    await review();
+    if (id === board && version === "0.1.1") {
+      await dialog.getByRole("button", { name: /^(取消|Cancel)$/i }).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal((await installed(id)).packageSha256, previous.packageSha256);
+      await library();
+      await link("approved").waitFor();
+      await discover();
+      await review();
+      report.cancelPreserved = true;
+    }
+    await post(prefix + "activate", () =>
+      dialog.getByRole("button", { name: /激活并观察|Activate and observe/i }).click());
     await item.locator('[data-marketplace-candidate-phase="active"]').waitFor();
     const record = await installed(id);
     assert.equal(record.version, version);
     assert.equal(record.marketplace.marketplaceId, source.marketplaceId);
-    assert.equal(record.packageSha256, report.marketReleases.find(r => r.pluginId === id && r.version === version).packageSha256);
+    assert.equal(record.packageSha256, release.packageSha256);
     assert.equal(record.localPublisher, undefined);
   }
   async function approve() {
@@ -150,7 +175,10 @@ export async function exerciseServices({
   assert.equal(await map().locator('[data-ext-asset="DOT"]').getAttribute("data-tone"), "empty");
   assert.equal(await map().getByRole("alert").count(), 0);
   assert.equal(traffic.cells, 6);
-  await shot(map(), "funding");
+  // The fixed panel is already visible. Capture its bounds independently of chart animation.
+  const clip = await map().boundingBox();
+  assert.ok(clip && clip.width > 0 && clip.height > 0);
+  await page.screenshot({ path: path.join(output, "funding.png"), clip });
   pass();
 
   step("stop an active link and pause the marketplace without stopping the local author");

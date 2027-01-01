@@ -18,7 +18,7 @@ export function ArchiveCleanup({ disabled }: { disabled: boolean }) {
     setBusy(true); setError("");
     try {
       if (item && inventory) {
-        if (!await confirmAction({ title: t("unified.archives"), confirmLabel: t("format.delete"),
+        if (!await confirmAction({ title: t("unified.archives"), tone: "danger", confirmLabel: t("format.delete"),
           message: [item.id, item.version, item.publisher, item.digest, item.size + " B"].filter(Boolean).join(" · ") })) return;
         await unifiedManagementRequest("/archives", { digest: item.digest, token: inventory.token });
       }

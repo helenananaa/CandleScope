@@ -100,6 +100,16 @@
   font: var(--font-size-md)/1.6 var(--font-sans);
 }
 
+/* Approvals must keep long identifiers and the complete package digest readable. */
+.ui-dialog[role="alertdialog"] .ui-dialog-title,
+.ui-dialog[role="alertdialog"] .ui-dialog-message {
+  overflow-wrap: anywhere;
+}
+
+.ui-dialog[role="alertdialog"] .ui-dialog-message {
+  white-space: pre-line;
+}
+
 .ui-dialog-body {
   min-height: 0;
   overflow: auto;
