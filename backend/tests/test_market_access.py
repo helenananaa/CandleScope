@@ -155,3 +155,40 @@ async def test_new_scoped_releases_are_reviewable_and_installable(tmp_path, temp
         candidate = center.marketplace.status()["candidates"][0]
         assert candidate["unifiedApproval"]["scopes"][permission]
         assert runtime.store.snapshot()["plugins"][pid]["marketplace"]["scopeSha256"]
+
+
+@windows
+@pytest.mark.anyio
+async def test_marketplace_install_grants_only_the_source_gateway_and_no_implicit_sharing(tmp_path):
+    from tests.test_extension_services import BOARD, decision, network_pair, read
+
+    provider, consumer = network_pair(tmp_path)
+    builder, static = SignedMarketplaceBuilder.create(), Static()
+    source_spec, view_spec = [json.loads((p / "manifest.json").read_bytes()) for p in (provider, consumer)]
+    for name, spec in (("social-data", source_spec), ("funding-board", view_spec)):
+        publish(tmp_path, builder, static, name, spec["version"], lambda raw: raw.update(spec))
+    static.append(builder)
+    async with shop(tmp_path, builder, static) as (_, runtime, post):
+        vendor = _Transport(response())
+        runtime.capabilities.network.transport = vendor
+        runtime.capabilities.network.resolver = lambda *q: ("93.184.216.34",)
+        keys, _ = _key_store(tmp_path)
+        await install(post, source_spec["id"], source_spec["version"])
+        await install(post, BOARD, view_spec["version"])
+        source, = plugin_sources(source_spec["id"])
+        assert not list(plugin_sources(BOARD))
+        keys.save(source.id, "apiKey", KEY)
+        host = runtime.providers.extensions
+        items, links = await host.discovery()
+        assert not vendor.requests and not links[0]["approved"]
+        assert all(item["pluginId"] != BOARD for item in items)
+        await host.services.review(decision(links[0]))
+        via = await host.query(read(await host.catalog()))
+        assert len(vendor.requests) == 1
+        assert dict(vendor.requests[0].headers)["authorization"] == "Bearer " + KEY
+        assert via["result"]["observations"][0]["values"] == {"mentions": 0}
+        assert KEY not in json.dumps(via)
+        keys.save(source.id, "apiKey", KEY + "-rotated")
+        items, links = await host.discovery()
+        assert not links[0]["approved"] and all(item["pluginId"] != BOARD for item in items)
+        assert len(vendor.requests) == 1

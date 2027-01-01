@@ -1,5 +1,49 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
+
+export function canOpenPreview({ packaged, env, preview, platform = process.platform, arch = process.arch }) {
+  return !!(packaged && platform === "win32" && arch === "x64" && !preview
+    && !env.CANDLESCOPE_PLUGIN_PREVIEW_ROOT && !env.CANDLESCOPE_DESKTOP_URL
+    && !env.CANDLESCOPE_DESKTOP_SKIP_SIDECAR && !env.CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON
+    && !env.CANDLESCOPE_PYTHON && env.CANDLESCOPE_PLUGIN_DEVELOPMENT !== "1"
+    && env.CANDLESCOPE_EXTENSIONS_SAFE_MODE !== "1" && !env.CANDLESCOPE_DISABLE_UNIFIED_PLUGIN);
+}
+
+export function previewEnvironment(userData, inherited) {
+  const desktop = realpathSync.native(userData);
+  const target = path.join(path.dirname(desktop), "CandleScope Publisher Preview");
+  // No renderer-supplied arguments or profile adoption. A custom desktop
+  // userData path in a test has its own sibling profile too.
+  for (const current of [desktop, inherited.CANDLE_DATA_DIR, inherited.CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT,
+    inherited.CANDLESCOPE_LOCAL_DATA_DIR, inherited.KLINES_DB_PATH, inherited.BACKTEST_DB_PATH]) {
+    if (!current) continue;
+    const here = existsSync(current) ? realpathSync.native(current) : path.resolve(current);
+    const nested = (base, other) => {
+      const rel = path.relative(base, other);
+      return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
+    };
+    if (nested(here, target) || nested(target, here)) throw new Error("Preview overlaps an active profile");
+  }
+  const allowed = new Set(["SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP",
+    "TMP", "TMPDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES",
+    "PROGRAMFILES(X86)", "PROGRAMDATA", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "LANG"]);
+  const env = Object.fromEntries(Object.entries(inherited).filter(([k]) => allowed.has(k.toUpperCase())));
+  env.CANDLESCOPE_DESKTOP_BACKEND_PORT = "0";
+  configurePublisherPreview(env, target);
+  return env;
+}
+
+export async function openPreview(executable, userData, inherited, launch = spawn) {
+  const env = previewEnvironment(userData, inherited);
+  return new Promise((resolve, reject) => {
+    const child = launch(executable, ["--publisher-preview"], {
+      detached: true, shell: false, stdio: "ignore", env, cwd: path.dirname(executable),
+    });
+    child.once("error", reject);
+    child.once("spawn", () => { child.unref(); resolve(true); });
+  });
+}
 
 /** Set all roots together before Electron or the backend opens the first store. */
 export function configurePublisherPreview(env, requestedRoot = null) {

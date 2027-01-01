@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -346,9 +347,13 @@ async def test_consumer_of_networked_data_is_never_a_credential_or_network_princ
     """Use the existing P1 credential path, no new handle, credential store or vendor adapter."""
     producer, customer = network_pair(tmp_path)
     package = build_package(producer, tmp_path / "social.cspkg", signer=sign_fixture, python_sdk=SDK)
-    with pytest.raises(LifecycleError, match="permission-free"):
-        UnifiedRuntime.validate_marketplace_scope(package.manifest)
-    build_package(customer, tmp_path / "customer.cspkg", signer=sign_fixture)
+    # P13 permits the producer's explicit host scopes, never bare permissions.
+    UnifiedRuntime.validate_marketplace_scope(package.manifest)
+    with pytest.raises(LifecycleError, match="explicitly scoped"):
+        UnifiedRuntime.validate_marketplace_scope(replace(package.manifest, permission_scopes=()))
+    receiver = build_package(customer, tmp_path / "customer.cspkg", signer=sign_fixture)
+    UnifiedRuntime.validate_marketplace_scope(receiver.manifest)
+    assert not receiver.manifest.permissions and not receiver.manifest.permission_scopes
     transport = _Transport(response(), response(42))
     try:
         async with owner(tmp_path, transport) as runtime:

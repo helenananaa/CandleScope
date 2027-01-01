@@ -12,6 +12,7 @@ import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifi
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
 import { AccessSummary, PublisherReview, PublisherStatus } from "./LocalPublisher.js";
 import { fingerprintReady, localProblem, type LocalApproval, type LocalReview } from "./localPublisherModel.js";
+import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
 
 const PLUGIN_SIGNATURE_ALGORITHMS = "Ed25519 + ML-DSA-65";
 
@@ -109,6 +110,8 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   const [error, setError] = useState("");
   const state = useSyncExternalStore(subscribeUnified, getUnifiedState, getUnifiedState);
   const available = pluginManagementAvailable();
+  const desktop = typeof window === "undefined" ? undefined : window.candlescopeDesktop;
+  const preview = !!(catalog?.localPublisherPreview || desktop?.publisherPreview);
   useEffect(() => { onCountChange?.(catalog?.plugins.length ?? 0); }, [catalog?.plugins.length, onCountChange]);
   useEffect(() => { onPendingChange?.(busy); }, [busy, onPendingChange]);
   useEffect(() => () => onPendingChange?.(false), [onPendingChange]);
@@ -158,7 +161,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   }) ?? [];
   return <section className="extension-manager" aria-label={t("unified.title")} aria-busy={busy}>
     <header className="extension-manager-head"><h3>{t(installOnly ? "pc.install" : "unified.title")}</h3>
-      {catalog?.localPublisherPreview && <Badge>{t("unified.local.title")}</Badge>}
+      {preview && <Badge>{t("unified.local.title")}</Badge>}
       {catalog?.practicePreview && !installOnly && <Button size="sm" disabled={busy}
         data-exercise-center onClick={() => setExercise("")}>{t("unified.practice.title")}</Button>}
       {!installOnly && <Button size="sm" disabled={!available || busy} onClick={() => void run(reload)}>{t("extensions.refresh")}</Button>}</header>
@@ -169,7 +172,16 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     ).map(([id, message]) => <InlineAlert key={id} tone="danger">{problem(message)}</InlineAlert>)}
     {state.restartRequired && <InlineAlert action={<Button size="sm" onClick={() => location.reload()}>{t("extensions.reload")}</Button>}>{t("unified.restart")}</InlineAlert>}
     {catalog?.safeMode && <InlineAlert>{t("extensions.safeMode")}</InlineAlert>}
-    {catalog?.localPublisherPreview && <Badge>{t("unified.local.title")}</Badge>}
+    {!preview && available && desktop?.openPublisherPreview && !showAppearance && !catalog?.safeMode &&
+      <div className="extension-isolated-entry">
+        <span>{t("unified.entry.explain")}</span>
+        <Button size="sm" data-open-publisher-preview disabled={busy} onClick={() => void run(async () => {
+          if (await confirmAction({ title: t("unified.entry.open"), message: t("unified.entry.explain"),
+            confirmLabel: t("unified.entry.open") })) {
+            if (!(await desktop.openPublisherPreview?.())) throw new Error(t("unified.entry.failed"));
+          }
+        })}>{t("unified.entry.open")}</Button>
+      </div>}
     {!!catalog?.orphaned?.length && <InlineAlert>{t("extensions.orphanRunning")}</InlineAlert>}
     <FileDrop compact label={t("pc.install")} accept=".cspkg" disabled={!available || busy}
       onFiles={([file]) => { if (file) void run(async () => { setAccepted(false); setFingerprint(""); setReview(null); setReview(await stageUnifiedPackage(file) as Review); }); }} />

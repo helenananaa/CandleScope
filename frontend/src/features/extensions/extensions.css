@@ -24,6 +24,15 @@
 .extension-history .extension-ledger { border-inline-start: 2px solid var(--border-subtle); padding-inline-start: var(--space-3); }
 .extension-history-action { display: flex; justify-content: flex-end; }
 .extension-history[open] summary { margin-bottom: var(--space-2); }
+.extension-isolated-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+.extension-isolated-entry > span { flex: 1 1 250px; }
 .extension-service {
   display: grid;
   gap: var(--space-2);

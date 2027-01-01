@@ -1,5 +1,8 @@
 export const unifiedMessages = {
   "en": {
+    "unified.entry.open": "Open isolated profile",
+    "unified.entry.explain": "Test signed plugins in a separate window with its own data and keys. Your current workspace stays open.",
+    "unified.entry.failed": "Could not open the isolated profile. Check its folder and try again.",
     "unified.update.title": "Automatic plugin updates",
     "unified.update.notice": "Off by default. While the market is enabled, check every six hours and run new code from the same publisher and source without further confirmation. Permissions and dependencies must stay the same.",
     "unified.update.review": "Review the new version manually.",
@@ -140,6 +143,9 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.entry.open": "打开独立测试窗口",
+    "unified.entry.explain": "在单独的窗口测试签名插件，数据和密钥独立保存。当前工作区会保持打开。",
+    "unified.entry.failed": "未能打开测试窗口，请检查独立配置目录后重试。",
     "unified.update.title": "自动更新插件",
     "unified.update.notice": "默认关闭。启用后，市场开放期间每六小时检查一次，同一来源和发布者的新代码可直接运行，不再逐次询问。权限和依赖必须保持不变。",
     "unified.update.review": "请手动审核新版本。",
@@ -280,6 +286,9 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.entry.open": "فتح ملف معزول",
+    "unified.entry.explain": "اختبر الإضافات الموقعة في نافذة مستقلة ببيانات ومفاتيح خاصة. تبقى مساحة العمل مفتوحة.",
+    "unified.entry.failed": "تعذر الفتح. تحقق من المجلد وأعد المحاولة.",
     "unified.update.title": "تحديثات الإضافات التلقائية",
     "unified.update.notice": "متوقفة افتراضيًا. عند تشغيل المتجر يجري الفحص كل ست ساعات وتشغيل كود جديد من المصدر والناشر نفسيهما دون تأكيد آخر، مع ثبات الأذونات والتبعيات.",
     "unified.update.review": "راجع الإصدار الجديد يدويًا.",
@@ -420,6 +429,9 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.entry.open": "Otevřít oddělený profil",
+    "unified.entry.explain": "Otestujte podepsané doplňky v samostatném okně s vlastními daty a klíči. Pracovní prostor zůstane otevřený.",
+    "unified.entry.failed": "Profil se nepodařilo otevřít. Zkontrolujte složku a zkuste to znovu.",
     "unified.update.title": "Automatické aktualizace doplňků",
     "unified.update.notice": "Ve výchozím stavu vypnuto. V aktivním obchodě se každých šest hodin vyhledá a bez dalšího potvrzení spustí nový kód ze stejného zdroje od stejného vydavatele se stejnými oprávněními a závislostmi.",
     "unified.update.review": "Zkontrolujte novou verzi ručně.",
@@ -560,6 +572,9 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.entry.open": "Separates Profil öffnen",
+    "unified.entry.explain": "Signierte Plugins in einem separaten Fenster mit eigenen Daten und Schlüsseln testen. Der Arbeitsbereich bleibt geöffnet.",
+    "unified.entry.failed": "Profil konnte nicht geöffnet werden. Ordner prüfen und erneut versuchen.",
     "unified.update.title": "Automatische Plugin-Updates",
     "unified.update.notice": "Standardmäßig aus. Bei aktivem Markt alle sechs Stunden prüfen und neuen Code aus gleicher Quelle vom selben Anbieter ohne Rückfrage ausführen. Rechte und Abhängigkeiten müssen gleich bleiben.",
     "unified.update.review": "Neue Version manuell prüfen.",
@@ -700,6 +715,9 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.entry.open": "Abrir perfil aislado",
+    "unified.entry.explain": "Prueba complementos firmados en otra ventana con datos y claves propios. El espacio actual seguirá abierto.",
+    "unified.entry.failed": "No se pudo abrir el perfil. Comprueba la carpeta e inténtalo de nuevo.",
     "unified.update.title": "Actualizaciones automáticas de complementos",
     "unified.update.notice": "Desactivadas de inicio. Con el mercado activo, se comprueba cada seis horas y se ejecuta código nuevo del mismo origen y editor sin nueva confirmación. Los permisos y las dependencias deben coincidir.",
     "unified.update.review": "Revisa la nueva versión manualmente.",
@@ -840,6 +858,9 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.entry.open": "Ouvrir un profil isolé",
+    "unified.entry.explain": "Testez les extensions signées dans une fenêtre séparée avec ses propres données et clés. L’espace de travail reste ouvert.",
+    "unified.entry.failed": "Ouverture impossible. Vérifiez le dossier puis réessayez.",
     "unified.update.title": "Mises à jour automatiques des extensions",
     "unified.update.notice": "Désactivées par défaut. Si la boutique est active, vérification toutes les six heures et exécution du nouveau code de la même source et du même éditeur sans nouvelle confirmation. Droits et dépendances inchangés.",
     "unified.update.review": "Vérifiez la nouvelle version manuellement.",
@@ -980,6 +1001,9 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.entry.open": "פתיחת פרופיל מבודד",
+    "unified.entry.explain": "אפשר לבדוק תוספים חתומים בחלון נפרד עם נתונים ומפתחות משלו. סביבת העבודה הנוכחית תישאר פתוחה.",
+    "unified.entry.failed": "לא ניתן לפתוח את הפרופיל. יש לבדוק את התיקייה ולנסות שוב.",
     "unified.update.title": "עדכוני תוספים אוטומטיים",
     "unified.update.notice": "כבוי כברירת מחדל. כשהחנות פעילה הבדיקה מתבצעת כל שש שעות וקוד חדש מאותו מקור ומאותו מפרסם מופעל ללא אישור נוסף. ההרשאות והתלויות חייבות להישאר זהות.",
     "unified.update.review": "יש לבדוק את הגרסה החדשה ידנית.",
@@ -1120,6 +1144,9 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.entry.open": "अलग प्रोफ़ाइल खोलें",
+    "unified.entry.explain": "हस्ताक्षरित प्लगइन को अलग डेटा और कुंजियों वाली विंडो में जाँचें। मौजूदा कार्यस्थान खुला रहेगा।",
+    "unified.entry.failed": "प्रोफ़ाइल नहीं खुली। फ़ोल्डर जाँचें और फिर कोशिश करें।",
     "unified.update.title": "प्लगइन के अपने आप अपडेट",
     "unified.update.notice": "डिफ़ॉल्ट रूप से बंद। बाज़ार चालू होने पर हर छह घंटे में जाँच होगी और उसी स्रोत और प्रकाशक का नया कोड बिना दोबारा पूछे चलेगा। अनुमतियाँ और निर्भरताएँ समान रहनी चाहिए।",
     "unified.update.review": "नए संस्करण की खुद जाँच करें।",
@@ -1260,6 +1287,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.entry.open": "Elkülönített profil megnyitása",
+    "unified.entry.explain": "Az aláírt bővítményeket külön adatokkal és kulcsokkal tesztelheti. A munkaterület nyitva marad.",
+    "unified.entry.failed": "A profil nem nyitható meg. Ellenőrizze a mappát, majd próbálja újra.",
     "unified.update.title": "Automatikus bővítményfrissítés",
     "unified.update.notice": "Alapból kikapcsolva. Aktív piactérnél hatóránként ellenőriz, és újabb jóváhagyás nélkül futtatja ugyanazon forrás és kiadó új kódját. A jogosultságok és függőségek nem változhatnak.",
     "unified.update.review": "Ellenőrizze kézzel az új verziót.",
@@ -1400,6 +1430,9 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.entry.open": "Buka profil terpisah",
+    "unified.entry.explain": "Uji plugin bertanda tangan di jendela terpisah dengan data dan kuncinya sendiri. Ruang kerja ini tetap terbuka.",
+    "unified.entry.failed": "Profil gagal dibuka. Periksa foldernya dan coba lagi.",
     "unified.update.title": "Pembaruan plugin otomatis",
     "unified.update.notice": "Nonaktif secara default. Saat pasar aktif, periksa setiap enam jam dan jalankan kode baru dari sumber serta penerbit yang sama tanpa konfirmasi lagi. Izin dan dependensi harus tetap sama.",
     "unified.update.review": "Tinjau versi baru secara manual.",
@@ -1540,6 +1573,9 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.entry.open": "Apri profilo isolato",
+    "unified.entry.explain": "Prova i plugin firmati in una finestra separata con dati e chiavi propri. L’area di lavoro resta aperta.",
+    "unified.entry.failed": "Impossibile aprire il profilo. Controlla la cartella e riprova.",
     "unified.update.title": "Aggiornamenti automatici dei plugin",
     "unified.update.notice": "Disattivati per impostazione predefinita. Con lo store attivo, controllo ogni sei ore ed esecuzione di nuovo codice dalla stessa fonte e dallo stesso autore senza altre conferme. Permessi e dipendenze devono restare invariati.",
     "unified.update.review": "Controlla manualmente la nuova versione.",
@@ -1680,6 +1716,9 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.entry.open": "独立したテスト画面を開く",
+    "unified.entry.explain": "個別のデータとキーを使って別ウィンドウで署名済みプラグインを試します。現在の作業画面は開いたままです。",
+    "unified.entry.failed": "開けませんでした。プロファイルのフォルダーを確認して再試行してください。",
     "unified.update.title": "プラグインの自動更新",
     "unified.update.notice": "初期設定はオフです。有効にするとマーケットの利用中は6時間ごとに確認し、同じ配布元と発行者の新しいコードを再確認なしで実行します。権限と依存関係の変更は許可しません。",
     "unified.update.review": "新しいバージョンを手動で確認してください。",
@@ -1820,6 +1859,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.entry.open": "격리된 프로필 열기",
+    "unified.entry.explain": "별도 창에서 독립된 데이터와 키로 서명된 플러그인을 테스트합니다. 기존 작업 공간은 유지됩니다.",
+    "unified.entry.failed": "프로필을 열지 못했습니다. 폴더를 확인하고 다시 시도하세요.",
     "unified.update.title": "플러그인 자동 업데이트",
     "unified.update.notice": "기본값은 꺼짐입니다. 마켓이 활성화된 동안 6시간마다 확인하고 같은 출처와 게시자의 새 코드를 추가 확인 없이 실행합니다. 권한과 종속성이 같아야 합니다.",
     "unified.update.review": "새 버전을 직접 검토하세요.",
@@ -1960,6 +2002,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.entry.open": "Buka profil berasingan",
+    "unified.entry.explain": "Uji pemalam bertandatangan dalam tetingkap berasingan dengan data dan kuncinya sendiri. Ruang kerja semasa kekal terbuka.",
+    "unified.entry.failed": "Profil tidak dapat dibuka. Semak folder dan cuba lagi.",
     "unified.update.title": "Kemas kini pemalam automatik",
     "unified.update.notice": "Dimatikan secara lalai. Apabila pasaran aktif, semak setiap enam jam dan jalankan kod baharu daripada sumber serta penerbit yang sama tanpa pengesahan lagi. Kebenaran dan kebergantungan mesti sama.",
     "unified.update.review": "Semak versi baharu secara manual.",
@@ -2100,6 +2145,9 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.entry.open": "Geïsoleerd profiel openen",
+    "unified.entry.explain": "Test ondertekende plug-ins in een apart venster met eigen gegevens en sleutels. Je werkruimte blijft open.",
+    "unified.entry.failed": "Openen mislukt. Controleer de map en probeer opnieuw.",
     "unified.update.title": "Automatische plug-inupdates",
     "unified.update.notice": "Standaard uit. Bij een actieve markt elke zes uur controleren en nieuwe code van dezelfde bron en uitgever zonder verdere bevestiging uitvoeren. Rechten en afhankelijkheden moeten gelijk blijven.",
     "unified.update.review": "Controleer de nieuwe versie handmatig.",
@@ -2240,6 +2288,9 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.entry.open": "Otwórz osobny profil",
+    "unified.entry.explain": "Testuj podpisane wtyczki w osobnym oknie z własnymi danymi i kluczami. Obecny obszar roboczy pozostanie otwarty.",
+    "unified.entry.failed": "Nie udało się otworzyć profilu. Sprawdź folder i spróbuj ponownie.",
     "unified.update.title": "Automatyczne aktualizacje wtyczek",
     "unified.update.notice": "Domyślnie wyłączone. Przy aktywnym sklepie co sześć godzin sprawdzaj i uruchamiaj nowy kod od tego samego wydawcy i z tego samego źródła bez ponownego potwierdzenia. Uprawnienia i zależności muszą pozostać takie same.",
     "unified.update.review": "Sprawdź nową wersję ręcznie.",
@@ -2380,6 +2431,9 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.entry.open": "Abrir perfil isolado",
+    "unified.entry.explain": "Teste plugins assinados em outra janela com dados e chaves próprios. A área atual continuará aberta.",
+    "unified.entry.failed": "Não foi possível abrir o perfil. Confira a pasta e tente de novo.",
     "unified.update.title": "Atualizações automáticas de plugins",
     "unified.update.notice": "Desativadas por padrão. Com a loja ativa, verificar a cada seis horas e executar novo código da mesma origem e do mesmo editor sem nova confirmação. Permissões e dependências devem ser mantidas.",
     "unified.update.review": "Revise a nova versão manualmente.",
@@ -2520,6 +2574,9 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.entry.open": "Abrir perfil isolado",
+    "unified.entry.explain": "Teste extensões assinadas numa janela separada com dados e chaves próprios. A área atual mantém-se aberta.",
+    "unified.entry.failed": "Não foi possível abrir o perfil. Verifique a pasta e tente novamente.",
     "unified.update.title": "Atualizações automáticas de extensões",
     "unified.update.notice": "Desativadas por predefinição. Com a loja ativa, verificar a cada seis horas e executar novo código da mesma origem e do mesmo editor sem nova confirmação. As permissões e dependências devem manter-se.",
     "unified.update.review": "Reveja a nova versão manualmente.",
@@ -2660,6 +2717,9 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.entry.open": "Deschide profil izolat",
+    "unified.entry.explain": "Testează extensii semnate într-o fereastră separată cu date și chei proprii. Spațiul curent rămâne deschis.",
+    "unified.entry.failed": "Profilul nu s-a deschis. Verifică dosarul și încearcă din nou.",
     "unified.update.title": "Actualizări automate ale extensiilor",
     "unified.update.notice": "Dezactivate implicit. Cu magazinul activ, verifică la fiecare șase ore și rulează cod nou din aceeași sursă și de la același editor fără altă confirmare. Permisiunile și dependențele trebuie să rămână la fel.",
     "unified.update.review": "Verifică manual versiunea nouă.",
@@ -2800,6 +2860,9 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.entry.open": "Открыть изолированный профиль",
+    "unified.entry.explain": "Проверьте подписанные плагины в отдельном окне с собственными данными и ключами. Рабочая область останется открытой.",
+    "unified.entry.failed": "Не удалось открыть профиль. Проверьте папку и повторите попытку.",
     "unified.update.title": "Автообновление плагинов",
     "unified.update.notice": "По умолчанию отключено. При активном магазине проверять каждые шесть часов и запускать новый код из того же источника от того же издателя без повторного подтверждения. Права и зависимости должны совпадать.",
     "unified.update.review": "Проверьте новую версию вручную.",
@@ -2940,6 +3003,9 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.entry.open": "Öppna isolerad profil",
+    "unified.entry.explain": "Testa signerade tillägg i ett separat fönster med egna data och nycklar. Arbetsytan förblir öppen.",
+    "unified.entry.failed": "Kunde inte öppna profilen. Kontrollera mappen och försök igen.",
     "unified.update.title": "Automatiska tilläggsuppdateringar",
     "unified.update.notice": "Av som standard. När butiken är aktiv kontrolleras uppdateringar var sjätte timme och ny kod från samma källa och utgivare körs utan ny bekräftelse. Behörigheter och beroenden måste vara oförändrade.",
     "unified.update.review": "Granska den nya versionen manuellt.",
@@ -3080,6 +3146,9 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.entry.open": "เปิดโปรไฟล์แยก",
+    "unified.entry.explain": "ทดสอบปลั๊กอินที่ลงนามในหน้าต่างแยกที่มีข้อมูลและคีย์ของตัวเอง พื้นที่ทำงานเดิมยังเปิดอยู่",
+    "unified.entry.failed": "เปิดโปรไฟล์ไม่ได้ โปรดตรวจสอบโฟลเดอร์แล้วลองอีกครั้ง",
     "unified.update.title": "อัปเดตปลั๊กอินอัตโนมัติ",
     "unified.update.notice": "ปิดไว้โดยค่าเริ่มต้น เมื่อเปิดตลาด ระบบจะตรวจทุกหกชั่วโมงและเรียกใช้โค้ดใหม่จากแหล่งและผู้เผยแพร่เดิมโดยไม่ขอยืนยันอีก สิทธิ์และส่วนที่ต้องใช้ต้องเหมือนเดิม",
     "unified.update.review": "โปรดตรวจสอบเวอร์ชันใหม่ด้วยตนเอง",
@@ -3220,6 +3289,9 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.entry.open": "Ayrı profil aç",
+    "unified.entry.explain": "İmzalı eklentileri kendi verileri ve anahtarları olan ayrı bir pencerede test edin. Çalışma alanı açık kalır.",
+    "unified.entry.failed": "Profil açılamadı. Klasörü kontrol edip tekrar deneyin.",
     "unified.update.title": "Otomatik eklenti güncellemeleri",
     "unified.update.notice": "Varsayılan olarak kapalı. Mağaza açıkken altı saatte bir denetler ve aynı kaynak ve yayımcıdan gelen yeni kodu tekrar onay istemeden çalıştırır. İzin ve bağımlılıklar değişmemelidir.",
     "unified.update.review": "Yeni sürümü elle inceleyin.",
@@ -3360,6 +3432,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.entry.open": "Відкрити ізольований профіль",
+    "unified.entry.explain": "Перевірте підписані плагіни в окремому вікні з власними даними та ключами. Поточна робоча область залишиться відкритою.",
+    "unified.entry.failed": "Не вдалося відкрити профіль. Перевірте теку та повторіть спробу.",
     "unified.update.title": "Автоматичне оновлення плагінів",
     "unified.update.notice": "Типово вимкнено. Коли магазин активний, кожні шість годин перевіряти й запускати новий код з того самого джерела й від того самого видавця без нового підтвердження. Дозволи та залежності мають збігатися.",
     "unified.update.review": "Перевірте нову версію вручну.",
@@ -3500,6 +3575,9 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.entry.open": "Mở hồ sơ riêng",
+    "unified.entry.explain": "Thử tiện ích có chữ ký trong cửa sổ riêng với dữ liệu và khóa riêng. Không gian làm việc hiện tại vẫn mở.",
+    "unified.entry.failed": "Không mở được hồ sơ. Kiểm tra thư mục và thử lại.",
     "unified.update.title": "Cập nhật tiện ích tự động",
     "unified.update.notice": "Mặc định tắt. Khi chợ hoạt động, kiểm tra mỗi sáu giờ và chạy mã mới từ cùng nguồn và nhà phát hành mà không hỏi lại. Quyền và phần phụ thuộc phải giữ nguyên.",
     "unified.update.review": "Hãy kiểm tra phiên bản mới theo cách thủ công.",
@@ -3640,6 +3718,9 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.entry.open": "開啟獨立測試視窗",
+    "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
+    "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
     "unified.update.title": "自動更新外掛",
     "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
     "unified.update.review": "請手動審核新版本。",
@@ -3780,6 +3861,9 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.entry.open": "開啟獨立測試視窗",
+    "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
+    "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
     "unified.update.title": "自動更新外掛",
     "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
     "unified.update.review": "請手動審核新版本。",
@@ -3920,6 +4004,9 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.entry.open": "開啟獨立測試視窗",
+    "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
+    "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
     "unified.update.title": "自動更新外掛",
     "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
     "unified.update.review": "請手動審核新版本。",
@@ -4060,6 +4147,9 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.entry.open": "開啟獨立測試視窗",
+    "unified.entry.explain": "在獨立視窗測試已簽署的外掛，資料和金鑰分開儲存。目前的工作區會保持開啟。",
+    "unified.entry.failed": "無法開啟測試視窗，請檢查設定檔目錄後再試。",
     "unified.update.title": "自動更新外掛",
     "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
     "unified.update.review": "請手動審核新版本。",

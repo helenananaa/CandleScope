@@ -25,9 +25,9 @@
 | 导出 `series-export/1` | `restricted` 包，同一 sidecar 的 `series-provider/1`，`published` 时序，单个已声明字段 | 明确声明 `redistributable`、接收插件 ID 和资产。发布者自行核对数据许可。不能转发导入、档案、任意函数或执行句柄 |
 | 导入 `series-import/1` | `restricted` 包的数据入口，精确提供包 ID、版本、导出 ID、字段、单位和市场映射 | 只能取请求与发布范围相符的值。每一条映射必须完整匹配。没有通配、单位换算、自动联网或自动安装 |
 | 产品消费 | 实时预览、同数据入口的 [P2 指标](PLUGIN_LIVE_STUDIES_zh.md)、[P5 热力图](PLUGIN_PRESENTATIONS_zh.md) 和可选的 [P7 实时扫描](PLUGIN_SCANNERS_zh.md) | 不用于回放、研究历史、回测、告警和订单。[P4 档案授权](PLUGIN_RELEASE_HISTORY_zh.md) 不会传递给导入方 |
-| 市场发布 | 现有统一包验签、安装、观察、回滚、撤销。P6 新增无权限、无命令的受限序列、指标、面板、日历、图层、菜单与共享声明 | 仍需现有平台隔离。原有无贡献包的限制保留。不能借市场取得外网、密钥、交易权限、宿主启动入口或完全信任 |
+| 市场发布 | 现有统一包验签、安装、观察、回滚、撤销。P6 支持无权限、无命令的受限序列、指标、面板、日历、图层、菜单与共享声明。[P13](PLUGIN_MARKET_UPDATES_zh.md) 增加独立审核的精确权限范围 | 仍需现有平台隔离。原有无贡献包的限制保留。共享本身不授予外网、密钥、交易权限、宿主启动入口或完全信任 |
 | P7 的 `scanner/1` | 已符合上述准入要求的受限包可以声明扫描器。导入方只能声明 `live` | `node-module` 不能通过市场安装。独立 TypeScript 演示另走[本机授权预览](PLUGIN_LOCAL_PUBLISHERS_zh.md) |
-| 有密钥的来源 | 可按[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)单独批准一个具备受控网关的来源 | P6 共享不产生新网关主体。请求只消耗原来源的配额，源凭据变更使共享失效。市场本身不为此授予联网权限 |
+| 有密钥的来源 | 可按[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)或 P13 市场审核单独批准具备受控网关的来源 | 共享不产生新网关主体。请求只消耗原来源的配额，源凭据变更使共享失效。市场授权与本机来源不共用凭据 |
 | 兼容 | `hostApiVersion: 2` 新增可选贡献，现有清单和强制依赖保持原义。旧宿主拒绝未知类型 | 继续保留旧用户数据。无新安装体系，不复活 Pyne 或旧版执行入口 |
 
 完整字段和最小清单见 [SDK 契约](../packages/candlescope-plugin-sdk/docs/services.md)。接收者可只依赖服务。不要把同一提供者同时列入 `dependencies`。所有匹配版本的可选服务边和普通依赖一起做[环路检查](../packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/unified/planning.py)。普通依赖仍需完整且精确匹配，本机独立发布者不能冒充这类依赖。

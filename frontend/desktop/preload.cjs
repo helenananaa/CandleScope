@@ -21,6 +21,7 @@ const channels = {
   controlFile: "candlescope:control:file",
   controlCaptureGuard: "candlescope:control:capture-guard",
   managementSession: "candlescope:desktop:management-session",
+  openPublisherPreview: "candlescope:desktop:open-publisher-preview",
   practiceDecision: "candlescope:desktop:practice-decision",
   extensionDiagnostics: "candlescope:desktop:extension-diagnostics",
   openAppPage: "candlescope:desktop:open-app-page",
@@ -97,6 +98,11 @@ contextBridge.exposeInMainWorld("candlescopeDesktop", Object.freeze({
   downloadReplayPortfolio: (runId) => ipcRenderer.invoke(channels.replayPortfolioDownload, runId),
   getBootstrap: () => ipcRenderer.invoke(channels.bootstrap),
   getPluginManagementSession: () => ipcRenderer.sendSync(channels.managementSession),
+  ...(endpoint.canOpenPublisherPreview === true ? {
+    openPublisherPreview: () => navigator.userActivation?.isActive
+      ? ipcRenderer.invoke(channels.openPublisherPreview) : Promise.resolve(false),
+  } : {}),
+  publisherPreview: endpoint.publisherPreview === true,
   confirmPractice: (reference) => ipcRenderer.invoke(channels.practiceDecision, reference),
   getExtensionDiagnostics: () => ipcRenderer.invoke(channels.extensionDiagnostics),
   openAppPage: (url) => ipcRenderer.invoke(channels.openAppPage, url),

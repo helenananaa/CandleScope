@@ -21,7 +21,7 @@ def page(data, checkpoint="s1", cursor=None):
     return {"observations": data, "checkpoint": checkpoint, "nextCursor": cursor}
 
 
-async def setup(invoke):
+async def paged_runtime(invoke):
     host = live_runtime(invoke)
     item = next(iter(host._items.values()))
     item.configuration["paging"] = dict(pageSize=2, maxPages=3, lookbackMs=86400000, incremental=True)
@@ -78,7 +78,7 @@ async def test_live_delta_refresh_is_atomic_and_deduplicated():
         received.append(dict(payload))
         return replies.pop(0)
 
-    host, body = await setup(invoke)
+    host, body = await paged_runtime(invoke)
     a, b = await asyncio.gather(host.query(body), host.query(body))
     assert a == b and len(received) == 2
     assert [r["values"]["count"] for r in a["result"]["observations"]] == [0, None, 5]
@@ -108,7 +108,7 @@ async def test_reject_partial_and_incoherent_windows(bad):
     async def invoke(_, payload):
         return responses.pop(0)
 
-    host, body = await setup(invoke)
+    host, body = await paged_runtime(invoke)
     with pytest.raises(ExtensionError, match="INVALID_DATA"):
         await host.query({**body, "range": {"startMs": 1, "endMs": 10}})
     assert not host._cache and not host._baselines and not host._running
@@ -120,7 +120,7 @@ async def test_range_and_page_budget_are_bounded():
         calls.append(payload)
         return page([row(4)], cursor=str(len(calls)))
 
-    host, body = await setup(invoke)
+    host, body = await paged_runtime(invoke)
     for interval in ((True, 2), (1, 86400002), (2, 1), (-1, 1), (10**14, 10**14)):
         with pytest.raises(ExtensionError, match="INVALID_RANGE"):
             await host.query({**body, "range": dict(zip(("startMs", "endMs"), interval))})
@@ -138,7 +138,7 @@ async def test_removal_on_second_page_cancels_all_waiters_and_discards_previous_
             await asyncio.Event().wait()
         return page([row(payload["startMs"])], cursor="next")
 
-    host, body = await setup(invoke)
+    host, body = await paged_runtime(invoke)
     readers = [asyncio.create_task(host.query(body)) for _ in range(3)]
     await asyncio.wait_for(blocked.wait(), 3)
     await host.remove(body["pluginId"])

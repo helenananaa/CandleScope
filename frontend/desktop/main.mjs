@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { downloadReplayPortfolio } from "./replay-portfolio-download.mjs";
 import { resolvePythonCommand } from "./python-runtime.mjs";
 import { resolvePineChartTransport } from "./runtime-config.mjs";
-import { configurePublisherPreview } from "./publisher-preview.mjs";
+import { configurePublisherPreview, canOpenPreview, openPreview } from "./publisher-preview.mjs";
 import { practiceDecision } from "./practice-confirmation.mjs";
 import { isTrustedAppUrl } from "./app-origin.mjs";
 import { startProfileAssetServer } from "./profile-origin.mjs";
@@ -312,12 +312,25 @@ async function boot() {
       return updates.command(action, version);
     });
   }
+  const previewAvailable = sender => supervisor && windowIdForSender(sender) === "main-window"
+    && canOpenPreview({ packaged: app.isPackaged, env: process.env, preview: publisherPreview });
+  let lastPreview = -Infinity;
+  trustedIpc.handle(DESKTOP_IPC.openPublisherPreview, async (event, ...args) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (args.length || !owner?.isVisible() || !owner.isFocused() || !previewAvailable(event.sender)
+        || performance.now() - lastPreview < 3000) return false;
+    lastPreview = performance.now();
+    try {
+      return await openPreview(process.execPath, app.getPath("userData"), process.env);
+    } catch { return false; }
+  });
   trustedIpc.on(DESKTOP_IPC.backendEndpoint, (event) => {
     event.returnValue = {
       port: backendPort, windowId: windowIdForSender(event.sender), controlScopes: workflowScopes, pineChartTransport,
       backendStatus: currentBackendStatus(),
       installedUpdater: Boolean(updates) && windowIdForSender(event.sender) === "main-window",
       installedVersion: updateConfig?.current,
+      canOpenPublisherPreview: Boolean(previewAvailable(event.sender)), publisherPreview,
     };
   });
   trustedIpc.handle(DESKTOP_IPC.backendStatusGet, () => currentBackendStatus());
