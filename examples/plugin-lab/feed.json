@@ -1,0 +1,58 @@
+{
+  "schema": "candlescope.plugin-lab/1",
+  "nowMs": 1704103200000,
+  "steps": [
+    {
+      "op": "stream",
+      "exchange": "lab-feed",
+      "symbol": "BTCUSDT",
+      "interval": "1m",
+      "url": "wss://feed.example.com/v1/public",
+      "frames": [
+        {
+          "symbol": "BTCUSDT",
+          "openMs": 1704067200000,
+          "timeMs": 1704067200001,
+          "o": 100,
+          "h": 101,
+          "l": 99,
+          "c": 101,
+          "v": 1,
+          "sequence": 1,
+          "final": false
+        },
+        {
+          "symbol": "BTCUSDT",
+          "openMs": 1704067200000,
+          "timeMs": 1704067200002,
+          "o": 100,
+          "h": 102,
+          "l": 99,
+          "c": 102,
+          "v": 2,
+          "sequence": 2,
+          "final": false
+        },
+        {
+          "symbol": "BTCUSDT",
+          "openMs": 1704067200000,
+          "timeMs": 1704067259999,
+          "o": 100,
+          "h": 103,
+          "l": 99,
+          "c": 103,
+          "v": 3,
+          "sequence": 3,
+          "final": true
+        }
+      ],
+      "count": 3,
+      "expect": {
+        "/events/0/close": 101,
+        "/events/1/finality": "forming",
+        "/events/2/finality": "final",
+        "/events/2/close": 103
+      }
+    }
+  ]
+}

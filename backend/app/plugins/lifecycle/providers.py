@@ -180,7 +180,8 @@ class UnifiedProviders:
             invoke=self._invoke, instance=self._instance, registry_source="unified"
         )
         self.extensions = ExtensionRuntime(
-            self._invoke, self._current_extension, runtime.store.snapshot, self._dependency_current
+            self._invoke, self._current_extension, runtime.store.snapshot, self._dependency_current,
+            data_clock=getattr(runtime, "series_clock", None),
         )
         self.registered: set[str] = set()
         # Removals that outlived the grace; they end once the entries stop.

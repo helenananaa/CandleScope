@@ -35,12 +35,16 @@ class _Read:
 
 
 class ExtensionRuntime:
-    def __init__(self, invoke, current, snapshot, dependency_current=None):
+    def __init__(self, invoke, current, snapshot, dependency_current=None, *, data_clock=None):
         self._invoke = invoke
         self._current = current
         self._snapshot = snapshot
         self._items = {}
         self._dependency_current = dependency_current
+        # Only publication cutoffs and data cache lifetimes are replayable.
+        # Capability expiry, concurrency limits and cancellation keep real time.
+        self._now_ms = data_clock.now_ms if data_clock else lambda: time.time_ns() // 1_000_000
+        self._seconds = data_clock.seconds if data_clock else time.monotonic
         self._signals: dict[tuple[str, str], Signal] = {}
         self._live: dict[str, Signal] = {}
         self._pins: dict[str, Signal] = {}
@@ -315,7 +319,7 @@ class ExtensionRuntime:
         key = (item.plugin_id, item.id, item.instance, epoch, asset)
         page = None
         if "paging" in config:
-            cutoff = time.time_ns() // 1_000_000
+            cutoff = self._now_ms()
             start, end = paging.bounds(config["paging"], requested, cutoff)
             if requested is not None:
                 key += (start, end)
@@ -323,7 +327,7 @@ class ExtensionRuntime:
         cached = self._cache.get(key)
         if cached is not None:
             expires, result = cached
-            if time.monotonic() < expires:
+            if self._seconds() < expires:
                 self._cache.move_to_end(key)
                 return result
             del self._cache[key]
@@ -340,7 +344,7 @@ class ExtensionRuntime:
             cached = self._cache.get(key)
             if cached is not None:
                 return cached[1]
-            now = time.time_ns() // 1_000_000
+            now = self._now_ms()
             if isinstance(reply, paging.PageSet):
                 result = {"asset": asset, "observedAtMs": now, "observations": reply.observations,
                           "paging": {"pages": reply.pages, "incremental": reply.incremental,
@@ -353,7 +357,7 @@ class ExtensionRuntime:
             else:
                 rows = observations(reply, config, now)
                 result = {"asset": asset, "observedAtMs": now, "observations": rows}
-            self._cache[key] = (time.monotonic() + config["cacheTtlSeconds"], result)
+            self._cache[key] = (self._seconds() + config["cacheTtlSeconds"], result)
             while len(self._cache) > MAX_CACHE_ENTRIES:
                 self._cache.popitem(last=False)
             return result

@@ -1,4 +1,4 @@
-"""Sign and verify plugin releases or review candidates in an isolated store, without execution."""
+"""Build and inspect plugin packages. Only the explicit lab command runs restricted examples."""
 
 from __future__ import annotations
 
@@ -38,6 +38,10 @@ def main(argv=None) -> int:
     plugin_signing.register_commands(commands)
     plugin_author.register_commands(commands)
     plugin_market.register_commands(commands)
+    lab = commands.add_parser("lab", help="exercise a restricted author project against offline fixtures")
+    lab.add_argument("source", type=Path)
+    lab.add_argument("--scenario", type=Path, required=True)
+    lab.add_argument("--watch", action="store_true", help="retest saves, r to replay last pass, q to stop")
     verify = commands.add_parser(
         "verify",
         help="require a trusted offline package, never accept development mode",
@@ -73,6 +77,9 @@ def main(argv=None) -> int:
             )
     args = parser.parse_args(argv)
     try:
+        if args.command == "lab":
+            from scripts.plugin_lab import run
+            return run(args.source, args.scenario, watch=args.watch)
         if args.command in plugin_author.COMMANDS:
             result = plugin_author.run_command(args)
         elif args.command in plugin_market.COMMANDS:

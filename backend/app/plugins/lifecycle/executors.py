@@ -22,7 +22,7 @@ from app.plugins.security.sandbox import (
     sandbox_profile_name,
 )
 
-from . import restricted_node
+from . import restricted_node, restricted_python
 from .script_bundle import SCRIPT_BUNDLES
 from .store import LifecycleError
 
@@ -235,6 +235,7 @@ class SidecarEntry:
         entry, root = context.entry, context.root
         path = root / entry.path
         self.node_copy = None
+        self.python_copy = None
         isolated_node = context.trust == "restricted" and entry.runtime == "node-module"
         if isolated_node:
             # Grant RX only on a private copy, never on a system Node install.
@@ -275,11 +276,15 @@ class SidecarEntry:
                     binary.mkdir()
                     self.node_copy = executable = binary / "node.exe"
                     launch = launch / "control"
+                elif entry.runtime == "python-module" and sys.platform == "win32":
+                    restricted_python.verify_host(executable)
+                    self.python_copy = executable = launch / "bin" / "python.exe"
+                    launch = launch / "control"
                 policy = restricted_policy(context, executable, launch)
             except BaseException:
                 scratch.cleanup()
                 raise
-            if isolated_node:
+            if isolated_node or self.python_copy:
                 context.track(lambda: restricted_node.cleanup(scratch))
             else:
                 context.track(scratch.cleanup)
@@ -337,6 +342,8 @@ class SidecarEntry:
     async def start(self):
         if self.node_copy:
             await restricted_node.provision(self.node_copy)
+        if self.python_copy:
+            await restricted_python.provision(self.python_copy)
         identity = {
             **self.context.identity.to_wire(),
             "entryId": self.context.entry_id,
@@ -458,8 +465,8 @@ class SidecarEntry:
                 generation=shutdown_generation,
                 timeout=budget(),
             )
-            if self.node_copy and transport.process and budget() > 0:
-                # Let the launcher reap Node before the host unmaps its copy.
+            if (self.node_copy or self.python_copy) and transport.process and budget() > 0:
+                # Let the launcher reap the child before removing its runtime.
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(min(0.5, budget())):
                         await transport.process.wait()
@@ -488,11 +495,9 @@ def restricted_policy(context, executable, launch_directory):
             "restricted sidecar requires a qualified isolated runtime; unavailable"
         )
     if context.entry.runtime == "python-module":
-        extras = (
-            (Path(sys.base_prefix), Path(sys.prefix))
-            if sys.prefix != sys.base_prefix
-            else (Path(sys.base_prefix),)
-        )
+        if launch_directory.name != "control" or executable != launch_directory.parent / "bin" / "python.exe":
+            raise LifecycleError("unverified isolated Python runtime")
+        extras = (executable.parent,)
     elif context.entry.runtime == "node-module":
         # Only accept the specific sibling directory created by SidecarEntry.
         if launch_directory.name != "control" or executable != launch_directory.parent / "bin" / "node.exe":

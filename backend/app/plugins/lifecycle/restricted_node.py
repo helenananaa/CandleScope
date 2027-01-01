@@ -104,7 +104,7 @@ async def provision(destination: Path) -> None:
 
 async def cleanup(directory) -> None:
     # When the AppContainer launcher is terminated, Windows can keep the
-    # child's image mapped briefly after the job closes. Retain ownership
+    # child's image (Node or CPython) mapped briefly after the job closes. Retain ownership
     # until the exact disposable directory is gone, or report a real failure.
     for attempt in range(7):
         try:

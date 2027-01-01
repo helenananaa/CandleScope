@@ -65,12 +65,14 @@ class UnifiedRuntime:
         executables=None,
         execution_timeout=10,
         practice_key=None,
+        series_clock=None,
     ):
         if not 0 < execution_timeout <= 10:
             raise ValueError(
                 "execution timeout must be positive and at most 10 seconds"
             )
         self.execution_timeout = execution_timeout
+        self.series_clock = series_clock
         self.app, self.store, self.safe_mode = app, store, bool(safe_mode)
         self.practice = None
         if practice_key and not safe_mode and getattr(store, "local_publishers", None):

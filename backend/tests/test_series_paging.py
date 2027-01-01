@@ -31,6 +31,8 @@ async def setup(invoke):
 
 async def test_signed_sample_pages_backfill_and_incremental_refresh(tmp_path):
     async with owner(tmp_path, "paged-activity") as runtime:
+        # The two reads can straddle UTC midnight or a scheduled release.
+        runtime.providers.extensions._now_ms = lambda: 1_704_103_200_000
         await runtime.reconcile()
         assert not runtime.errors, runtime.errors
         host = runtime.providers.extensions
@@ -43,7 +45,7 @@ async def test_signed_sample_pages_backfill_and_incremental_refresh(tmp_path):
         refresh = (await host.query(body))["result"]
         assert refresh["paging"]["incremental"] and refresh["paging"]["pages"] == 1
         assert refresh["observations"] == data["observations"]
-        stamp = 20000 * 86400000
+        stamp = 19000 * 86400000
         window = (await host.query({**body, "range": {"startMs": stamp, "endMs": stamp + 8*86400000}}))["result"]
         assert [r["eventTimeMs"] for r in window["observations"]] == [stamp+i*86400000 for i in range(9)]
         assert window["paging"]["pages"] == 2 and not window["paging"]["incremental"]

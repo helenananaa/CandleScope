@@ -1,0 +1,67 @@
+{
+  "schema": "candlescope.plugin-lab/1",
+  "nowMs": 1704103200000,
+  "steps": [
+    {
+      "op": "read",
+      "id": "social",
+      "input": {
+        "market": {
+          "exchange": "binance",
+          "marketType": "spot",
+          "symbol": "BTCUSDT"
+        }
+      },
+      "expect": {
+        "/observations/#": 1,
+        "/observations/0/values/mentions": 0
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 3600000
+    },
+    {
+      "op": "read",
+      "id": "social",
+      "input": {
+        "market": {
+          "exchange": "binance",
+          "marketType": "spot",
+          "symbol": "BTCUSDT"
+        }
+      },
+      "error": "RATE_LIMITED"
+    }
+  ],
+  "mockCredentials": true,
+  "http": [
+    {
+      "url": "https://signals.example.com/daily?asset=bitcoin",
+      "status": 200,
+      "body": {
+        "days": [
+          {
+            "periodEnd": 1704067200000,
+            "published": 1704067205000,
+            "revision": 1,
+            "posts": 0,
+            "index": null
+          },
+          {
+            "periodEnd": 1704067200000,
+            "published": 1704110400000,
+            "revision": 2,
+            "posts": 4,
+            "index": 12
+          }
+        ]
+      }
+    },
+    {
+      "url": "https://signals.example.com/daily?asset=bitcoin",
+      "status": 429,
+      "body": {}
+    }
+  ]
+}

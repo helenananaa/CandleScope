@@ -1,0 +1,58 @@
+{
+  "schema": "candlescope.plugin-lab/1",
+  "nowMs": 1704103200000,
+  "steps": [
+    {
+      "op": "read",
+      "id": "activity",
+      "input": {
+        "market": {
+          "exchange": "binance",
+          "marketType": "spot",
+          "symbol": "BTCUSDT"
+        }
+      },
+      "expect": {
+        "/paging/pages": 5,
+        "/paging/incremental": false,
+        "/observations/#": 30
+      }
+    },
+    {
+      "op": "advance",
+      "ms": 86400000
+    },
+    {
+      "op": "read",
+      "id": "activity",
+      "input": {
+        "market": {
+          "exchange": "binance",
+          "marketType": "spot",
+          "symbol": "BTCUSDT"
+        }
+      },
+      "expect": {
+        "/paging/pages": 1,
+        "/paging/incremental": true,
+        "/observations/29/eventTimeMs": 1704153600000
+      }
+    },
+    {
+      "op": "read",
+      "id": "activity",
+      "input": {
+        "market": {
+          "exchange": "binance",
+          "marketType": "spot",
+          "symbol": "BTCUSDT"
+        },
+        "range": {
+          "startMs": 1701302400000,
+          "endMs": 1704067200000
+        }
+      },
+      "error": "INVALID_RANGE"
+    }
+  ]
+}
