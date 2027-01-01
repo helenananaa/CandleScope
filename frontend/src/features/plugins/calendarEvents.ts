@@ -97,7 +97,13 @@ export function calendarReader(read: Reader = readCalendar) {
     try {
       const page = await read(input, signal);
       if (signal.aborted) return;
-      job.result = { ...input, page };
+      // A job belongs to one immutable archive and approval. A newer clock
+      // with the very same revisions only changes the "as of" timestamp.
+      const previous = job.result?.page?.events;
+      const unchanged = previous && previous.length === page.events.length && page.events.every((event, i) =>
+        event.eventId === previous[i]?.eventId && event.revision === previous[i]?.revision
+          && event.displayTimeMs === previous[i]?.displayTimeMs);
+      job.result = { ...input, page: unchanged ? { ...page, events: previous } : page };
       job.retries = 0;
       if (job.latest.clock?.cursorMs !== input.clock?.cursorMs) defer(job, 100);
     } catch (cause) {
@@ -106,6 +112,8 @@ export function calendarReader(read: Reader = readCalendar) {
       job.result = { ...input, error };
       if (["TIMEOUT", "SERVICE_UNAVAILABLE", "BUSY", "REPLAY_CHANGED"].includes(error) && job.retries < 2)
         defer(job, 350 * ++job.retries);
+      else if (error === "NO_COVERAGE" && job.latest.clock?.cursorMs !== input.clock?.cursorMs)
+        defer(job, 100);
     } finally {
       job.running = false;
     }
@@ -129,7 +137,10 @@ export function calendarReader(read: Reader = readCalendar) {
       if (job) {
         const moved = job.latest.clock?.cursorMs !== next.clock?.cursorMs;
         job.latest = next;
-        if (moved && !job.running && !job.timer) defer(job, 100);
+        // A moving cursor can enter a ledger. It must not continually retry
+        // a rejected grant or a failed service after its retry budget runs out.
+        if (moved && !job.running && !job.timer && (!job.result?.error || job.result.error === "NO_COVERAGE"))
+          defer(job, 100);
       } else {
         const fresh = { latest: next, controller: new AbortController(), running: false, retries: 0 };
         jobs.set(key, fresh);
@@ -139,6 +150,16 @@ export function calendarReader(read: Reader = readCalendar) {
   }
   return {
     update, dispose: () => update([]),
+    retry(key: string) {
+      const job = jobs.get(key);
+      if (!job?.result?.error || job.running) return;
+      clearTimeout(job.timer);
+      job.timer = undefined;
+      job.retries = 0;
+      delete job.result;
+      publish();
+      void pump(job);
+    },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     snapshot: () => snapshot,
   };
@@ -150,7 +171,7 @@ export function useCalendarPages(scope: string, active: CalendarRequest[]) {
   useEffect(() => () => owner.dispose(), [owner]);
   useEffect(() => owner.update(active), [owner, active]);
   // A render can precede effect cleanup. Never show a future frame, even for one paint.
-  return useMemo(() => {
+  const visible = useMemo(() => {
     const current = new Map<string, Result>();
     for (const input of active) {
       const key = sourceKey(input.source), page = pages.get(key);
@@ -158,4 +179,5 @@ export function useCalendarPages(scope: string, active: CalendarRequest[]) {
     }
     return current;
   }, [active, pages]);
+  return { pages: visible, retry: owner.retry };
 }

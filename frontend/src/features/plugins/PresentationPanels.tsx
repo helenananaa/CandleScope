@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../../components/icons/Icon.js";
 import { Button, Checkbox, ControlButton, IconButton, Menu } from "../../components/ui/index.js";
 import { getNumberLocale, t } from "../../i18n/index.js";
@@ -45,15 +45,20 @@ export function ViewMenu({ views, active, toggle }: {
 const stamp = (ms: number, seconds = false) =>
   new Date(ms).toISOString().replace("T", " ").slice(0, seconds ? 19 : 16) + " UTC";
 
-export function PresentationPanel({ view, close, children }: {
-  view: Presentation; close(): void; children: ReactNode;
+type EventFocus = { eventId: string } | null;
+
+export function PresentationPanel({ view, close, children, focus = null }: {
+  view: Presentation; close(): void; children: ReactNode; focus?: EventFocus;
 }) {
-  const [folded, setFolded] = useState(false);
+  // An explicit click on a marker also expands a folded calendar, even
+  // when the user is returning to the same event after scrolling away.
+  const [fold, setFold] = useState<{ focus: EventFocus } | null>(null);
+  const folded = fold?.focus === focus;
   return <section className="ext-panel" aria-label={view.title} data-ext-panel={view.pluginId + ":" + view.id}>
     <header>
       <IconButton label={t(folded ? "pane.expand" : "rail.collapse") + " · " + view.title} size="sm"
         icon={<Icon name={folded ? "chevron-right" : "chevron-down"} size={15} />}
-        aria-expanded={!folded} onClick={() => setFolded(v => !v)} />
+        aria-expanded={!folded} onClick={() => setFold(folded ? null : { focus })} />
       <div><strong><bdi>{view.title}</bdi></strong><small dir="ltr">{view.pluginId}</small></div>
       <IconButton size="sm" label={t("common.close") + " · " + view.title}
         icon={<Icon name="close" size={15} />} onClick={close} />
@@ -62,13 +67,13 @@ export function PresentationPanel({ view, close, children }: {
   </section>;
 }
 
-function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: boolean; format: Intl.NumberFormat }) {
+function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: EventFocus; format: Intl.NumberFormat }) {
   const row = useRef<HTMLLIElement>(null);
   useEffect(() => { if (focus) row.current?.scrollIntoView({ block: "nearest" }); }, [focus]);
   const withdrawn = event.status === "withdrawn";
   const actual = event.value === null ? "—" : format.format(event.value) + " " + event.unit;
   const anchor = stamp(event.eventTimeMs);
-  return <li ref={row} data-ext-event={event.eventId} data-revision={event.revision} data-selected={focus}
+  return <li ref={row} data-ext-event={event.eventId} data-revision={event.revision} data-selected={!!focus}
     aria-current={focus ? "true" : undefined}>
     <div className="ext-event-title">
       <span title={event.evidenceId}><bdi>{event.title}</bdi></span>
@@ -85,21 +90,23 @@ function EventRow({ event, focus, format }: { event: ReleaseEvent; focus: boolea
   </li>;
 }
 
-export function CalendarList({ page, focusId }: { page: CalendarPage; focusId: string | null }) {
+export function CalendarList({ page, focus }: { page: CalendarPage; focus: EventFocus }) {
   const locale = useLocale();
-  const format = new Intl.NumberFormat(getNumberLocale(locale), { maximumFractionDigits: 8 });
+  const rows = useMemo(() => {
+    const format = new Intl.NumberFormat(getNumberLocale(locale), { maximumFractionDigits: 8 });
+    return page.events.map(event => <EventRow key={event.eventId} event={event} format={format}
+      focus={event.eventId === focus?.eventId ? focus : null} />);
+  }, [locale, page.events, focus]);
   return <>
     <p className="ext-view-note">{t("unified.views.asOf", { time: stamp(page.asOfMs, true) })}</p>
-    {page.events.length ? <ol className="ext-event-list">
-      {page.events.map(event => <EventRow key={event.eventId} event={event} format={format}
-        focus={event.eventId === focusId} />)}
-    </ol> : <p className="ext-view-note">{t("unified.series.empty")}</p>}
+    {rows.length ? <ol className="ext-event-list">{rows}</ol>
+      : <p className="ext-view-note">{t("unified.series.empty")}</p>}
   </>;
 }
 
 const empty: HeatSnapshot = { cells: new Map(), busy: false, following: false };
 
-export function Heatmap({ view, start }: { view: HeatPanel; start: boolean }) {
+export const Heatmap = memo(function Heatmap({ view, start }: { view: HeatPanel; start: boolean }) {
   const locale = useLocale();
   // The owner keys this component by the exact immutable view, instance and
   // credential revision. Unrelated catalog updates must not restart a batch.
@@ -133,11 +140,12 @@ export function Heatmap({ view, start }: { view: HeatPanel; start: boolean }) {
           const detail = !cell ? t("indicator.status.loading") : "error" in cell ? describe(cell.error)
             : cell.state === "value" && cell.eventTimeMs !== null ? stamp(cell.eventTimeMs, true)
             : cell.state === "expired" ? t("common.state.expired") : t("unified.series.empty");
-          return <li key={asset} title={asset + " · " + detail} data-ext-asset={asset} data-tone={tone}
+          const failed = cell && "error" in cell;
+          return <li key={asset} title={asset + " · " + detail} data-ext-asset={asset} data-tone={failed ? "error" : tone}
             style={{ backgroundColor: tone === "up" || tone === "down"
               ? "color-mix(in srgb, var(--ext-tile) " + intensity + "%, var(--surface-1))" : undefined }}>
             <bdi>{asset}</bdi>
-            <strong dir="ltr">{!cell ? "…" : n === null ? "—" : format.format(n) + (view.unit === "%" ? "%" : " " + view.unit)}</strong>
+            <strong dir="ltr">{!cell ? "…" : failed ? "!" : n === null ? "—" : format.format(n) + (view.unit === "%" ? "%" : " " + view.unit)}</strong>
             {n === null && <span className="ext-visually-hidden">{detail}</span>}
           </li>;
         })}
@@ -147,4 +155,4 @@ export function Heatmap({ view, start }: { view: HeatPanel; start: boolean }) {
       onChange={event => watcher.current?.follow(event.target.checked)} />
     <small>{t("unified.views.quota")}</small>
   </div>;
-}
+});

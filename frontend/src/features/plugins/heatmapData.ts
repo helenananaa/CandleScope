@@ -32,6 +32,7 @@ export const readHeatCell: Reader = async (panel, asset, signal) => {
 };
 
 type Waiting = { start(): void; abort(): void };
+const SOURCE_FAILURES = new Set(["RATE_LIMITED", "AUTH_REFUSED", "CREDENTIAL_MISSING", "ACTIVATION_CHANGED"]);
 
 /** Three requests per renderer across charts. Two workers per panel leave room
  * for another panel; the backend still owns cross-window quotas and deduplication. */
@@ -66,12 +67,25 @@ export function createHeatPool(read: Reader = readHeatCell) {
   }
   return async (panel: HeatPanel, signal: AbortSignal, publish: (result: CellResult) => void) => {
     let index = 0;
+    const stopped = new AbortController();
+    const batch = AbortSignal.any([signal, stopped.signal]);
+    const received = new Set<string>();
     async function worker() {
-      while (!signal.aborted && index < panel.assets.length) {
+      while (!batch.aborted && index < panel.assets.length) {
         const asset = panel.assets[index++];
         if (asset === undefined) return;
-        const value = await one(panel, asset, signal);
-        if (value && !signal.aborted) publish(value);
+        const value = await one(panel, asset, batch);
+        if (!value || batch.aborted) return;
+        received.add(asset);
+        publish(value);
+        if ("error" in value && SOURCE_FAILURES.has(value.error)) {
+          // Stop only this panel's requests. The host may have other waiters on the same source.
+          stopped.abort();
+          for (const pending of panel.assets) {
+            if (!signal.aborted && !received.has(pending)) publish({ asset: pending, error: value.error });
+          }
+          return;
+        }
       }
     }
     await Promise.all([worker(), worker()]);

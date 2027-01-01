@@ -41,6 +41,7 @@ export async function checkPresentations(host: { sessionToken: string; csrfToken
   };
   let markers: ReturnType<typeof useChartPresentations>["markerSource"] = null;
   const drawing = () => markers?.getSnapshot().markers ?? [];
+  const activate = (id: string) => markers?.activate?.(id);
   function Workspace({ cursor }: { cursor: number | "live" | "hidden" }) {
     const store = useMemo(() => {
       const value = new SeriesWindowStore({ intervalSeconds: 60, seriesKey: market.symbol });
@@ -117,6 +118,13 @@ export async function checkPresentations(host: { sessionToken: string; csrfToken
     await until(() => drawing().length === 1, "Correction moved the historical anchor");
     if (find('[data-ext-event="claims"]')?.dataset.revision !== "2" || !row()?.innerText.includes("54"))
       throw Error("Missing withdrawal or correction");
+    const marker = drawing()[0]!;
+    for (const action of ["last-child", "first-child"]) {
+      panel()!.querySelector<HTMLButtonElement>("header button:" + action)!.click();
+      await until(() => !row()?.offsetHeight, "Calendar did not close or fold");
+      if (!activate(marker.id)) throw Error("Marker did not open its calendar");
+      await until(() => row()?.dataset.selected === "true" && !!row()?.offsetHeight, "Event was not revealed");
+    }
     const heat = performance.now();
     await toggle("Market heatmap");
     await until(() => !!find('[data-ext-asset="ADA"][data-tone="flat"]')

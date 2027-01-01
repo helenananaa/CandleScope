@@ -12,7 +12,7 @@ arbitrary CSS, callback, remote image or new capability is accepted.
 | --- | --- | --- |
 | `event-source/1` | JSON `data` | `title`, `bindings` using the exact market and asset vocabulary of [series](live-studies.md) |
 | `chart-layer/1` | Same as its event source | `title`, `source`, shape (`circle`, `square`, `arrowUp`, `arrowDown`), position (`aboveBar` or `belowBar`), `color` (#rrggbb), `text` (`title` or `value`) |
-| `panel/1` | Same as its source | `title`, `source`, `view` of `events` for that calendar, or `heatmap` for a published series. A heatmap also requires `field`, `maxAgeMs` (1 to 366 days in milliseconds), a positive symmetric `scale` and distinct `assets` (up to 24) |
+| `panel/1` | Same as its source | `title`, `source`, `view` of `events` for that calendar, or `heatmap` for a published series. A heatmap also requires `field`, `maxAgeMs` (1 millisecond to 366 days), a positive symmetric `scale` and distinct `assets` (up to 24) |
 | `menu-item/1` | Same as its target | `title`, `target` (panel or layer id), `slot: "chart.extensions"`. Give each visual target exactly one menu item |
 
 A data-only package needs no interpreter. A heatmap references an ordinary
@@ -20,6 +20,14 @@ A data-only package needs no interpreter. A heatmap references an ordinary
 It can only read the selected field of explicitly bound assets. Existing network,
 credential, activation and TTL checks still apply. Opening a live heatmap can
 spend vendor quota. It must never fetch during replay.
+
+Each heatmap reads up to two cells concurrently. A renderer runs at most three
+cell requests across all panels, with up to 48 queued. A quota or authorization
+failure ends that panel's batch and preserves its successful cells. Expired and
+missing readings remain distinct from transport errors. The refresh timer starts
+only on user request, waits at least the cache TTL after each completed batch
+and stops after three consecutive transient failures. A restored panel awaits
+an explicit refresh.
 
 ## Public event archive
 

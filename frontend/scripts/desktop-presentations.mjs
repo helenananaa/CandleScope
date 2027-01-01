@@ -3,6 +3,30 @@ import assert from "node:assert/strict";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 
+/** Locate the sample's solid gold squares on the actual chart, independent of
+ * zoom, price range and display scale. Ignore the thinner glyphs in labels. */
+function sampleFlags(element) {
+  const found = [];
+  for (const canvas of element.querySelectorAll("canvas")) {
+    const { width, height } = canvas;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 120 || rect.height < 80) continue;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) continue;
+    const { data } = ctx.getImageData(0, 0, width, height);
+    const gold = i => data[i] === 240 && data[i + 1] === 180 && data[i + 2] === 90 && data[i + 3] === 255;
+    const d = Math.max(2, Math.round(1.5 * width / rect.width));
+    for (let y = d; y < height - d; y++) for (let x = d; x < width - d; x++) {
+      const i = (y * width + x) * 4;
+      if (!gold(i) || !gold(i - d * 4) || !gold(i + d * 4)
+        || !gold(i - d * width * 4) || !gold(i + d * width * 4)) continue;
+      const px = rect.x + (x + 0.5) * rect.width / width, py = rect.y + (y + 0.5) * rect.height / height;
+      if (!found.some(p => Math.abs(px - p.x) < 14 && Math.abs(py - p.y) < 14)) found.push({ x: px, y: py });
+    }
+  }
+  return found.sort((a, b) => a.x - b.x);
+}
+
 export async function exercisePresentations({
   output, report, testAuthors, launch, stage, authorize, running, installed,
   cli, generate, close, step, pass, importLibrary,
@@ -103,7 +127,11 @@ export async function exercisePresentations({
   await latest();
   assert.deepEqual(traffic, { cells: 12, archive: 1 });
   await capture(map(), "heatmap");
-  await capture(page.locator(".ext-panel-dock").first(), "coexist");
+  const dock = page.locator(".ext-panel-dock").first();
+  const dockSize = await dock.evaluate(node => ({ height: node.clientHeight, content: node.scrollHeight }));
+  if (dockSize.height >= 620) assert.ok(dockSize.content <= dockSize.height + 1, "Unexpected outer dock overflow");
+  await dock.evaluate(node => { node.scrollTop = 0; });
+  await capture(dock, "coexist");
   pass();
 
   step("close one panel and preserve the other, reuse the event read");
@@ -145,12 +173,33 @@ export async function exercisePresentations({
   await toggle("Release flags");
   const chart = page.getByTestId("strategy-research-imported-chart");
   await chart.locator("canvas").first().waitFor();
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await painted();
+  await closePanel(events());
+  await events().waitFor({ state: "hidden" });
+  const bounds = await chart.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width * 0.82, bounds.y + bounds.height * 0.72);
+  await page.mouse.wheel(0, 120);
+  await painted();
+  await page.mouse.move(2, 2);
+  await painted();
+  const flags = await chart.evaluate(sampleFlags);
+  report.drawn = flags.length;
+  await capture(chart, "markers");
+  assert.equal(flags.length, 5, "Expected one square per published event and no withdrawn event");
+  await page.mouse.click(flags[0].x, flags[0].y);
+  await events().locator('[data-ext-event="activity"][data-selected="true"]').waitFor();
+  await latest();
+  await page.mouse.move(2, 2);
+  await painted();
   await capture(chart, "calendar");
   await closePanel(events());
   await events().waitFor({ state: "hidden" });
-  await capture(chart, "markers");
   await toggle("Release flags");
+  await painted();
+  report.afterClear = (await chart.evaluate(sampleFlags)).length;
+  assert.equal(report.afterClear, 0);
+  await page.mouse.move(2, 2);
   await capture(chart, "cleared");
   assert.equal(traffic.cells, 24);
   pass();

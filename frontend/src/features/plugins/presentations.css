@@ -38,25 +38,29 @@
   border-radius: var(--radius-control);
 }
 .ext-panel-dock {
+  --ext-dock-top: 48px;
   position: absolute;
   z-index: 5;
-  top: 48px;
+  top: var(--ext-dock-top);
   inset-inline-end: clamp(8px, 10%, 84px);
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: var(--space-2);
   width: min(316px, calc(90% - 20px));
-  max-height: calc(100% - 80px);
+  max-height: calc(100% - var(--ext-dock-top) - 32px);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   color: var(--text-primary);
   font: var(--font-size-sm)/1.45 var(--font-sans);
-  pointer-events: none;
+}
+/* Leave room for the imported chart's own layer selector and price labels. */
+.strategy-research-imported-chart > .ext-panel-dock {
+  --ext-dock-top: 82px;
+  inset-inline-end: min(96px, 10%);
 }
 .ext-panel {
-  pointer-events: auto;
   flex: none;
   box-sizing: border-box;
   min-width: 0;
@@ -104,6 +108,7 @@
   font-variant-numeric: tabular-nums;
   list-style: none;
 }
+.ext-panel-dock:has(> .ext-panel + .ext-panel) .ext-event-list { max-height: 140px; }
 .ext-event-list li {
   min-width: 0;
   padding: 8px 3px;
@@ -164,6 +169,7 @@
   background: var(--surface-0);
   color: var(--text-secondary);
 }
+.ext-heat-grid [data-tone="error"] strong { color: var(--text-danger); }
 .ext-visually-hidden {
   position: absolute;
   width: 1px;

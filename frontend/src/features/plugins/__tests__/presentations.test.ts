@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import { SeriesWindowStore } from "../../market-data/window/seriesWindowStore.js";
-import { calendarReader, type CalendarRequest, type ReleaseEvent } from "../calendarEvents.js";
+import { calendarReader, sourceKey, type CalendarRequest, type ReleaseEvent } from "../calendarEvents.js";
 import { calendarMarkers } from "../calendarMarkers.js";
 import { createHeatPool, watchHeatmap, type HeatCell, type HeatSnapshot } from "../heatmapData.js";
 import { eventSources, presentationsFor, type EventLayer, type EventSource, type HeatPanel } from "../presentationCatalog.js";
@@ -67,6 +67,60 @@ test("calendar jobs coalesce forward ticks and preserve a committed prefix witho
   owner.dispose();
   await setImmediate();
   assert.equal(owner.snapshot().size, 0);
+});
+
+test("clock-only updates preserve the drawing and row identities until a revision changes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const owner = calendarReader(async input => {
+    const ms = input.clock!.cursorMs;
+    return { asOfMs: ms, events: [ms < 150002 ? { ...event } : { ...event, revision: 2, value: 5 }] };
+  });
+  const page = () => owner.snapshot().get(sourceKey(source))?.page;
+  owner.update([request]);
+  await setImmediate();
+  const initial = page()?.events;
+  assert.equal(initial?.[0]?.value, 0);
+  for (const cursorMs of [150001, 150002]) {
+    owner.update([{ ...request, clock: { ...clock, cursorMs } }]);
+    t.mock.timers.tick(101);
+    await setImmediate();
+    assert.equal(page()?.asOfMs, cursorMs);
+    assert.equal(page()?.events === initial, cursorMs === 150001);
+  }
+  assert.equal(page()?.events[0]?.value, 5);
+  owner.dispose();
+});
+
+test("advancing past a coverage gap is automatic, permanent failures and exhausted retries need user action", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [error, attempts] of [["NO_COVERAGE", 1], ["EVIDENCE_REQUIRED", 1], ["TIMEOUT", 3]] as const) {
+    let calls = 0;
+    const owner = calendarReader(async input => {
+      if (++calls <= attempts) throw new PluginPlatformApiError("Unavailable", 409, error);
+      return { asOfMs: input.clock!.cursorMs, events: [event] };
+    });
+    owner.update([request]);
+    await setImmediate();
+    for (let i = 1; i <= 5; i++) {
+      owner.update([{ ...request, clock: { ...clock, cursorMs: 150000 + i } }]);
+      t.mock.timers.tick(1000);
+      await setImmediate();
+    }
+    const key = sourceKey(source);
+    if (error !== "NO_COVERAGE") {
+      assert.equal(calls, attempts);
+      assert.equal(owner.snapshot().get(key)?.error, error);
+      owner.retry(key);
+      await setImmediate();
+      assert.equal(calls, attempts + 1);
+    }
+    assert.equal(owner.snapshot().get(key)?.page?.asOfMs, 150005);
+    owner.dispose();
+    const stopped = calls;
+    owner.retry(key);
+    t.mock.timers.tick(5000);
+    assert.equal(calls, stopped);
+  }
 });
 
 test("late replies cannot cross a rewind, revocation, epoch or market switch", async () => {
@@ -159,13 +213,38 @@ test("heatmap refresh never overlaps and stops on quota or repeated transport fa
       await setImmediate();
       t.mock.timers.tick(5100);
     }
-    assert.equal(calls, rounds * heat.assets.length);
+    assert.equal(calls, code === "RATE_LIMITED" ? 2 : rounds * heat.assets.length);
+    assert.equal(seen.at(-1)?.cells.size, heat.assets.length);
     assert.equal(seen.at(-1)?.following, false);
     const length = seen.length;
     watcher.dispose();
     t.mock.timers.tick(60000);
     assert.equal(seen.length, length);
   }
+});
+
+test("provider-wide failure cancels siblings, keeps earlier data and leaves unrelated panels running", async () => {
+  const started: string[] = [], outcomes: string[] = [], other: string[] = [];
+  const pool = createHeatPool(async (panel, asset, signal) => {
+    if (panel.id === "other") return cell(asset);
+    started.push(asset);
+    if (asset === "a") return cell(asset);
+    if (asset === "b") {
+      await setImmediate();
+      throw new PluginPlatformApiError("No access", 409, "AUTH_REFUSED");
+    }
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    return cell(asset);
+  });
+  const control = new AbortController();
+  await Promise.all([
+    pool(heat, control.signal, c => outcomes.push(c.asset + ("error" in c ? c.error : "ok"))),
+    pool({ ...heat, id: "other" }, control.signal, c => other.push(c.asset)),
+  ]);
+  assert.deepEqual(started, ["a", "b", "c"]);
+  assert.deepEqual(outcomes, ["aok", "bAUTH_REFUSED", "cAUTH_REFUSED", "dAUTH_REFUSED", "eAUTH_REFUSED"]);
+  assert.deepEqual(other.sort(), heat.assets);
+  assert.equal(control.signal.aborted, false);
 });
 
 test("restoring a pinned display never restores a credential, a clock, or permission to auto-refresh", () => {
@@ -179,6 +258,17 @@ test("restoring a pinned display never restores a credential, a clock, or permis
     assert.equal(store.snapshot().keys.size, 0);
     store.set(heat, true, [heat]);
     assert.ok(store.snapshot().armed.has(heatKey(heat)));
+    store.reconcile([heat, layer]);
+    assert.ok(store.snapshot().armed.has(heatKey(heat)));
+    for (const views of [[], [{ ...heat, source: { ...heat.source, credentialRevision: "new" } }]]) {
+      store.reconcile(views);
+      store.reconcile([heat]);
+      assert.equal(store.snapshot().armed.size, 0);
+      assert.ok(store.snapshot().keys.has(heat.viewKey));
+      store.set(heat, false, [heat]);
+      store.set(heat, true, [heat]);
+      assert.ok(store.snapshot().armed.has(heatKey(heat)));
+    }
     assert.deepEqual(JSON.parse(json), [{ scope: "chart", keys: [heat.viewKey] }]);
     const restored = presentationPreferences("chart");
     assert.equal(restored.snapshot().armed.size, 0);

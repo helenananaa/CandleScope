@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { Presentation } from "./presentationCatalog.js";
 import { record } from "./extensionValidation.js";
 
@@ -25,6 +25,16 @@ export function presentationPreferences(scope: string) {
   return {
     snapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    reconcile(views: Presentation[]) {
+      // A hidden chart, unavailable catalog or replaced provider ends this
+      // session's fetch. Restoring the view alone must not spend quota.
+      if (!state.armed.size) return;
+      const live = new Set(views.flatMap(v => v.view === "heatmap" ? [heatKey(v)] : []));
+      const armed = new Set([...state.armed].filter(k => live.has(k)));
+      if (armed.size === state.armed.size) return;
+      state = { ...state, armed };
+      listeners.forEach(notify => notify());
+    },
     set(view: Presentation, open: boolean, current: Presentation[]) {
       const active = new Set(current.map(item => item.viewKey));
       const keys = new Set([...state.keys].filter(key => active.has(key)));
@@ -51,7 +61,8 @@ export function presentationPreferences(scope: string) {
 export const heatKey = (item: Extract<Presentation, { view: "heatmap" }>) =>
   [item.viewKey, item.source.instanceId, item.source.credentialRevision].join("/");
 
-export function usePresentationPreferences(scope: string) {
+export function usePresentationPreferences(scope: string, views: Presentation[]) {
   const prefs = useMemo(() => presentationPreferences(scope), [scope]);
+  useLayoutEffect(() => prefs.reconcile(views), [prefs, views]);
   return { ...useSyncExternalStore(prefs.subscribe, prefs.snapshot, prefs.snapshot), set: prefs.set };
 }

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { normalizeMainChartType } from "../../shared/mainChartTypes.js";
@@ -29,8 +30,8 @@ export function useChartPresentations(context: Context) {
   const locale = useLocale();
   const { scope, enabled, market: { exchange, marketType, symbol }, interval, series, mode } = context;
   const { presentations } = useExtensionCatalog(enabled);
-  const preferences = usePresentationPreferences(scope);
   const views = useMemo(() => presentations.filter(v => v.view !== "heatmap" || mode === "live"), [presentations, mode]);
+  const preferences = usePresentationPreferences(scope, views);
   const active = views.filter(v => preferences.keys.has(v.viewKey)).slice(0, MAX_OPEN);
   const [focus, setFocus] = useState<{ source: string; eventId: string } | null>(null);
   const select = useRef<(layer: EventLayer, eventId: string) => void>(() => undefined);
@@ -48,7 +49,7 @@ export function useChartPresentations(context: Context) {
     .filter(source => !block(source, context))
     .map(source => ({ source, market: { exchange, marketType, symbol },
       clock: context.mode === "replay" && context.clock !== "hidden" ? context.clock : null }));
-  const pages = useCalendarPages(scope + "/" + mode, requests);
+  const { pages, retry } = useCalendarPages(scope + "/" + mode, requests);
   const drawings: DrawingSet[] = [];
   const panels = active.map(view => {
     const close = () => preferences.set(view, false, views);
@@ -63,12 +64,18 @@ export function useChartPresentations(context: Context) {
       drawings.push({ layer: view, events: page.events });
       return null;
     }
-    return <PresentationPanel key={scope + ":" + view.viewKey + ":" + source.instanceId} view={view} close={close}>
-      {page ? <CalendarList page={page}
-        focusId={focus?.source === source.instanceId + "/" + source.id ? focus.eventId : null} />
+    if (view.view === "markers" && error !== "MODE_UNSUPPORTED"
+      && active.some(v => v.view === "events" && sourceKey(v.source) === sourceKey(source))) return null;
+    const selected = focus?.source === source.instanceId + "/" + source.id ? focus : null;
+    return <PresentationPanel key={scope + ":" + view.viewKey + ":" + source.instanceId} view={view} close={close}
+      focus={selected}>
+      {page ? <CalendarList page={page} focus={selected} />
         : <p className="ext-view-note" role="status">{!error || error === "PENDING" ? t("indicator.loading")
           : error === "MODE_UNSUPPORTED" ? t("indicator.unsupported")
           : extensionMessage(error, source.configuration.title, locale)}</p>}
+      {result?.error && error === result.error && <Button size="sm" onClick={() => retry(sourceKey(source))}>
+        {t("extensions.refresh")}
+      </Button>}
     </PresentationPanel>;
   });
   const drawingEnabled = !!drawings.length;
