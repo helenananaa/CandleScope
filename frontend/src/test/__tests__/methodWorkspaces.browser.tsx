@@ -1,7 +1,7 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { useChartPresentations } from "../../features/plugins/useChartPresentations.js";
-import { ExtensionPreview } from "../../features/plugins/ExtensionPreview.js";
+import UnifiedPluginManager from "../../features/extensions/UnifiedPluginManager.js";
 import { unifiedManagementRequest } from "../../features/plugins/pluginPlatformApi.js";
 
 const desk = "example.metrics-desk";
@@ -14,9 +14,9 @@ async function until(check: () => boolean, message: string) {
   }
 }
 
-export async function checkMethodWorkspaces(host: { sessionToken: string; csrfToken: string; revision: number }) {
+export async function checkMethodWorkspaces(host: { sessionToken: string; csrfToken: string; revision: number; workspaces: string }) {
   window.__CANDLESCOPE_PLUGIN_MANAGEMENT_V1__ = {
-    apiBase: location.origin + "/api/v2/plugins", sessionToken: host.sessionToken, csrfToken: host.csrfToken,
+    apiBase: host.workspaces + "/api/v2/plugins", sessionToken: host.sessionToken, csrfToken: host.csrfToken,
   };
   const root = createRoot(document.getElementById("checks")!);
   const original = window.fetch;
@@ -39,12 +39,13 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
       interval: "1d", market: { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" }, series: null,
     });
     return <>
-      <div id="preview" className="extension-manager">{menu.control}<ExtensionPreview pluginId={desk} /></div>
+      <div id="preview">{menu.control}<UnifiedPluginManager /></div>
       <div id="chart">{menu.panels}</div>
     </>;
   }
   const show = (id: number, live = true) => flushSync(() => root.render(<Layout key={id} live={live} />));
-  const review = (id: string) => '[data-series-link="' + desk + ':use-' + id + '"]';
+  const review = (id: string, owner = desk) =>
+    '[data-extension-id="' + owner + '"] [data-series-link="' + desk + ':use-' + id + '"]';
   const widget = (id: string) => '[data-widget="' + id + '"]';
   const value = (id: string) => find(widget(id) + " .ext-method-metrics")?.textContent ?? "";
   async function approve(id: string) {
@@ -89,7 +90,8 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
     await until(() => value("summary").includes("ETH"), "Restore lost selection");
     if (stats.commands !== 1 || stats.leases !== 1 || find(".ext-method-table") || find("[data-widget]")?.dataset.widget !== "pulse")
       throw Error("Restore triggered action or changed layout");
-    find(review("summary") + " button")!.click();
+    await until(() => !!find(review("summary", "example.metrics-service") + " button"), "Provider cannot revoke");
+    find(review("summary", "example.metrics-service") + " button")!.click();
     await until(() => !!find(widget("summary") + ' [role="status"]') && !value("summary"), "Revoked widget retained data");
     if (!find("[data-workspace-command]")) throw Error("Sibling method removed");
     await unifiedManagementRequest("/change", { action: "disable", id: "example.metrics-service", revision: host.revision });

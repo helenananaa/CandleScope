@@ -161,6 +161,17 @@ jobs:
             --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
             --out "$RUNNER_TEMP/publisher-smoke"
           cp "$RUNNER_TEMP/publisher-smoke/report.json" ../output/windows-publisher-smoke.json
+      - name: Exercise public workspaces, safe mode and resource cleanup in the installed app
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 15
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/site-packages"
+          node scripts/desktop-publisher-smoke.mjs --installed-extensions \
+            --executable "$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe" \
+            --python "$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/python/python.exe" \
+            --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
+            --out "$RUNNER_TEMP/installed-extensions"
+          cp "$RUNNER_TEMP/installed-extensions/report.json" ../output/windows-public-extensions.json
       - name: Uninstall silently and keep user data
         shell: pwsh
         run: |
@@ -215,6 +226,7 @@ jobs:
           path: |
             output/windows-package-smoke/**
             output/windows-publisher-smoke.json
+            output/windows-public-extensions.json
             output/windows-zip-smoke/**
             output/windows-bundled-regression.xml
             frontend/desktop-dist/builder-debug.yml

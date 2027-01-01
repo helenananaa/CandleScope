@@ -5,6 +5,8 @@
  * Pass --presentations to check P5 data-only events and concurrent panels.
  * Pass --scanners to check P7 with two independently signed language implementations.
  * Pass --practice to check P8 in an isolated exercise ledger, including native confirmation.
+ * Pass --extensions --upgrade-from EXE for P14 across a previous and current build.
+ * Pass --installed-extensions for installed-profile restart coverage (no upgrade claim).
  * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
 import assert from "node:assert/strict";
 import { exercisePresentations } from "./desktop-presentations.mjs";
@@ -36,9 +38,13 @@ const publisher = "independent.studies";
 const presentationMode = process.argv.includes("--presentations");
 const scanMode = process.argv.includes("--scanners");
 const practiceMode = process.argv.includes("--practice");
+const installedMode = process.argv.includes("--installed-extensions");
+const extensionsMode = process.argv.includes("--extensions") || installedMode;
+assert.ok(!(installedMode && (process.argv.includes("--extensions") || process.argv.includes("--upgrade-from"))));
+const previous = installedMode ? executable : extensionsMode ? arg("--upgrade-from") : null;
 const distribution = process.argv.includes("--service-market") ? arg("--service-market") : null;
-assert.ok([historyMode, presentationMode, distribution, scanMode, practiceMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
-const testAuthors = presentationMode || scanMode || practiceMode ? new Map() : new Map([[id, publisher]]);
+assert.ok([historyMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
+const testAuthors = presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -87,7 +93,7 @@ async function build(version, limit, identity) {
 
 let app, page, center, review, item;
 const installed = async (pluginId = id) => (await readJson(registry)).plugins[pluginId];
-async function launch(preview = true, practice = false) {
+async function launch(preview = true, practice = false, binary = executable, safe = false) {
   const root = preview ? profile : path.join(output, "normal");
   const selected = { ...env };
   if (preview) delete selected.CANDLESCOPE_DESKTOP_UI_PORT;
@@ -100,8 +106,9 @@ async function launch(preview = true, practice = false) {
     selected.KLINES_DB_PATH = path.join(root, "data", "candlescope.db");
     selected.BACKTEST_DB_PATH = path.join(root, "data", "backtest.db");
   }
-  app = await _electron.launch({ executablePath: executable, env: selected, timeout: 120_000,
-    args: ["--lang=zh-CN", ...(preview ? ["--publisher-preview"] : []), ...(practice ? ["--practice-extensions"] : [])] });
+  app = await _electron.launch({ executablePath: binary, env: selected, timeout: 120_000,
+    args: ["--lang=zh-CN", ...(preview ? ["--publisher-preview"] : []), ...(practice ? ["--practice-extensions"] : []),
+      ...(safe ? ["--extensions-safe-mode"] : [])] });
   page = await app.firstWindow({ timeout: 120_000 });
   page.setDefaultTimeout(45_000);
   await page.waitForURL(url => url.hostname === "127.0.0.1" && (url.pathname === "/" || url.pathname.endsWith(".html")),
@@ -445,7 +452,16 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 // The fresh directory belongs only to this test. Never adopt an existing profile.
 await mkdir(output);
 try {
-  if (practiceMode) await exercisePractice({
+  if (extensionsMode) {
+    const { exercisePublicExtensions } = await import("./desktop-public-extensions.mjs");
+    await exercisePublicExtensions({
+      executable, previous, installedMode, output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
+      launch: async (preview, binary, safe) => {
+        await launch(preview, false, binary, safe);
+        return { app, page, center };
+      },
+    });
+  } else if (practiceMode) await exercisePractice({
     executable, output, report, testAuthors, stage, authorize, running, installed, cli, generate, pythonCheck, close, step, pass,
     launch: async practice => { await launch(true, practice); return { app, page, center }; },
   });
@@ -474,7 +490,7 @@ try {
   else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
+  assert.equal(receipts.size, extensionsMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path
@@ -493,6 +509,7 @@ for token in argv[2:]:
 } catch (error) {
   report.result = "failed";
   report.error = String(error).slice(0, 1200);
+  if (extensionsMode) console.error(error);
   await page?.screenshot({ path: path.join(output, "failure.png"), timeout: 5000 }).catch(() => {});
   process.exitCode = 1;
 } finally {

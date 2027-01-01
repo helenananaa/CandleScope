@@ -310,8 +310,8 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         app.state.unified_plugin_runtime = runtime
         app.state.replay_service = replay
         app.state.unified_management_guard = guard
-        if marketplace:
-            from app.plugins.center.api import create_core_plugin_router
+        separate_api = bool(marketplace or workspaces)
+        if separate_api:
             from fastapi.middleware.cors import CORSMiddleware
 
             # Just like the installed desktop, the renderer and backend use
@@ -320,12 +320,15 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
             app.add_middleware(CORSMiddleware, allow_origins=[origin], allow_methods=["GET", "POST"],
                                allow_headers=["Content-Type", "X-CandleScope-Plugin-Session", "X-CandleScope-CSRF",
                                               "X-CandleScope-User-Action"])
+        if marketplace:
+            from app.plugins.center.api import create_core_plugin_router
+
             app.state.plugin_platform_v2 = marketplace
             app.state.plugin_platform_v2_management_guard = guard
             app.include_router(create_core_plugin_router())
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
-            if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
+            if route.path in {base, base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
                               base + "/extensions/service", base + "/extensions/scan", base + "/extensions/practice",
                               base + "/extensions/service/read", base + "/extensions/service/command",
@@ -345,14 +348,14 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"scanners": True} if scanners else {}),
                 **({"practice": True} if practice else {}),
                 **({"layers": True} if layers else {}),
-                **({"workspaces": True} if workspaces else {}),
+                **({"workspaces": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if workspaces else {}),
                 **({"marketplace": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if marketplace else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(
             app, log_level="error", lifespan="off", access_log=False, ws="none",
         ))
-        task = asyncio.create_task(server.serve(sockets=[sock, api_sock] if marketplace else [sock]))
+        task = asyncio.create_task(server.serve(sockets=[sock, api_sock] if separate_api else [sock]))
         try:
             async with asyncio.timeout(10):
                 while not server.started:

@@ -236,7 +236,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setFingerprint(""); setReview(null); }}>{t("common.cancel")}</Button>
     </div>}
     {!!catalog?.plugins.length && !visible.length && <p role="status">{t("pc.noResults")}</p>}
-    {visible.map((plugin) => <article className="extension-item" key={plugin.id}>
+    {visible.map((plugin) => <article className="extension-item" key={plugin.id} data-extension-id={plugin.id}>
       <header><strong>{plugin.manifest?.name ?? plugin.id} · {plugin.manifest?.version}</strong>
         {plugin.desired.marketplace && <Badge>{t("plugin.marketplace")} · {plugin.desired.marketplace.marketplaceId}</Badge>}
         {needsSignature(plugin.error)
@@ -251,10 +251,10 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           setReview(null); setAccepted(false); setFingerprint("");
           await unifiedManagementRequest("/change", { action: "revoke-local", id: plugin.id, revision: catalog!.revision });
         })} />}
-      {enabled(plugin.desired) && plugin.manifest?.contributions?.some(item =>
-        item.kind === "series-provider/1" || item.kind === "indicator/1" || item.kind === "event-source/1"
-          || item.kind === "series-import/1"
-      ) && <ExtensionPreview pluginId={plugin.id} />}
+      {/* Discovery owns the reviewable links, including a provider's right to revoke.
+          Keeping another list of known contribution kinds here hides new services. */}
+      {!catalog?.safeMode && enabled(plugin.desired) && !!plugin.manifest?.contributions?.length &&
+        <ExtensionPreview pluginId={plugin.id} />}
       {catalog?.practicePreview && enabled(plugin.desired) && !plugin.error
         && plugin.manifest?.contributions?.some(item => item.kind === "practice-account/1")
         && <div className="extension-actions">
