@@ -241,6 +241,10 @@ flowchart TD
 | P13 | [正式插件市场、独立发布者分发与自动更新](../PLUGIN_MARKET_UPDATES_zh.md) | 从签名仓库发现、安装和更新独立作者的包，测试增权、换钥、离线、过期、撤销、回滚与更新中断 |
 | P14 | [正式产品集成、跨平台验收、性能与兼容性](../PLUGIN_DESKTOP_QUALIFICATION_zh.md) | 用同一交付清单覆盖升级前后的配置、旧包、强制停用和恢复。按平台记录安装版证据、资源占用与交互延迟，明确阻止发布的缺口 |
 
+### P14 后的兼容性补充
+
+[#1058](https://github.com/helenananaa/CandleScope/issues/1058) 沿用现有生命周期。服务和方法消费方可显式选择稳定版本区间。已公布的多图层序列可声明独立数值字段。两者的默认行为、精确依赖、权限边界和历史证据要求保持不变。参阅[作者工具和支持矩阵](../PLUGIN_AUTHOR_TOOLS_zh.md)、[升级影响与恢复](../PLUGIN_UPGRADE_RECOVERY_zh.md)以及[分批核验市场历史](../PLUGIN_MARKET_UPDATES_zh.md)。
+
 ### P9–P14 的交付边界
 
 [后续实施与验收 #1054](https://github.com/helenananaa/CandleScope/issues/1054) 延续本设计。上述六项是获准实施的目标。每项的支持范围以相应提交、契约和实测记录为准。已有功能按原版本运行，新能力按需声明，旧授权不自动扩展。不得为赶进度绕过宿主、提升信任或恢复退役入口。

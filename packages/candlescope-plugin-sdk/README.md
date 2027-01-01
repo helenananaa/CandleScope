@@ -2,6 +2,8 @@
 
 [简体中文](README_zh.md)
 
+[Standalone author tools, optional service ranges and layered numeric outputs](docs/composition.md) are available in the public extensions preview. See the [support matrix and walkthrough](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md).
+
 **Scan published indicators** · [Build the same live screen and historical comparison in Python and TypeScript](docs/scanners.md). See the [qualified environments](../../docs/PLUGIN_SCANNERS_zh.md) before packaging.
 
 **Practice account cards** · [Declare a read-only view or an optional spot rehearsal ticket](docs/practice.md). The preview host owns account selection, display and each simulated fill. No account callbacks or exchange credentials.

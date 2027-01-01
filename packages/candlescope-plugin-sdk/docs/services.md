@@ -69,7 +69,7 @@ Use a **data** entry and a local id. Here `rates` is local to the consumer.
 
 | Check | Required behavior |
 | --- | --- |
-| Identity | Pin the other plugin's exact version and export id. All imports of that provider in one package must use the same version. |
+| Identity | Pin the export ID and the exact version or an [explicit stable interval](composition.md). Use the same pin for all imports of this provider. |
 | Mapping | Each of 1–128 bindings must occur verbatim in the source. The exchange, market type and symbol together must be unique. The export must include every requested asset and name this consumer. |
 | Field | The export field and source unit must match exactly. No implicit conversion between percentages, fractions or basis points. |
 | Output | The local series receives `asset`, `observedAtMs` and observations with `eventTimeMs`, `availableAtMs`, `revision` and `values` containing just the approved field. Times use UTC epoch milliseconds. A missing value remains distinct from zero. |

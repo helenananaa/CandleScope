@@ -44,9 +44,10 @@ source. Supply `pane` (`main` or `sub`) and optionally
 
 IDs are unique across layers. Display switches and colors are local chart
 preferences. They are never passed to the calculation. Hidden or removed
-studies stop consuming inputs. A layered study runs on live charts only.
-For historical, alert or scanner use declare a separate single-field projection
-whose publication evidence and unit can be validated independently. Layered
+studies stop consuming inputs. Calculations on chart bars are live only.
+For historical, alert or scanner use, declare a separate single-field projection
+or map each published layer using [numericOutputs](composition.md).
+Each output needs a verifiable publication time and unit. Layered
 series share a read and use the same publication cutoff for all fields.
 The host never sends chart data back to an external series provider.
 

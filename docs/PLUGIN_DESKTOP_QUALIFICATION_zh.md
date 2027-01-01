@@ -2,6 +2,8 @@
 
 [总设计](adr/ADR-PLUGIN-003-public-extension-platform.md) · [#1054](https://github.com/helenananaa/CandleScope/issues/1054)
 
+后续 #1058 的桌面复测和独立作者工具请参阅[升级与恢复验收](PLUGIN_UPGRADE_RECOVERY_zh.md)。本页保留原 P14 构建的结果。
+
 ## 产品入口
 
 Windows x64 打包版本的主窗口提供独立测试配置入口。点击后由桌面主进程启动同一份应用。目标固定为当前用户数据目录旁的 `CandleScope Publisher Preview`。与既有 `--publisher-preview` 共用目录校验和隔离机制。主界面不能指定可执行文件、任意参数或目标路径。只在系统提供的必要环境和独立配置下启动，不转交会话、交易密钥、数据库位置或开发覆盖值。测试配置、网页环境和安全模式均不能继续打开新的测试窗口。使用本机签名包时仍须[逐包核验](PLUGIN_LOCAL_PUBLISHERS_zh.md)。

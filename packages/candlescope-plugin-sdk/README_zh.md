@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[独立作者工具、兼容范围与多图层数值输出](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md)提供从空目录开始的安装、双包联调、升级演练、签名和平台支持矩阵。
+
 **多资产扫描和历史对比**　使用 [Python 和 TypeScript 脚手架](docs/scanners.md)实现相同的字段契约，参阅[示例、时点规则与支持矩阵](../../docs/PLUGIN_SCANNERS_zh.md)。
 
 **练习账户卡和交易模板**　参阅[纯数据包契约](docs/practice.md)和 [P8 试用步骤](../../docs/PLUGIN_PRACTICE_zh.md)。账户由宿主选择并展示，成交需逐笔确认，只有独立演练账本可写。

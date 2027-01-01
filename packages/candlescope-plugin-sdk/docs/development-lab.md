@@ -1,6 +1,9 @@
 # Offline development lab
 
-Use the repository's backend Python and CLI, from a source checkout. An
+Use the [standalone preview CLI](composition.md) or the repository's backend Python.
+With the wheels installed, replace `python backend/scripts/unified_plugin.py` with
+`candlescope-plugin`. Use `fixture` to copy a scenario outside your project, and
+`lab-pair` to rehearse a signed service pair and an optional provider upgrade. An
 independent project needs only its public manifest, entry files and a test
 scenario outside the package. No installation, credentials or publisher key
 are required. This runs the code in a fresh restricted host. It is not a

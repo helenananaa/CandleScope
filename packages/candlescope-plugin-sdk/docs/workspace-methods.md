@@ -12,7 +12,7 @@ Each `service-method/1` is one operation on a restricted Python sidecar. Give
 it a title, mode (query, subscription or command), protocol range
 `{"min":1,"max":2}`, inputs, outputs, maxRows, an explicit consumer list and
 the redistributable license declaration. A `service-use/1` on a data entry
-requests the same schema and mode, naming provider, exact package version
+requests the same schema and mode, naming provider, [exact version or stable interval](composition.md)
 and method ID in service. The protocol is the highest integer in both
 ranges. Units, field order, types, limits, choice lists and subscription
 period must match. Optional edges participate in dependency cycle checks.

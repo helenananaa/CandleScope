@@ -99,7 +99,7 @@ python $tool market-verify index-1.json --roots roots.json --market-id $market
 
 ### 升级、撤销与恢复
 
-升级前同步修改 `manifest.json` 和 `sbom/cyclonedx.json` 中的包身份与版本。提供方版本变化时，消费者还须更新精确版本并用新版本重新发布。保持相同发布者、同一市场和兼容主版本。按上面的打包与发布步骤生成新的提案，用 `market-index --previous index-1.json` 加上完整的 `--add` 参数和新的输出名，追加下一份索引。相同版本不能覆盖。更新索引只改变可用性，安装候选版本仍须由用户确认。
+升级前同步修改 `manifest.json` 和 `sbom/cyclonedx.json` 中的包身份与版本。示例消费者使用精确版本，提供方升级后须同步更新并重新发布。已[明确声明兼容区间](PLUGIN_AUTHOR_TOOLS_zh.md)且仍满足协商条件的使用方可保持原包，切换后需重新授权。保持相同发布者、同一市场和兼容主版本。按上面的打包与发布步骤生成新的提案，用 `market-index --previous index-1.json` 加上完整的 `--add` 参数和新的输出名，追加下一份索引。相同版本不能覆盖。更新索引只改变可用性，安装候选版本仍须由用户确认。
 
 撤销时从已核对的发布记录中取精确的 `sha256:…` 制品摘要。下面演示在首份索引后**直接撤销**，与验收包先升级接收者再撤销的索引序号不同。
 

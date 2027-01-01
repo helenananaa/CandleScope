@@ -1,0 +1,95 @@
+# 公共扩展作者工具与兼容性
+
+本页适用于 #1058 的本地预览构建。仓库仍使用 `hostApiVersion: 2` 和 `candlescope.unified-plugin/1`。应用版本号相同的两个构建可能支持不同的可选字段。安装前用目标构建的工具复核。正式市场、正式签名和用户配置的信任设置均保持原样。
+
+## 在空目录开始
+
+构建者在完整的 Git 检出中执行 `python backend/scripts/build_plugin_tools.py dist/plugin-tools`。输出目录必须是新目录。构建器只选择已纳入 Git 的文件，检查 SDK 版本，并为两个 wheel 写入元数据、许可证和逐文件摘要。两者的预览版本均为 `0.2.1+extensions.1058`。不需要上传到包索引。
+
+作者只需取得经核对的两个 wheel。以下命令在 Windows PowerShell 运行。当前目录只有这两个 wheel，示例中的 `python` 指向符合本版隔离要求的 64 位 Python 3.12。第一次安装需要能取得依赖。已有本地依赖目录时可向 pip 传入 `--no-index --find-links`。
+
+```powershell
+python -m venv .venv
+$python = ".\.venv\Scripts\python.exe"
+$wheels = @(Get-ChildItem -File -Filter "candlescope_plugin_*-0.2.1+extensions.1058-py3-none-any.whl" | ForEach-Object FullName)
+& $python -m pip install @wheels
+& $python -m pip check
+$cli = ".\.venv\Scripts\candlescope-plugin.exe"
+& $cli scan-support
+& $cli scaffold --help
+& $cli scaffold activity --template paged-activity-ts --plugin-id demo.activity --name "Activity"
+& $cli fixture pages pages.json
+& $cli check activity --strict
+& $cli lab activity --scenario pages.json
+```
+
+换用 `--template paged-activity` 可生成同一契约的 Python 入口。初始读取应为 5 页和 30 条，推进一个 UTC 日后增量读取 1 页，越界请求应返回 `INVALID_RANGE`。只有 `lab`、`lab-pair` 会在实验室内真正启动示例入口。`lab --watch` 支持连续保存、用 `r` 重放最近一次通过的包、用 `q` 退出。场景文件、签名密钥和输出包必须留在作者项目目录外。实验室不会使用用户的供应商凭据。
+
+## 两个项目如何一起升级
+
+```powershell
+& $cli scaffold service --template metrics-service --name "Metrics" --plugin-id demo.metrics --peer-id demo.desk
+& $cli scaffold desk --template metrics-desk --name "Desk" --plugin-id demo.desk --peer-id demo.metrics
+& $cli check service desk --strict
+& $cli lab-pair service desk
+```
+
+`check` 可同时接收多个源码目录、清单或 `.cspkg`。目录会经过实际打包器的路径和大小检查，目录和制品还会校验数据、主题布局、历史档案和日历。单独传清单时，`manifestOnly` 会列出无法核验入口文件的包。`activationOrder` 是加载顺序，`links` 说明协商协议和失败原因。可选服务不可用时输出 `incompatible`。使用 `--strict` 会同时返回退出码 2。强制依赖缺失或循环始终失败。静态预检不能替代进程启动、宿主授权或供应商验收。
+
+复制 `service` 为 `service-next`，只把新目录的清单版本改成 `0.1.1`。此时 `desk` 仍要求精确版本 `0.1.0`。先确认预检给出 `SERVICE_VERSION`。确认新实现保持原业务语义后，给 `desk/manifest.json` 内每个 `service-use/1` 的 `configuration` 都补上 `"beforeVersion": "0.2.0"`，保留原 `version`。再运行以下命令。
+
+```powershell
+& $cli check service-next desk --previous service --strict
+& $cli lab-pair service desk --upgrade-to service-next
+& $cli lab-pair service desk --commands
+```
+
+- `--previous` 按从旧版到候选版的方向列出能力变化、增加、移除和修改的贡献 ID。授予者和实际使用方仍由宿主核对。
+- `lab-pair` 仅接受受限、零额外权限、无硬依赖的 Python 提供包与声明式消费包。每次使用两个一次性发布者签名、独立临时目录、内存收据和真实服务调度。`--upgrade-to` 只演练同一提供者的更高兼容版本，复用桌面的试运行和回退路径。出现新实例时原审批失效，实验室重新审批并执行同一组调用。默认不执行命令。`--commands` 会额外执行模拟工作区中明确声明的测试命令，不连接交易账户。
+- 示例协商协议 2。使用 `--upgrade-to` 且未开启命令时，旧授权失效数为 3。`calls` 与 `upgrade.calls` 可比较行数和结果摘要。退出前检查订阅、任务、等待者和进程都已释放。`funding-rates` 和 `funding-board` 模板可用同样方法联调单字段实时分享。
+- 精确版本的旧包保持原匹配规则。可选范围是 `[version, beforeVersion)`，仅允许稳定三段版本，不能跨主版本。发布破坏性变化时提高服务协议或更换导出 ID，并收窄或结束原范围。版本满足还需核验双方身份、输入输出、单位、资产、授权范围和协议交集。硬依赖继续使用精确版本。每次更换制品或实例均需重新批准连接。
+
+## Linux 下的离线预检
+
+从安装了两个 wheel 的独立虚拟环境运行以下命令。预检可以在不启动宿主的情况下完成。即使静态检查通过，涉及进程和系统权限的功能仍需在目标桌面验证。
+
+```bash
+.venv/bin/candlescope-plugin scaffold service --template metrics-service --name Metrics --plugin-id demo.metrics --peer-id demo.desk
+.venv/bin/candlescope-plugin scaffold desk --template metrics-desk --name Desk --plugin-id demo.desk --peer-id demo.metrics
+.venv/bin/candlescope-plugin check service desk --strict
+```
+
+## 构建并验证签名包
+
+```powershell
+& $cli keygen --key demo.plugin-signing.key --public demo.pub
+& $cli build service service.cspkg --key demo.plugin-signing.key --publisher demo.author --include-python-sdk
+& $cli inspect service.cspkg
+& $cli check service.cspkg desk --strict
+```
+
+仅对 Python 入口使用 `--include-python-sdk`。TypeScript 模板自带适配器。私钥只由作者保存，使用独立可信渠道向安装者提供发布者身份和 `hybrid1:…` 指纹。`inspect` 和 `check` 不写入信任。真实安装仍需从桌面[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)逐包审批。模拟签名或实验室的审批不具备安装效力。
+
+## 图表和数字输出
+
+参考[双曲线样例](../examples/unified-plugins/layered-releases/manifest.json)与[英文契约](../packages/candlescope-plugin-sdk/docs/composition.md)。`numericOutputs` 显式把 `value` 和每个图层的绘图 ID 映射到包内唯一的贡献 ID。它只适用于同一入口持有的、声明了实际发布时间的本地序列。宿主根据签名清单派生数值字段，不改变原制品。派生后贡献总数不超过 16 项。
+
+| 层 | 字段和单位 | 独立标识 | 能用在哪里 |
+| --- | --- | --- | --- |
+| 主线 | `activity`，指数 | `score` | 图表、按收盘触发的本地警报。批准相应历史档案后可回放和回测 |
+| 柱线 | `count`，帖子数 | `mentions` | 同上。`leaders` 扫描器还可用此列作实时或历史筛选 |
+| 填充、标记 | 仅展示 | 无 | 不生成可执行的数值输入 |
+
+以 UTC 开盘时刻判断当时已知的修订，`availableAtMs` 晚于决策时刻的值不可见。样例两列的有效期都是 30 日，达到截止时刻即失效。空值保留为空，线段不得跨过缺口。回放中多条曲线只显示都已经取到的前缀。没有时间证据的实时计算不能用于严格历史。另一插件如需实时消费，仍须由提供者通过 `series-export/1` 显式导出单个字段，声明使用方、许可和资产，用户单独批准。该授权不允许跨包读取历史。
+
+## 支持矩阵
+
+| 能力 | Windows x64 本地预览 | 其他环境及限制 |
+| --- | --- | --- |
+| SDK、清单、顺序和兼容性预检 | CPython 3.12 及本版工具包 | wheel 要求 Python 3.11 及以上。WSL Ubuntu 22.04、Python 3.12.13 已从空环境安装相同 wheel，通过模板、签包、升级与协议预检。未验收 Linux 桌面沙箱 |
+| 受限 Python | 本版校验通过的解释器，含分页、HTTP、WSS、双包演练和方法工作区 | 网络测试使用合成响应。沙箱或运行时不匹配时停止 |
+| 受限 TypeScript | 通过校验的 Node.js 24.22.3，`activity-scan-ts` 和 `paged-activity-ts` | 单一零权限入口，已公布数值序列及其指标和扫描器。不能借此启用任意 Node 模块、联网或方法提供者 |
+| 纯数据贡献 | 日历、消费端看板、工作区、经宿主控制的练习模板 | 模板能生成不代表已具备权限。练习模板不进入双包实验室 |
+| 桌面与分发 | [Windows 解包预览和验证范围](PLUGIN_UPGRADE_RECOVERY_zh.md) | 正式安装版、macOS 桌面、官方市场和实盘执行均未由此开放 |
+
+[升级与恢复](PLUGIN_UPGRADE_RECOVERY_zh.md) · [离线场景](PLUGIN_DEVELOPMENT_LAB_zh.md) · [市场连续性](PLUGIN_MARKET_UPDATES_zh.md)
