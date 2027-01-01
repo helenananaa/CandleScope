@@ -242,7 +242,7 @@ generation 由唯一 owner 持久分配；重启中断恢复、重新启用、�
 
 ### 统一市场包
 
-[公共扩展 P6](PLUGIN_SERVICES_MARKET_zh.md) 增加市场的会话开关和离线导入。受限的序列、指标、展示和共享贡献必须无权限、无权限范围、无命令。用户按制品确认具体贡献，试运行完成后才可单独授予共享。ADR-PLUGIN-001 的安装版验收仍独立跟踪。
+[公共扩展 P6](PLUGIN_SERVICES_MARKET_zh.md) 增加市场的会话开关和离线导入。[P13](PLUGIN_MARKET_UPDATES_zh.md) 扩展到有明确权限范围的受限数据源和计算入口，并为已审核的在线来源提供逐插件更新。用户按制品确认具体贡献，试运行完成后才可单独授予共享。ADR-PLUGIN-001 的安装版验收仍独立跟踪。
 
 市场分发统一 `.cspkg` 时，在签名制品中设置
 `packageFormat = "candlescope.unified-bundle/2"`。市场索引 v1 和 v2 均可追加新版；

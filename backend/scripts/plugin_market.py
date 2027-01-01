@@ -17,7 +17,7 @@ from app.plugins.lifecycle.bundle import BUNDLE_SCHEMA, verify_package
 from app.plugins.marketplace import models
 from scripts.plugin_signing import read_key
 
-COMMANDS = {"market-root", "market-release", "market-index", "market-verify"}
+COMMANDS = {"market-root", "market-release", "market-index", "market-verify", "market-site"}
 PROPOSAL = "candlescope.marketplace-proposal/1"
 SBOM = "sbom/cyclonedx.json"
 
@@ -41,7 +41,11 @@ def register_commands(commands):
     index.add_argument("--reason", default="WITHDRAWN")
     verify = commands.add_parser("market-verify", help="check an index against a supplied root, without granting access")
     verify.add_argument("index", type=Path)
-    for command in (index, verify):
+    site = commands.add_parser("market-site", help="assemble an offline copy of a verified static repository")
+    site.add_argument("--index", type=Path, action="append", required=True, help="one index per sequence in order")
+    site.add_argument("--artifacts", type=Path, required=True)
+    site.add_argument("--output", type=Path, required=True)
+    for command in (index, verify, site):
         command.add_argument("--roots", type=Path, required=True)
         command.add_argument("--market-id", required=True)
     for command in (release, index):
@@ -244,6 +248,10 @@ def run_command(args):
     root = next((r for r in roots if r.marketplace_id == args.market_id), None)
     if root is None:
         raise ValueError("unknown marketplace root")
+    if args.command == "market-site":
+        from scripts.plugin_market_site import assemble
+
+        return assemble(args, root, now)
     if args.command == "market-index":
         index = _index(args, root, now)
     else:

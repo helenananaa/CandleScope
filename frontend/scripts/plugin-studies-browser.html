@@ -16,9 +16,11 @@ import { checkScanner } from "/src/test/__tests__/scanners.browser.tsx";
 import { checkPractice } from "/src/test/__tests__/practice.browser.tsx";
 import { checkChartLayers } from "/src/test/__tests__/chartLayers.browser.tsx";
 import { checkMethodWorkspaces } from "/src/test/__tests__/methodWorkspaces.browser.tsx";
+import { checkMarketUpdates } from "/src/test/__tests__/marketUpdates.browser.tsx";
 window.__frontendScriptCheck = host => host?.practice ? checkPractice(host)
   : host?.layers ? checkChartLayers(host)
   : host?.workspaces ? checkMethodWorkspaces(host)
+  : host?.marketplace ? checkMarketUpdates(host)
   : host?.scanners ? checkScanner(host)
   : host?.services ? checkSharedSeries(host)
   : host?.presentations ? checkPresentations(host, host.presentations)

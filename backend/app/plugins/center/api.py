@@ -29,7 +29,7 @@ from app.plugins.security.management import LocalManagementGuard
 from .center import PluginCenter
 from .disabled import DisabledCorePluginPlatform
 from .errors import CorePluginError
-from .marketplace_migration import export_marketplace_data
+from .marketplace_activation import observe_unified_release, restore_marketplace_predecessor
 
 
 MAX_CORE_API_BODY_BYTES = 256 * 1024
@@ -273,105 +273,6 @@ def create_core_plugin_router() -> APIRouter:
         await runtime.reconcile()
         return sorted(runtime.marketplace_blocked)
 
-    async def _restore_marketplace_predecessor(
-        platform, plugin_id, generation, revision
-    ):
-        marketplace = platform.marketplace
-        runtime = marketplace.unified
-        if plugin_id in runtime.packages or plugin_id in runtime.quarantined:
-            raise MarketplaceError(
-                "PLUGIN_MARKETPLACE_MIGRATION_STOP_REQUIRED",
-                "unified runtime cleanup must complete before restoring the previous owner",
-            )
-        record = await asyncio.to_thread(
-            marketplace.release_migration,
-            plugin_id,
-            generation,
-            expected_revision=revision,
-        )
-        await platform.reconcile_plugin(plugin_id)
-        # The restored v2 predecessor is listed again but never runs.
-        return {"restoredVersion": record.version, "runtimeReady": False}
-
-    async def _observe_unified_release(platform, plugin_id, approval):
-        marketplace = platform.marketplace
-        async with marketplace.cutover_lock:
-            activation = await asyncio.to_thread(
-                marketplace.begin_unified_activation, plugin_id, approval
-            )
-            generation = activation["generation"]
-            digest = approval["packageSha256"]
-            migration = activation["migration"]
-            runtime = marketplace.unified
-            health_error = None
-            try:
-                if migration is not None:
-                    await platform.reconcile_plugin(plugin_id)
-                    await asyncio.to_thread(
-                        export_marketplace_data, marketplace, plugin_id, migration
-                    )
-                    marketplace.migration_ready.add(
-                        (plugin_id, migration["generation"])
-                    )
-                evidence = await runtime.observe_marketplace(
-                    plugin_id, digest, generation
-                )
-                detail = f"Host runtime health passed for {len(evidence)} entrypoint(s)"
-            except Exception as exc:  # noqa: BLE001 -- any executor failure requires compensation
-                health_error = exc
-                evidence = []
-                detail = str(exc) or type(exc).__name__
-            observation = await asyncio.to_thread(
-                marketplace.finish_unified_activation,
-                plugin_id,
-                generation,
-                healthy=health_error is None,
-                detail=detail,
-            )
-            if not observation["healthy"]:
-                await runtime.reconcile()
-                restored = runtime.packages.get(plugin_id)
-                rollback = {
-                    "restoredVersion": observation["restoredVersion"],
-                    "runtimeReady": bool(
-                        restored
-                        and restored["coreReady"]
-                        and restored["identity"].plugin_version
-                        == observation["restoredVersion"]
-                    ),
-                }
-                if migration is not None:
-                    marketplace.migration_ready.discard(
-                        (plugin_id, migration["generation"])
-                    )
-                    try:
-                        rollback = await _restore_marketplace_predecessor(
-                            platform,
-                            plugin_id,
-                            migration["generation"],
-                            (await asyncio.to_thread(runtime.store.snapshot))[
-                                "revision"
-                            ],
-                        )
-                    except (
-                        MarketplaceError,
-                        PlatformInstallerBaseError,
-                        PredecessorError,
-                        OSError,
-                    ) as rollback_error:
-                        rollback["recoveryBlocked"] = str(rollback_error)
-                raise MarketplaceError(
-                    "PLUGIN_MARKETPLACE_HEALTH_ROLLBACK",
-                    "unified marketplace activation was rolled back",
-                    details={**rollback, "healthError": observation["detail"]},
-                    status_code=409,
-                ) from health_error
-            return {
-                "activation": activation,
-                "observation": observation,
-                "health": evidence,
-            }
-
     @router.post("/manage/marketplace/{plugin_id}/rollback-migration")
     async def rollback_marketplace_migration(
         plugin_id: str, request: Request
@@ -420,7 +321,7 @@ def create_core_plugin_router() -> APIRouter:
                         "PLUGIN_MARKETPLACE_MIGRATION_STALE", str(exc)
                     ) from exc
                 await runtime.reconcile()
-                return await _restore_marketplace_predecessor(
+                return await restore_marketplace_predecessor(
                     platform, plugin_id, migration["generation"], snapshot["revision"]
                 )
 
@@ -429,6 +330,35 @@ def create_core_plugin_router() -> APIRouter:
             task.add_done_callback(
                 lambda done: None if done.cancelled() else done.exception()
             )
+            return await asyncio.shield(task)
+        except Exception as exc:
+            _raise_api_error(exc)
+
+    @router.post("/manage/marketplace/updates/check")
+    async def check_marketplace_updates(request: Request):
+        platform = await _guarded_center(request)
+        try:
+            return await platform.marketplace.auto.check(platform)
+        except Exception as exc:
+            _raise_api_error(exc)
+
+    @router.post("/manage/marketplace/{plugin_id}/updates")
+    async def set_marketplace_updates(plugin_id: str, request: Request):
+        platform = await _guarded_center(request)
+        decision = await _body(request, required={"enabled", "reviewId"})
+        market = platform.marketplace
+        if market.unified is None or not isinstance(decision["reviewId"], str) or type(decision["enabled"]) is not bool:
+            raise HTTPException(status_code=400, detail="invalid automatic update decision")
+
+        async def change():
+            async with market.cutover_lock:
+                status = await asyncio.to_thread(market.auto.change, plugin_id, decision)
+            market.auto.notify()
+            return status
+
+        try:
+            task = asyncio.create_task(change())
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
             return await asyncio.shield(task)
         except Exception as exc:
             _raise_api_error(exc)
@@ -444,6 +374,7 @@ def create_core_plugin_router() -> APIRouter:
         async def change():
             async with market.cutover_lock:
                 await asyncio.to_thread(market.set_session_access, body["enabled"], body["accessId"])
+                market.auto.notify()
                 return {"enabled": market.enabled, "disabledPlugins": await _reconcile_marketplace_policy(platform)}
 
         try:
@@ -574,11 +505,11 @@ def create_core_plugin_router() -> APIRouter:
                 approval = await _body(
                     request,
                     required={"packageSha256", "permissions", "previousGeneration"},
-                    optional={"legacy", "contributions"},
+                    optional={"legacy", "contributions", "scopes"},
                 )
                 # Complete health compensation even if the HTTP client disconnects.
                 task = asyncio.create_task(
-                    _observe_unified_release(platform, plugin_id, approval)
+                    observe_unified_release(platform, plugin_id, approval)
                 )
                 task.add_done_callback(
                     lambda done: None if done.cancelled() else done.exception()

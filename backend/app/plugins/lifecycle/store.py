@@ -42,13 +42,13 @@ from app.plugins.security.storage import (
 
 from ..signatures import SignatureError
 from ..trust import PluginTrust
-from . import grants
+from . import grants, market_access
 from .appearance import APPEARANCE_KINDS, appearance_kind
 from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
 from .paths import is_link
 from .local_publishers import LocalPublishers, check_owner, validate_record as validate_local_record
 
-CHART_PERMISSION = "chart.compute/1"
+CHART_PERMISSION = market_access.CHART
 # ADR-PLUGIN-001 P3: hostApiVersion 2 packages run their provider contributions
 # and host capabilities. A later API version is staged for review only, so no
 # registry or recovery journal names one that this build would have to parse.
@@ -359,13 +359,12 @@ class PackageStore:
             if (
                 record["trust"] != "restricted"
                 or not isinstance(grant, dict)
-                or set(grant)
-                != {"marketplaceId", "publisherId", "publisherKeyId", "permissions"}
+                or not {"marketplaceId", "publisherId", "publisherKeyId", "permissions"} <= set(grant)
                 or any(
                     not isinstance(grant[key], str) or not 0 < len(grant[key]) <= 128
                     for key in ("marketplaceId", "publisherId", "publisherKeyId")
                 )
-                or grant["permissions"] not in ([], [CHART_PERMISSION])
+                or not market_access.valid_owner(grant)
             ):
                 raise LifecycleError("invalid marketplace approval")
 
@@ -438,8 +437,7 @@ class PackageStore:
                 or manifest.trust != record["trust"]
                 or (
                     "marketplace" in record
-                    and list(manifest.permissions)
-                    != record["marketplace"]["permissions"]
+                    and not market_access.bound(manifest, record["marketplace"])
                 )
             ):
                 failed[plugin_id] = LifecycleError(
@@ -1172,6 +1170,8 @@ class PackageStore:
             previous = before["plugins"].get(manifest.id)
             if previous_generation != (previous and previous["generation"]):
                 raise RevisionConflict("marketplace activation changed since review")
+            if not market_access.valid_owner(grant) or not market_access.bound(manifest, grant):
+                raise LifecycleError("marketplace scopes changed since review")
             if previous is not None and any(
                 previous.get("marketplace", {}).get(key) != grant[key]
                 for key in MARKETPLACE_OWNER_FIELDS

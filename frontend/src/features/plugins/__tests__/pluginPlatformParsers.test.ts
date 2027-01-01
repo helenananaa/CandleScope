@@ -857,6 +857,25 @@ test("marketplace catalog and status preserve only verified distribution metadat
     },
   };
   const unifiedStatus = { ...status, candidates: [unifiedCandidate] };
+  const updatePolicy = { pluginId: "acme.scanner", marketplaceId: "sample.market", publisherId: "studio",
+    publisherKeyId: "hybrid1:" + "3".repeat(64), reviewId: "sha256:" + "4".repeat(64),
+    installedVersion: "1.2.0", available: true, enabled: true, checkedAt: "2026-07-23T02:01:00Z", outcome: "current" };
+  const automatic = { ...unifiedStatus, automaticUpdates: true, updatePolicies: [updatePolicy] };
+  assert.deepEqual(parsePluginMarketplaceStatus(automatic).updatePolicies, [updatePolicy]);
+  for (const invalid of [{ automaticUpdates: false }, { updatePolicies: [updatePolicy, updatePolicy] },
+    { updatePolicies: [{ ...updatePolicy, publisherKeyId: "invalid" }] }, { updatePolicies: undefined }])
+    assert.throws(() => parsePluginMarketplaceStatus({ ...automatic, ...invalid }), /invalid/);
+  const scope = { data: "live-bars", fields: ["close"], maxBars: 400 };
+  const access = "indicator.input/1";
+  const scoped = { ...unifiedStatus, candidates: [{ ...unifiedCandidate,
+    permissionDiff: { ...unifiedCandidate.permissionDiff, permissions: [{
+      ...candidate.permissionDiff.permissions[0]!, permissionId: access, requestedScope: scope,
+    }] }, unifiedApproval: { ...unifiedCandidate.unifiedApproval, permissions: [access],
+      scopes: { [access]: scope }, contributions: [{ id: "close", entryId: "math", kind: "indicator/1" }] },
+  }] };
+  assert.deepEqual(parsePluginMarketplaceStatus(scoped).candidates[0]?.unifiedApproval?.scopes, { [access]: scope });
+  scoped.candidates[0]!.unifiedApproval.scopes[access] = { ...scope, maxBars: 401 };
+  assert.throws(() => parsePluginMarketplaceStatus(scoped), /invalid/);
   const offline = structuredClone(unifiedCatalog);
   Object.assign(offline.marketplaces[0]!, { offlineOnly: true });
   Object.assign(offline.plugins[0]!, { marketplaceId: "candlescope.community" });

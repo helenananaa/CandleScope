@@ -110,8 +110,10 @@ class PluginCenter(DisabledCorePluginPlatform):
             await asyncio.to_thread(self.marketplace.enforce_trust_policy)
             await self._refresh()
             self._started = True
+            self.marketplace.auto.start(self)
 
     async def stop(self) -> None:
+        await self.marketplace.auto.stop()
         async with self._lock:
             self._started = False
 

@@ -42,6 +42,7 @@ from app.plugins.lifecycle.predecessor import (
     PredecessorState,
 )
 from app.plugins.lifecycle.bundle import PackageError, verify_package
+from app.plugins.lifecycle import market_access
 from app.plugins.lifecycle.runtime import UnifiedRuntime
 from app.plugins.lifecycle.store import (
     CHART_PERMISSION,
@@ -385,10 +386,10 @@ def _validate_state(state: dict[str, Any]) -> None:
             approval = raw["unifiedApproval"]
             if (
                 not isinstance(approval, dict)
-                or set(approval) - {"legacy", "contributions"}
+                or set(approval) - {"legacy", "contributions", "scopes"}
                 != {"packageSha256", "permissions", "previousGeneration"}
                 or approval["packageSha256"] != raw["bundleSha256"]
-                or approval["permissions"] not in ([], [CHART_PERMISSION])
+                or not market_access.valid_approval(approval)
                 or (
                     approval["previousGeneration"] is not None
                     and (
@@ -402,7 +403,7 @@ def _validate_state(state: dict[str, Any]) -> None:
                 )
             if "contributions" in approval:
                 items = approval["contributions"]
-                if (approval["permissions"] or not isinstance(items, list) or not 1 <= len(items) <= 16
+                if (CHART_PERMISSION in approval["permissions"] or not isinstance(items, list) or not 1 <= len(items) <= 16
                         or any(not isinstance(c, dict) or set(c) != {"id", "entryId", "kind"}
                                or not isinstance(c["kind"], str) or c["kind"] not in CONTRIBUTION_KINDS
                                or not all(isinstance(c[k], str) and re.fullmatch(ID_PATTERN, c[k])
@@ -738,6 +739,8 @@ class PluginMarketplaceService:
                 "enabling Marketplace requires at least one build-pinned root",
             )
         self.cutover_lock = asyncio.Lock()
+        from .updates import AutomaticUpdates
+        self.auto = AutomaticUpdates(self)
         self.migration_ready: set[tuple[str, int]] = set()
         self.reload_cache()
 
@@ -1105,8 +1108,8 @@ class PluginMarketplaceService:
     def _assert_unified_supply(self, path, manifest, release, artifact):
         required = (
             [{"id": "chart.compute", "scope": {"data": "revealed-chart-bars"}}]
-            if manifest.permissions
-            else []
+            if manifest.permissions == (CHART_PERMISSION,)
+            else [{"id": k.split("/")[0], "scope": manifest.permission_scope(k)} for k in manifest.permissions]
         )
         entries = {
             entry.id: entry for entry in manifest.entries if entry.kind == "sidecar"
@@ -1168,11 +1171,14 @@ class PluginMarketplaceService:
             "sandboxAvailable": True,
         }
 
-    @staticmethod
-    def _unified_permission_diff(manifest, digest, current):
+    def _unified_permission_diff(self, manifest, digest, current):
         previous = current["marketplace"]["permissions"] if current else []
         requested = list(manifest.permissions)
-        scope = {"data": "revealed-chart-bars"}
+        chart = {CHART_PERMISSION: {"data": "revealed-chart-bars"}}
+        scopes = {**chart, **market_access.scopes(manifest)}
+        old = dict(chart)
+        if market_access.scoped(previous):
+            old.update(market_access.scopes(self.unified.store._package(current["packageSha256"]).manifest))
         return {
             "pluginId": manifest.id,
             "publisherIdentityChanged": False,
@@ -1186,15 +1192,15 @@ class PluginMarketplaceService:
                     "kind": "required" if permission in requested else None,
                     "previousKind": "required" if permission in previous else None,
                     "change": (
-                        "unchanged"
+                        ("unchanged" if old[permission] == scopes[permission] else "changed")
                         if permission in requested and permission in previous
                         else "added"
                         if permission in requested
                         else "removed"
                     ),
                     "previousDecision": "granted" if permission in previous else None,
-                    "requestedScope": scope if permission in requested else None,
-                    "previousScope": scope if permission in previous else None,
+                    "requestedScope": scopes[permission] if permission in requested else None,
+                    "previousScope": old[permission] if permission in previous else None,
                     "requiresConfirmation": permission in requested,
                 }
                 for permission in sorted(set(previous) | set(requested))
@@ -1702,9 +1708,16 @@ class PluginMarketplaceService:
                 status_code=404,
             )
         verified = verify_marketplace_index(data, root=root, now=self._now())
+        return self._accept_chain(root, verified, verified, self._access_id)
+
+    def _accept_chain(self, root, first, verified, access):
+        marketplace_id = root.marketplace_id
         with security_lock(self.lock_path):
-            if not self.enabled:
+            if (not self.enabled or self.auto._stopping or access != self._access_id
+                    or self.roots.get(marketplace_id) != root):
                 raise MarketplaceError("PLUGIN_MARKETPLACE_DISABLED", "signed Marketplace is disabled")
+            if verified.expires_datetime <= self._now():
+                raise MarketplaceError("PLUGIN_MARKETPLACE_INDEX_EXPIRED", "marketplace index has expired")
             self.reload_cache()
             current = self._known_indexes.get(marketplace_id)
             # A missing or rejected cache is not a fresh installation. Only
@@ -1713,15 +1726,15 @@ class PluginMarketplaceService:
                 saved = next((item for item in self._state()["indexes"]
                               if item["marketplaceId"] == marketplace_id), None)
                 if saved is not None:
-                    if (verified.sequence, verified.index_sha256) != (saved["sequence"], saved["indexSha256"]):
+                    if (first.sequence, first.index_sha256) != (saved["sequence"], saved["indexSha256"]):
                         raise MarketplaceError(
                             "PLUGIN_MARKETPLACE_INDEX_CHAIN_INVALID",
                             "restore the pinned marketplace index before updating",
                         )
                 else:
-                    self._assert_index_update(None, verified)
+                    self._assert_index_update(None, first)
             else:
-                self._assert_index_update(current, verified)
+                self._assert_index_update(current, first)
             if current is not None and current.index_sha256 == verified.index_sha256:
                 return {
                     "changed": False,
@@ -1766,8 +1779,22 @@ class PluginMarketplaceService:
         if root.offline_only:
             raise MarketplaceError("PLUGIN_MARKETPLACE_OFFLINE_ONLY", "import a signed index for this offline source")
         try:
+            from .history import first_new
+
+            access = self._access_id
             data = self.fetcher.get(root.index_url, maximum=MAX_INDEX_BYTES)
-            result = self.import_index(data, marketplace_id=marketplace_id)
+            head = verify_marketplace_index(data, root=root, now=self._now())
+            with security_lock(self.lock_path):
+                self.reload_cache()
+                saved = next((item for item in self._state()["indexes"]
+                              if item["marketplaceId"] == marketplace_id), None)
+                start = 1
+                if saved:
+                    start = saved["sequence"] + int(marketplace_id in self._known_indexes)
+            # No network I/O under the state lock. Recheck the accepted
+            # predecessor and session at the only durable commit point.
+            first = first_new(self, root, head, start, access)
+            result = self._accept_chain(root, first, head, access)
         except Exception:
             self.telemetry.record("none", "refresh", "failure")
             raise
@@ -1893,6 +1920,7 @@ class PluginMarketplaceService:
         *,
         version: str | None = None,
         artifact_bytes: bytes | None = None,
+        automatic: str | None = None,
     ) -> dict[str, Any]:
         index, release, publisher = self._release(plugin_id, version)
         artifact = self._artifact_for_host(release)
@@ -1981,6 +2009,10 @@ class PluginMarketplaceService:
                 plugin_id, release, index, publisher, self.unified.store.snapshot()
             )
             from_version = current["version"] if current else legacy_version
+            scopes = market_access.scopes(manifest)
+            if scopes and (legacy_review or plugin_id in self.unified.store.snapshot().get("marketplaceMigrations", {})):
+                raise MarketplaceError("PLUGIN_MARKETPLACE_MIGRATION_REQUIRED",
+                                       "scoped data access cannot reuse a legacy migration")
             candidate = {
                 "pluginId": plugin_id,
                 "version": release.version,
@@ -2021,12 +2053,15 @@ class PluginMarketplaceService:
             candidate["unifiedApproval"] = {
                 "packageSha256": artifact.sha256,
                 "permissions": list(manifest.permissions),
+                **({"scopes": scopes} if scopes else {}),
                 **({"contributions": _contributions(manifest)} if manifest.contributions else {}),
                 "previousGeneration": current["generation"] if current else None,
                 **({"legacy": legacy_review} if legacy_review else {}),
             }
             state = self._state()
             existing = self._candidate(state, plugin_id)
+            if automatic is not None:
+                self.auto.validate(plugin_id, automatic, release, manifest, existing)
             if existing and self._candidate_status(existing)["phase"] == "observing":
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_OBSERVATION_PENDING",
@@ -2083,6 +2118,7 @@ class PluginMarketplaceService:
         manifest = self._verify_artifact(path, release, artifact)["manifest"]
         approval = candidate["unifiedApproval"]
         if (approval.get("contributions", []) != _contributions(manifest)
+                or canonical_sha256(approval.get("scopes", {})) != canonical_sha256(market_access.scopes(manifest))
                 or approval["permissions"] != list(manifest.permissions)):
             raise MarketplaceError("PLUGIN_MARKETPLACE_APPROVAL_MISMATCH",
                                    "reviewed capabilities do not match the signed manifest", status_code=409)
@@ -2106,9 +2142,11 @@ class PluginMarketplaceService:
         state["candidates"].append(replacement)
         self._commit_state(state)
 
-    def apply(self, plugin_id: str) -> dict[str, Any]:
+    def apply(self, plugin_id: str, *, expected_sha256: str | None = None) -> dict[str, Any]:
         with security_lock(self.lock_path):
             candidate, _release, publisher, path = self._verified_candidate(plugin_id)
+            if expected_sha256 is not None and candidate["bundleSha256"] != expected_sha256:
+                raise MarketplaceError("PLUGIN_MARKETPLACE_UPDATE_CHANGED", "marketplace candidate changed")
             if candidate["phase"] not in {"verified-staged", "activation-staged"}:
                 raise MarketplaceError(
                     "PLUGIN_MARKETPLACE_ACTIVATION_STATE_INVALID",
@@ -2234,6 +2272,14 @@ class PluginMarketplaceService:
                 "publisherKeyId": publisher.key_id,
                 "permissions": expected["permissions"],
             }
+            if "scopes" in expected:
+                before = self.unified.store.snapshot()["plugins"].get(plugin_id, {}).get("marketplace", {})
+                pin = canonical_sha256(expected["scopes"])
+                grant["scopeSha256"] = pin
+                # Keep private state and saved credentials only within the same
+                # approved owner and scope, never across a fresh installation.
+                grant["isolationId"] = (before["isolationId"] if before.get("scopeSha256") == pin
+                                        else uuid.uuid4().hex)
             try:
                 generation = self.unified.store.begin_marketplace(
                     digest,
@@ -2689,12 +2735,14 @@ class PluginMarketplaceService:
         unified_snapshot = (
             self.unified.store.snapshot() if self.unified is not None else None
         )
+        policies = self.auto.rows(unified_snapshot)
         result = {
             "schemaVersion": (
                 STATUS_SCHEMA_VERSION_V2 if schema_v2 else STATUS_SCHEMA_VERSION
             ),
             "enabled": self.enabled,
-            "automaticUpdates": False,
+            "automaticUpdates": any(row["enabled"] for row in policies),
+            **({"updatePolicies": policies} if policies else {}),
             **({"accessId": self._access_id} if self._access_id else {}),
             "rootCount": len(self.roots),
             "validCacheCount": len(current_indexes),

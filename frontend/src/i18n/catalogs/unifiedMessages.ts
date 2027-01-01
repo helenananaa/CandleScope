@@ -1,5 +1,10 @@
 export const unifiedMessages = {
   "en": {
+    "unified.update.title": "Automatic plugin updates",
+    "unified.update.notice": "Off by default. While the market is enabled, check every six hours and run new code from the same publisher and source without further confirmation. Permissions and dependencies must stay the same.",
+    "unified.update.review": "Review the new version manually.",
+    "unified.update.done": "Updated",
+    "unified.update.vault": "Protected approval storage unavailable",
     "unified.method.subscription": "Subscription",
     "unified.method.start": "Start updates",
     "unified.method.stop": "Stop updates",
@@ -135,6 +140,11 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.update.title": "自动更新插件",
+    "unified.update.notice": "默认关闭。启用后，市场开放期间每六小时检查一次，同一来源和发布者的新代码可直接运行，不再逐次询问。权限和依赖必须保持不变。",
+    "unified.update.review": "请手动审核新版本。",
+    "unified.update.done": "已更新",
+    "unified.update.vault": "无法使用受保护的授权存储",
     "unified.method.subscription": "数据订阅",
     "unified.method.start": "开始订阅",
     "unified.method.stop": "停止订阅",
@@ -270,6 +280,11 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.update.title": "تحديثات الإضافات التلقائية",
+    "unified.update.notice": "متوقفة افتراضيًا. عند تشغيل المتجر يجري الفحص كل ست ساعات وتشغيل كود جديد من المصدر والناشر نفسيهما دون تأكيد آخر، مع ثبات الأذونات والتبعيات.",
+    "unified.update.review": "راجع الإصدار الجديد يدويًا.",
+    "unified.update.done": "تم التحديث",
+    "unified.update.vault": "مخزن الموافقات المحمي غير متاح",
     "unified.method.subscription": "اشتراك",
     "unified.method.start": "بدء التحديثات",
     "unified.method.stop": "إيقاف التحديثات",
@@ -405,6 +420,11 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.update.title": "Automatické aktualizace doplňků",
+    "unified.update.notice": "Ve výchozím stavu vypnuto. V aktivním obchodě se každých šest hodin vyhledá a bez dalšího potvrzení spustí nový kód ze stejného zdroje od stejného vydavatele se stejnými oprávněními a závislostmi.",
+    "unified.update.review": "Zkontrolujte novou verzi ručně.",
+    "unified.update.done": "Aktualizováno",
+    "unified.update.vault": "Chráněné úložiště souhlasů není dostupné",
     "unified.method.subscription": "Odběr",
     "unified.method.start": "Spustit aktualizace",
     "unified.method.stop": "Zastavit aktualizace",
@@ -540,6 +560,11 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.update.title": "Automatische Plugin-Updates",
+    "unified.update.notice": "Standardmäßig aus. Bei aktivem Markt alle sechs Stunden prüfen und neuen Code aus gleicher Quelle vom selben Anbieter ohne Rückfrage ausführen. Rechte und Abhängigkeiten müssen gleich bleiben.",
+    "unified.update.review": "Neue Version manuell prüfen.",
+    "unified.update.done": "Aktualisiert",
+    "unified.update.vault": "Geschützter Speicher für Freigaben nicht verfügbar",
     "unified.method.subscription": "Abonnement",
     "unified.method.start": "Aktualisierung starten",
     "unified.method.stop": "Aktualisierung stoppen",
@@ -675,6 +700,11 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.update.title": "Actualizaciones automáticas de complementos",
+    "unified.update.notice": "Desactivadas de inicio. Con el mercado activo, se comprueba cada seis horas y se ejecuta código nuevo del mismo origen y editor sin nueva confirmación. Los permisos y las dependencias deben coincidir.",
+    "unified.update.review": "Revisa la nueva versión manualmente.",
+    "unified.update.done": "Actualizado",
+    "unified.update.vault": "Almacén protegido de permisos no disponible",
     "unified.method.subscription": "Suscripción",
     "unified.method.start": "Iniciar actualizaciones",
     "unified.method.stop": "Detener actualizaciones",
@@ -810,6 +840,11 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.update.title": "Mises à jour automatiques des extensions",
+    "unified.update.notice": "Désactivées par défaut. Si la boutique est active, vérification toutes les six heures et exécution du nouveau code de la même source et du même éditeur sans nouvelle confirmation. Droits et dépendances inchangés.",
+    "unified.update.review": "Vérifiez la nouvelle version manuellement.",
+    "unified.update.done": "Mis à jour",
+    "unified.update.vault": "Stockage sécurisé des autorisations indisponible",
     "unified.method.subscription": "Abonnement",
     "unified.method.start": "Démarrer le suivi",
     "unified.method.stop": "Arrêter le suivi",
@@ -945,6 +980,11 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.update.title": "עדכוני תוספים אוטומטיים",
+    "unified.update.notice": "כבוי כברירת מחדל. כשהחנות פעילה הבדיקה מתבצעת כל שש שעות וקוד חדש מאותו מקור ומאותו מפרסם מופעל ללא אישור נוסף. ההרשאות והתלויות חייבות להישאר זהות.",
+    "unified.update.review": "יש לבדוק את הגרסה החדשה ידנית.",
+    "unified.update.done": "עודכן",
+    "unified.update.vault": "אחסון האישורים המוגן אינו זמין",
     "unified.method.subscription": "מינוי",
     "unified.method.start": "התחלת עדכונים",
     "unified.method.stop": "עצירת עדכונים",
@@ -1080,6 +1120,11 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.update.title": "प्लगइन के अपने आप अपडेट",
+    "unified.update.notice": "डिफ़ॉल्ट रूप से बंद। बाज़ार चालू होने पर हर छह घंटे में जाँच होगी और उसी स्रोत और प्रकाशक का नया कोड बिना दोबारा पूछे चलेगा। अनुमतियाँ और निर्भरताएँ समान रहनी चाहिए।",
+    "unified.update.review": "नए संस्करण की खुद जाँच करें।",
+    "unified.update.done": "अपडेट किया गया",
+    "unified.update.vault": "सुरक्षित स्वीकृति संग्रह उपलब्ध नहीं है",
     "unified.method.subscription": "सदस्यता",
     "unified.method.start": "अपडेट शुरू करें",
     "unified.method.stop": "अपडेट रोकें",
@@ -1215,6 +1260,11 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.update.title": "Automatikus bővítményfrissítés",
+    "unified.update.notice": "Alapból kikapcsolva. Aktív piactérnél hatóránként ellenőriz, és újabb jóváhagyás nélkül futtatja ugyanazon forrás és kiadó új kódját. A jogosultságok és függőségek nem változhatnak.",
+    "unified.update.review": "Ellenőrizze kézzel az új verziót.",
+    "unified.update.done": "Frissítve",
+    "unified.update.vault": "A védett jóváhagyástár nem érhető el",
     "unified.method.subscription": "Előfizetés",
     "unified.method.start": "Frissítések indítása",
     "unified.method.stop": "Frissítések leállítása",
@@ -1350,6 +1400,11 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.update.title": "Pembaruan plugin otomatis",
+    "unified.update.notice": "Nonaktif secara default. Saat pasar aktif, periksa setiap enam jam dan jalankan kode baru dari sumber serta penerbit yang sama tanpa konfirmasi lagi. Izin dan dependensi harus tetap sama.",
+    "unified.update.review": "Tinjau versi baru secara manual.",
+    "unified.update.done": "Diperbarui",
+    "unified.update.vault": "Penyimpanan persetujuan terlindung tidak tersedia",
     "unified.method.subscription": "Langganan",
     "unified.method.start": "Mulai pembaruan",
     "unified.method.stop": "Hentikan pembaruan",
@@ -1485,6 +1540,11 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.update.title": "Aggiornamenti automatici dei plugin",
+    "unified.update.notice": "Disattivati per impostazione predefinita. Con lo store attivo, controllo ogni sei ore ed esecuzione di nuovo codice dalla stessa fonte e dallo stesso autore senza altre conferme. Permessi e dipendenze devono restare invariati.",
+    "unified.update.review": "Controlla manualmente la nuova versione.",
+    "unified.update.done": "Aggiornato",
+    "unified.update.vault": "Archivio protetto delle autorizzazioni non disponibile",
     "unified.method.subscription": "Sottoscrizione",
     "unified.method.start": "Avvia aggiornamenti",
     "unified.method.stop": "Interrompi aggiornamenti",
@@ -1620,6 +1680,11 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.update.title": "プラグインの自動更新",
+    "unified.update.notice": "初期設定はオフです。有効にするとマーケットの利用中は6時間ごとに確認し、同じ配布元と発行者の新しいコードを再確認なしで実行します。権限と依存関係の変更は許可しません。",
+    "unified.update.review": "新しいバージョンを手動で確認してください。",
+    "unified.update.done": "更新済み",
+    "unified.update.vault": "保護された承認ストレージを利用できません",
     "unified.method.subscription": "データ購読",
     "unified.method.start": "購読開始",
     "unified.method.stop": "購読停止",
@@ -1755,6 +1820,11 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.update.title": "플러그인 자동 업데이트",
+    "unified.update.notice": "기본값은 꺼짐입니다. 마켓이 활성화된 동안 6시간마다 확인하고 같은 출처와 게시자의 새 코드를 추가 확인 없이 실행합니다. 권한과 종속성이 같아야 합니다.",
+    "unified.update.review": "새 버전을 직접 검토하세요.",
+    "unified.update.done": "업데이트됨",
+    "unified.update.vault": "보호된 승인 저장소를 사용할 수 없습니다",
     "unified.method.subscription": "데이터 구독",
     "unified.method.start": "구독 시작",
     "unified.method.stop": "구독 중지",
@@ -1890,6 +1960,11 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.update.title": "Kemas kini pemalam automatik",
+    "unified.update.notice": "Dimatikan secara lalai. Apabila pasaran aktif, semak setiap enam jam dan jalankan kod baharu daripada sumber serta penerbit yang sama tanpa pengesahan lagi. Kebenaran dan kebergantungan mesti sama.",
+    "unified.update.review": "Semak versi baharu secara manual.",
+    "unified.update.done": "Dikemas kini",
+    "unified.update.vault": "Storan kelulusan terlindung tidak tersedia",
     "unified.method.subscription": "Langganan",
     "unified.method.start": "Mulakan kemas kini",
     "unified.method.stop": "Hentikan kemas kini",
@@ -2025,6 +2100,11 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.update.title": "Automatische plug-inupdates",
+    "unified.update.notice": "Standaard uit. Bij een actieve markt elke zes uur controleren en nieuwe code van dezelfde bron en uitgever zonder verdere bevestiging uitvoeren. Rechten en afhankelijkheden moeten gelijk blijven.",
+    "unified.update.review": "Controleer de nieuwe versie handmatig.",
+    "unified.update.done": "Bijgewerkt",
+    "unified.update.vault": "Beveiligde opslag voor goedkeuringen niet beschikbaar",
     "unified.method.subscription": "Abonnement",
     "unified.method.start": "Updates starten",
     "unified.method.stop": "Updates stoppen",
@@ -2160,6 +2240,11 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.update.title": "Automatyczne aktualizacje wtyczek",
+    "unified.update.notice": "Domyślnie wyłączone. Przy aktywnym sklepie co sześć godzin sprawdzaj i uruchamiaj nowy kod od tego samego wydawcy i z tego samego źródła bez ponownego potwierdzenia. Uprawnienia i zależności muszą pozostać takie same.",
+    "unified.update.review": "Sprawdź nową wersję ręcznie.",
+    "unified.update.done": "Zaktualizowano",
+    "unified.update.vault": "Chroniony magazyn zgód niedostępny",
     "unified.method.subscription": "Subskrypcja",
     "unified.method.start": "Rozpocznij aktualizacje",
     "unified.method.stop": "Zatrzymaj aktualizacje",
@@ -2295,6 +2380,11 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.update.title": "Atualizações automáticas de plugins",
+    "unified.update.notice": "Desativadas por padrão. Com a loja ativa, verificar a cada seis horas e executar novo código da mesma origem e do mesmo editor sem nova confirmação. Permissões e dependências devem ser mantidas.",
+    "unified.update.review": "Revise a nova versão manualmente.",
+    "unified.update.done": "Atualizado",
+    "unified.update.vault": "Armazenamento protegido de aprovações indisponível",
     "unified.method.subscription": "Assinatura",
     "unified.method.start": "Iniciar atualizações",
     "unified.method.stop": "Parar atualizações",
@@ -2430,6 +2520,11 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.update.title": "Atualizações automáticas de extensões",
+    "unified.update.notice": "Desativadas por predefinição. Com a loja ativa, verificar a cada seis horas e executar novo código da mesma origem e do mesmo editor sem nova confirmação. As permissões e dependências devem manter-se.",
+    "unified.update.review": "Reveja a nova versão manualmente.",
+    "unified.update.done": "Atualizado",
+    "unified.update.vault": "Armazenamento protegido de aprovações indisponível",
     "unified.method.subscription": "Subscrição",
     "unified.method.start": "Iniciar atualizações",
     "unified.method.stop": "Parar atualizações",
@@ -2565,6 +2660,11 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.update.title": "Actualizări automate ale extensiilor",
+    "unified.update.notice": "Dezactivate implicit. Cu magazinul activ, verifică la fiecare șase ore și rulează cod nou din aceeași sursă și de la același editor fără altă confirmare. Permisiunile și dependențele trebuie să rămână la fel.",
+    "unified.update.review": "Verifică manual versiunea nouă.",
+    "unified.update.done": "Actualizat",
+    "unified.update.vault": "Stocarea protejată a aprobărilor nu este disponibilă",
     "unified.method.subscription": "Abonament",
     "unified.method.start": "Pornește actualizările",
     "unified.method.stop": "Oprește actualizările",
@@ -2700,6 +2800,11 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.update.title": "Автообновление плагинов",
+    "unified.update.notice": "По умолчанию отключено. При активном магазине проверять каждые шесть часов и запускать новый код из того же источника от того же издателя без повторного подтверждения. Права и зависимости должны совпадать.",
+    "unified.update.review": "Проверьте новую версию вручную.",
+    "unified.update.done": "Обновлено",
+    "unified.update.vault": "Защищённое хранилище разрешений недоступно",
     "unified.method.subscription": "Подписка",
     "unified.method.start": "Начать обновления",
     "unified.method.stop": "Остановить обновления",
@@ -2835,6 +2940,11 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.update.title": "Automatiska tilläggsuppdateringar",
+    "unified.update.notice": "Av som standard. När butiken är aktiv kontrolleras uppdateringar var sjätte timme och ny kod från samma källa och utgivare körs utan ny bekräftelse. Behörigheter och beroenden måste vara oförändrade.",
+    "unified.update.review": "Granska den nya versionen manuellt.",
+    "unified.update.done": "Uppdaterad",
+    "unified.update.vault": "Skyddad lagring av godkännanden är inte tillgänglig",
     "unified.method.subscription": "Prenumeration",
     "unified.method.start": "Starta uppdateringar",
     "unified.method.stop": "Stoppa uppdateringar",
@@ -2970,6 +3080,11 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.update.title": "อัปเดตปลั๊กอินอัตโนมัติ",
+    "unified.update.notice": "ปิดไว้โดยค่าเริ่มต้น เมื่อเปิดตลาด ระบบจะตรวจทุกหกชั่วโมงและเรียกใช้โค้ดใหม่จากแหล่งและผู้เผยแพร่เดิมโดยไม่ขอยืนยันอีก สิทธิ์และส่วนที่ต้องใช้ต้องเหมือนเดิม",
+    "unified.update.review": "โปรดตรวจสอบเวอร์ชันใหม่ด้วยตนเอง",
+    "unified.update.done": "อัปเดตแล้ว",
+    "unified.update.vault": "พื้นที่เก็บการอนุมัติที่ป้องกันไว้ไม่พร้อมใช้งาน",
     "unified.method.subscription": "การสมัครรับข้อมูล",
     "unified.method.start": "เริ่มรับข้อมูล",
     "unified.method.stop": "หยุดรับข้อมูล",
@@ -3105,6 +3220,11 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.update.title": "Otomatik eklenti güncellemeleri",
+    "unified.update.notice": "Varsayılan olarak kapalı. Mağaza açıkken altı saatte bir denetler ve aynı kaynak ve yayımcıdan gelen yeni kodu tekrar onay istemeden çalıştırır. İzin ve bağımlılıklar değişmemelidir.",
+    "unified.update.review": "Yeni sürümü elle inceleyin.",
+    "unified.update.done": "Güncellendi",
+    "unified.update.vault": "Korumalı onay deposu kullanılamıyor",
     "unified.method.subscription": "Abonelik",
     "unified.method.start": "Güncellemeleri başlat",
     "unified.method.stop": "Güncellemeleri durdur",
@@ -3240,6 +3360,11 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.update.title": "Автоматичне оновлення плагінів",
+    "unified.update.notice": "Типово вимкнено. Коли магазин активний, кожні шість годин перевіряти й запускати новий код з того самого джерела й від того самого видавця без нового підтвердження. Дозволи та залежності мають збігатися.",
+    "unified.update.review": "Перевірте нову версію вручну.",
+    "unified.update.done": "Оновлено",
+    "unified.update.vault": "Захищене сховище дозволів недоступне",
     "unified.method.subscription": "Підписка",
     "unified.method.start": "Почати оновлення",
     "unified.method.stop": "Зупинити оновлення",
@@ -3375,6 +3500,11 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.update.title": "Cập nhật tiện ích tự động",
+    "unified.update.notice": "Mặc định tắt. Khi chợ hoạt động, kiểm tra mỗi sáu giờ và chạy mã mới từ cùng nguồn và nhà phát hành mà không hỏi lại. Quyền và phần phụ thuộc phải giữ nguyên.",
+    "unified.update.review": "Hãy kiểm tra phiên bản mới theo cách thủ công.",
+    "unified.update.done": "Đã cập nhật",
+    "unified.update.vault": "Không có kho phê duyệt được bảo vệ",
     "unified.method.subscription": "Đăng ký dữ liệu",
     "unified.method.start": "Bắt đầu cập nhật",
     "unified.method.stop": "Dừng cập nhật",
@@ -3510,6 +3640,11 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.update.title": "自動更新外掛",
+    "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
+    "unified.update.review": "請手動審核新版本。",
+    "unified.update.done": "已更新",
+    "unified.update.vault": "無法使用受保護的授權儲存空間",
     "unified.method.subscription": "資料訂閱",
     "unified.method.start": "開始訂閱",
     "unified.method.stop": "停止訂閱",
@@ -3645,6 +3780,11 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.update.title": "自動更新外掛",
+    "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
+    "unified.update.review": "請手動審核新版本。",
+    "unified.update.done": "已更新",
+    "unified.update.vault": "無法使用受保護的授權儲存空間",
     "unified.method.subscription": "資料訂閱",
     "unified.method.start": "開始訂閱",
     "unified.method.stop": "停止訂閱",
@@ -3780,6 +3920,11 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.update.title": "自動更新外掛",
+    "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
+    "unified.update.review": "請手動審核新版本。",
+    "unified.update.done": "已更新",
+    "unified.update.vault": "無法使用受保護的授權儲存空間",
     "unified.method.subscription": "資料訂閱",
     "unified.method.start": "開始訂閱",
     "unified.method.stop": "停止訂閱",
@@ -3915,6 +4060,11 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.update.title": "自動更新外掛",
+    "unified.update.notice": "預設關閉。啟用後，市集運作期間每六小時檢查一次，直接執行同一來源及發行者的新程式碼，不再逐次詢問。權限及相依項目必須保持不變。",
+    "unified.update.review": "請手動審核新版本。",
+    "unified.update.done": "已更新",
+    "unified.update.vault": "無法使用受保護的授權儲存空間",
     "unified.method.subscription": "資料訂閱",
     "unified.method.start": "開始訂閱",
     "unified.method.stop": "停止訂閱",

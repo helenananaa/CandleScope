@@ -1,5 +1,7 @@
 # P6 跨插件共享实时序列与签名市场
 
+> 本页保留 P6 离线版本的验收记录。当前在线仓库补齐、带范围的授权与逐插件自动更新见 [P13 分发与更新](PLUGIN_MARKET_UPDATES_zh.md)。原离线源不会转为在线源。
+
 对应 [ADR-PLUGIN-003](adr/ADR-PLUGIN-003-public-extension-platform.md) 和 [#1046](https://github.com/helenananaa/CandleScope/issues/1046)。使用本分支配套的 Host、SDK 和工具。市场默认关闭。官方地址列表仍为空，当前验收用的是独立的离线演示市场。
 
 ## 先看一对能独立安装的包

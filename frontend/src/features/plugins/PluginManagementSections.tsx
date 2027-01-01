@@ -6,7 +6,13 @@ import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import type { PluginMarketplaceStatus, PluginPlatformRuntime, PluginRuntimeRegistryStatus } from "./pluginPlatformTypes.js";
 import { releaseChannelLabel, releaseChannelOrder, runtimeVerificationLabel } from "./pluginLabels.js";
-import { importMarketplaceFile, setMarketplaceSession } from "./pluginPlatformApi.js";
+import { checkMarketplaceUpdates, importMarketplaceFile, setMarketplaceSession, setMarketplaceUpdates } from "./pluginPlatformApi.js";
+
+const outcomeKeys = {
+  updated: "unified.update.done", current: "appUpdate.latest", pending: "unified.update.review",
+  review: "unified.update.review", vault: "unified.update.vault", offline: "appUpdate.checkFailed",
+  failed: "appUpdate.failed", "rolled-back": "plugin.notice.state.rollback",
+} as const;
 export function MarketplacePanel({
   runtime,
   status,
@@ -65,7 +71,7 @@ export function MarketplacePanel({
       )}
       <details className="plugin-technical-details">
         <summary>{t("plugin.market.policy")}</summary>
-        <p>{t("plugin.market.policyHint")}</p>
+        <p>{t(catalog.marketplaces.some(m => !m.offlineOnly) ? "unified.update.notice" : "plugin.market.policyHint")}</p>
         {catalog.rollout && <p>{t("plugin.market.channel", { channel: releaseChannelLabel(catalog.rollout.channel), order: releaseChannelOrder() })}</p>}
         {status?.telemetry && (
           <p data-marketplace-telemetry={status.telemetry.enabled ? "enabled" : "disabled"}>
@@ -105,6 +111,37 @@ export function MarketplacePanel({
           </article>
         ))}
       </div>
+      {runtime.view.managementAvailable && !!status?.updatePolicies?.length && (
+        <section className="plugin-marketplace-list" aria-label={t("unified.update.title")} data-market-updates>
+          <div className="plugin-marketplace-title">
+            <strong>{t("unified.update.title")}</strong>
+            <Button size="sm" data-market-check disabled={!!busy || !catalog.enabled || !status.automaticUpdates}
+              onClick={() => void change("marketplace-check", checkMarketplaceUpdates)}>{t("appUpdate.checkNow")}</Button>
+          </div>
+          <small>{t("unified.update.notice")}</small>
+          {status.updatePolicies.filter(row => row.pluginId.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+            .map(row => <article key={row.pluginId} data-market-auto={row.pluginId} data-update-state={row.outcome}>
+              <div className="plugin-marketplace-title">
+                <bdi>{row.pluginId} · {row.installedVersion}</bdi>
+                <Button size="sm" aria-pressed={row.enabled} disabled={!!busy || (!row.enabled && (!catalog.enabled || !row.available))}
+                  onClick={() => void (async () => {
+                    if (!row.enabled && !(await confirmAction({
+                      title: t("unified.update.title") + " · " + row.pluginId,
+                      message: [t("unified.update.notice"), row.marketplaceId, row.publisherId,
+                        row.publisherKeyId].join("\n"), confirmLabel: t("extensions.enable"),
+                    }))) return;
+                    await change("auto:" + row.pluginId, () => setMarketplaceUpdates(row.pluginId, row.reviewId, !row.enabled));
+                  })()}>{t(row.enabled ? "extensions.disable" : "extensions.enable")}</Button>
+              </div>
+              <small dir="ltr">{row.marketplaceId} · {row.publisherId}</small>
+              <div role="status">
+                {row.enabled && <Badge>{t(catalog.enabled ? "plugin.on" : "unified.market.stopped")}</Badge>}
+                {row.outcome !== "idle" && <span>{t(outcomeKeys[row.outcome])}</span>}
+                {row.checkedAt && <time dir="ltr" dateTime={row.checkedAt}> · {row.checkedAt.slice(0, 19).replace("T", " ")} UTC</time>}
+              </div>
+            </article>)}
+        </section>
+      )}
       <div className="plugin-marketplace-list">
         {entries.map((entry) => {
           const source = catalog.marketplaces.find(m => m.marketplaceId === entry.marketplaceId);
@@ -185,6 +222,11 @@ export function MarketplacePanel({
                         <li key={permission.permissionId}>
                           {permission.permissionId} · {permission.change}
                           {permission.requiresConfirmation ? t("plugin.market.confirmationRequired") : ""}
+                          {approval?.scopes && <div className="extension-detail" dir="ltr" data-market-scope={permission.permissionId}>
+                            {permission.previousScope && permission.change !== "unchanged" &&
+                              <><code>{JSON.stringify(permission.previousScope)}</code> → </>}
+                            <code>{JSON.stringify(permission.requestedScope)}</code>
+                          </div>}
                         </li>
                       ))}
                     </ul>
@@ -241,7 +283,8 @@ export function MarketplacePanel({
                           t("plugin.market.approveUnified", {
                             digest: approval.packageSha256,
                             permissions: approval.permissions.length
-                              ? `${t("plugin.market.chartScope")} (${approval.permissions.join(", ")})`
+                              ? approval.scopes ? JSON.stringify(approval.scopes)
+                                : `${t("plugin.market.chartScope")} (${approval.permissions.join(", ")})`
                               : t("format.none"),
                           }),
                           approval.contributions?.map(c => c.id + " · " + c.kind).join(", ") ?? "",

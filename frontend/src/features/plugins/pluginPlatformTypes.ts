@@ -739,6 +739,7 @@ export interface PluginMarketplaceRollbackReview {
 export interface PluginMarketplaceApproval {
   packageSha256: string;
   permissions: string[];
+  scopes?: Record<string, Record<string, JsonValue>>;
   previousGeneration: number | null;
   contributions?: { id: string; kind: string; entryId: string }[];
   legacy?: {
@@ -865,11 +866,25 @@ export interface PluginMarketplaceCatalog {
   }>;
 }
 
+export interface PluginUpdatePolicy {
+  pluginId: string;
+  installedVersion: string;
+  marketplaceId: string;
+  publisherId: string;
+  publisherKeyId: string;
+  reviewId: string;
+  enabled: boolean;
+  available: boolean;
+  outcome: "idle" | "updated" | "current" | "pending" | "review" | "vault" | "offline" | "failed" | "rolled-back";
+  checkedAt: string | null;
+}
+
 export interface PluginMarketplaceStatus {
   schemaVersion: "candlescope.marketplace-status/1" | "candlescope.marketplace-status/2";
   enabled: boolean;
   accessId?: string;
-  automaticUpdates: false;
+  automaticUpdates: boolean;
+  updatePolicies?: PluginUpdatePolicy[];
   rootCount: number;
   validCacheCount: number;
   cacheErrors: Record<string, string>;

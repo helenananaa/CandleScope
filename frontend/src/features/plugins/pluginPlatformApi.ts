@@ -330,6 +330,19 @@ export async function setMarketplaceSession(accessId: string, enabled: boolean) 
   });
 }
 
+export async function setMarketplaceUpdates(pluginId: string, reviewId: string, enabled: boolean) {
+  await managementRequest(`/manage/marketplace/${encodeURIComponent(pluginId)}/updates`, {
+    method: "POST", action: "marketplace-updates", body: { enabled, reviewId },
+  });
+}
+
+export async function checkMarketplaceUpdates() {
+  await managementRequest("/manage/marketplace/updates/check", {
+    method: "POST", action: "marketplace-check", body: {},
+  });
+  globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
+}
+
 type OfflineImport = { marketplaceId: string } | { pluginId: string; version: string; sha256: string };
 
 /** Preserve canonical index bytes. The reviewed signed artifact digest must

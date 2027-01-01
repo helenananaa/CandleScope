@@ -66,6 +66,28 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
     });
     return () => { marketRequest.current += 1; };
   }, [section, platformEnabled, management, loadMarket]);
+  useEffect(() => {
+    if (!management || section !== "discover" || marketplaceBusy || !marketplaceStatus?.enabled
+      || !marketplaceStatus.automaticUpdates) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        if (document.hidden) return;
+        const current = await loadMarket();
+        if (!disposed && JSON.stringify(current) !== JSON.stringify(marketplaceStatus)) {
+          setMarketplaceStatus(current);
+          await runtime.actions.refresh();
+        }
+      } catch (error) {
+        if (!disposed) setMarketplaceError(error instanceof Error ? describeError(error, error.message) : String(error));
+      } finally {
+        if (!disposed) timer = setTimeout(() => void poll(), 15000);
+      }
+    };
+    timer = setTimeout(() => void poll(), 2000);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [management, section, marketplaceBusy, marketplaceStatus, loadMarket, runtime.actions]);
   const navigate = (next: PluginCenterSection) => { if (installBusy) return; setSection(next); setQuery(""); };
   const runMarketplace = async (key: string, operation: () => Promise<void>) => {
     if (marketplaceBusy) return;

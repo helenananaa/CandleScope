@@ -174,7 +174,7 @@ class UnifiedRuntime:
         capabilities = self.capabilities.entry(manifest, identity, entry_id, instance)
         if capabilities is None:
             return None, 1
-        if self.packages.get(manifest.id, {}).get("localPublisher"):
+        if self.packages.get(manifest.id, {}).get("isolationId"):
             capabilities.require_current_on_close = True
         from .providers import entry_calls, provider_contributions
 
@@ -270,7 +270,7 @@ class UnifiedRuntime:
     @staticmethod
     def validate_marketplace_scope(manifest):
         from candlescope_plugin_sdk.unified.manifest import (
-            DECLARATIVE_KINDS, INDICATOR, SERIES_PROVIDER,
+            DECLARATIVE_KINDS, INDICATOR, METHOD, SERIES_PROVIDER,
         )
 
         if manifest.trust != "restricted" or any(
@@ -282,12 +282,15 @@ class UnifiedRuntime:
         if any(entry.runtime == "node-module" for entry in manifest.entries):
             raise LifecycleError(restricted_node.SCOPE)
         if manifest.contributions:
-            # Public data, field projections and views spend no ambient grant.
-            # An import still requires a separate live service review.
-            allowed = (DECLARATIVE_KINDS - PRACTICE_KINDS) | {SERIES_PROVIDER, INDICATOR}
-            if (manifest.permissions or manifest.permission_scopes or manifest.commands
+            from .market_access import SCOPED
+
+            allowed = (DECLARATIVE_KINDS - PRACTICE_KINDS) | {
+                SERIES_PROVIDER, INDICATOR, METHOD, "symbol-provider/2", "market-data-provider/2",
+            }
+            if (manifest.commands or set(manifest.permissions) - SCOPED
+                    or any(not manifest.permission_scope(k) for k in manifest.permissions)
                     or any(item.kind not in allowed for item in manifest.contributions)):
-                raise LifecycleError("marketplace extensions require a restricted, permission-free package")
+                raise LifecycleError("marketplace extensions require restricted, explicitly scoped contributions")
         elif (manifest.permissions and (
             manifest.permissions != (CHART_PERMISSION,)
             or not any(entry.kind == "sidecar" for entry in manifest.entries)
@@ -644,7 +647,8 @@ class UnifiedRuntime:
                             plugin_id
                         )
                         package = await self._materialize(
-                            manifest, identity, migration=migration, local=record.get("localPublisher")
+                            manifest, identity, migration=migration, local=record.get("localPublisher"),
+                            marketplace=record.get("marketplace"),
                         )
                     root = package["root"]
                     for entry in manifest.entries:
@@ -705,20 +709,22 @@ class UnifiedRuntime:
                     if current is not previous_scripts[runtime_id]:
                         await indicators.refresh_runtime(runtime_id)
 
-    async def _materialize(self, manifest, identity, *, migration=None, local=None):
+    async def _materialize(self, manifest, identity, *, migration=None, local=None, marketplace=None):
         root, files = await asyncio.to_thread(
             self.store.materialize, identity.package_sha256, **({"expected_local": local} if local else {})
         )
+        namespace = (local or marketplace or {}).get("isolationId")
         package = {
             "manifest": manifest,
             "identity": identity,
             "root": root,
             "files": files,
             "localPublisher": local,
+            "isolationId": namespace,
             "storage": self.store.private_directory(
                 manifest.id,
                 migration_generation=migration["generation"] if migration else None,
-                isolation_id=local["isolationId"] if local else None,
+                isolation_id=namespace,
             ),
             "data": {},
             "dataInstances": {},

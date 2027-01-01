@@ -255,11 +255,54 @@ async def test_browser_workspaces(tmp_path, record_property):
             record_property(name, value)
 
 
-async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None,
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
+async def test_browser_market_updates(tmp_path, record_property):
+    from tests.plugin_marketplace_testkit import INDEX_URL
+    from tests.test_market_access import SignedMarketplaceBuilder, Static, publish, shop
+
+    author, remote = SignedMarketplaceBuilder.create(), Static()
+    pid = "example.range-channel"
+    publish(tmp_path, author, remote, "range-channel", "1.0.0")
+    indexes = [remote.append(author)]
+    current = publish(tmp_path, author, remote, "range-channel", "1.0.1")
+    indexes.append(remote.append(author))
+
+    def widen(manifest):
+        manifest["permissions"][0]["scope"]["fields"].insert(0, "open")
+        manifest["contributions"][0]["configuration"]["input"]["fields"].insert(0, "open")
+
+    publish(tmp_path, author, remote, "range-channel", "1.0.2", widen)
+    indexes.extend([remote.append(author), remote.append(author, revocations=[{
+        "scope": "release", "subject": current.sha256, "effectiveAt": "2026-07-22T01:30:00Z",
+        "reasonCode": "MALICIOUS_RELEASE",
+    }])])
+    fetch = remote.get
+
+    def successive(url, *, maximum):
+        if url == INDEX_URL:
+            remote.files[url] = indexes.pop(0)
+        return fetch(url, maximum=maximum)
+
+    remote.get = successive
+    async with shop(tmp_path, author, remote) as (center, runtime, _):
+        result = await _run_browser(tmp_path / "browser", runtime, marketplace=center)
+        assert not indexes and pid in runtime.marketplace_blocked and pid not in runtime.packages
+        assert runtime.store.snapshot()["plugins"][pid]["version"] == "1.0.1"
+        assert not center.marketplace.status()["automaticUpdates"]
+        assert not center.marketplace.auto.vault.records
+        for name, value in result.items():
+            record_property(name, value)
+
+
+async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, marketplace=None,
                        services=False, scanners=False, practice=False, layers=False, workspaces=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
-    with socket.socket() as sock:
+    with socket.socket() as sock, socket.socket() as api_sock:
         sock.bind(("127.0.0.1", 0))
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
         guard = LocalManagementGuard([origin])
@@ -267,6 +310,19 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         app.state.unified_plugin_runtime = runtime
         app.state.replay_service = replay
         app.state.unified_management_guard = guard
+        if marketplace:
+            from app.plugins.center.api import create_core_plugin_router
+            from fastapi.middleware.cors import CORSMiddleware
+
+            # Just like the installed desktop, the renderer and backend use
+            # separate loopback ports. Browsers omit Origin on same-origin GET.
+            api_sock.bind(("127.0.0.1", 0))
+            app.add_middleware(CORSMiddleware, allow_origins=[origin], allow_methods=["GET", "POST"],
+                               allow_headers=["Content-Type", "X-CandleScope-Plugin-Session", "X-CandleScope-CSRF",
+                                              "X-CandleScope-User-Action"])
+            app.state.plugin_platform_v2 = marketplace
+            app.state.plugin_platform_v2_management_guard = guard
+            app.include_router(create_core_plugin_router())
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
             if route.path in {base + "/extensions", base + "/extensions/read", base + "/change",
@@ -290,12 +346,13 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"practice": True} if practice else {}),
                 **({"layers": True} if layers else {}),
                 **({"workspaces": True} if workspaces else {}),
+                **({"marketplace": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if marketplace else {}),
             },
         }
         server = uvicorn.Server(uvicorn.Config(
             app, log_level="error", lifespan="off", access_log=False, ws="none",
         ))
-        task = asyncio.create_task(server.serve(sockets=[sock]))
+        task = asyncio.create_task(server.serve(sockets=[sock, api_sock] if marketplace else [sock]))
         try:
             async with asyncio.timeout(10):
                 while not server.started:

@@ -261,14 +261,14 @@ class UnifiedProviders:
         return result
 
     async def register(self, manifest) -> None:
-        local = self.runtime.packages.get(manifest.id, {}).get("localPublisher")
+        isolation = self.runtime.packages.get(manifest.id, {}).get("isolationId")
         data_instances = self.runtime.packages[manifest.id].get("dataInstances", {})
         contributions = tuple(
             replace(
                 item,
                 instance=data_instances.get(item.entrypoint_id)
                 or self.runtime.running[(manifest.id, item.entrypoint_id)].instance,
-                isolation_id=local["isolationId"] if local else None,
+                isolation_id=isolation,
             )
             for item in provider_contributions(manifest)
         )
