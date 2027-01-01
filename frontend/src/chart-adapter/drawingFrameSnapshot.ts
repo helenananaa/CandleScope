@@ -163,16 +163,20 @@ function isPriceProjectionSample(
   return finiteNumber(sample.price) && finiteNumber(sample.coordinateCssPx);
 }
 
-function normalizedDrawingViewport(value: unknown): DrawingFrameViewport | null {
-  if (!value || typeof value !== "object") return null;
+function hasValidViewportBounds(value: unknown): value is DrawingFrameViewport {
+  if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DrawingFrameViewport>;
-  if ((candidate.horizontalDomain !== "logical" && candidate.horizontalDomain !== "time")
-    || !finiteNumber(candidate.minHorizontal)
-    || !finiteNumber(candidate.maxHorizontal)
-    || !finiteNumber(candidate.minPrice)
-    || !finiteNumber(candidate.maxPrice)
-    || candidate.minHorizontal > candidate.maxHorizontal
-    || candidate.minPrice > candidate.maxPrice) return null;
+  return (candidate.horizontalDomain === "logical" || candidate.horizontalDomain === "time")
+    && finiteNumber(candidate.minHorizontal)
+    && finiteNumber(candidate.maxHorizontal)
+    && finiteNumber(candidate.minPrice)
+    && finiteNumber(candidate.maxPrice)
+    && candidate.minHorizontal <= candidate.maxHorizontal
+    && candidate.minPrice <= candidate.maxPrice;
+}
+
+function copyDrawingViewport(candidate: DrawingFrameViewport | null): DrawingFrameViewport | null {
+  if (!candidate) return null;
   const hasLogicalRange = finiteNumber(candidate.minLogical)
     && finiteNumber(candidate.maxLogical)
     && candidate.minLogical <= candidate.maxLogical;
@@ -289,7 +293,9 @@ export function createDrawingFrameSnapshotFactory(): DrawingFrameSnapshotFactory
       const heightCssPx = finiteNonNegative(input.heightCssPx, 0);
       const dpr = normalizedDpr(input.dpr);
       const barSpacing = normalizedBarSpacing(input.barSpacing);
-      const drawingViewport = normalizedDrawingViewport(input.drawingViewport);
+      // Check the live bounds on every capture. Only a new snapshot needs to
+      // own a frozen copy of the optional projection samples.
+      const drawingViewport = hasValidViewportBounds(input.drawingViewport) ? input.drawingViewport : null;
       const projectionKey = input.projectionKey ?? input.drawingProjectionConfig ?? input.axisKind;
       const viewportKey = JSON.stringify([
         input.viewportKey ?? null,
@@ -364,7 +370,7 @@ export function createDrawingFrameSnapshotFactory(): DrawingFrameSnapshotFactory
         dataRevision: state.dataRevision,
         dpr,
         drawingProjectionConfig: input.drawingProjectionConfig,
-        drawingViewport,
+        drawingViewport: copyDrawingViewport(drawingViewport),
         heightCssPx,
         lineageIndexRevision: lineageRevision,
         ordinalSeriesIndex,
@@ -428,8 +434,7 @@ export function isDrawingFrameSnapshot(value: unknown): value is DrawingFrameSna
     && finiteNumber(candidate.dpr)
     && candidate.dpr > 0
     && typeof candidate.worldRevisionKey === "string"
-    && (candidate.drawingViewport === null
-      || normalizedDrawingViewport(candidate.drawingViewport) !== null)
+    && (candidate.drawingViewport === null || hasValidViewportBounds(candidate.drawingViewport))
     && Array.isArray(candidate.seriesData)
     && candidate.coordinateIndex instanceof DrawingCoordinateIndex;
 }

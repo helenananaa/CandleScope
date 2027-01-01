@@ -8,6 +8,7 @@ import {
 } from "../../rendering/drawingDisplayList.js";
 import type { ProjectedDrawingEntity } from "../../rendering/drawingDisplayList.js";
 import {
+  createDeferredDrawingHitIndex,
   createDrawingHitIndex,
   DRAWING_HIT_INDEX_CELL_SIZE_CSS_PX,
   hitTestDrawingHitIndex,
@@ -51,6 +52,39 @@ function polyline(
     }],
   };
 }
+
+test("transient grids are built once on demand for exactly the painted projection", () => {
+  const list = createDrawingScreenDisplayList(stamp, [
+    polyline("lower", [10, 80, 790, 80], [10, 80, 790, 80]),
+    polyline("top", [10, 80, 300, 80], [10, 80, 300, 80]),
+  ]);
+  let reads = 0;
+  const tracked = Object.freeze({
+    ...list,
+    get entities() { reads += 1; return list.entities; },
+  });
+  const first = createDeferredDrawingHitIndex(tracked);
+  assert.strictEqual(first.list, tracked);
+  assert.equal(reads, 0);
+  const moved = createDeferredDrawingHitIndex(createDrawingScreenDisplayList(
+    { ...stamp, viewportRevision: stamp.viewportRevision + 1 },
+    [polyline("top", [10, 160, 300, 160], [10, 160, 300, 160])],
+  ));
+  assert.equal(hitTestDrawingHitIndex(moved, 200, 80), null);
+  assert.equal(hitTestDrawingHitIndex(moved, 200, 165)?.entityId, "top");
+  assert.equal(reads, 0);
+  const buckets = first.buckets;
+  assert.ok(reads > 0);
+  const afterBuild = reads;
+  const eager = createDrawingHitIndex(list);
+  assert.deepEqual(first.stats, eager.stats);
+  assert.deepEqual(first.globalEntityIndexes, eager.globalEntityIndexes);
+  assert.strictEqual(first.buckets, buckets);
+  assert.equal(reads, afterBuild);
+  for (const [x, y] of [[200, 80], [200, 86], [400, 80], [200, 160]] as const) {
+    assert.deepEqual(hitTestDrawingHitIndex(first, x, y), hitTestDrawingScreenDisplayList(list, x, y));
+  }
+});
 
 test("uniform grid indexes every crossed cell of a long segment", () => {
   const list = createDrawingScreenDisplayList(stamp, [

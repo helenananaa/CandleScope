@@ -70,6 +70,33 @@ test("snapshot capture is frozen and unchanged input reuses one stable instance"
   assert.equal(isDrawingFrameSnapshot({ coordinateKey: first.coordinateKey }), false);
 });
 
+test("stable viewport checks do not re-copy samples and still detect changed bounds", () => {
+  const factory = createDrawingFrameSnapshotFactory();
+  const input = baseInput();
+  let reads = 0;
+  const bounds = {
+    ...input.drawingViewport!,
+    get priceProjectionSamples() {
+      reads += 1;
+      return [120, 100, 80].map((price, i) => ({ price, coordinateCssPx: i * 300 }));
+    },
+  };
+  const initial = factory.capture({ ...input, drawingViewport: bounds });
+  const initialReads = reads;
+  assert.ok(initialReads > 0);
+  assert.equal(isDrawingFrameSnapshot(initial), true);
+  assert.strictEqual(factory.capture({ ...input, drawingViewport: bounds }), initial);
+  assert.equal(reads, initialReads);
+  bounds.minHorizontal += 1;
+  const changed = factory.capture({ ...input, drawingViewport: bounds });
+  assert.ok(reads > initialReads);
+  assert.equal(changed.viewportRevision, initial.viewportRevision + 1);
+  assert.equal(initial.drawingViewport?.minHorizontal, 100);
+  assert.equal(changed.drawingViewport?.minHorizontal, 101);
+  bounds.minHorizontal = 400;
+  assert.equal(factory.capture({ ...input, drawingViewport: bounds }).drawingViewport, null);
+});
+
 test("coordinate and projection keys advance only projection revision", () => {
   const factory = createDrawingFrameSnapshotFactory();
   const input = baseInput();

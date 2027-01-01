@@ -1673,11 +1673,11 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
             maxLogical: Math.max(logical.from, logical.to),
           } : {}),
           ...(middlePrice === null ? {} : {
-            priceProjectionSamples: Object.freeze([
-              Object.freeze({ price: topPrice, coordinateCssPx: 0 }),
-              Object.freeze({ price: middlePrice, coordinateCssPx: heightCssPx / 2 }),
-              Object.freeze({ price: bottomPrice, coordinateCssPx: heightCssPx }),
-            ]),
+            priceProjectionSamples: [
+              { price: topPrice, coordinateCssPx: 0 },
+              { price: middlePrice, coordinateCssPx: heightCssPx / 2 },
+              { price: bottomPrice, coordinateCssPx: heightCssPx },
+            ],
           }),
         };
       }
@@ -4581,6 +4581,7 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
             : { previousSeriesData: renderedMainSeriesDataRef.current }),
         });
         let projectionRendered = false;
+        let replacedSameCandle = false;
         try {
           const renderResult = renderMainSeriesProjectionPatch({
             previousDisplayRows,
@@ -4597,6 +4598,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
             viewportController: viewportControllerRef.current,
           });
           renderedMainSeriesDataRef.current = renderResult.nextData;
+          replacedSameCandle = currentChartType === "candlestick" && axisMode === "time"
+            && delta.type === "tick" && delta.replaced === true && !delta.appended
+            && !delta.trimmedLeft && !delta.trimmedRight && !sourceTimeHorizonChanged
+            && !futureTimeAxisPlan.changed && renderResult.mode === "update";
           if (axisMode === "derived-ordinal" && ordinalSourceTimesChanged(
             previousDisplayRows, displayRows, projectionPatch.fromOutputIndex,
           )) refreshOrdinalSurfaceTimeScale(currentSeries);
@@ -4657,7 +4662,10 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
         if (projectionRendered) {
           setDrawingSurfaceDataKey(displayRows.length > 0 ? datasetKeyRef.current : null);
           publishDrawingProjectionStore(projectionStore);
-          chartAdapter.requestSeriesUpdate();
+          // Native series.update already scheduled the candle paint. Keep
+          // the drawing invalidation without reapplying all series options.
+          if (replacedSameCandle) chartAdapter.notifyDrawingFrameInvalidation();
+          else chartAdapter.requestSeriesUpdate();
         } else if (sourceTimeHorizonChanged
           && getChartTypeDescriptor(currentChartType).axisMode === "derived-ordinal") {
           chartAdapter.requestSeriesUpdate();
@@ -4709,13 +4717,16 @@ const SingleChartPanes = forwardRef<ChartSurfaceHandle, SingleChartPanesProps>(f
               lastViewportRestoreSourceRef.current = "dataset-viewport-transfer";
               provisionalFitRef.current = null;
               savedFitCheckRef.current = null;
-              materializeRuntimePaneLayout(
-                chartRef.current,
-                containerRef.current,
-                { nudgeAxis: "height" },
-              );
-            }
-            if (restored) {
+              // Keep the range restore above: indicator series can rebase the
+              // shared time axis. An already bound, unchanged candle doesn't
+              // create pane widgets or need two forced synchronous resizes.
+              const continuingLink = !directViewportTransfer && pendingSurfaceViewportRef.current === null
+                && pendingViewportTransfer === retainedTransfer && retainedTransfer.preserveSourceRange
+                && retainedTransfer.transferredFromDatasetKey === undefined && !retainedTransfer.preserveGeometry
+                && retainedTransfer.surfaceConfigKey === surfaceConfigKeyRef.current;
+              if (!replacedSameCandle || !continuingLink) {
+                materializeRuntimePaneLayout(chartRef.current, containerRef.current, { nudgeAxis: "height" });
+              }
               const restoredTransfer = pendingViewportTransfer;
               pendingSurfaceViewportRef.current = null;
               const targetSnapshot = bindSurfaceViewportSourceAnchor(

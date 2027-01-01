@@ -7,7 +7,7 @@ import type {
 } from "../../../chart-adapter/coordinateBridge.js";
 import type { DrawingDocument } from "../core/drawingDocument.js";
 import type { DrawingDocumentStore } from "../core/drawingDocumentStore.js";
-import { createDrawingHitIndex } from "../geometry/drawingHitIndex.js";
+import { createDeferredDrawingHitIndex, createDrawingHitIndex } from "../geometry/drawingHitIndex.js";
 import type { DrawingHitIndex } from "../geometry/drawingHitIndex.js";
 import type { LegacyPrimitiveRenderer } from "../legacy/legacyPrimitiveRenderer.js";
 import {
@@ -1522,12 +1522,15 @@ export function createDrawingSceneRuntime({
         if (drawingRenderRevisionKey(list.stamp) !== drawingRenderRevisionKey(input.stamp)) {
           throw new Error("drawing scene projector returned a mismatched revision stamp");
         }
-        const hitIndex = createDrawingHitIndex(list);
+        // Synchronous chart paints include passive linked panes. Most of
+        // these transient grids would be discarded without a single query.
+        // Keep settled and worker plans ready for immediate interaction.
+        const hitIndex = publishingFromChartUpdate && input.lodToleranceClass === "continuousViewport"
+          ? createDeferredDrawingHitIndex(list)
+          : createDrawingHitIndex(list);
         const buildDurationMs = Math.max(0, now() - startedAt);
-        // Reconcile, culling, LOD, final LWC-bound projection, and hit-index
-        // construction all execute synchronously in this drawing frame. Count
-        // that work alongside the eventual scene paint so the Phase 6 gate
-        // cannot pass while the pre-paint path is slow.
+        // Count all synchronous pre-paint work alongside the eventual paint.
+        // A deferred grid built by a hit test is part of that query instead.
         accumulateDrawingPerfFrameWork({
           drawingMainThreadMs: buildDurationMs,
           sceneProjectPaintMs: buildDurationMs,

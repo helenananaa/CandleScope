@@ -53,8 +53,62 @@ export async function checkIndicatorHydration() {
       lines = line(rows); render(); await settle();
       if (!surface.current?.getVisibleRange()?.time) throw new Error("cold hydration lost the chart surface");
     }
-    // A data publication during a drag must not discard its pointer-up handler.
     render(true); await settle();
+    // A live follower owns exact fractional dates even with native subpanes.
+    // Replacing the last candle must not resize either canvas to flush a tick.
+    const latest = store.last()!;
+    const linked = { from: Number(latest.time) - 152.25 * 300, to: Number(latest.time) - 7.75 * 300 };
+    if (!surface.current!.setLinkedVisibleTimeRange(linked)) throw new Error("Linked view was rejected");
+    await settle();
+    const verifyDates = () => {
+      const range = surface.current!.getVisibleRange()?.time;
+      if (!range || Math.abs(range.from - linked.from) > .001 || Math.abs(range.to - linked.to) > .001) {
+        throw new Error("Tick moved the linked dates " + JSON.stringify({ range, linked }));
+      }
+    };
+    verifyDates();
+    const sizes: MutationRecord[] = [];
+    const observer = new MutationObserver(records => sizes.push(...records));
+    const canvases = host.querySelectorAll(".chart-pane canvas");
+    if (canvases.length < 6) throw new Error("Missing native subpane canvases");
+    for (const canvas of canvases) observer.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
+    try {
+      for (const close of [100.25, 100.5, 100.75]) {
+        store.applyTick({ ...latest, close });
+        await settle();
+        verifyDates();
+      }
+      if (sizes.length) throw new Error("Same-bar updates resized canvas bitmaps " + sizes.length + " times");
+    } finally { observer.disconnect(); }
+    // An append changes the time axis. A later history correction must still
+    // update the projected series and leave the user-owned range in place.
+    const live = { ...latest, time: (Number(latest.time) + 300) as KlineBar["time"], is_closed: false };
+    store.applyTick(live);
+    await settle(); verifyDates();
+    store.applyTick({ ...latest, close: 99.25 });
+    await settle(); verifyDates();
+    // Move the linked cursor to a visible forming candle. Its pixels and
+    // price must change immediately, before the indicator catches up.
+    linked.to = Number(live.time) + 2.25 * 300;
+    if (!surface.current!.setLinkedVisibleTimeRange(linked)) throw new Error("Live view was rejected");
+    await settle();
+    if (!surface.current!.setLinkedCrosshairTime(Number(live.time))) throw new Error("Missing live crosshair");
+    await settle();
+    const plot = [...host.querySelectorAll<HTMLCanvasElement>(".chart-pane canvas")]
+      .find(canvas => canvas.clientWidth > 250 && canvas.clientHeight > 50);
+    if (!plot) throw new Error("Missing main plot");
+    const beforeTick = plot.toDataURL();
+    store.applyTick({ ...live, close: 101.75 });
+    await settle(); verifyDates();
+    if (plot.toDataURL() === beforeTick
+      || !host.querySelector(".chart-main-ohlcv")?.textContent?.includes("101.75")) {
+      throw new Error("Live candle or linked price did not repaint");
+    }
+    lines = line(store.snapshot()); render(true); await settle(); verifyDates();
+    if (!host.querySelector(".indicator-pane-label")?.getAttribute("aria-label")?.includes("101.75")) {
+      throw new Error("Subpane did not pick up the updated cursor value");
+    }
+    // A data publication during a drag must not discard its pointer-up handler.
     const handle = host.querySelector<HTMLElement>('.chart-pane-separator');
     if (!handle) throw new Error("No pane separator");
     const rect = handle.getBoundingClientRect();
