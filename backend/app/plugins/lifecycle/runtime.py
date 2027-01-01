@@ -34,7 +34,7 @@ from .executors import (
 )
 from .paths import is_link
 from .script_bundle import PINE_ENTRY, PINE_ID, SCRIPT_BUNDLES
-from . import store as store_module
+from . import restricted_node, store as store_module
 from .store import CHART_PERMISSION, LifecycleError, PackageStore
 
 
@@ -262,7 +262,7 @@ class UnifiedRuntime:
     @staticmethod
     def validate_marketplace_scope(manifest):
         from candlescope_plugin_sdk.unified.manifest import (
-            INDICATOR, PRESENTATION_KINDS, SERIES_PROVIDER, SERVICE_KINDS,
+            DECLARATIVE_KINDS, INDICATOR, SERIES_PROVIDER,
         )
 
         if manifest.trust != "restricted" or any(
@@ -271,10 +271,12 @@ class UnifiedRuntime:
             raise LifecycleError(
                 "marketplace observation requires restricted data or sidecar entries"
             )
+        if any(entry.runtime == "node-module" for entry in manifest.entries):
+            raise LifecycleError(restricted_node.SCOPE)
         if manifest.contributions:
             # Public data, field projections and views spend no ambient grant.
             # An import still requires a separate live service review.
-            allowed = PRESENTATION_KINDS | SERVICE_KINDS | {SERIES_PROVIDER, INDICATOR}
+            allowed = DECLARATIVE_KINDS | {SERIES_PROVIDER, INDICATOR}
             if (manifest.permissions or manifest.permission_scopes or manifest.commands
                     or any(item.kind not in allowed for item in manifest.contributions)):
                 raise LifecycleError("marketplace extensions require a restricted, permission-free package")
@@ -343,6 +345,11 @@ class UnifiedRuntime:
                     raise LifecycleError(
                         "restricted sidecar requires a qualified isolated runtime; unavailable"
                     )
+                if manifest.trust == "restricted" and entry.runtime == "node-module":
+                    restricted_node.validate_scope(manifest)
+                    if restricted_node.host_executable() is None:
+                        raise LifecycleError(restricted_node.UNAVAILABLE)
+                    continue
                 if entry.runtime != "native-executable" and not self.executables.get(
                     entry.runtime
                 ):
@@ -351,6 +358,8 @@ class UnifiedRuntime:
     def validate_activation(self, manifest):
         # The store refuses a commit whose plan would exceed the entry budget.
         self.validate(manifest)
+        if manifest.trust == "restricted" and any(e.runtime == "node-module" for e in manifest.entries):
+            restricted_node.verify_executable()
 
     def publish(self, run, value):
         result = {

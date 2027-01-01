@@ -22,6 +22,7 @@ from app.plugins.security.sandbox import (
     sandbox_profile_name,
 )
 
+from . import restricted_node
 from .script_bundle import SCRIPT_BUNDLES
 from .store import LifecycleError
 
@@ -233,7 +234,12 @@ class SidecarEntry:
         self.hook_deadline: float | None = None
         entry, root = context.entry, context.root
         path = root / entry.path
-        if entry.runtime == "native-executable":
+        self.node_copy = None
+        isolated_node = context.trust == "restricted" and entry.runtime == "node-module"
+        if isolated_node:
+            # Grant RX only on a private copy, never on a system Node install.
+            executable, arguments = None, restricted_node.arguments(root, path)
+        elif entry.runtime == "native-executable":
             path.chmod(0o700)
             executable, arguments = path, ()
         else:
@@ -263,11 +269,20 @@ class SidecarEntry:
         if context.trust == "restricted":
             scratch = tempfile.TemporaryDirectory(prefix="candlescope-sandbox-")
             try:
-                policy = restricted_policy(context, executable, Path(scratch.name))
+                launch = Path(scratch.name)
+                if isolated_node:
+                    binary = launch / "bin"
+                    binary.mkdir()
+                    self.node_copy = executable = binary / "node.exe"
+                    launch = launch / "control"
+                policy = restricted_policy(context, executable, launch)
             except BaseException:
                 scratch.cleanup()
                 raise
-            context.track(scratch.cleanup)
+            if isolated_node:
+                context.track(lambda: restricted_node.cleanup(scratch))
+            else:
+                context.track(scratch.cleanup)
         script = SCRIPT_BUNDLES.get(context.id)
         max_processes = 1
         if (
@@ -320,6 +335,8 @@ class SidecarEntry:
         )
 
     async def start(self):
+        if self.node_copy:
+            await restricted_node.provision(self.node_copy)
         identity = {
             **self.context.identity.to_wire(),
             "entryId": self.context.entry_id,
@@ -441,6 +458,11 @@ class SidecarEntry:
                 generation=shutdown_generation,
                 timeout=budget(),
             )
+            if self.node_copy and transport.process and budget() > 0:
+                # Let the launcher reap Node before the host unmaps its copy.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(min(0.5, budget())):
+                        await transport.process.wait()
 
     async def stop(self):
         self.context.disposed = True
@@ -471,12 +493,12 @@ def restricted_policy(context, executable, launch_directory):
             if sys.prefix != sys.base_prefix
             else (Path(sys.base_prefix),)
         )
-    elif context.entry.runtime == "native-executable":
-        extras = ()
+    elif context.entry.runtime == "node-module":
+        # Only accept the specific sibling directory created by SidecarEntry.
+        if launch_directory.name != "control" or executable != launch_directory.parent / "bin" / "node.exe":
+            raise LifecycleError(restricted_node.UNAVAILABLE)
+        extras = (executable.parent,)
     else:
-        runtime = Path(executable).resolve().parent
-        if context.entry.runtime == "java-jar":
-            runtime = runtime.parent
         extras = ()
     return SandboxPolicy(
         profile_name=sandbox_profile_name(

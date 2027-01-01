@@ -1,5 +1,6 @@
 import { chartStrategySignalInput, withChartSignalInput } from "../backtest/chart-tester/chartStrategySignalInput.js";
 import { PanelToggle } from "../../app/PanelToggle.js";
+import { ScanDialog } from "../plugins/ScanDialog.js";
 import { Button, Disclosure, Drawer, InlineAlert, SegmentedControl } from "../../components/ui/index.js";
 import { useNativeAvailability } from "../backtest/native/useNativeAvailability.js";
 import {
@@ -500,6 +501,7 @@ export default function StrategyResearchApp({
     link?.entry.kind === "run" && link.compareRunId ? [link.compareRunId, link.entry.runId] : null);
   const [historyOpen, setHistoryOpen] = useState(() => historyCompare !== null || link?.entry.kind === "study");
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
   const shownRunId = researchRun.result?.run.run_id ?? null;
   useEffect(() => {
     if (selectedResultInputStale(state.result, researchRun.inputStale, shownRunId)) dispatch({ type: "result/invalidate" });
@@ -822,6 +824,8 @@ export default function StrategyResearchApp({
   const header = {
     // Saved accounts and runs come from strategy runs, which the web version leaves to the desktop app.
     actions: browserHost() ? [] : [
+      { id: "indicator-scanner", label: t("unified.scan.title"), hasPopup: "dialog" as const,
+        expanded: scanOpen, onSelect: () => setScanOpen(true), data: { "open-scanner": "research" } },
       { id: "saved-accounts", label: t("reader.title"), hasPopup: "dialog" as const, expanded: accountsOpen, onSelect: () => setAccountsOpen((open) => !open) },
       { id: "run-history", label: t("ux.history"), hasPopup: "dialog" as const, expanded: historyOpen, onSelect: () => setHistoryOpen((open) => !open) },
     ],
@@ -840,6 +844,7 @@ export default function StrategyResearchApp({
   };
   const extraSurfaces = (
     <>
+      {scanOpen && <ScanDialog onClose={() => setScanOpen(false)} />}
       {/* Right-hand drawers on the overlay stack: opening one closes the others. */}
       <Drawer open={accountsOpen} onClose={() => setAccountsOpen(false)} title={t("reader.title")} className="strategy-research-drawer continuous-reader-drawer">
         <Suspense fallback={<p className="strategy-research-note">{t("reader.loading")}</p>}><SavedContinuousAccounts /></Suspense>

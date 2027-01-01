@@ -48,7 +48,7 @@ def calculation(config: dict, closes, params) -> dict:
 def _checked(result, field: str) -> list:
     if isinstance(result, dict) and set(result) == {"error"} and result["error"] in (
         "NO_COVERAGE", "CREDENTIAL_MISSING", "AUTH_REFUSED", "RATE_LIMITED",
-        "SERVICE_UNAVAILABLE", "INVALID_DATA",
+        "SERVICE_UNAVAILABLE", "INVALID_DATA", "BUSY",
     ):
         raise ExtensionError(result["error"])
     if not isinstance(result, dict) or set(result) != {field} or not isinstance(result[field], list):

@@ -1,0 +1,110 @@
+[
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "scores",
+    "asset": "BTC",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic daily activity · January 2025 UTC",
+    "startMs": 1735894800000,
+    "throughMs": 1737277200000,
+    "revisions": [
+      {"eventTimeMs":1735689600000,"availableAtMs":1735893000000,"observedAtMs":1735893060000,"revision":1,"evidenceId":"sample-BTC-1","status":"published","values":{"score":60}},
+      {"eventTimeMs":1735689600000,"availableAtMs":1736497800000,"observedAtMs":1736497860000,"revision":2,"evidenceId":"sample-BTC-2","status":"published","values":{"score":54}},
+      {"eventTimeMs":1736553600000,"availableAtMs":1736670600000,"observedAtMs":1736670660000,"revision":1,"evidenceId":"sample-BTC-3","status":"published","values":{"score":71}},
+      {"eventTimeMs":1736812800000,"availableAtMs":1736929800000,"observedAtMs":1736929860000,"revision":1,"evidenceId":"sample-BTC-4","status":"published","values":{"score":69}},
+      {"eventTimeMs":1737072000000,"availableAtMs":1737189000000,"observedAtMs":1737189060000,"revision":1,"evidenceId":"sample-BTC-5","status":"published","values":{"score":76}}
+    ]
+  },
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "scores",
+    "asset": "ETH",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "observation",
+    "authority": "Synthetic daily activity · January 2025 UTC",
+    "startMs": 1735894800000,
+    "throughMs": 1737277200000,
+    "revisions": [
+      {"eventTimeMs":1735689600000,"availableAtMs":1735893000000,"observedAtMs":1735893060000,"revision":1,"evidenceId":"sample-ETH-1","status":"published","values":{"score":32}},
+      {"eventTimeMs":1735689600000,"availableAtMs":1736497800000,"observedAtMs":1736497860000,"revision":2,"evidenceId":"sample-ETH-2","status":"published","values":{"score":48}},
+      {"eventTimeMs":1736553600000,"availableAtMs":1736670600000,"observedAtMs":1736670660000,"revision":1,"evidenceId":"sample-ETH-3","status":"published","values":{"score":33}},
+      {"eventTimeMs":1736812800000,"availableAtMs":1736929800000,"observedAtMs":1736929860000,"revision":1,"evidenceId":"sample-ETH-4","status":"published","values":{"score":65}},
+      {"eventTimeMs":1737072000000,"availableAtMs":1737189000000,"observedAtMs":1737189060000,"revision":1,"evidenceId":"sample-ETH-5","status":"published","values":{"score":59}}
+    ]
+  },
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "scores",
+    "asset": "SOL",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic daily activity · January 2025 UTC",
+    "startMs": 1735894800000,
+    "throughMs": 1737277200000,
+    "revisions": [
+      {"eventTimeMs":1735689600000,"availableAtMs":1735893000000,"observedAtMs":1735893060000,"revision":1,"evidenceId":"sample-SOL-1","status":"published","values":{"score":63}},
+      {"eventTimeMs":1735689600000,"availableAtMs":1736497800000,"observedAtMs":1736497860000,"revision":2,"evidenceId":"sample-SOL-2","status":"published","values":{"score":41}},
+      {"eventTimeMs":1736553600000,"availableAtMs":1736670600000,"observedAtMs":1736670660000,"revision":1,"evidenceId":"sample-SOL-3","status":"published","values":{"score":35}},
+      {"eventTimeMs":1736812800000,"availableAtMs":1736929800000,"observedAtMs":1736929860000,"revision":1,"evidenceId":"sample-SOL-4","status":"published","values":{"score":24}},
+      {"eventTimeMs":1737072000000,"availableAtMs":1737189000000,"observedAtMs":1737189060000,"revision":1,"evidenceId":"sample-SOL-5","status":"published","values":{"score":37}}
+    ]
+  },
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "scores",
+    "asset": "ADA",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic daily activity · January 2025 UTC",
+    "startMs": 1735894800000,
+    "throughMs": 1737277200000,
+    "revisions": [
+      {"eventTimeMs":1735689600000,"availableAtMs":1735893000000,"observedAtMs":1735893060000,"revision":1,"evidenceId":"sample-ADA-1","status":"published","values":{"score":19}},
+      {"eventTimeMs":1735689600000,"availableAtMs":1736497800000,"observedAtMs":1736497860000,"revision":2,"evidenceId":"sample-ADA-2","status":"published","values":{"score":8}},
+      {"eventTimeMs":1736553600000,"availableAtMs":1736670600000,"observedAtMs":1736670660000,"revision":1,"evidenceId":"sample-ADA-3","status":"published","values":{"score":14}},
+      {"eventTimeMs":1736812800000,"availableAtMs":1736929800000,"observedAtMs":1736929860000,"revision":1,"evidenceId":"sample-ADA-4","status":"published","values":{"score":7}},
+      {"eventTimeMs":1737072000000,"availableAtMs":1737189000000,"observedAtMs":1737189060000,"revision":1,"evidenceId":"sample-ADA-5","status":"published","values":{"score":0}}
+    ]
+  },
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "scores",
+    "asset": "DOT",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic daily activity · January 2025 UTC",
+    "startMs": 1735894800000,
+    "throughMs": 1737277200000,
+    "revisions": [
+      {"eventTimeMs":1735689600000,"availableAtMs":1735893000000,"observedAtMs":1735893060000,"revision":1,"evidenceId":"sample-DOT-1","status":"published","values":{"score":25}},
+      {"eventTimeMs":1735689600000,"availableAtMs":1736497800000,"observedAtMs":1736497860000,"revision":2,"evidenceId":"sample-DOT-2","status":"published","values":{"score":31}},
+      {"eventTimeMs":1736553600000,"availableAtMs":1736670600000,"observedAtMs":1736670660000,"revision":1,"evidenceId":"sample-DOT-3","status":"published","values":{"score":39}},
+      {"eventTimeMs":1736812800000,"availableAtMs":1736929800000,"observedAtMs":1736929860000,"revision":1,"evidenceId":"sample-DOT-4","status":"published","values":{"score":48}},
+      {"eventTimeMs":1737072000000,"availableAtMs":1737189000000,"observedAtMs":1737189060000,"revision":1,"evidenceId":"sample-DOT-5","status":"published","values":{"score":null}}
+    ]
+  },
+  {
+    "schema": "candlescope.series-history/1",
+    "source": "scores",
+    "asset": "BNB",
+    "tier": "public",
+    "license": "redistributable",
+    "basis": "publication",
+    "authority": "Synthetic daily activity · January 2025 UTC",
+    "startMs": 1735894800000,
+    "throughMs": 1737277200000,
+    "revisions": [
+      {"eventTimeMs":1735689600000,"availableAtMs":1735893000000,"observedAtMs":1735893060000,"revision":1,"evidenceId":"sample-BNB-1","status":"published","values":{"score":32}},
+      {"eventTimeMs":1735689600000,"availableAtMs":1736497800000,"observedAtMs":1736497860000,"revision":2,"evidenceId":"sample-BNB-2","status":"published","values":{"score":26}},
+      {"eventTimeMs":1736553600000,"availableAtMs":1736670600000,"observedAtMs":1736670660000,"revision":1,"evidenceId":"sample-BNB-3","status":"published","values":{"score":28}},
+      {"eventTimeMs":1736812800000,"availableAtMs":1736929800000,"observedAtMs":1736929860000,"revision":1,"evidenceId":"sample-BNB-4","status":"published","values":{"score":33}},
+      {"eventTimeMs":1737072000000,"availableAtMs":1737189000000,"observedAtMs":1737189060000,"revision":1,"evidenceId":"sample-BNB-5","status":"withdrawn","values":{"score":null}}
+    ]
+  }
+]

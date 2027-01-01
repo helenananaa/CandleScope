@@ -26,14 +26,16 @@ SERIES_EXPORT = "series-export/1"
 SERIES_IMPORT = "series-import/1"
 SERVICE_KINDS = frozenset({SERIES_EXPORT, SERIES_IMPORT})
 INDICATOR = "indicator/1"
+SCANNER = "scanner/1"
 EVENT_SOURCE = "event-source/1"
 PANEL = "panel/1"
 CHART_LAYER = "chart-layer/1"
 MENU_ITEM = "menu-item/1"
 PRESENTATION_KINDS = frozenset({EVENT_SOURCE, PANEL, CHART_LAYER, MENU_ITEM})
+DECLARATIVE_KINDS = PRESENTATION_KINDS | SERVICE_KINDS | {SCANNER}
 CONTRIBUTION_KINDS = frozenset({
     "symbol-provider/2", "market-data-provider/2", SERIES_PROVIDER, INDICATOR,
-    *PRESENTATION_KINDS, *SERVICE_KINDS,
+    *DECLARATIVE_KINDS,
 })
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
@@ -361,7 +363,7 @@ class Manifest:
             raise ManifestError("duplicate contribution id")
         sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
         services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS
-                         and item.kind != SERIES_EXPORT)
+                         and item.kind not in (SERIES_EXPORT, SCANNER))
         imported = {item.id for item in services if item.kind == SERIES_IMPORT}
         if "indicator.input/1" in permissions or any(
             item.kind in (SERIES_PROVIDER, SERIES_IMPORT, INDICATOR) for item in contributions
@@ -385,6 +387,10 @@ class Manifest:
                 raise ManifestError("declarative presentations cannot use host permissions")
         if imported and permissions and not any(item.entry_id in sidecars for item in services):
             raise ManifestError("service imports do not grant sidecar permissions")
+        if any(item.kind == SCANNER for item in contributions):
+            from .scanners import validate_scanners
+
+            validate_scanners(self.trust, contributions)
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))

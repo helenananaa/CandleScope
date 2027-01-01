@@ -191,9 +191,9 @@ async function managementRequest(
 }
 
 /** The separate full-trust package contract reuses the authenticated management session. */
-export async function unifiedManagementRequest(path: string, body?: unknown): Promise<unknown> {
+export async function unifiedManagementRequest(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const result = await managementRequest(`/manage/unified${path}`, body === undefined ? {} : {
-    method: "POST", body, action: "unified-plugin-ui",
+    method: "POST", body, action: "unified-plugin-ui", ...(signal ? { signal } : {}),
   });
   if (path === "/change" || path === "/extensions/history" || path === "/extensions/service") {
     globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));

@@ -18,6 +18,7 @@ from .contract import ExtensionError, calculation, market_asset, observations, v
 from .presentation import compile_presentations, heatmap_cell, read_events
 from .projection import Timeline
 from .services import ServiceLinks
+from .scanners import Scanners
 from .signals import FrozenSignal, Signal, compile_signals
 
 MAX_CONCURRENT = 4
@@ -47,6 +48,7 @@ class ExtensionRuntime:
         self._events: dict[tuple[str, str], dict] = {}
         self._references: dict[tuple[str, str], tuple] = {}
         self.services = ServiceLinks(self)
+        self.scanners = Scanners(self)
         self._history_slots = asyncio.Semaphore(MAX_CONCURRENT)
         self._history_pending = 0
         self._cache = OrderedDict()
@@ -57,6 +59,7 @@ class ExtensionRuntime:
         if package is not None:
             signals, archives = compile_signals(contributions, package, packages)
             events, summaries, references = compile_presentations(contributions, package, packages)
+            self.scanners.register(contributions, package)
             self._events.update(events)
             self._archives.update(summaries)
             self._references.update(references)
@@ -84,6 +87,7 @@ class ExtensionRuntime:
                 if key[0] == plugin_id:
                     del table[key]
         tasks = self.services.remove(plugin_id)
+        tasks.extend(self.scanners.remove(plugin_id))
         tasks.extend(task for task, (owner, _) in self._running.items() if owner == plugin_id)
         for task in tasks:
             task.cancel()

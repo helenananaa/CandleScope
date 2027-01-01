@@ -29,6 +29,9 @@ export function fingerprintReady(value: string): boolean {
 
 export function localProblem(message: string): string {
   switch (message) {
+    case "RESTRICTED_NODE_UNAVAILABLE":
+    case "RESTRICTED_NODE_NOT_QUALIFIED": return t("unified.scan.node");
+    case "RESTRICTED_NODE_SCOPE": return t("unified.local.denied");
     case "LOCAL_FINGERPRINT_MISMATCH": return t("unified.local.mismatch");
     case "LOCAL_APPROVAL_EXPIRED": return t("common.state.expired");
     case "LOCAL_APPROVAL_REVOKED": return t("plugin.decision.revoked");

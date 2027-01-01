@@ -343,9 +343,22 @@ def create_unified_router():
             raise HTTPException(400, "Unexpected extension filter")
         entries, services = await runtime.providers.extensions.discovery()
         surfaces = [item for item in entries if item["kind"] in PRESENTATION_KINDS]
+        scanners = runtime.providers.extensions.scanners.catalog(entries)
         return {"contributions": [item for item in entries if item["kind"] not in PRESENTATION_KINDS],
                 **({"presentations": surfaces} if surfaces else {}),
+                **({"scanners": scanners} if scanners else {}),
                 **({"services": services} if services else {})}
+
+    @router.post("/manage/unified/extensions/scan")
+    async def scan_extensions(request: Request):
+        from app.plugins.capabilities.series.contract import ExtensionError
+
+        runtime = await _runtime(request)
+        body = await _body(request)
+        try:
+            return await while_connected(request, runtime.providers.extensions.scanners.run(body))
+        except ExtensionError as exc:
+            raise HTTPException(409, {"code": str(exc)}) from exc
 
     @router.post("/manage/unified/extensions/service")
     async def review_service(request: Request):

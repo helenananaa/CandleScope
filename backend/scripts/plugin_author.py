@@ -21,6 +21,8 @@ TEMPLATES = {
     "market-heatmap": ("source.py",),
     "funding-rates": ("source.py", "sbom/cyclonedx.json"),
     "funding-board": ("data.json", "sbom/cyclonedx.json"),
+    "activity-scan": ("source.py", "activity.json", "releases.json"),
+    "activity-scan-ts": ("source.mts", "activity.json", "releases.json"),
 }
 COMMANDS = {"scaffold", "preview-init", "verify-local"}
 
@@ -55,10 +57,16 @@ def run_command(args):
     pid = identifier(args.plugin_id, "plugin id")
     if pid == "candlescope" or pid.startswith("candlescope."):
         raise ValueError("Choose an independent plugin ID")
-    source = EXAMPLES / args.template
+    typescript = args.template == "activity-scan-ts"
+    source = EXAMPLES / ("activity-scan" if typescript else args.template)
     files = {entry: (source / entry).read_bytes() for entry in TEMPLATES[args.template]}
     manifest = json.loads((source / "manifest.json").read_bytes())
     manifest.update(id=pid, name=args.name, version="0.1.0")
+    if typescript:
+        sdk = EXAMPLES.parents[1] / "packages/candlescope-plugin-sdk/typescript/series.mts"
+        files["candlescope.mts"] = sdk.read_bytes()
+        entry = next(e for e in manifest["entries"] if e["kind"] == "sidecar")
+        entry.update(runtime="node-module", path="source.mts")
     if args.peer_id:
         if args.template == "funding-board":
             manifest["contributions"][0]["configuration"]["provider"] = args.peer_id

@@ -3,10 +3,12 @@
  * Use the same playwright-core installation as desktop-package-smoke.mjs.
  * Pass --release-history to check P4 approval and an offline strategy.
  * Pass --presentations to check P5 data-only events and concurrent panels.
+ * Pass --scanners to check P7 with two independently signed language implementations.
  * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
 import assert from "node:assert/strict";
 import { exercisePresentations } from "./desktop-presentations.mjs";
 import { exerciseServices } from "./desktop-services.mjs";
+import { exerciseScanners } from "./desktop-scanners.mjs";
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -30,9 +32,10 @@ const historyMode = process.argv.includes("--release-history");
 const id = historyMode ? "independent.public-releases" : "independent.close-average";
 const publisher = "independent.studies";
 const presentationMode = process.argv.includes("--presentations");
+const scanMode = process.argv.includes("--scanners");
 const distribution = process.argv.includes("--service-market") ? arg("--service-market") : null;
-assert.ok([historyMode, presentationMode, distribution].filter(Boolean).length <= 1, "Choose one desktop exercise");
-const testAuthors = presentationMode ? new Map() : new Map([[id, publisher]]);
+assert.ok([historyMode, presentationMode, distribution, scanMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
+const testAuthors = presentationMode || scanMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -439,7 +442,11 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 // The fresh directory belongs only to this test. Never adopt an existing profile.
 await mkdir(output);
 try {
-  if (presentationMode) await exercisePresentations({
+  if (scanMode) await exerciseScanners({
+    output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
+    launch: async () => { await launch(); return { page, center }; },
+  });
+  else if (presentationMode) await exercisePresentations({
     output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
     launch: async () => { await launch(); return { page, center }; }, importLibrary,
   });
@@ -460,7 +467,7 @@ try {
   else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, presentationMode ? 2 : historyMode || distribution ? 1 : 6);
+  assert.equal(receipts.size, presentationMode || scanMode ? 2 : historyMode || distribution ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path

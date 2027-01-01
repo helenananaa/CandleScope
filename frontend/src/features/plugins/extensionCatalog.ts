@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { name, positive, record, validArchive, type ReleaseArchive } from "./extensionValidation.js";
 import { presentationsFor, type Presentation } from "./presentationCatalog.js";
 import { serviceLinks, type ServiceLink } from "./serviceLinks.js";
+import { resolveScanners, type Screen } from "./scanModel.js";
 import { t, type LocaleId } from "../../i18n/index.js";
 import { PluginPlatformApiError, pluginManagementAvailable, unifiedBackgroundRequest } from "./pluginPlatformApi.js";
 
@@ -216,9 +217,9 @@ export async function computeClose(
 
 // A single demand-driven catalog for open pickers, previews and active charts.
 // No desktop credentials or stale activation ids are persisted in a workspace.
-type Catalog = { items: Extension[]; presentations: Presentation[]; services: ServiceLink[];
+type Catalog = { items: Extension[]; presentations: Presentation[]; services: ServiceLink[]; scanners: Screen[];
   state: "loading" | "ready" | "unavailable" };
-const unavailable: Catalog = { items: [], presentations: [], services: [], state: "unavailable" };
+const unavailable: Catalog = { items: [], presentations: [], services: [], scanners: [], state: "unavailable" };
 const loading: Catalog = { ...unavailable, state: "loading" };
 const listeners = new Set<() => void>();
 let snapshot = loading;
@@ -243,6 +244,7 @@ function refresh() {
     .then(raw => {
       const items = parseExtensions(raw);
       publish({ state: "ready", items, presentations: presentationsFor(record(raw) ? raw.presentations : null, items),
+        scanners: resolveScanners(record(raw) ? raw.scanners : null, items),
         services: serviceLinks(record(raw) ? raw.services : null) });
     })
     .catch(() => publish(unavailable));
