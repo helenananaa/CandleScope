@@ -6,14 +6,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from app.local_data.service import LocalDatasetError
-from app.plugins.capabilities.series.contract import ExtensionError
+from app.numeric.contract import InputError as ExtensionError
 
 from .errors import BacktestError
 from .strategy.builtin import BUILTIN_RELEASE_REVISION
 
 if TYPE_CHECKING:
-    from app.plugins.capabilities.series.signals import FrozenSignal
+    from app.numeric.projection import FrozenSignal
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +22,8 @@ class ReleaseInputs:
 
     def resolve(self, payload, params) -> FrozenSignal:
         """Recheck both owners before dispatch, never from the evaluation loop."""
+        from app.local_data.service import LocalDatasetError
+
         if (payload.get("fidelity_mode") != "BAR_APPROX" or payload.get("signal_chart")
                 or payload.get("strategy_source") or payload.get("external_connection_id")
                 or (payload.get("strategy_execution_revision") or BUILTIN_RELEASE_REVISION) != BUILTIN_RELEASE_REVISION
@@ -86,7 +87,7 @@ def value_for_bar(timeline, bar, watermark_ms, *, window=None):
 
 
 def window_for(signal):
-    from app.plugins.capabilities.series.candles import EVALUATOR, CandleWindow
+    from app.numeric.candles import EVALUATOR, CandleWindow
 
     if signal.receipt.get("evaluator") != EVALUATOR:
         return None
@@ -102,3 +103,34 @@ def restore_window(window, payload, observed):
         window.restore(payload.get("indicatorWindow"), observed)
     except ExtensionError as exc:
         raise BacktestError("CHECKPOINT_CORRUPT", "invalid indicator window") from exc
+
+
+class ProjectedInput:
+    """Keep the v1 archived field and candle model receipts readable across upgrades."""
+
+    source = "numeric"
+    receipt_key = "release_input"
+    checkpoint_key = "indicatorWindow"
+    freeze = staticmethod(resolve)
+    receipt = staticmethod(receipt)
+
+    @staticmethod
+    def open(frozen, parameters):
+        if parameters.get("extension_snapshot") != frozen.snapshot_id:
+            raise BacktestError("IDENTITY_MUTATION", "release signal or execution environment changed")
+        return Projection(frozen)
+
+
+class Projection:
+    def __init__(self, frozen):
+        self.timeline = frozen.timeline
+        self.window = window_for(frozen)
+
+    def fields(self, bar, watermark_ms):
+        return {"signal": value_for_bar(self.timeline, bar, watermark_ms, window=self.window)}
+
+    def resume(self, checkpoint, observed):
+        restore_window(self.window, checkpoint, observed)
+
+    def snapshot(self):
+        return None if self.window is None else self.window.snapshot()

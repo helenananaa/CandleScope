@@ -178,7 +178,7 @@ class BacktestRuntime:
         if extension_prepare is not None:
             from .release_input import ReleaseInputs
 
-            service.release_inputs = runtime.worker.release_inputs = ReleaseInputs(
+            service.inputs.sources["numeric"] = runtime.worker.input_sources["numeric"] = ReleaseInputs(
                 runtime.local_data.get_manifest, extension_prepare
             )
         try:
@@ -839,8 +839,6 @@ class BacktestRuntime:
 
 
 class BacktestWorker:
-    release_inputs = None
-
     def __init__(
         self,
         *,
@@ -848,6 +846,7 @@ class BacktestWorker:
         local_data: LocalDatasetService,
         trade_archive_dir: Path | None = None,
     ) -> None:
+        self.input_sources = {}
         self.settings = settings
         self.local_data = local_data
         self.snapshots = LocalBarSnapshotProvider(
@@ -921,7 +920,7 @@ class BacktestWorker:
         # Runs started here use the shared standby process and return only an
         # acknowledgement; the record is already stored.
         service._worker_standby = self._standby
-        service.release_inputs = self.release_inputs
+        service.inputs.sources.update(self.input_sources)
         # Runs queued by this process wake an idle slot at once. The timed wait
         # stays for runs queued elsewhere and for lease recovery.
         release_wake = service.repository.run_updates.listen_queue(wake.set)

@@ -6,8 +6,8 @@ import math
 from candlescope_plugin_sdk.unified.series import MAX_OBSERVATIONS
 
 
-class ExtensionError(ValueError):
-    """Only host-defined error codes cross the renderer boundary."""
+from app.numeric.contract import InputError as ExtensionError
+from app.numeric.contract import market_asset as market_asset
 
 
 def number(value) -> bool:
@@ -19,17 +19,6 @@ def number(value) -> bool:
 
 def _clock(value) -> bool:
     return type(value) is int and 0 <= value <= 9_007_199_254_740_991
-
-
-def market_asset(config: dict, market: dict) -> str:
-    if not isinstance(market, dict) or set(market) != {"exchange", "marketType", "symbol"}:
-        raise ExtensionError("INVALID_MARKET")
-    if not all(isinstance(item, str) and 1 <= len(item) <= 80 for item in market.values()):
-        raise ExtensionError("INVALID_MARKET")
-    for binding in config["bindings"]:
-        if all(binding[key] == value for key, value in market.items()):
-            return binding["asset"]
-    raise ExtensionError("NO_COVERAGE")
 
 
 def calculation(config: dict, closes, params) -> dict:

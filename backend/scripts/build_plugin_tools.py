@@ -23,7 +23,7 @@ VERSION = "0.2.1+extensions.1063"
 PREFIX = "candlescope_plugin_tools"
 SCRIPTS = ("unified_plugin", "plugin_sdk_isolation", "plugin_author", "plugin_signing", "plugin_market",
            "plugin_market_site", "plugin_lab", "plugin_lab_worker", "plugin_lab_pair", "plugin_lab_scenario", "plugin_report")
-HOST = ("plugins", "data_sources", "data_engine", "exchanges", "host_credentials", "core")
+HOST = ("plugins", "numeric", "data_sources", "data_engine", "exchanges", "host_credentials", "core")
 DEPS = ("cryptography==51.0.1", "aiohttp>=3.13.3,<4", "orjson>=3.11,<4", "python-socks>=2.8,<3",
         "websockets>=15.0.1", "python-dotenv>=1.2,<2")
 ENTRY = """import os

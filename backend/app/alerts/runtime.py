@@ -358,7 +358,7 @@ class AlertRuntimeEngine:
             logger.exception("Failed to release alert stream for rule %s", rule_id)
 
     def _candle_samples(self, target, event, count):
-        from app.plugins.capabilities.series.contract import ExtensionError
+        from app.numeric.contract import InputError as ExtensionError
 
         result = self.data_manager.query_latest(
             target["symbol"], target["interval"], limit=count + 2,
@@ -456,7 +456,7 @@ class AlertRuntimeEngine:
         if signals:
             if event.event_type != DataEventType.BAR_CLOSED or not event.bar.is_closed:
                 return None
-            from app.plugins.capabilities.series.contract import ExtensionError
+            from app.numeric.contract import InputError as ExtensionError
 
             market = {key: target[key] for key in ("exchange", "marketType", "symbol")}
             lock = self._signal_locks.get(rule_id)

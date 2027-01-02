@@ -20,6 +20,7 @@ from app.backtest.strategy.builtin import (
     BuiltinSmaCrossProvider,
 )
 from app.backtest.strategy.protocol import StrategyProvider, StrategyProviderError
+from app.backtest.strategy_inputs import InputAdapter
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,7 @@ class StrategyRevisionDescriptor:
     description: str = ""
     parameter_schema: tuple[dict[str, object], ...] = ()
     accepts_source: bool = False
+    fixed_input: InputAdapter | None = None
 
     def to_wire(self) -> dict[str, object]:
         capabilities = self.factory().describe()
@@ -61,6 +63,18 @@ class StrategyRevisionRegistry:
             )
         self._descriptors[descriptor.revision_id] = descriptor
 
+    def fixed_input(self, revision_id: str) -> InputAdapter | None:
+        descriptor = self._descriptors.get(revision_id)
+        return descriptor.fixed_input if descriptor else None
+
+    @property
+    def receipt_fields(self):
+        return {d.fixed_input.receipt_key for d in self._descriptors.values() if d.fixed_input}
+
+    @property
+    def checkpoint_fields(self):
+        return {d.fixed_input.checkpoint_key for d in self._descriptors.values() if d.fixed_input}
+
     def require(self, revision_id: str) -> StrategyRevisionDescriptor:
         try:
             return self._descriptors[revision_id]
@@ -82,6 +96,8 @@ class StrategyRevisionRegistry:
 
 def build_default_strategy_registry() -> StrategyRevisionRegistry:
     from .pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
+    from ..release_input import ProjectedInput
+
     registry = StrategyRevisionRegistry()
     registry.register(StrategyRevisionDescriptor(revision_id=PINE_ENGINE_REVISION,
         provider_kind="SCRIPT", factory=PineEngineProvider, label="Pine 引擎",
@@ -147,6 +163,7 @@ def build_default_strategy_registry() -> StrategyRevisionRegistry:
     registry.register(
         StrategyRevisionDescriptor(
             revision_id=BUILTIN_RELEASE_REVISION,
+            fixed_input=ProjectedInput(),
             provider_kind="MODEL",
             factory=BuiltinReleaseModelProvider,
             label="按发布时间计算的插件指标",

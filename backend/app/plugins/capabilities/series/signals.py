@@ -9,17 +9,8 @@ from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from candlescope_plugin_sdk.unified.history import validate_history
 from candlescope_plugin_sdk.unified.manifest import INDICATOR, SERIES_PROVIDER
 
-from .candles import EVALUATOR
-from .projection import Timeline
-
-
-@dataclass(frozen=True, slots=True)
-class FrozenSignal:
-    """Only this offline index and its receipt enter the trusted backtest host."""
-
-    snapshot_id: str
-    receipt: dict
-    timeline: Timeline | None
+from app.numeric.candles import EVALUATOR
+from app.numeric.projection import FrozenSignal, Timeline
 
 
 @dataclass(frozen=True, slots=True)
