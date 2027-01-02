@@ -1,7 +1,7 @@
 import { restoreWorkbenchAccount, workbenchAccountInputs, type WorkbenchAccountDraft } from "./workbenchAccountInputs.js";
 
 export type NativeHostSettings = {
-  initial_balance: number; slippage_bps: number; taker_fee_bps: number; price_tick: number;
+  initial_balance: number; slippage_bps: number; taker_fee_bps: number; price_tick?: number;
 };
 export interface NativeExecutionDraft {
   hostSettings: NativeHostSettings; fidelity: string; fillRecalculation: boolean; uploaded: boolean;
@@ -10,7 +10,7 @@ export interface NativeExecutionDraft {
 }
 const fidelities = new Set(["BAR_APPROX", "TRADE_TAPE", "BOOK_ASSISTED", "BOOK_DEPTH", "BOOK_SAMPLED"]);
 export function defaultExecutionDraft(): NativeExecutionDraft {
-  return { hostSettings: { initial_balance: 10000, slippage_bps: 1, taker_fee_bps: 0, price_tick: 0.01 },
+  return { hostSettings: { initial_balance: 10000, slippage_bps: 1, taker_fee_bps: 0 },
     fidelity: "BAR_APPROX", fillRecalculation: false, uploaded: false };
 }
 export function restoreExecutionDraft(serialized?: string): NativeExecutionDraft {
@@ -20,7 +20,7 @@ export function restoreExecutionDraft(serialized?: string): NativeExecutionDraft
     if (!value || typeof value !== "object") return defaults;
     const draft = value as Record<string, unknown>;
     const settings = draft.hostSettings && typeof draft.hostSettings === "object" ? draft.hostSettings as Record<string, unknown> : {};
-    for (const field of Object.keys(defaults.hostSettings) as Array<keyof NativeHostSettings>) {
+    for (const field of ["initial_balance", "slippage_bps", "taker_fee_bps", "price_tick"] as const) {
       const candidate = settings[field];
       // Keep finite unfinished inputs (including zero). Validation must reject
       // them explicitly, not silently replace the user's amount on restart.
@@ -38,10 +38,10 @@ export function restoreExecutionDraft(serialized?: string): NativeExecutionDraft
 /** Compare JSON values without serializing large event tapes on every render. */
 export function sameExecutionData(left: unknown, right: unknown): boolean {
   const normalize = (value: unknown) => value && typeof value === "object" && "events" in value
-    ? { provenance: {}, ...value } : value;
+    ? { provenance: {}, exchange: null, market_type: null, ...value } : value;
   return sameJson(normalize(left), normalize(right));
 }
-function sameJson(left: unknown, right: unknown, depth = 0): boolean {
+export function sameJson(left: unknown, right: unknown, depth = 0): boolean {
   if (left === right || (left == null && right == null)) return true;
   if (depth > 64) return false;
   if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
@@ -77,8 +77,10 @@ export function executionSettingsChanged(config: FrozenExecutionSettings, curren
   if ((config.cost_sensitivity_mode ?? "AUTO") !== (current.costSensitivityMode ?? "AUTO")) return true;
   if ((config.execution_fidelity ?? "BAR_APPROX") !== current.fidelity) return true;
   const settings = config.host_settings;
-  if (!settings || (Object.keys(current.hostSettings) as Array<keyof NativeHostSettings>)
+  if (!settings || (["initial_balance", "slippage_bps", "taker_fee_bps"] as const)
     .some((field) => settings[field] !== current.hostSettings[field])) return true;
+  if (current.account?.accountModel !== "LINEAR_PERP_ONE_WAY_V2"
+    && (settings.price_tick ?? undefined) !== current.hostSettings.price_tick) return true;
   if ((config.fill_recalculation ?? false) !== current.fillRecalculation) return true;
   try {
     const desired = workbenchAccountInputs(current.account, current.account?.accountModel === "LINEAR_PERP_ONE_WAY_V2" ? {} : undefined, current.fidelity);

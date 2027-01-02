@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from app.backtest.errors import BacktestError
 from app.backtest.native_contracts import PineChartMetadata
 from app.backtest.pine_contract_metadata import bind_account_metadata
+from app.backtest.pine_workbench_v2 import freeze_grid
 from tests.test_backtest_account_v2_m4 import ready
 from tests.test_contract_quantity_rules import contract
 
@@ -27,6 +28,21 @@ def test_precision_is_a_separate_compatible_bound():
     assert PineChartMetadata(priceTickSize='.1',quantityStep='.25',quantityPrecision=2)
     with pytest.raises(ValidationError,match='quantityPrecision'):
         PineChartMetadata(priceTickSize='.1',quantityStep='.25',quantityPrecision=1)
+
+
+@pytest.mark.parametrize(("metadata", "explicit", "expected"), [
+    ({"priceTickSize": ".00001"}, None, "0.00001"),
+    ({"priceTickSize": "1/32"}, None, "0.03125"),
+    ({"priceTickSize": "1/3"}, None, None),
+    ({"priceTickSize": "1"}, .125, .125),
+    ({}, None, None),
+])
+def test_legacy_orders_use_only_an_exact_frozen_tick(metadata, explicit, expected):
+    original = {"price_tick": explicit}
+    wire = {"account_model": "SPOT_CASH_V1", "context": {"metadata": metadata}, "host_settings": original}
+    freeze_grid(wire, {})
+    assert wire["host_settings"]["price_tick"] == expected
+    assert original["price_tick"] == explicit
 
 
 def test_actual_account_rules_are_bound_and_conflicting_explicit_values_are_rejected():

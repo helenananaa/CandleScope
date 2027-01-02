@@ -47,6 +47,26 @@ The active adapter also exposes drawing-oriented chart operations such as
 `getVisibleTimeRange`, `getVisiblePriceRange`, and `requestSeriesUpdate`.
 These are still chart operations; they must not grow business rules.
 
+## Candlestick borders
+
+`candlestickBorder.ts` can replace the four inner edges with one rectangle
+when the body will cover the interior with the same opaque color. It receives
+the library's already clipped bounds. The library still paints the body and
+wicks. Disabling `borderVisible` changes the rounding of adjacent bars and
+the pixels of short candles at some device scales.
+
+`scripts/vite-candlestick-borders.mjs` connects this helper in the desktop
+and browser Vite configurations. It checks the installed development and
+production ESM files, derives the color fields from the Candlestick style
+resolver and changes only the border call site. A mismatched build keeps
+the upstream renderer. The npm package on disk is untouched.
+
+For a chart library update, inspect its bitmap coordinate space, clipping
+and body pass before refreshing the two digests. The plugin tests exercise
+both entry points. With the Electron binary installed, run
+`node scripts/check-candlestick-pixels.mjs` from `frontend` to compare the
+optimized and stock renderers at five device scales.
+
 ## Allowed Dependencies
 
 - Adapter modules may import `lightweight-charts`.

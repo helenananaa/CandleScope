@@ -1,13 +1,26 @@
 @layer features {
 .continuous-strategy { padding: 12px; overflow: auto; max-height: 470px; }
 .continuous-settings, .continuous-actions, .continuous-account { display: flex; flex-wrap: wrap; gap: 12px; margin: 10px 0; }
-.continuous-settings label { display: flex; flex-direction: column; gap: 4px; }
+.continuous-settings { align-items: end; min-width: 0; padding: 0; border: 0; }
+.continuous-settings label { display: flex; min-width: 0; flex-direction: column; gap: 4px; font-size: var(--font-size-sm); color: var(--text-secondary); }
+.continuous-settings label:has([name="feePercent"], [name="slippagePercent"]) { width: 132px; }
+.continuous-pine-note, .continuous-forward-info { color: var(--text-secondary); font: var(--font-size-sm)/1.5 var(--font-sans); }
+.native-dock-scroll > .continuous-strategy { max-height: none; overflow: visible; padding: 4px 0; }
+.continuous-strategy > p { margin: var(--space-2) 0; font-size: var(--font-size-sm); }
+.continuous-saved { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-3); color: var(--text-secondary); font-size: var(--font-size-sm); }
+.continuous-saved .ui-select { width: auto; min-width: 230px; }
+.continuous-more { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
+.continuous-forward-info { border: 0; background: transparent; }
+.continuous-forward-info[open] { flex: 1 0 100%; }
+.continuous-forward-info > .ui-disclosure-summary { padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); }
+.continuous-forward-info > .ui-disclosure-body { padding: 0; }
+.continuous-forward-info p { margin: var(--space-2) 0; }
 .continuous-settings input { max-width: 200px; }
 /* The practice account's rules, under the settings they apply to. */
 .continuous-account-rules { margin: 0 0 10px; color: var(--text-secondary); font: var(--font-size-sm)/1.6 var(--font-sans); }
 .continuous-strategy .chart-strategy-editor { height: 230px; min-height: 230px; }
 .continuous-strategy table { width: 100%; text-align: left; font-variant-numeric: tabular-nums; }
-.continuous-strategy svg { display: block; width: 100%; max-height: 110px; }
+.continuous-strategy [data-continuous-account] > svg { display: block; width: 100%; max-height: 110px; }
 .continuous-mode { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .continuous-repair { border: 1px solid var(--border-strong); border-radius: 6px; padding: 12px; margin: 12px 0; }
 .continuous-repair label { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; }

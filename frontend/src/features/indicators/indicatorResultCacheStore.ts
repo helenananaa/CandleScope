@@ -1,5 +1,6 @@
 import type { MarketInputVersion } from "../market-data/manager/sharedMarketCache.js";
 import { isFrontendScript } from "./frontendScriptContract.js";
+import { isOwnedBuiltinPoints } from "./liveBuiltinResult.js";
 import { buildIndicatorComputeParams } from "./indicatorComputeRuntime.js";
 import { reconcilePineScenes } from "./pineDrawingState.js";
 import { isLegacyKlineSeriesIdentity, klineSeriesIdentityKey, resolveKlineSeriesIdentity, type KlineSeriesIdentityInput } from "../market-data/klineSeriesIdentity.js";
@@ -117,6 +118,7 @@ function forgetEntryGeneration(key: string): void {
 function cloneAndFreeze<T>(value: T): T {
   if (value == null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
+    if (isOwnedBuiltinPoints(value)) return value;
     const source = value as unknown[];
     return Object.freeze(source.map((item: unknown) => cloneAndFreeze(item))) as T;
   }

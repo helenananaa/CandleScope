@@ -214,6 +214,15 @@ async function checkFarJumpFromLiveWindow() {
     const width = tag().getBoundingClientRect().width;
     const plot = host.querySelector(".chart-pane")!.getBoundingClientRect();
     assert(width >= 60 && tag().dataset.edge === "inside", "Live label not aligned with price axis");
+    const priceLineY = () => tag().getBoundingClientRect().top
+      + Number.parseFloat(getComputedStyle(tag(), "::before").top);
+    const initialLine = priceLineY();
+    price = 102;
+    await redraw();
+    assert(priceLineY() < initialLine && quotePrice() === 102, "Price line did not follow a higher quote");
+    price = 101.25;
+    await redraw();
+    assert(priceLineY() === initialLine, "Price line drifted on a round trip");
     price = 500;
     await redraw();
     assert(tag().dataset.edge === "above" && quotePrice() === 500 && tag().getBoundingClientRect().top === plot.top,

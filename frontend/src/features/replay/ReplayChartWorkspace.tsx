@@ -245,7 +245,7 @@ function ReplayChartCell({ runId, cell, track, workspace, controller, pool, glob
     onPriceScaleChange: (value: ChartCellState["priceScale"]) => workspace.actions.updateCellPriceScale(cell.id, value),
     onCrosshairMove: (value: MainSeriesCrosshairValue | null) => {
       runtime.marketData.actions.onCrosshairMove(value);
-      if (active) links.publishCrosshair(cell.id, value === null ? null : Number(value.time));
+      if (active) links.scheduleCrosshair(cell.id, value === null ? null : Number(value.time));
     },
     onVisibleRangeChange: saveViewport,
     onUserViewportRangeChange: linkUserViewport,

@@ -2,6 +2,14 @@ import type { NativeRun } from "./nativeBacktestApi.js";
 
 export type NativeFeedbackStatus = ReturnType<typeof nativeRunFeedback>["status"];
 
+/** Surface the compiler's first actionable line without dumping the full protocol envelope. */
+export function diagnosticReason(text: string): string | null {
+  const input = /^PINE_INPUT_(?:OUT_OF_RANGE|OPTION_INVALID):\s*([^\n]+)/.exec(text);
+  if (input) return input[1]!.slice(0, 500);
+  const compiler = /(?:Error|Warning):\d+:\d+:\s*([^\n]+)/.exec(text);
+  return compiler ? compiler[1]!.split("\\n")[0]!.slice(0, 500).trim() : null;
+}
+
 /** Feedback belongs to the selected history entry, while commands keep their current-run state. */
 export function nativeRunFeedback(input: {
   current: NativeRun | null;

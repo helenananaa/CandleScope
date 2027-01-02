@@ -273,11 +273,11 @@ export class ViewportController {
   }
 
   /** Persist whitespace relative to market rows, excluding axis-only carriers. */
-  captureRightOffset(): number | null {
+  captureRightOffset(visible?: ViewportLogicalRange | null): number | null {
     const timeScale = this.getTimeScale();
     if (!timeScale) return null;
     const content = this.contentRange();
-    const logical = safeCall(() => timeScale.getVisibleLogicalRange(), null);
+    const logical = visible === undefined ? safeCall(() => timeScale.getVisibleLogicalRange(), null) : visible;
     return content && finiteNumber(logical?.to)
       ? logical.to - content.to
       : safeCall(() => timeScale.scrollPosition(), null);
@@ -507,9 +507,9 @@ export class ViewportController {
     });
   }
 
-  isScrolledAwayFromLatest(): boolean {
+  isScrolledAwayFromLatest(visible?: ViewportLogicalRange | null): boolean {
     const last = this.contentRange()?.to;
-    const range = this.getTimeScale()?.getVisibleLogicalRange();
+    const range = visible === undefined ? this.getTimeScale()?.getVisibleLogicalRange() : visible;
     return last !== undefined && !!range && range.to < last - 2;
   }
 

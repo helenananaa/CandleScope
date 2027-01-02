@@ -27,7 +27,6 @@ import type {
   SourceLineageSpanInput,
 } from "./coordinateBridge.js";
 import {
-  drawingFrameRevisionsEqual,
   isDrawingFrameSnapshot,
 } from "./drawingFrameSnapshot.js";
 import type { DrawingFrameSnapshot } from "./drawingFrameSnapshot.js";
@@ -469,10 +468,9 @@ export function createLightweightChartAdapter({
     const chart = getChart();
     const series = getSeries();
     if (!chart || !series || drawingFrameSeriesOwners.get(snapshot) !== series) return false;
-    const current = getDrawingCoordinateSnapshot();
-    return current === snapshot
-      && drawingFrameRevisionsEqual(snapshot, current)
-      && current.surfaceGeneration === snapshot.surfaceGeneration;
+    // Read the live provider even inside a projection session. The factory
+    // replaces its immutable snapshot on every generation or revision change.
+    return getDrawingCoordinateSnapshot() === snapshot;
   };
   let activeDrawingFrameProjectionSession: DrawingFrameProjectionSessionState | null = null;
   const runDrawingFrameProjectionSession = <T>(

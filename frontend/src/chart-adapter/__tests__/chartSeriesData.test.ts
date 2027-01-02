@@ -8,6 +8,7 @@ import {
   buildFillRenderEntries,
   canUseTrailingSeriesUpdate,
   filterEntriesByTime,
+  indicatorPointAtTime,
   normalizeLineSeriesData,
 } from "../chartSeriesData.js";
 import type { OrdinalAxisTime } from "../../features/chart-representation/chartRepresentationTypes.js";
@@ -16,6 +17,38 @@ import { mustBeDefined, structuralMock } from "../../test/testHelpers.js";
 function ordinal(order: number, sourceTime = 100, sourceOrdinal = 0): OrdinalAxisTime {
   return { order, sourceTime, sourceOrdinal };
 }
+
+test("ordered indicator lookups are logarithmic and preserve the first exact occurrence", () => {
+  let reads = 0;
+  const data = Array.from({ length: 10_000 }, (_, i) => ({
+    get time() { reads++; return Math.floor(i / 2) * 60; }, value: i,
+  }));
+  const points = normalizeLineSeriesData({ data }, null);
+  reads = 0;
+  assert.equal(indicatorPointAtTime(points, 4999 * 60)?.value, 9998);
+  assert.equal(indicatorPointAtTime(points, 4999 * 60 - 1), undefined);
+  assert.ok(reads <= 32, `unexpected line scan: ${reads} timestamp reads`);
+  const updated = normalizeLineSeriesData({ data: [{ time: 4999 * 60, value: 8 }] }, null);
+  assert.equal(indicatorPointAtTime(updated, 4999 * 60)?.value, 8);
+});
+
+test("legend lookup retains sparse gaps, colors, raw or out-of-order input and ordinal sources", () => {
+  const data = [{ time: 10, value: 1 }, { time: 40, value: 4 }];
+  const points = normalizeLineSeriesData({ data }, null, null, 10);
+  assert.deepEqual(indicatorPointAtTime(points, 20), { time: 20 });
+  assert.equal(indicatorPointAtTime(points, 30), undefined);
+  const hist = normalizeLineSeriesData({ data, type: "histogram", colorData: [{ time: 40, color: "green" }] }, null);
+  assert.equal(indicatorPointAtTime(hist, 40)?.color, "green");
+  const reversed = data.slice().reverse();
+  assert.equal(indicatorPointAtTime(reversed, 40)?.value, 4);
+  assert.equal(indicatorPointAtTime(normalizeLineSeriesData({ data: reversed }, null), 40)?.value, 4);
+  const bricks = normalizeLineSeriesData({ data: [
+    { time: ordinal(0, 100), value: 7 }, { time: ordinal(1, 50), value: 2 }, { time: ordinal(2, 100, 1), value: 9 },
+  ] }, null);
+  assert.equal(indicatorPointAtTime(bricks, 100)?.value, 7);
+  assert.equal(indicatorPointAtTime(bricks, 50)?.value, 2);
+  assert.equal(indicatorPointAtTime(bricks, Number.NaN), undefined);
+});
 
 test("alignIndicatorLinesToTimes clips line and color data to the main bar time set", () => {
   const allowed = new Set([10, 20]);

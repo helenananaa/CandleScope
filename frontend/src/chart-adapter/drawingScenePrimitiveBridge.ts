@@ -60,7 +60,10 @@ export interface DrawingScenePrimitiveBridge<TPlan extends DrawingSceneBridgePla
   publish(plan: TPlan): boolean;
   clearPlan(requestUpdate?: boolean): void;
   releaseSurfaceCredentials(): void;
-  subscribePainted(listener: DrawingSceneBridgePaintListener<TPlan>): () => void;
+  subscribePainted(
+    listener: DrawingSceneBridgePaintListener<TPlan>,
+    canSkipRepeatedPaint?: (plan: TPlan) => boolean,
+  ): () => void;
   snapshot(): DrawingScenePrimitiveBridgeSnapshot<TPlan>;
 }
 
@@ -102,7 +105,24 @@ export function createDrawingScenePrimitiveBridge<
   let paintRecoveryRequestedForPlan: TPlan | null = null;
   let lastPaintedStamp: TPlan["stamp"] | null = null;
   let unsubscribePrimitivePaint: (() => void) | null = null;
-  const paintListeners = new Set<DrawingSceneBridgePaintListener<TPlan>>();
+  const paintListeners = new Map<DrawingSceneBridgePaintListener<TPlan>, ((plan: TPlan) => boolean) | undefined>();
+
+  // A chart can repaint an unchanged empty plan on every scroll. Once it has
+  // a verified receipt, inspecting its stale viewport would request a new
+  // scene, which itself triggers another full chart paint. Never synthesize
+  // a receipt. Every observer must explicitly allow dropping this repaint.
+  const canSkipRepaint = (plan: TPlan): boolean => {
+    if (lastPaintedStamp !== plan.stamp || paintRecoveryRequestedForPlan || !paintListeners.size) return false;
+    for (const canSkip of paintListeners.values()) {
+      try {
+        if (!canSkip?.(plan)) return false;
+      } catch {
+        // A failed optimization hint must not suppress paint validation.
+        return false;
+      }
+    }
+    return true;
+  };
 
   const disconnectPrimitivePaint = (): void => {
     unsubscribePrimitivePaint?.();
@@ -117,6 +137,7 @@ export function createDrawingScenePrimitiveBridge<
         || ack.plan !== publishedPlan
         || ack.stamp !== ack.plan.stamp
         || ack.stamp.surfaceGeneration !== surfaceGeneration) return;
+      if (canSkipRepaint(ack.plan)) return;
       const frame = captureDrawingFrame();
       if (!frame || !isDrawingFrameCurrent(frame)) return;
       if (frame.surfaceGeneration !== surfaceGeneration) return;
@@ -133,7 +154,7 @@ export function createDrawingScenePrimitiveBridge<
       }
       paintRecoveryRequestedForPlan = null;
       lastPaintedStamp = ack.stamp;
-      for (const listener of Array.from(paintListeners)) {
+      for (const listener of Array.from(paintListeners.keys())) {
         if (!paintListeners.has(listener)) continue;
         try {
           listener(ack);
@@ -227,9 +248,9 @@ export function createDrawingScenePrimitiveBridge<
       disconnectPrimitivePaint();
       primitive.releaseSurfaceCredentials();
     },
-    subscribePainted(listener) {
+    subscribePainted(listener, canSkipRepeatedPaint) {
       if (!attached || typeof listener !== "function") return () => {};
-      paintListeners.add(listener);
+      paintListeners.set(listener, canSkipRepeatedPaint);
       let subscribed = true;
       return () => {
         if (!subscribed) return;

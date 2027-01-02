@@ -1,4 +1,5 @@
 """Frozen Workbench V2 BAR inputs; the shared Host kernel owns all money."""
+from decimal import Decimal, localcontext
 from fractions import Fraction
 
 from pydantic import ValidationError
@@ -27,6 +28,19 @@ def freeze_grid(wire, payload):
     if settings.account_model != "LINEAR_PERP_ONE_WAY_V2":
         if wire.get("account_model") == "SPOT_CASH_V1" and (wire["context"].get("metadata") or {}).get("pointValue", 1) != 1:
             raise BacktestError("FIDELITY_UNSUPPORTED", "spot cash accounting requires unit pointValue")
+        # Tick-distance orders use the same frozen instrument grid as Pine.
+        # Old drafts may explicitly specify a different order tick. Leave those
+        # and the original request intact, and never guess a missing grid.
+        tick = (wire["context"].get("metadata") or {}).get("priceTickSize")
+        if tick is not None and wire["host_settings"].get("price_tick") is None:
+            # Pine also accepts fractions. Matching uses Decimal and must not
+            # round a repeating fraction to a different price grid.
+            grid = Fraction(tick)
+            with localcontext() as context:
+                context.prec = 64  # validated numerator and denominator are uint32
+                decimal_tick = Decimal(grid.numerator) / grid.denominator
+            if Fraction(decimal_tick) == grid:
+                wire["host_settings"] = {**wire["host_settings"], "price_tick": str(decimal_tick)}
         return settings
     account = LinearPerpetualAccountV2(funding_mode=settings.funding_mode)
     opening = wire["bars"][0]["time"] * 1000

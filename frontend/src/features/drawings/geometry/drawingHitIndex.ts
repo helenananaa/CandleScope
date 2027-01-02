@@ -298,6 +298,22 @@ function registerEntityBox(
   return references;
 }
 
+/**
+ * A moving viewport may replace a painted list before any pointer queries it.
+ * Keep the exact list for paint receipts and build its grid on first use. Never
+ * reuse buckets from an earlier projection, even for the same document.
+ */
+export function createDeferredDrawingHitIndex(list: DrawingScreenDisplayList): DrawingHitIndex {
+  let index: DrawingHitIndex | undefined;
+  const resolve = () => (index ??= createDrawingHitIndex(list));
+  return Object.freeze({
+    list,
+    get buckets() { return resolve().buckets; },
+    get globalEntityIndexes() { return resolve().globalEntityIndexes; },
+    get stats() { return resolve().stats; },
+  });
+}
+
 export function createDrawingHitIndex(
   list: DrawingScreenDisplayList,
   cellSizeCssPx = DRAWING_HIT_INDEX_CELL_SIZE_CSS_PX,

@@ -1,0 +1,6 @@
+{"version":"before","electron":"43.3.0","sent":207,"received":59,"rate":34.77,"p50":33,"p95":34.3,"ageP95":10.2,"reversed":8,"final":true,"cleared":true,"pending":0}
+{"version":"after","electron":"43.3.0","sent":207,"received":102,"rate":61.05,"p50":16.3,"p95":17.3,"ageP95":8.5,"reversed":0,"final":true,"cleared":true,"pending":0}
+{"version":"after","electron":"43.3.0","sent":207,"received":103,"rate":61.58,"p50":16.1,"p95":17.2,"ageP95":8.7,"reversed":0,"final":true,"cleared":true,"pending":0}
+{"version":"before","electron":"43.3.0","sent":207,"received":58,"rate":34.16,"p50":33.2,"p95":34.1,"ageP95":9.9,"reversed":7,"final":true,"cleared":true,"pending":0}
+{"version":"before","electron":"43.3.0","sent":207,"received":57,"rate":33.59,"p50":33.1,"p95":34.2,"ageP95":10.2,"reversed":6,"final":true,"cleared":true,"pending":0}
+{"version":"after","electron":"43.3.0","sent":207,"received":103,"rate":61.43,"p50":16.2,"p95":17.5,"ageP95":9.2,"reversed":0,"final":true,"cleared":true,"pending":0}

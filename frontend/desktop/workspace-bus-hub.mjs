@@ -196,7 +196,7 @@ export class WorkspaceBusHub {
     now = Date.now,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
-    crosshairIntervalMs = 33,
+    crosshairIntervalMs = 16,
   } = {}) {
     this.now = now;
     this.setTimer = setTimer;
@@ -305,9 +305,15 @@ export class WorkspaceBusHub {
       return event.kind === "studyCursor" || event.kind === "studyMode" ? { ok: true, coalesced: false, event: delivered } : { ok: true, coalesced: false };
     }
     const key = `${event.workspaceId}\u0000${event.sourceWindowId}\u0000${event.sourceCellId}`;
-    const elapsed = this.now() - (this.lastCrosshairAt.get(key) ?? Number.NEGATIVE_INFINITY);
-    if (elapsed >= this.crosshairIntervalMs) {
-      this.lastCrosshairAt.set(key, this.now());
+    const now = this.now();
+    const elapsed = now - (this.lastCrosshairAt.get(key) ?? Number.NEGATIVE_INFINITY);
+    const clear = event.payload?.time === null;
+    if (clear || elapsed >= this.crosshairIntervalMs) {
+      // An overdue timer must never replay an older position after a newer
+      // sample or a pointer leave. The next entry can start immediately.
+      this.cancelPendingCrosshair(key);
+      if (clear) this.lastCrosshairAt.delete(key);
+      else this.lastCrosshairAt.set(key, now);
       this.deliverLink(event);
       return { ok: true, coalesced: false };
     }
@@ -315,6 +321,7 @@ export class WorkspaceBusHub {
     this.counts.crosshairCoalesced += 1;
     if (!this.crosshairTimers.has(key)) {
       const timer = this.setTimer(() => {
+        if (this.crosshairTimers.get(key) !== timer) return;
         this.crosshairTimers.delete(key);
         const pending = this.pendingCrosshair.get(key);
         this.pendingCrosshair.delete(key);
@@ -325,6 +332,13 @@ export class WorkspaceBusHub {
       this.crosshairTimers.set(key, timer);
     }
     return { ok: true, coalesced: true };
+  }
+
+  cancelPendingCrosshair(key) {
+    this.pendingCrosshair.delete(key);
+    const timer = this.crosshairTimers.get(key);
+    if (timer !== undefined) this.clearTimer(timer);
+    this.crosshairTimers.delete(key);
   }
 
   reportWindow(windowId, raw) {
@@ -340,12 +354,10 @@ export class WorkspaceBusHub {
   disconnect(windowId) {
     if (!this.participants.delete(windowId)) return false;
     this.counts.disconnects += 1;
-    for (const key of [...this.pendingCrosshair.keys()]) {
+    for (const key of this.lastCrosshairAt.keys()) {
       if (!key.includes(`\u0000${windowId}\u0000`)) continue;
-      this.pendingCrosshair.delete(key);
-      const timer = this.crosshairTimers.get(key);
-      if (timer !== undefined) this.clearTimer(timer);
-      this.crosshairTimers.delete(key);
+      this.cancelPendingCrosshair(key);
+      this.lastCrosshairAt.delete(key);
     }
     this.electWriter();
     this.broadcast("health", { reason: "disconnect", sourceWindowId: windowId });

@@ -57,6 +57,23 @@ test("fitOnce is idempotent per session", () => {
   assert.deepEqual(calls, [["fitContent"], ["fitContent"]]);
 });
 
+test("gesture snapshots reuse the callback range without reading a different frame", () => {
+  const { chart, timeScale } = createChart();
+  const controller = new ViewportController({
+    chartProvider: () => chart,
+    contentLogicalRangeProvider: () => ({ from: 0, to: 100 }),
+  });
+  let reads = 0;
+  timeScale.getVisibleLogicalRange = () => { reads++; return { from: 80, to: 105 }; };
+  const captured = { from: 15.5, to: 90.25 };
+  assert.equal(controller.captureRightOffset(captured), -9.75);
+  assert.equal(controller.isScrolledAwayFromLatest(captured), true);
+  assert.equal(reads, 0);
+  assert.equal(controller.captureRightOffset(), 5);
+  assert.equal(controller.isScrolledAwayFromLatest(), false);
+  assert.equal(reads, 2);
+});
+
 test("semantic fit excludes render-only future time-axis points", () => {
   const { chart, calls } = createChart();
   const controller = new ViewportController({

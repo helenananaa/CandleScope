@@ -103,6 +103,8 @@ export function buildLocalizationOptions(
       monthTickOptions.timeZone = timeZoneOpt;
     }
     let formatterLocale = "";
+    let lastTooltipTime = Number.NaN;
+    let lastTooltip = "";
     let tooltipFormatter: Intl.DateTimeFormat;
     let partsFormatter: Intl.DateTimeFormat;
     let dayTickFormatter: Intl.DateTimeFormat;
@@ -111,6 +113,7 @@ export function buildLocalizationOptions(
       const locale = getDateTimeLocale();
       if (locale !== formatterLocale) {
         formatterLocale = locale;
+        lastTooltipTime = Number.NaN;
         tooltipFormatter = new Intl.DateTimeFormat(locale, tooltipFormatOptions);
         partsFormatter = new Intl.DateTimeFormat(locale, datePartsOptions);
         dayTickFormatter = new Intl.DateTimeFormat(locale, dayTickOptions);
@@ -121,9 +124,17 @@ export function buildLocalizationOptions(
 
     return {
       localization: {
-        timeFormatter: (ts: ChartTime) => formatters().tooltipFormatter.format(
-          new Date(formatterSourceTime(ts) * 1000),
-        ),
+        timeFormatter: (ts: ChartTime) => {
+          // A drag keeps the same candle under the pointer across paints.
+          // Resolve the locale first so a language change invalidates the label.
+          const formatter = formatters().tooltipFormatter;
+          const time = formatterSourceTime(ts);
+          if (time !== lastTooltipTime) {
+            lastTooltip = formatter.format(new Date(time * 1000));
+            lastTooltipTime = time;
+          }
+          return lastTooltip;
+        },
       },
       timeScale: {
         tickMarkFormatter: (ts: ChartTime, tickMarkType: TickMarkType) => {

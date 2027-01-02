@@ -1,4 +1,4 @@
-import { Button, Disclosure, Field, Input } from "../../../components/ui/index.js";
+import { Button, Field, Input } from "../../../components/ui/index.js";
 import { t } from "../../../i18n/index.js";
 import type { NativePreparationContext } from "./nativePreparationInputs.js";
 
@@ -7,7 +7,7 @@ export function NativePreparationContexts({ value, onChange, disabled, exchange,
   disabled: boolean; exchange: string; marketType: string; symbol: string;
 }) {
   const update = (index: number, patch: Partial<NativePreparationContext>) => onChange(value.map((row, i) => i === index ? { ...row, ...patch } : row));
-  return <Disclosure className="native-advanced-inputs" summary={t("preparation.contextsTitle")}>
+  return <>
     <p className="native-settings-note">{t("preparation.contextsHint")}</p>
     {value.map((row, index) => <fieldset key={index} className="native-context" disabled={disabled}>
       <legend>{row.symbol || t("native.inputs.symbol")} · {row.interval}</legend>
@@ -24,5 +24,5 @@ export function NativePreparationContexts({ value, onChange, disabled, exchange,
     </fieldset>)}
     <Button size="sm" className="strategy-settings-action" disabled={disabled || value.length >= 16} onClick={() => onChange([...value,
       { exchange, market_type: marketType, symbol, interval: "1h", binding_symbol: "" }])}>{t("native.inputs.addContext")}</Button>
-  </Disclosure>;
+  </>;
 }

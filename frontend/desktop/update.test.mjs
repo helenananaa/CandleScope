@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { blocks, planDelta } from "./update/blockmap.mjs";
-import { MANIFEST, setupName } from "./update/manifest.mjs";
+import { checkPolicy, MANIFEST, setupName } from "./update/manifest.mjs";
 import { pathsCovered, readReceipt } from "./update/windows.mjs";
 import { UpdateSession } from "./update/session.mjs";
 
@@ -18,6 +18,19 @@ const publicKeys = {
 };
 const file = bytes => ({ size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
 const old = "1.2.1", next = "1.2.2";
+
+test("update instructions reject ASCII controls and bidi overrides and isolates", () => {
+  const validate = instructions => checkPolicy({ version: next, minimum: old, mode: "confirm", instructions }, next);
+  for (const [start, end] of [[0, 31], [127, 127], [0x202a, 0x202e], [0x2066, 0x2069]]) {
+    for (let code = start; code <= end; code++) {
+      assert.throws(() => validate("Save" + String.fromCharCode(code) + "first"), /update policy/);
+    }
+  }
+  validate("保存后更新 ~ ✅");
+  validate("a".repeat(400));
+  assert.throws(() => validate("a".repeat(401)), /update policy/);
+});
+
 function build(version, mode = "automatic", minimum = old) {
   const bytes = Buffer.from(version === old ? "aabbccdd" : "aaxxccdd");
   const name = setupName(version);

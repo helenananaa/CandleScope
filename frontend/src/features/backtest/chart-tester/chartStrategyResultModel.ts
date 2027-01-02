@@ -5,6 +5,7 @@ import { seriesPricePrecision } from "../../../chart-adapter/mainSeriesPriceForm
 import type { BacktestChartBar, BacktestChartData, BacktestReport } from "../backtestTypes.js";
 
 export const CHART_STRATEGY_TRADE_ROW_HEIGHT = 38;
+export const TRADE_DETAIL_ROWS = 3;
 export const CHART_STRATEGY_TRADE_OVERSCAN_ROWS = 6;
 
 export interface VirtualTradeWindow {
@@ -38,6 +39,17 @@ export function chartStrategyVirtualTradeWindow({
     offsetTop: Math.min(first, end) * safeHeight,
     totalHeight: safeCount * safeHeight,
   };
+}
+
+/** One trade can expose the two order legs inline. Reserve its space even
+ * when the real DOM rows are outside the virtual window. */
+export function tradeReviewWindow(count: number, scrollTop: number, viewportHeight: number, expanded: number, detailRows = TRADE_DETAIL_ROWS) {
+  if (expanded < 0 || expanded >= count) return chartStrategyVirtualTradeWindow({ count, scrollTop, viewportHeight });
+  const view = chartStrategyVirtualTradeWindow({ count: count + detailRows, scrollTop, viewportHeight });
+  const start = view.start <= expanded ? view.start : Math.max(expanded, view.start - detailRows);
+  const end = view.end <= expanded ? view.end : Math.max(expanded + 1, view.end - detailRows);
+  return { start, end, totalHeight: view.totalHeight,
+    offsetTop: (start + (start > expanded ? detailRows : 0)) * CHART_STRATEGY_TRADE_ROW_HEIGHT };
 }
 
 export function chartStrategyMetricValue(value: unknown, fallback = "—"): string {
@@ -157,13 +169,21 @@ const DAY_MS = 86_400_000;
  * Bar-time label shared by the tester's result views. A day or longer bar that opens and closes at
  * UTC midnight is shown as its date: in the reader's time zone its close could be the next day.
  */
-export function dateTime(value: number, locale: string, interval?: string): string {
+export function tradeTimeFormatter(locale: string, interval?: string, compact = false, timeZone?: "UTC") {
   const date = { year: "numeric", month: "2-digit", day: "2-digit" } as const;
-  // A range that ends with its last bar ends one millisecond after that bar's open.
-  const wholeDay = (parseIntervalSeconds(interval) ?? 0) * 1_000 >= DAY_MS && [0, 1, DAY_MS - 1].includes(value % DAY_MS);
-  return new Intl.DateTimeFormat(locale, wholeDay
-    ? { ...date, timeZone: "UTC" }
-    : { ...date, hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
+  const daily = (parseIntervalSeconds(interval) ?? 0) * 1_000 >= DAY_MS;
+  const barDate = new Intl.DateTimeFormat(locale, { ...date, timeZone: "UTC" });
+  const precise = new Intl.DateTimeFormat(locale, { ...date, timeZone, year: compact ? undefined : "numeric",
+    hour: "2-digit", minute: "2-digit", hour12: false });
+  return (value: number) => {
+    // A range that ends with its last bar ends one millisecond after that bar's open.
+    const wholeDay = daily && [0, 1, DAY_MS - 1].includes(value % DAY_MS);
+    return (wholeDay ? barDate : precise).format(value);
+  };
+}
+
+export function dateTime(value: number, locale: string, interval?: string): string {
+  return tradeTimeFormatter(locale, interval)(value);
 }
 
 /** CSS tone for a signed money value. */

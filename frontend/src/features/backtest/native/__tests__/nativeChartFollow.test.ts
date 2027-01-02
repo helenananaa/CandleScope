@@ -18,6 +18,15 @@ const manager = {
   async followNativeRun(): Promise<never> { throw new Error("unexpected follow"); },
 };
 
+test("restoring a manual date range never subscribes to chart changes", () => {
+  for (const rangeMode of ["manual", "loaded"] as const) {
+    const raw = followBindings(session, "original", { route: "prepare", rangeMode, contexts: [], executionKeys: [] });
+    const base = nativeChartFollow(shown, "original", session, "CANDLESCOPE", manager, raw);
+    if (rangeMode === "manual") assert.equal(base, null);
+    else assert.equal(base?.loadedRange, true);
+  }
+});
+
 test("a restored prepared FOLLOW preserves the user's base, context, source, and execution settings", async (t) => {
   const contexts = [{ exchange: "binance", market_type: "spot", symbol: "BTCUSDT",
     interval: "5m", binding_symbol: "BINANCE:BTCUSDT", warmup_bars: 8 }];

@@ -1,11 +1,18 @@
 import { useCallback, useRef, useState } from "react";
+import { defaultSma, pineTitle, smaSource } from "./nativeQuickSettings.js";
 import { t } from "../../../i18n/index.js";
 import type { RetiredStrategySwitcherItem, StrategySwitcherAction, StrategySwitcherItem } from "../chart-tester/StrategySwitcher.js";
 import { retiredStrategyId, retiredStrategyName } from "../chart-tester/retiredPyneStrategy.js";
 import { copyNativeStrategy, normalizeNativeStrategies, strategyInstanceScope, withoutRetiredStrategy, type NativeStrategyCollection, type NativeStrategyInstance } from "./nativeStrategyCollection.js";
 
 export function nativeStrategyName(item: NativeStrategyInstance): string {
-  return item.name || t("strategyCollection.default");
+  if (item.name) return item.name;
+  const draft = item.drafts[`pine:${item.executionMode ?? "NATIVE"}`];
+  try {
+    const source = draft ? (JSON.parse(draft) as { source?: unknown }).source : smaSource(defaultSma);
+    if (typeof source === "string") return pineTitle(source) || t("strategyCollection.default");
+  } catch { /* A damaged draft still has a usable switcher. */ }
+  return t("strategyCollection.default");
 }
 
 /** The chart's strategy list. Owned above the panes so the dock header can switch and manage it. */

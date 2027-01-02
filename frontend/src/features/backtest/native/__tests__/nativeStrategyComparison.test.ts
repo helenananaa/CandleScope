@@ -27,6 +27,21 @@ test("external fills are not treated as closed trade win rates", () => {
   incomplete.result!.trades.push({});
   assert.equal(comparisonMetrics(incomplete).winRate, null);
 });
+test("matched comparisons count completed episodes and use the frozen host settings", () => {
+  const host = run([12000, 12015], "CANDLESCOPE");
+  host.config = { language: "pine", source: "", parameters: {},
+    host_settings: { initial_balance: 12000, taker_fee_bps: 4, slippage_bps: 0 } };
+  host.result!.trades = Array.from({ length: 14 }, () => ({ qty: "1" }));
+  assert.equal(comparisonMetrics(host).trades, null);
+  host.result!.closed_trades = ["2", "-1", "0", "-7", "12.5", "20", "-1.5"].map(profit => ({ profit }));
+  assert.equal(comparisonMetrics(host).trades, 7);
+  assert.equal(comparisonMetrics(host).winRate, 3 / 7 * 100);
+  assert.equal(comparisonConditions(host).initial, "12000");
+  assert.equal(comparisonConditions(host).fees, "0.04%");
+  assert.equal(comparisonConditions(host).slippage, "0%");
+  host.result!.closed_trades[0] = {};
+  assert.equal(comparisonMetrics(host).winRate, null);
+});
 test("unknown conditions are not equality and known differences remain visible", () => {
   assert.equal(conditionStatus([null, null]), "unknown");
   assert.equal(conditionStatus(["10", null]), "unknown");

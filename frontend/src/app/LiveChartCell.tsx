@@ -923,7 +923,7 @@ function LiveChartCell({
   ]);
   const handleLinkedCrosshairMove = useCallback((value: MainSeriesCrosshairValue | null) => {
     upstreamCrosshairMoveRef.current?.(value);
-    linkCoordinator.publishCrosshair(
+    linkCoordinator.scheduleCrosshair(
       cell.id,
       typeof value?.time === "number" ? value.time : null,
     );

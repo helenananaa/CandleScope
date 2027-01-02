@@ -515,10 +515,17 @@ export function createDynamicOverlayController({
   let context: CanvasRenderingContext2D | null = null;
   let paintCount = 0;
   let decorationCount = 0;
+  // This controller owns the dynamic canvas. Each viewport invalidation can
+  // request a clear even when the previous one already removed all pixels.
+  let knownBlank = false;
 
   const clear = () => {
     pendingFrame = null;
-    clearDrawingOverlayCanvas(canvas, context ?? canvas.getContext("2d"));
+    if (!knownBlank) {
+      const target = context ?? canvas.getContext("2d");
+      clearDrawingOverlayCanvas(canvas, target);
+      knownBlank = target !== null;
+    }
     decorationCount = 0;
   };
 
@@ -554,7 +561,10 @@ export function createDynamicOverlayController({
     // preserve the current interaction frame: selection state can re-render
     // while a committed draft is waiting for its exact scene-paint ack, and a
     // redundant refresh must not create a blank handoff frame.
-    if (layout.changed) clearDrawingOverlayCanvas(canvas, context);
+    if (layout.changed) {
+      clearDrawingOverlayCanvas(canvas, context);
+      knownBlank = true;
+    }
     return true;
   };
 
@@ -572,6 +582,8 @@ export function createDynamicOverlayController({
     layoutKey = layout.key;
     context = layout.context;
     clearDrawingOverlayCanvas(canvas, context);
+    // Mark before painting so even an interrupted draw can be cleared.
+    knownBlank = frame.decorations.length === 0;
     context.save();
     context.lineCap = "round";
     context.lineJoin = "round";

@@ -4,7 +4,9 @@ from typing import Literal
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from app.data_preparation.models import STRATEGY_BAR_INPUT_LIMIT, PreparationError, PreparationRequest, Requirement
+from app.data_preparation.models import (
+    STRATEGY_BAR_INPUT_LIMIT, PreparationError, PreparationRequest, Requirement, check_strategy_bar_count,
+)
 from app.replay.request_contracts import TrainingRunSetupPayload
 from app.backtest.request_contracts import ChartContextResolveRequest, ResearchExecutionOverrides
 from app.backtest.workbench_identity import preparation_identity
@@ -239,13 +241,24 @@ async def prepare_native_strategy(request: Request, payload: NativePreparationPa
     if payload.language == "pine":
         from app.indicator.pine_host import compiled_contexts, pine_timeframe
         from app.backtest.errors import BacktestError
+        from app.backtest.pine_parameters import validate_pine_parameters
         try:
             analysis = await call_storage(request, runtime.native.analyze_source, payload.source, payload.libraries)
+            validate_pine_parameters(analysis.get("inputs"), payload.parameters)
             discovered = compiled_contexts(analysis["requirements"],
                 f"{context['exchange'].upper()}:{context['symbol']}",
                 pine_timeframe(context["interval"]), dependencies)
-        except (BacktestError, ValueError) as exc:
-            raise HTTPException(409, detail={"code": getattr(exc, "code", "PINE_DEPENDENCY_INVALID"), "message": str(exc)}) from exc
+        except BacktestError as exc:
+            # This preflight runs before a report exists. Preserve the compiler's
+            # line and column in the same error channel used by the script editor.
+            diagnostics = exc.details.get("diagnostics")
+            messages = [item["message"] for item in diagnostics
+                        if isinstance(item, dict) and isinstance(item.get("message"), str) and item["message"].strip()
+                        ] if isinstance(diagnostics, list) else []
+            message = "\n".join(messages[:8])[:4096] or exc.message
+            raise HTTPException(409, detail={"code": exc.code, "message": message}) from exc
+        except ValueError as exc:
+            raise HTTPException(409, detail={"code": "PINE_DEPENDENCY_INVALID", "message": str(exc)}) from exc
     else:
         discovered = invoke(lambda: requested_contexts(source,
             symbol=f"{context['exchange'].upper()}:{context['symbol']}", interval=context["interval"], explicit=bool(dependencies)))
@@ -281,7 +294,9 @@ async def prepare_native_strategy(request: Request, payload: NativePreparationPa
         dependency["warmup_bars"] = max(1, declared or 0, count or 0)
     if len(dependencies) > 16:
         raise HTTPException(409, detail={"code": "DEPENDENCY_LIMIT", "message": "Native execution supports at most 16 requested contexts"})
-    requirements, bindings = invoke(lambda: plan_inputs(context, dependencies))
+    ordinary_bars = payload.execution is None or payload.execution.execution_fidelity == "BAR_APPROX"
+    requirements, bindings = invoke(lambda: plan_inputs(context, dependencies, prefer_native=ordinary_bars))
+    invoke(lambda: check_strategy_bar_count(sum(item.bar_count() for item in requirements)))
     if payload.execution is not None and payload.execution.execution_fidelity == "TRADE_TAPE":
         # Only the primary market drives matching. Requested signal contexts
         # remain independently frozen bars, never surrogate execution prices.

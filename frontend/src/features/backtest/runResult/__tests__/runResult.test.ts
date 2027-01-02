@@ -46,9 +46,22 @@ test("the native projection keeps script authority, plots and the same fill bars
   assert.ok(native.fills.every((fill) => fill.fee === null));
 });
 
+test("native projections preserve exact optional allocations on entry and exit", () => {
+  const raw = fixture("native-pine");
+  const leg = (raw.trades as WireRow[])[0]!;
+  Object.assign(leg, { fees: "0.0035000000000000001", entry_fee: "0.002", exit_fee: "0.0015000000000000001" });
+  const trade = parseRunResult(raw).trades[0]!;
+  assert.equal(trade.entry_fee, leg.entry_fee);
+  assert.equal(trade.exit_fee, leg.exit_fee);
+  assert.equal(trade.fees, leg.fees);
+  assert.equal(trade.net_pnl, leg.net_pnl);
+});
+
 const MALFORMED: ReadonlyArray<readonly [string, (value: Wire) => void]> = [
   ["a different schema", (value) => { value.schema = "candlescope.run-result/2"; }],
   ["an unknown authority", (value) => { value.authority = "PLUGIN"; }],
+  ["a floating-point entry fee", (value) => { (value.trades as WireRow[])[0]!.entry_fee = 0.002; }],
+  ["a noncanonical exit fee", (value) => { (value.trades as WireRow[])[0]!.exit_fee = "0.0100"; }],
   ["a float price", (value) => { firstFill(value).price = 107.0107; }],
   ["a non-canonical decimal", (value) => { firstFill(value).qty = "1.0"; }],
   ["fractional milliseconds", (value) => { firstFill(value).time_ms = 719_999.5; }],

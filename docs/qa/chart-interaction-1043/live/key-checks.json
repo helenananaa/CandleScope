@@ -1,0 +1,912 @@
+[
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qD",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "sF",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "sF",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "sF",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "sF",
+    "period": "1m",
+    "bars": 1501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "5m",
+    "bars": 500,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "15m",
+    "bars": 500,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "30m",
+    "bars": 500,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "1m",
+    "bars": 1502,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "1m",
+    "bars": 1502,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "1m",
+    "bars": 1502,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "1m",
+    "bars": 1502,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "1m",
+    "bars": 1502,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "1m",
+    "bars": 1503,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "5m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "30m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  },
+  {
+    "batch": "qF",
+    "period": "15m",
+    "bars": 501,
+    "jobs": 5,
+    "keys": 10,
+    "compared": 10,
+    "mismatch": 0,
+    "serials": 1
+  }
+]
