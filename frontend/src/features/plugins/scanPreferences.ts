@@ -6,7 +6,7 @@ export type ScanDraft = {
   mode: ScanMode; assets: string[]; operator: Comparison; threshold: string; start: string; end: string;
 };
 
-const key = (s: Screen) => JSON.stringify([screenKey(s), s.field, s.unit]);
+export const scanDraftKey = (s: Screen) => JSON.stringify([screenKey(s), s.field, s.unit]);
 
 export function defaults(screen: Screen): ScanDraft {
   const c = screen.configuration;
@@ -24,7 +24,7 @@ function saved(store: StrategyStorage | null) {
 
 export function loadDraft(screen: Screen, store = getStrategyStorage()): ScanDraft {
   const options = defaults(screen);
-  const item = saved(store).find(row => row.key === key(screen));
+  const item = saved(store).find(row => row.key === scanDraftKey(screen));
   if (!item) return options;
   const { assets, mode, operator, threshold, start, end } = item;
   if (Array.isArray(assets) && assets.length > 0 && assets.length <= 24
@@ -42,7 +42,7 @@ export function loadDraft(screen: Screen, store = getStrategyStorage()): ScanDra
 
 /** Remember only the user's query. No activation, approvals, results or auto-run flag. */
 export function rememberDraft(screen: Screen, draft: ScanDraft, store = getStrategyStorage()) {
-  const id = key(screen);
+  const id = scanDraftKey(screen);
   const { mode, assets, operator, threshold, start, end } = draft;
   const rows = saved(store).filter(row => row.key !== id);
   rows.push({ key: id, mode, assets, operator, threshold: Number(threshold), start, end });

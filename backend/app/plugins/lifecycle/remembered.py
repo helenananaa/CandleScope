@@ -7,6 +7,8 @@ import uuid
 
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 
+from app.plugins.transitions import provisional, suspended
+
 from app.host_credentials import CredentialVaultError
 from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.storage import atomic_write_json
@@ -24,7 +26,7 @@ def scope(snapshot, parties, purpose):
         row = snapshot["plugins"].get(pid, {})
         grant = row.get("localPublisher")
         if (not grant or grant["revoked"] or not row["enabled"] or grant["generation"] != row["generation"]
-                or pid == (snapshot.get("localTrial") or {}).get("pluginId")):
+                or pid in provisional(snapshot)):
             return None
         owners.append(grant["receiptId"])
     return canonical_sha256({"schema": "candlescope.read-decision/1", "owners": owners, "purpose": purpose}), owners
@@ -74,11 +76,11 @@ class ReadDecisions:
     def installed(self, state):
         result = {}
         records = list(state["plugins"].items())
-        if trial := state.get("localTrial"):
-            records.append((trial["pluginId"], trial["previous"]))
+        records.extend(suspended(state))
         for pid, row in records:
             grant = row.get("localPublisher")
-            if grant and row["enabled"] and not grant["revoked"] and row["generation"] == grant["generation"]:
+            if (grant and row["enabled"] and row["generation"] == grant["generation"]
+                    and self.store.local_publishers.in_time(grant)):
                 result[grant["receiptId"]] = (pid, row)
         return result
 
@@ -105,6 +107,8 @@ class ReadDecisions:
             with self.store._locked() as current:
                 rows = self._load()
                 owners = self.installed(current)
+                if any(rid not in owners for ids in rows.values() for rid in ids[1:]):
+                    self.prune(current)
                 return {key for key, ids in rows.items() if all(
                     rid in owners and self.store.local_publishers.status(*owners[rid]) == "active"
                     for rid in ids[1:]
@@ -134,7 +138,7 @@ class ReadDecisions:
                         raise ValueError("Inactive approval")
                     if old is not None and self._matches(key, old):
                         continue
-                    if len(rows) >= _LIMIT:
+                    if old is None and len(rows) >= _LIMIT:
                         raise ValueError("Approval storage full")
                     ids = [uuid.uuid4().hex, *owner_ids]
                     authority.vault.store(ids[0], _proof(key, ids))

@@ -25,3 +25,23 @@ Use `candlescope-plugin lab-pair provider consumer` to exercise two restricted, 
 Pass `--upgrade-to provider-next` to rehearse a compatible update to a higher provider version. The lab holds the test grants open during the switch, verifies stale review IDs are rejected, then approves the new instance and repeats its calls. Compare `calls` with `upgrade.calls`. Only the temporary profile is affected.
 
 Install the two matching local wheels with `python -m pip install PATH_TO_SDK_WHEEL PATH_TO_TOOLS_WHEEL`. List the templates with `candlescope-plugin scaffold --help`. Copy test data with `candlescope-plugin fixture pages pages.json`. See the [walkthrough and platform matrix](../../../docs/PLUGIN_AUTHOR_TOOLS_zh.md) for a clean installation, typed paging and the complete paired exercise.
+
+## Resolve and lock inputs
+
+```text
+candlescope-plugin check dashboard --pool activity --strict --lock-out source.lock.json
+candlescope-plugin check dashboard --pool activity --strict --locked source.lock.json
+candlescope-plugin check dashboard.cspkg activity.cspkg --strict --lock-out install.lock.json
+```
+
+Each positional project is required. Each repeatable pool argument is one source project or package file. Follow exact dependency pins. With strict checking also resolve the provider interface, caller, asset, mode and version of each optional link. Prefer the latest compatible version. Fail on missing pins, different candidates of the same ID and version, incompatible constraints, cycles or search budget exhaustion. Without strict checking unresolved optional links remain diagnostics.
+
+A lock has schema `candlescope.plugin-set/1` and an ordered `artifacts` array. Each entry contains only `pluginId`, `version`, `kind` and `sha256`. Use SDK activation order. For kind `source` use the canonical digest of the bundle file index. For kind `archive` use the exact complete cspkg digest. Loose manifests cannot be locked. Source locks cannot be installed. A changed input requires a new lock. Existing output files are never overwritten.
+
+A desktop plan verifies supplied local archives and eligible retained copies against the current registry. In a lock-based restore all rows must match. Stable active entries can satisfy a pin without reinstallation. Supply any missing archives separately. Plans expose exact inputs, affected dependents and unresolved optional links. Each change still needs signature verification and explicit review. A lock supplies no authority or independent fingerprint. No resolver downloads or runs an artifact. A local signer cannot satisfy another package's hard dependency.
+
+One managed set switch can change up to 16 restricted, signed data and sidecar packages using the lifecycle journal. Only settled packages may receive user grants. A failed health check or interrupted switch restores the previous selection before normal startup. Restore cannot extend approvals or start packages with expired authority. It covers the registry and package selection. External effects, active jobs, credentials, service grants, databases and arbitrary plugin state are outside the set. Startup hooks, full trust, development and marketplace activations retain their existing distribution paths.
+
+### Optional local view preferences
+
+Save a separate `candlescope.plugin-profile/1` JSON containing the exact lock and inert view preferences only by explicit choice. Scope is limited to the most recent layout per workspace and scanner drafts (including selected assets and thresholds). Before writing, recheck the active package bytes, view pin, declared controls, scanner fields and limits. A workspace layout is a fallback for charts without their own saved layout. Scanner drafts replace the corresponding preset options. The profile contains no chart identifiers, open-panel flags, auto-run switches, approval receipts, worker identifiers, responses or credentials. Applying packages and importing settings are two separate user actions.

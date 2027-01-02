@@ -1,9 +1,12 @@
 import { ArchiveCleanup, ArchiveHistory } from "./ArchiveCleanup.js";
-import { describeImpact, readImpact, type ChangeImpact } from "../plugins/changeImpact.js";
+import { describeImpact, readImpact } from "../plugins/changeImpact.js";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
-import { approval, describeContribution, describePermission, type UnifiedReview } from "./unifiedApproval.js";
-import { Badge, Button, Checkbox, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
+import { approval } from "./unifiedApproval.js";
+import { PackageConsent, type Review } from "./PackageConsent.js";
+import { PackageSetReview, ExportSet } from "./PackageSet.js";
+import { releasePlan, stageSet, type PackagePlan } from "./packageSetModel.js";
+import { Badge, Button, Field, FileDrop, InlineAlert, Select } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
 import { OpaquePluginFrame } from "../plugins/SandboxPluginFrame.js";
@@ -12,35 +15,9 @@ import { PracticeDesk } from "../plugins/PracticeDesk.js";
 import type { PluginMarketplaceCatalog } from "../plugins/pluginPlatformTypes.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
-import { AccessSummary, PublisherReview, PublisherStatus } from "./LocalPublisher.js";
-import { enabled, fingerprintReady, localProblem, type LocalApproval, type LocalReview } from "./localPublisherModel.js";
+import { PublisherStatus } from "./LocalPublisher.js";
+import { enabled, fingerprintReady, localProblem, type LocalApproval } from "./localPublisherModel.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
-
-const PLUGIN_SIGNATURE_ALGORITHMS = "Ed25519 + ML-DSA-65";
-
-interface Review extends UnifiedReview {
-  manifest: UnifiedManifest;
-  registryRevision: number;
-  publisherVerified: boolean;
-  publisherId?: string;
-  publisherKeyId?: string;
-  localReview?: LocalReview;
-  impact?: ChangeImpact;
-  lease?: string;
-  development?: boolean;
-}
-
-function CapabilityDetails({ review }: { review: Review }) {
-  return <>
-      {!!review.capabilities?.permissions.length && <div><strong>{t("unified.requests")}</strong>
-        <ul>{review.capabilities.permissions.map((item) => <li key={typeof item === "string" ? item : item.id}>
-          <ReviewedValue readable={describePermission(item)} exact={describePermission(item, true)} /></li>)}</ul></div>}
-      {!!review.capabilities?.contributions.length && <div><strong>{t("unified.provides")}</strong>
-        <ul>{review.capabilities.contributions.map((item) => <li key={item.id}>
-          <ReviewedValue readable={describeContribution(item, review.manifest)}
-            exact={describeContribution(item, review.manifest, true)} /></li>)}</ul></div>}
-  </>;
-}
 
 function needsSignature(message?: string) {
   return message?.startsWith("PLUGIN_SIGNATURE_");
@@ -51,15 +28,6 @@ function problem(message: string) {
     return t("unified.local.unapproved");
   }
   return needsSignature(message) ? t("unified.signatureHelp") : localProblem(message);
-}
-
-/** A reviewed value as people read it and, when that differs, every character
- * outside ASCII spelled out, so values that only look alike can be told apart. */
-function ReviewedValue({ readable, exact }: { readable: string; exact: string }) {
-  return <>
-    <code className="extension-detail" dir="ltr">{readable}</code>
-    {exact !== readable && <><br /><code className="extension-detail" dir="ltr">{exact}</code></>}
-  </>;
 }
 
 const appearanceKinds = ["theme", "layout"] as const;
@@ -99,6 +67,8 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   const [legacy, setLegacy] = useState<LegacyExtension[]>([]);
   const [exercise, setExercise] = useState<string | null>(null);
   const [review, setReview] = useState<Review | null>(null);
+  const [plan, setPlan] = useState<PackagePlan | null>(null);
+  useEffect(() => () => releasePlan(plan), [plan]);
   useEffect(() => {
     const release = review?.lease;
     return () => {
@@ -158,6 +128,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     await unifiedManagementRequest("/change", { action, id: plugin.id, revision: catalog!.revision });
   }
   async function openReview(digest: string) {
+    setPlan(null);
     setAccepted(false);
     setFingerprint("");
     setReview(null);
@@ -207,9 +178,24 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         })}>{t("unified.entry.open")}</Button>
       </div>}
     {!!catalog?.orphaned?.length && <InlineAlert>{t("extensions.orphanRunning")}</InlineAlert>}
-    <FileDrop compact label={t("pc.install")} accept=".cspkg" disabled={!available || busy}
-      onFiles={([file]) => { if (file) void run(async () => { setAccepted(false); setFingerprint(""); setReview(null); setReview(await stageUnifiedPackage(file) as Review); }); }} />
-    {available && !review && !showAppearance && <ArchiveCleanup disabled={busy} />}
+    <FileDrop compact label={t("pc.install")} multiple={!showAppearance} accept={showAppearance ? ".cspkg" : ".cspkg,.json"}
+      disabled={!available || busy} onFiles={files => void run(async () => {
+        setAccepted(false);
+        setFingerprint("");
+        setReview(null);
+        setPlan(null);
+        if (files.length === 1 && !files[0]!.name.toLowerCase().endsWith(".json")) {
+          setReview(await stageUnifiedPackage(files[0]!) as Review);
+        } else {
+          setPlan(await stageSet(files));
+        }
+      })} />
+    {available && !showAppearance && !review && !plan && <>
+      <ExportSet busy={busy} run={run} />
+      <ArchiveCleanup disabled={busy} />
+    </>}
+    {plan && <PackageSetReview {...{ plan, busy, run, problem }}
+      onClose={() => setPlan(null)} onInstalled={() => { setPlan(null); onInstalled?.(); }} />}
     {showAppearance && catalog && <div className="extension-toolbar">
       {appearanceKinds.map((kind) => <Field label={t(`extensions.${kind}`)} key={kind}>
         <Select aria-label={t(`extensions.${kind}`)} value={catalog.appearance?.[kind] ?? ""} disabled={!available || busy}
@@ -231,24 +217,8 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
       <p>{t("unified.signatureHelp")}</p>
     </article>)}
     {review && <div className="extension-review">
-      <strong><bdi>{review.manifest.name}</bdi> · {review.manifest.version}</strong>
-      {describeImpact(review.impact) && <InlineAlert tone="warning">{describeImpact(review.impact)}</InlineAlert>}
-      {review.localReview && <PublisherReview review={review.localReview} publisher={review.publisherId!}
-        pluginId={review.manifest.id} version={review.manifest.version} fingerprint={fingerprint}
-        disabled={busy || !!review.activationBlocked} onChange={value => { setFingerprint(value); setAccepted(false); }} />}
-      <InlineAlert tone={review.manifest.trust === "full-trust" ? "warning" : "info"}>{review.manifest.trust === "full-trust" ? t("extensions.fullTrust") : t("unified.restricted")}</InlineAlert>
-      {review.publisherVerified
-        ? <p><Badge tone="success">{t("plugin.market.publisher", { state: t("plugin.market.verified") })}</Badge> {review.publisherId} · {PLUGIN_SIGNATURE_ALGORITHMS}</p>
-        : review.development && <InlineAlert tone="warning">{t("unified.development")} · {t("extensions.localImport")}</InlineAlert>}
-      {review.localReview && <AccessSummary manifest={review.manifest} previous={review.localReview.previousManifest} />}
-      <details><summary>{t("plugin.techDetails")}</summary><code className="extension-detail">{review.packageSha256}</code>
-        {review.publisherKeyId && <code className="extension-detail">{review.publisherKeyId}</code>}
-        <ul>{review.manifest.entries.map((entry) => <li key={entry.id}>{entry.id} · {entry.kind}</li>)}</ul>
-        {review.localReview && <CapabilityDetails review={review} />}
-      </details>
-      {!review.localReview && <CapabilityDetails review={review} />}
-      {review.activationBlocked ? <InlineAlert tone="danger">{problem(review.activationBlocked)}</InlineAlert> : <>
-        <Checkbox checked={accepted} disabled={busy || !!pendingKey} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
+      <PackageConsent {...{ review, busy, fingerprint, accepted, setFingerprint, setAccepted, problem }} />
+      {!review.activationBlocked && <>
         <Button size="sm" variant="primary" disabled={!accepted || busy || !!pendingKey} onClick={() => void run(async () => {
           const result = await unifiedManagementRequest("/change", {
             ...(review.localReview ? { action: "approve-local", decision: review.localReview.decision,

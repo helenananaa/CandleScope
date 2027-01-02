@@ -129,3 +129,22 @@ async def test_batch_read_grants_are_atomic_and_cannot_start_subscriptions_or_co
                 await host.services.review(decision(row, False))
         assert len(vault.records) == 2
         assert not host._running and not host.services.waiters
+
+
+def test_expiry_retires_read_proof_even_if_the_wall_clock_later_moves_back(tmp_path):
+    from app.plugins.lifecycle.local_publishers import PERIOD_MS
+
+    vault = _Vault()
+    now = 1_900_000_000_000
+    store = independent(tmp_path / "s", vault, now=lambda: now)
+    install_sample(store, tmp_path, "economic-calendar", data=True)
+    state = store.snapshot()
+    pid, = state["plugins"]
+    book = store.read_decisions
+    choice = scope(state, [pid], {"archive": "approved"})
+    book.change([choice], remember=True, revision=state["revision"])
+    assert book.accepted() and len(vault.records) == 2
+    now += PERIOD_MS
+    assert not book.accepted() and not book.path.exists() and len(vault.records) == 1
+    now -= 100
+    assert not independent(store.root, vault, now=lambda: now).read_decisions.accepted()

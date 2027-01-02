@@ -2,16 +2,16 @@ import { getStrategyStorage, type StrategyStorage } from "../../shared/strategyS
 import { record } from "./extensionValidation.js";
 
 // Fixed host namespaces, never a storage handle or key chosen by a plugin.
-const keys = { panels: "candlescope:chart-presentations:1", scans: "candlescope:scan-options:1",
+export const viewKeys = { panels: "candlescope:chart-presentations:1", scans: "candlescope:scan-options:1",
   workspace: "candlescope:method-layout:1" };
 const counts = { panels: 48, scans: 24, workspace: 24 };
 const limit = 64 * 1024;
 const encoder = new TextEncoder();
-type View = keyof typeof keys;
+type View = keyof typeof viewKeys;
 
 export function readViewOptions(store: StrategyStorage | null, view: View) {
   try {
-    const raw = store?.getItem(keys[view]);
+    const raw = store?.getItem(viewKeys[view]);
     if (!raw || raw.length > limit || encoder.encode(raw).length > limit) return [];
     const rows: unknown = JSON.parse(raw);
     if (Array.isArray(rows)) return (rows as unknown[]).filter(record).slice(-counts[view]);
@@ -26,7 +26,7 @@ export function writeViewOptions(store: StrategyStorage | null, view: View, rows
     while (true) {
       const json = JSON.stringify(recent);
       if (encoder.encode(json).length <= limit) {
-        void Promise.resolve(store.setItem(keys[view], json)).then(notifyReferences).catch(() => {});
+        void Promise.resolve(store.setItem(viewKeys[view], json)).then(notifyReferences).catch(() => {});
         return;
       }
       if (recent.length <= 1) return;
@@ -75,4 +75,37 @@ export function viewReferences(store = getStrategyStorage()): string[] | undefin
   for (const items of activeCharts) for (const item of items) if (ref.test(item)) result.add(item);
   const keys = [...result].sort();
   return keys.length <= 520 && JSON.stringify(keys).length < 61000 ? keys : undefined;
+}
+
+/** Explicit import reports storage failure instead of silently dropping selected settings. */
+export async function mergeViewOptions(store: StrategyStorage, workspace: Record<string, unknown>[], scans: Record<string, unknown>[]) {
+  const writes: { key: string; previous: string; next: string }[] = [];
+  for (const view of ["workspace", "scans"] as const) {
+    const updates = view === "workspace" ? workspace : scans;
+    if (!updates.length) continue;
+    const key = viewKeys[view], previous = store.getItem(key) ?? "[]";
+    const rows = readViewOptions(store, view);
+    const original: unknown = JSON.parse(previous);
+    if (!Array.isArray(original) || original.length !== rows.length) throw Error("Invalid saved view options");
+    const keep = rows.filter(row => !updates.some(item => view === "workspace"
+      ? row.scope === item.scope && row.viewKey === item.viewKey : row.key === item.key));
+    const next = JSON.stringify([...keep, ...updates]);
+    if (keep.length + updates.length > counts[view] || encoder.encode(next).length > limit) throw Error("View limit exceeded");
+    writes.push({ key, previous, next });
+  }
+  const saved: typeof writes = [];
+  try {
+    for (const entry of writes) {
+      if ((store.getItem(entry.key) ?? "[]") !== entry.previous) throw Error("Saved view changed");
+      await store.setItem(entry.key, entry.next);
+      saved.push(entry);
+    }
+  } catch (error) {
+    for (const entry of saved.reverse()) {
+      if (store.getItem(entry.key) === entry.next) await store.setItem(entry.key, entry.previous);
+    }
+    throw error;
+  } finally {
+    notifyReferences();
+  }
 }

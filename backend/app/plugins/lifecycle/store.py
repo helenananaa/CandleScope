@@ -34,6 +34,7 @@ from candlescope_plugin_sdk.unified.manifest import (
 from candlescope_plugin_sdk.unified.planning import activation_edges
 
 from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.transitions import suspended
 from app.plugins.security.storage import (
     _fsync_directory,
     atomic_write_json,
@@ -229,6 +230,7 @@ class PackageStore:
                 "appearance",
                 "marketplaceTrial",
                 "localTrial",
+                "setTrial",
                 "marketplacePackages",
                 "marketplaceMigrations",
             }
@@ -339,6 +341,10 @@ class PackageStore:
             self._validate_record(prior, current["generation"] - 1)
             if prior["localPublisher"]["publisherId"] != current["localPublisher"]["publisherId"]:
                 raise LifecycleError("local observation owner changed")
+        if "setTrial" in state:
+            from .package_sets import validate_trial
+
+            validate_trial(self, state)
         if state["revision"] != state["generation"]:
             raise LifecycleError("registry revision and generation allocator diverged")
         return state
@@ -542,6 +548,12 @@ class PackageStore:
             if after.get("marketplaceTrial") is None:
                 # Ending the trial commits either side of it.
                 live = live | rollback
+        if before.get("setTrial") is not None:
+            from .package_sets import restore_records
+
+            previous = copy.deepcopy(before)
+            restore_records(previous)
+            live = live | self._problems(previous, cache)
         checks = [(after, live)]
         if after.get("marketplaceTrial") is not None:
             checks.append((_rolled_back(after), rollback))
@@ -582,8 +594,7 @@ class PackageStore:
 
         def records(state):
             yield from state["plugins"].items()
-            if trial := state.get("localTrial"):
-                yield trial["pluginId"], trial["previous"]
+            yield from suspended(state)
 
         retained = {(pid, record["localPublisher"]["receiptId"])
                     for pid, record in records(current)
@@ -633,11 +644,20 @@ class PackageStore:
             self._validate(intent["before"]),
             self._validate(intent["after"]),
         )
-        if after["revision"] != before["revision"] + 1:
+        step = 1
+        if after.get("setTrial"):
+            from .package_sets import verify_transition
+
+            step = verify_transition(before, after)
+        if after["revision"] != before["revision"] + step:
             raise LifecycleError("invalid lifecycle transaction revision")
         current = self._state()
         if current == after:
-            self._preflight(self._recovery_plan(after), self._recovery_plan(before))
+            # A set interrupted during observation is always rolled back by
+            # recover_local before startup. Missing target bytes must not
+            # prevent us restoring a verified, still usable previous selection.
+            if "setTrial" not in after:
+                self._preflight(self._recovery_plan(after), self._recovery_plan(before))
             self._retire_superseded(before, after)
         elif current != before:
             raise LifecycleError(
@@ -669,7 +689,7 @@ class PackageStore:
 
     @staticmethod
     def _next(state: dict, expected_revision: int, *, settling=False) -> dict:
-        if state.get("localTrial") and not settling:
+        if (state.get("localTrial") or state.get("setTrial")) and not settling:
             raise RevisionConflict("a local activation is under observation")
         if (
             not _safe_integer(expected_revision)
@@ -1129,52 +1149,11 @@ class PackageStore:
     ) -> dict:
         with self._locked() as before:
             after = self._next(before, expected_revision)
-            package = self._package(digest)
-            manifest = package.manifest
-            if acknowledgement != grants.acknowledgement(manifest, digest):
-                raise LifecycleError(
-                    "explicit approval must match reviewed package bytes, trust and capabilities"
-                )
-            if (
-                digest in before.get("marketplacePackages", [])
-                or "marketplace" in before["plugins"].get(manifest.id, {})
-                or manifest.id in before.get("marketplaceMigrations", {})
-            ):
-                raise LifecycleError(
-                    "marketplace-owned plugins require marketplace approval"
-                )
-            prior = before["plugins"].get(manifest.id)
-            if local_decision is not None:
-                if not self._local_candidate(package):
-                    raise LifecycleError("LOCAL_PREVIEW_DISABLED")
-            else:
-                self._admit(package)
-                if fingerprint is not None or (prior and "localPublisher" in prior):
-                    raise LifecycleError("LOCAL_OWNER_CONFLICT")
-            if package.signer_id is None and prior and not prior.get("development"):
-                raise LifecycleError("development packages cannot replace installed plugins")
-            if preflight_data or local_decision is not None:
-                from .preflight import validate_data
-
-                validate_data(self._archive(digest), package)
-            if (observe_local and local_decision is not None and prior and prior["enabled"]
-                    and prior["packageSha256"] != digest
-                    and self.local_publishers.status(manifest.id, prior) == "active"):
-                after["localTrial"] = {
-                    "pluginId": manifest.id, "previous": prior,
-                    "appearance": [k for k, pid in before.get("appearance", {}).items() if pid == manifest.id],
-                }
-            self._set_active(after, manifest, digest)
-            if package.signer_id is None:
-                after["plugins"][manifest.id]["development"] = True
-            if local_decision is not None:
-                try:
-                    self.local_publishers.issue(
-                        package, before, after["plugins"][manifest.id],
-                        decision=local_decision, fingerprint=fingerprint,
-                    )
-                except SignatureError as exc:
-                    raise LifecycleError(str(exc)) from exc
+            manifest = self._activate_into(
+                before, after, digest, acknowledgement=acknowledgement,
+                local_decision=local_decision, fingerprint=fingerprint,
+                preflight_data=preflight_data, observe_local=observe_local,
+            )
             try:
                 self._commit(before, after, target=manifest.id)
             except BaseException:
@@ -1183,6 +1162,57 @@ class PackageStore:
                     self._retire_superseded(after, before)
                 raise
             return copy.deepcopy(after)
+
+    def _activate_into(self, before, after, digest, *, acknowledgement, local_decision,
+                       fingerprint, preflight_data=True, observe_local=False):
+        """Mutate a private candidate state only. The caller owns commit and receipt cleanup."""
+        package = self._package(digest)
+        manifest = package.manifest
+        if acknowledgement != grants.acknowledgement(manifest, digest):
+            raise LifecycleError(
+                "explicit approval must match reviewed package bytes, trust and capabilities"
+            )
+        if (
+            digest in before.get("marketplacePackages", [])
+            or "marketplace" in before["plugins"].get(manifest.id, {})
+            or manifest.id in before.get("marketplaceMigrations", {})
+        ):
+            raise LifecycleError(
+                "marketplace-owned plugins require marketplace approval"
+            )
+        prior = before["plugins"].get(manifest.id)
+        if local_decision is not None:
+            if not self._local_candidate(package):
+                raise LifecycleError("LOCAL_PREVIEW_DISABLED")
+        else:
+            self._admit(package)
+            if fingerprint is not None or (prior and "localPublisher" in prior):
+                raise LifecycleError("LOCAL_OWNER_CONFLICT")
+        if package.signer_id is None and prior and not prior.get("development"):
+            raise LifecycleError("development packages cannot replace installed plugins")
+        if preflight_data or local_decision is not None:
+            from .preflight import validate_data
+
+            validate_data(self._archive(digest), package)
+        if (observe_local and local_decision is not None and prior and prior["enabled"]
+                and prior["packageSha256"] != digest
+                and self.local_publishers.status(manifest.id, prior) == "active"):
+            after["localTrial"] = {
+                "pluginId": manifest.id, "previous": prior,
+                "appearance": [k for k, pid in before.get("appearance", {}).items() if pid == manifest.id],
+            }
+        self._set_active(after, manifest, digest)
+        if package.signer_id is None:
+            after["plugins"][manifest.id]["development"] = True
+        if local_decision is not None:
+            try:
+                self.local_publishers.issue(
+                    package, before, after["plugins"][manifest.id],
+                    decision=local_decision, fingerprint=fingerprint,
+                )
+            except SignatureError as exc:
+                raise LifecycleError(str(exc)) from exc
+        return manifest
 
     @staticmethod
     def _set_active(
@@ -1243,6 +1273,10 @@ class PackageStore:
 
     def recover_local(self):
         state = self.snapshot()
+        if state.get("setTrial"):
+            from .package_sets import finish
+
+            finish(self, state["revision"], healthy=False)
         if trial := state.get("localTrial"):
             pid = trial["pluginId"]
             self.finish_local(pid, state["plugins"][pid]["generation"], healthy=False)
@@ -1449,10 +1483,18 @@ class PackageStore:
     ) -> dict:
         identifier(plugin_id, "pluginId")
         with self._locked() as before:
-            settling = (before.get("localTrial") or {}).get("pluginId") == plugin_id
-            after = self._next(before, expected_revision, settling=settling)
-            if settling:
+            local = (before.get("localTrial") or {}).get("pluginId") == plugin_id
+            member = plugin_id in before.get("setTrial", {}).get("previous", {})
+            after = self._next(before, expected_revision, settling=local or member)
+            if local:
                 del after["localTrial"]
+            if member:
+                from .package_sets import restore_records
+
+                restore_records(after)
+                if plugin_id not in after["plugins"]:
+                    self._commit(before, after)
+                    return copy.deepcopy(after)
             if plugin_id not in after["plugins"]:
                 raise LifecycleError("plugin is not installed")
             if uninstall and "localPublisher" in after["plugins"][plugin_id] and self.local_publishers is None:

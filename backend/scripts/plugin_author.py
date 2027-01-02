@@ -47,6 +47,11 @@ def register_commands(commands):
     check.add_argument("projects", type=Path, nargs="+")
     check.add_argument("--previous", type=Path, help="compare a previous source or archive of the same ID")
     check.add_argument("--strict", action="store_true", help="fail on unresolved optional services")
+    check.add_argument("--pool", action="append", type=Path, default=[],
+                       help="consider a local dependency candidate (repeat for more versions)")
+    locks = check.add_mutually_exclusive_group()
+    locks.add_argument("--lock-out", type=Path, help="create a reproducible plugin set without overwriting a file")
+    locks.add_argument("--locked", type=Path, help="require unchanged set members, exact bytes and order")
     commands.add_parser("scan-support", help="inspect local scanner runtime prerequisites without executing a plugin")
     scaffold = commands.add_parser("scaffold", help="create a new source tree from a public SDK example")
     scaffold.add_argument("destination", type=Path)
@@ -63,7 +68,9 @@ def register_commands(commands):
     check.add_argument("--fingerprint", required=True)
 
 
-def _manifest(path):
+def _candidate(path):
+    from candlescope_plugin_sdk.platform_v2 import canonical_sha256
+    from candlescope_plugin_sdk.unified.composition import Candidate
     from app.plugins.lifecycle.preflight import validate_data
 
     if path.is_dir():
@@ -73,15 +80,15 @@ def _manifest(path):
             archive = Path(scratch) / "check.cspkg"
             package = build_package(path, archive)
             validate_data(archive, package)
-            return package.manifest
+            return Candidate(package.manifest, "source", canonical_sha256(package.files))
     if path.suffix.lower() == ".cspkg":
         package = verify_package(path)
         validate_data(path, package)
-        return package.manifest
+        return Candidate(package.manifest, "archive", package.sha256)
     from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES
 
     with path.open("rb") as stream:
-        return Manifest.from_json(stream.read(MAX_MANIFEST_BYTES + 1))
+        return Candidate(Manifest.from_json(stream.read(MAX_MANIFEST_BYTES + 1)), "manifest", None)
 
 
 def run_command(args):
@@ -96,16 +103,28 @@ def run_command(args):
             diagnose,
         )
 
-        if len(args.projects) > 256:
+        from candlescope_plugin_sdk.platform_v2 import JsonLimits, loads_strict
+        from candlescope_plugin_sdk.unified.composition import make_lock, resolve
+
+        if len(args.projects) + len(args.pool) > 256:
             raise ValueError("Too many projects")
-        packages = [_manifest(path) for path in args.projects]
+        locked = None
+        if args.locked:
+            with args.locked.open("rb") as stream:
+                locked = loads_strict(stream.read(131073), limits=JsonLimits(max_message_bytes=131072))
+                if not isinstance(locked, dict):
+                    raise ValueError("Invalid plugin set")
+        roots = [_candidate(path) for path in args.projects]
+        selected = roots
+        if args.pool or args.locked:
+            selected = resolve(roots, [_candidate(path) for path in args.pool], services=args.strict, locked=locked)
+        packages = [c.manifest for c in selected]
         result = diagnose(packages)
-        result["manifestOnly"] = [
-            spec.id for spec, path in zip(packages, args.projects, strict=True)
-            if not path.is_dir() and path.suffix.lower() != ".cspkg"
-        ]
+        result["manifestOnly"] = [c.manifest.id for c in selected if c.kind == "manifest"]
+        if args.pool:
+            result["resolved"] = [c.manifest.id for c in selected if c not in roots]
         if args.previous:
-            old = _manifest(args.previous)
+            old = _candidate(args.previous).manifest
             new = next((p for p in packages if p.id == old.id), None)
             if new is None:
                 raise ValueError("Missing replacement for previous plugin ID")
@@ -116,6 +135,12 @@ def run_command(args):
                 "scopeChanged": _scope(old) != _scope(new),
                 "requiresServiceReview": any(old.id in (r["consumer"], r["provider"]) for r in result["links"]),
             }
+        if args.locked:
+            result["locked"] = True
+        if args.lock_out and (result["compatible"] or not args.strict):
+            result["lock"] = make_lock(selected)
+            with args.lock_out.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(json.dumps(result["lock"], indent=2) + "\n")
         return result
     if args.command == "scan-support":
         return scan_support()

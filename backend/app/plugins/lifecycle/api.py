@@ -55,7 +55,7 @@ async def _body(request, *, max_bytes=64 * 1024):
         raise HTTPException(400, "Invalid plugin operation") from exc
 
 
-async def _review(runtime, review: dict) -> JSONResponse:
+async def _decorate(runtime, review: dict):
     """A package review that says when this build cannot activate it.
 
     The plugin center then explains instead of offering a confirmation that
@@ -75,7 +75,20 @@ async def _review(runtime, review: dict) -> JSONResponse:
 
     if review["manifest"]["id"] in runtime.packages:
         review["impact"] = await change_impact(runtime, review["manifest"]["id"])
-    return JSONResponse(review)
+    return review
+
+
+async def _review(runtime, review: dict) -> JSONResponse:
+    return JSONResponse(await _decorate(runtime, review))
+
+
+async def _settle(coroutine):
+    task = asyncio.create_task(coroutine)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await asyncio.gather(task, return_exceptions=True)
+        raise
 
 
 def create_unified_router():
@@ -189,6 +202,40 @@ def create_unified_router():
             raise HTTPException(400, "Invalid plugin identity")
         return await change_impact(runtime, body["id"])
 
+    @router.post("/manage/unified/sets")
+    async def package_set(request: Request):
+        from .package_sets import activate_set, export_set, plan
+
+        runtime = await _runtime(request)
+        body = await _body(request, max_bytes=128 * 1024)
+        try:
+            if body.get("action") == "export" and not body.keys() - {"action", "selected"}:
+                return await asyncio.to_thread(export_set, runtime.store, selected=body.get("selected"))
+            if body.get("action") == "plan" and set(body) == {"action", "digests", "lock"}:
+                lock = body["lock"]
+                if isinstance(lock, str):
+                    lock = loads_strict(lock.encode("utf-8"), limits=JsonLimits(max_message_bytes=128 * 1024))
+                    if not isinstance(lock, dict):
+                        raise LifecycleError("Invalid plugin set")
+                result = await asyncio.to_thread(plan, runtime.store, body["digests"], lock,
+                                                 refresh=set(runtime.held), reserve=True)
+                try:
+                    for review in result["reviews"]:
+                        await _decorate(runtime, review)
+                    return JSONResponse(result)
+                except BaseException:
+                    for review in result["reviews"]:
+                        await asyncio.to_thread(runtime.store.archive_action, {"release": review["lease"]})
+                    raise
+            if body.get("action") == "apply" and set(body) == {"action", "revision", "lock", "items"}:
+                platform = getattr(request.app.state, "plugin_platform_v2", None)
+                marketplace = getattr(platform, "marketplace", None)
+                cutover = marketplace.cutover_lock if marketplace is not None else nullcontext()
+                return await _settle(activate_set(runtime, body, cutover))
+            raise LifecycleError("Invalid plugin set operation")
+        except (ValueError, OSError, PlatformContractError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+
     @router.post("/manage/unified/change")
     async def change(request: Request):
         runtime = await _runtime(request)
@@ -203,12 +250,7 @@ def create_unified_router():
                 platform = getattr(request.app.state, "plugin_platform_v2", None)
                 marketplace = getattr(platform, "marketplace", None)
                 cutover = marketplace.cutover_lock if marketplace is not None else nullcontext()
-                task = asyncio.create_task(_activate(runtime, body, cutover))
-                try:
-                    return await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    await asyncio.gather(task, return_exceptions=True)
-                    raise
+                return await _settle(_activate(runtime, body, cutover))
             elif action == "select-appearance" and set(body) == {
                 "action",
                 "id",

@@ -195,7 +195,8 @@ export async function unifiedManagementRequest(path: string, body?: unknown, sig
   const result = await managementRequest(`/manage/unified${path}`, body === undefined ? {} : {
     method: "POST", body, action: "unified-plugin-ui", ...(signal ? { signal } : {}),
   });
-  if (path === "/change" || path === "/extensions/history" || path === "/extensions/service") {
+  if (path === "/change" || (path === "/sets" && (body as {action?: string})?.action === "apply")
+    || path === "/extensions/history" || path === "/extensions/service") {
     globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
   }
   return result;

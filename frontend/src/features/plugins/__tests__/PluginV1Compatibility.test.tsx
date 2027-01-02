@@ -214,7 +214,7 @@ test("the install action opens unified package review with a legacy trust profil
   };
   const manager = renderToStaticMarkup(<PluginSettingsPanel runtime={value} initialSection="install" />);
   assert.match(manager, /<section class="extension-manager"/);
-  assert.match(manager, /accept="\.cspkg"/);
+  assert.match(manager, /accept="\.cspkg,\.json" multiple=""/);
   assert.doesNotMatch(manager, /data-plugin-trust-flow|data-plugin-install-input/);
 });
 

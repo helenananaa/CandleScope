@@ -14,6 +14,7 @@ from candlescope_plugin_sdk.unified.manifest import (
 from app.data_sources.credentials import credential_epoch
 from app.data_sources.registry import series_source_id
 from app.plugins.lifecycle.remembered import scope
+from app.plugins.transitions import provisional as observing
 from app.plugins.security.errors import PlatformSecurityError
 
 from .contract import ExtensionError, bar_outputs, bar_request, calculation, market_asset, observations, values
@@ -247,13 +248,14 @@ class ExtensionRuntime:
         return ref is not None and all(self._dependency_current(dep, snapshot) for dep in ref[1])
 
     def _valid(self, signal, snapshot):
+        if observing(snapshot).intersection((signal.indicator.plugin_id, signal.source.plugin_id)):
+            return False
         if signal.link:
             link = signal.link
             key = signal.source.plugin_id, signal.source.id
             if (self.services.links.get(key) is not link or link.token != signal.grant
                     or self._epoch(link.source) != link.epoch or self._current(link.source, snapshot) is None
-                    or any((snapshot.get(k) or {}).get("pluginId") in (key[0], link.source.plugin_id)
-                           for k in ("marketplaceTrial", "localTrial"))):
+                    or observing(snapshot).intersection((key[0], link.source.plugin_id))):
                 return False
         return (self._live.get(signal.signal_id) is signal
                 and self._current(signal.source, snapshot) is not None
@@ -281,7 +283,7 @@ class ExtensionRuntime:
         snapshot = await asyncio.to_thread(self._snapshot)
         if self._current(source, snapshot) is None or self._items.get(key) is not source:
             raise ExtensionError("ACTIVATION_CHANGED")
-        if any((snapshot.get(t) or {}).get("pluginId") == key[0] for t in ("localTrial", "marketplaceTrial")):
+        if key[0] in observing(snapshot):
             raise ExtensionError("ACTIVATION_CHANGED")
         choice = self._archive_scope(key, snapshot)
         if body["approved"]:
@@ -349,7 +351,7 @@ class ExtensionRuntime:
     async def validate_alert_pins(self, fields):
         """Check a save without fetching data or binding a provisional activation."""
         snapshot = await asyncio.to_thread(self._snapshot)
-        provisional = {(snapshot.get(k) or {}).get("pluginId") for k in ("localTrial", "marketplaceTrial")}
+        provisional = observing(snapshot)
         for field in fields:
             signal = self._live.get(field.removeprefix("ext:"))
             if signal is None or not signal.alertable or signal.source.plugin_id in provisional or not self._valid(signal, snapshot):

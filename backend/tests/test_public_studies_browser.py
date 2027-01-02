@@ -312,7 +312,7 @@ async def test_browser_market_updates(tmp_path, record_property):
 
 
 async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, marketplace=None,
-                       services=False, scanners=False, practice=False, layers=False, workspaces=False):
+                       services=False, scanners=False, practice=False, layers=False, workspaces=False, sets=None):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock, socket.socket() as api_sock:
@@ -323,7 +323,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         app.state.unified_plugin_runtime = runtime
         app.state.replay_service = replay
         app.state.unified_management_guard = guard
-        separate_api = bool(marketplace or workspaces)
+        separate_api = bool(marketplace or workspaces or sets)
         if separate_api:
             from fastapi.middleware.cors import CORSMiddleware
 
@@ -341,12 +341,14 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
             app.include_router(create_core_plugin_router())
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
-            if route.path in {base, base + "/extensions", base + "/extensions/read", base + "/change",
+            if route.path in {base, base + "/sets", base + "/stage", base + "/archives", base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
                               base + "/extensions/service", base + "/extensions/scan", base + "/extensions/practice",
                               base + "/extensions/service/read", base + "/extensions/service/command",
                               base + "/extensions/practice/status", base + "/extensions/practice/decision"}:
                 app.router.routes.append(route)
+        if sets:
+            app.mount("/artifacts", StaticFiles(directory=sets["dir"]))
         app.mount("/", StaticFiles(directory=dist))
         headers = guard.trusted_headers()
         session = {
@@ -355,6 +357,8 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 "sessionToken": headers["X-CandleScope-Plugin-Session"],
                 "csrfToken": headers["X-CandleScope-CSRF"],
                 "revision": runtime.store.snapshot()["revision"],
+                **({"sets": {"api": f"http://127.0.0.1:{api_sock.getsockname()[1]}", "key": sets["key"]}}
+                   if sets else {}),
                 **({"release": release} if release else {}),
                 **({"presentations": presentations} if presentations else {}),
                 **({"services": True} if services else {}),
@@ -397,3 +401,34 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
         finally:
             server.should_exit = True
             await task
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
+async def test_browser_package_sets(tmp_path, record_property):
+    from app.plugins.lifecycle.runtime import UnifiedRuntime
+    from tests.test_local_publishers import SigningKey, _Vault, independent, signed
+
+    key = SigningKey.generate()
+    packages = tmp_path / "packages"
+    packages.mkdir()
+    for version in ("1.0.0", "1.1.0"):
+        for pid in ("demo.alpha", "demo.beta"):
+            signed(tmp_path, key, id=pid, version=version).rename(packages / f"{pid}-{version}.cspkg")
+    vault = _Vault()
+    store = independent(tmp_path / "s", vault)
+    runtime = UnifiedRuntime(FastAPI(), store)
+    await runtime.start()
+    try:
+        receipt = await _run_browser(tmp_path / "browser", runtime,
+                                     sets={"dir": packages, "key": key.pin()["keyId"]})
+        assert receipt["changes"] == 3 and len(vault.records) == 2
+        assert all(p["version"] == "1.0.0" for p in store.snapshot()["plugins"].values())
+        assert set(runtime.packages) == {"demo.alpha", "demo.beta"} and not runtime.errors
+        assert not store.archives._leases
+        record_property("composition", receipt["checked"])
+    finally:
+        await runtime.stop()

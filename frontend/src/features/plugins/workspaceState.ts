@@ -7,7 +7,7 @@ import { scalar, type Value, type Widget, type Workspace } from "./workspaceCata
 export type Layout = { order: string[]; hidden: string[]; selections: Record<string, Value> };
 export type DataRow = Record<string, Value | null>;
 
-function normalize(view: Workspace, raw: Record<string, unknown>): Layout {
+export function normalizeLayout(view: Workspace, raw: Record<string, unknown>): Layout {
   const ids = view.widgets.map(w => w.id);
   const list = (value: unknown) => Array.isArray(value)
     ? [...new Set((value as unknown[]).filter((k): k is string => typeof k === "string" && ids.includes(k)))] : [];
@@ -24,9 +24,13 @@ function normalize(view: Workspace, raw: Record<string, unknown>): Layout {
 export function workspaceLayout(view: Workspace, scope: string, storage = getStrategyStorage()) {
   const match = (r: Record<string, unknown>) => r.scope === scope && r.viewKey === view.viewKey;
   return {
-    load: () => normalize(view, readViewOptions(storage, "workspace").find(match) ?? {}),
+    load() {
+      const rows = readViewOptions(storage, "workspace");
+      return normalizeLayout(view, rows.find(match) ??
+        rows.find(row => row.scope === "portable" && row.viewKey === view.viewKey) ?? {});
+    },
     save(next: Layout) {
-      const safe = normalize(view, next);
+      const safe = normalizeLayout(view, next);
       const previous = readViewOptions(storage, "workspace").filter(r => !match(r));
       if (scope.length <= 512) writeViewOptions(storage, "workspace", [
         ...previous, { scope, viewKey: view.viewKey, ...safe },

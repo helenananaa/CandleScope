@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checkAndMerge, optionsFor } from "../portableViews.js";
+import { viewKeys } from "../studyViewPreferences.js";
 import type { IndicatorEntry, SeriesEntry } from "../extensionCatalog.js";
 import { activationKey, parseScan, parseUtc, resolveScanners, scanRange, sortedRows, utcInput,
   type Reading, type ScanQuery, type ScanRow } from "../scanModel.js";
@@ -134,4 +136,24 @@ test("query history keeps the newest choices within the host's UTF-8 budget", ()
   assert.ok(Array.isArray(saved) && saved.length < 24);
   assert.deepEqual(loadDraft({ ...scoped, id: "scan28" }, store), draft);
   assert.deepEqual(loadDraft({ ...scoped, id: "scan0" }, store), defaults(scoped));
+});
+
+test("portable drafts contain declared options only and reject mismatched units and extra fields", async () => {
+  const cells = new Map<string, string>();
+  const store = { getItem: (k: string) => cells.get(k) ?? null, setItem: (k: string, v: string) => { cells.set(k, v); } };
+  const draft = { ...defaults(screen), assets: ["A"], threshold: "42" };
+  rememberDraft(screen, draft, store);
+  const catalog = { desks: [], screens: [screen] };
+  const pack = optionsFor(catalog, store);
+  cells.clear();
+  assert.equal(pack.scans.length, 1);
+  assert.doesNotMatch(JSON.stringify(pack), /approvalId|instanceId|credential|autoRun/);
+  await assert.rejects(checkAndMerge({ ...catalog, screens: [{ ...screen, unit: "other" }] }, pack, store));
+  for (const change of [{ autoRun: true }, { assets: ["missing"] }, { threshold: Infinity }, { results: [] }]) {
+    await assert.rejects(checkAndMerge(catalog, { ...pack, scans: [{ ...pack.scans[0], ...change }] }, store));
+  }
+  assert.equal(cells.size, 0);
+  await checkAndMerge(catalog, pack, store);
+  assert.ok(cells.has(viewKeys.scans));
+  assert.deepEqual(loadDraft(screen, store), draft);
 });

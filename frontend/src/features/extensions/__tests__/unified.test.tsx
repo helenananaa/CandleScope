@@ -70,7 +70,7 @@ test("revoked frontend commands reject an already pending result",async()=>{
 test("unified management renders package import without starting code",()=>{
   const html=renderToStaticMarkup(<UnifiedPluginManager/>);
   assert.ok(html.includes(t("unified.title")));
-  assert.match(html,/accept="\.cspkg"/);
+  assert.match(html,/accept="\.cspkg,\.json"/);
   assert.match(html,/disabled/);
 });
 

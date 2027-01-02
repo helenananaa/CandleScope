@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { checkAndMerge, optionsFor } from "../portableViews.js";
+import { viewKeys } from "../studyViewPreferences.js";
 import desk from "../../../../../examples/unified-plugins/metrics-desk/manifest.json" with { type: "json" };
 import { methodLinks, workspacesFor } from "../workspaceCatalog.js";
 import { inputsFor, observe, rowsFor, workspaceLayout } from "../workspaceState.js";
@@ -72,4 +74,25 @@ test("close a lease delivered after cancellation, commands never run as observat
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(paths.length, 2);
   assert.equal((paths[1] as { action: string }).action, "close");
+});
+
+test("portable layout is inert, pinned, and a fallback only for unconfigured charts", async () => {
+  const cells = new Map<string, string>();
+  const store = { getItem: (k: string) => cells.get(k) ?? null, setItem: (k: string, v: string) => { cells.set(k, v); } };
+  const original = workspaceLayout(view, "private-chart", store);
+  const pref = original.save({ ...original.load(), hidden: ["summary"], selections: { asset: "ETH" } });
+  const catalog = { desks: [view], screens: [] };
+  const pack = optionsFor(catalog, store);
+  assert.equal(pack.workspace.length, 1);
+  assert.doesNotMatch(JSON.stringify(pack), /private-chart|instanceId|reviewId|approved|credential|subscription/);
+  cells.clear();
+  original.save({ ...pref, hidden: [] });
+  await checkAndMerge(catalog, pack, store);
+  assert.deepEqual(workspaceLayout(view, "new-chart", store).load(), pref);
+  assert.deepEqual(original.load().hidden, []);
+  const before = cells.get(viewKeys.workspace);
+  for (const change of [{ viewKey: "obsolete" }, { command: "send" }, { hidden: ["other"] }, { scope: "private-chart" }]) {
+    await assert.rejects(checkAndMerge(catalog, { ...pack, workspace: [{ ...pack.workspace[0], ...change }] }, store));
+  }
+  assert.equal(cells.get(viewKeys.workspace), before);
 });

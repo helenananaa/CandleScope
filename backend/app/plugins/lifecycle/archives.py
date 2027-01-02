@@ -3,6 +3,8 @@ import re
 import secrets
 import time
 
+from app.plugins.transitions import suspended
+
 
 class ArchiveReviews:
     def __init__(self):
@@ -34,9 +36,9 @@ class ArchiveReviews:
         used = set(state.get("marketplacePackages", []) if pending is None else pending)
         used.update(digest for _, digest in self._leases.values())
         records = list(state["plugins"].values())
-        for key in ("localTrial", "marketplaceTrial"):
-            if prior := (state.get(key) or {}).get("previous"):
-                records.append(prior)
+        records.extend(row for _, row in suspended(state))
+        if prior := (state.get("marketplaceTrial") or {}).get("previous"):
+            records.append(prior)
         for record in records:
             used.add(record["packageSha256"])
             used.update(record["history"])

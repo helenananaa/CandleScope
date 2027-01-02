@@ -21,6 +21,7 @@ from candlescope_plugin_sdk.unified.manifest import (
 from candlescope_plugin_sdk.unified.services import imported_series
 
 from app.plugins.lifecycle.remembered import scope
+from app.plugins.transitions import provisional as observing
 
 from .contract import ExtensionError, market_asset
 from .methods import MethodState
@@ -136,8 +137,7 @@ class ServiceLinks:
                 if reason is None:
                     source = candidate
         # A trial may still roll back. It is never a party to a user grant.
-        if any((snapshot.get(trial) or {}).get("pluginId") in (item.plugin_id, c["provider"])
-               for trial in ("marketplaceTrial", "localTrial")):
+        if observing(snapshot).intersection((item.plugin_id, c["provider"])):
             reason, source = "SERVICE_UNAVAILABLE", None
         details = {
             "pluginId": item.plugin_id, "id": item.id, "request": c,

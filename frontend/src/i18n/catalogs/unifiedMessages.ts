@@ -1,5 +1,12 @@
 export const unifiedMessages = {
   "en": {
+    "unified.set.views": "Include workspace layouts and scanner drafts (assets and thresholds)",
+    "unified.set.restoreViews": "Import layouts and replace matching scan drafts",
+    "unified.set.title": "Plugin sets",
+    "unified.set.help": "Select up to 16 .cspkg files and an optional JSON lock together. To restore a set, supply any missing archives. Approvals are separate.",
+    "unified.set.save": "Save version lock",
+    "unified.set.excluded": "Excluded from export",
+    "unified.set.same": "Already active",
     "unified.consent.read": "Allow these reads. They may use API credits.",
     "unified.consent.once": "This session only",
     "unified.consent.remember": "Remember until this installation’s approval expires",
@@ -152,6 +159,13 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.set.views": "包含工作区布局和扫描草稿（品种及阈值）",
+    "unified.set.restoreViews": "导入布局并替换对应的扫描草稿",
+    "unified.set.title": "插件组合",
+    "unified.set.help": "可同时选择最多 16 个 .cspkg 文件和一份可选的 JSON 锁文件。恢复时需补齐缺失的包，授权需单独确认。",
+    "unified.set.save": "保存版本锁文件",
+    "unified.set.excluded": "未导出",
+    "unified.set.same": "已启用",
     "unified.consent.read": "允许这些读取操作，可能消耗 API 额度。",
     "unified.consent.once": "仅本次启用",
     "unified.consent.remember": "记住到本次安装授权到期",
@@ -304,6 +318,13 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.set.views": "تضمين تخطيطات مساحة العمل ومسودات الفحص (الأصول والعتبات)",
+    "unified.set.restoreViews": "استيراد التخطيطات واستبدال مسودات الفحص المطابقة",
+    "unified.set.title": "مجموعات الإضافات",
+    "unified.set.help": "حدد حتى 16 ملف ‎.cspkg وملف قفل JSON اختياريًا. وفّر الحزم الناقصة عند الاستعادة. الموافقات منفصلة.",
+    "unified.set.save": "حفظ قفل الإصدارات",
+    "unified.set.excluded": "مستبعد من التصدير",
+    "unified.set.same": "نشط بالفعل",
     "unified.consent.read": "السماح بعمليات القراءة هذه. قد تستهلك رصيد API.",
     "unified.consent.once": "لهذه الجلسة فقط",
     "unified.consent.remember": "تذكر حتى انتهاء صلاحية اعتماد التثبيت",
@@ -456,6 +477,13 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.set.views": "Zahrnout rozložení a návrhy filtrů (aktiva a prahy)",
+    "unified.set.restoreViews": "Importovat rozložení a nahradit odpovídající návrhy",
+    "unified.set.title": "Sady pluginů",
+    "unified.set.help": "Vyberte až 16 souborů .cspkg a volitelný zámek JSON. Při obnově doplňte chybějící balíčky. Schválení je samostatné.",
+    "unified.set.save": "Uložit zámek verzí",
+    "unified.set.excluded": "Vynecháno z exportu",
+    "unified.set.same": "Už aktivní",
     "unified.consent.read": "Povolit tato čtení. Mohou čerpat kredit API.",
     "unified.consent.once": "Jen v této relaci",
     "unified.consent.remember": "Zapamatovat do vypršení schválení instalace",
@@ -608,6 +636,13 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.set.views": "Layouts und Scan-Entwürfe einbeziehen (Werte und Schwellen)",
+    "unified.set.restoreViews": "Layouts importieren und passende Scan-Entwürfe ersetzen",
+    "unified.set.title": "Plugin-Gruppen",
+    "unified.set.help": "Bis zu 16 .cspkg-Dateien und optional eine JSON-Sperrdatei auswählen. Fehlende Pakete zur Wiederherstellung ergänzen. Freigaben erfolgen separat.",
+    "unified.set.save": "Versionsdatei speichern",
+    "unified.set.excluded": "Vom Export ausgenommen",
+    "unified.set.same": "Bereits aktiv",
     "unified.consent.read": "Diese Lesezugriffe erlauben. Sie können API-Kontingent verbrauchen.",
     "unified.consent.once": "Nur diese Sitzung",
     "unified.consent.remember": "Bis zum Ablauf der Installationsfreigabe merken",
@@ -760,6 +795,13 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.set.views": "Incluir diseños y borradores de escaneo (activos y umbrales)",
+    "unified.set.restoreViews": "Importar diseños y sustituir los borradores coincidentes",
+    "unified.set.title": "Conjuntos de complementos",
+    "unified.set.help": "Selecciona hasta 16 archivos .cspkg y un bloqueo JSON opcional. Para restaurar, añade los paquetes que faltan. Los permisos se aprueban por separado.",
+    "unified.set.save": "Guardar versiones fijas",
+    "unified.set.excluded": "Sin exportar",
+    "unified.set.same": "Ya activo",
     "unified.consent.read": "Permitir estas lecturas. Pueden consumir créditos de API.",
     "unified.consent.once": "Solo esta sesión",
     "unified.consent.remember": "Recordar hasta que caduque la aprobación de instalación",
@@ -912,6 +954,13 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.set.views": "Inclure les dispositions et les brouillons d’analyse (actifs et seuils)",
+    "unified.set.restoreViews": "Importer les dispositions et remplacer les brouillons correspondants",
+    "unified.set.title": "Groupes de plugins",
+    "unified.set.help": "Sélectionnez jusqu’à 16 fichiers .cspkg et un verrou JSON facultatif. Ajoutez les paquets manquants à la restauration. Les autorisations sont distinctes.",
+    "unified.set.save": "Enregistrer le verrou des versions",
+    "unified.set.excluded": "Exclus de l’export",
+    "unified.set.same": "Déjà actif",
     "unified.consent.read": "Autoriser ces lectures. Elles peuvent consommer des crédits API.",
     "unified.consent.once": "Cette session uniquement",
     "unified.consent.remember": "Mémoriser jusqu’à l’expiration de l’autorisation d’installation",
@@ -1064,6 +1113,13 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.set.views": "כלילת פריסות וטיוטות סריקה (נכסים וספים)",
+    "unified.set.restoreViews": "ייבוא פריסות והחלפת טיוטות תואמות",
+    "unified.set.title": "ערכות תוספים",
+    "unified.set.help": "אפשר לבחור עד 16 קובצי ‎.cspkg וקובץ נעילה אופציונלי ב־JSON. לשחזור יש לספק את החבילות החסרות. האישורים נפרדים.",
+    "unified.set.save": "שמירת נעילת גרסאות",
+    "unified.set.excluded": "לא יוצא",
+    "unified.set.same": "כבר פעיל",
     "unified.consent.read": "לאפשר קריאות אלה. הן עשויות לנצל את מכסת ה־API.",
     "unified.consent.once": "להפעלה זו בלבד",
     "unified.consent.remember": "זכירה עד לפקיעת אישור ההתקנה",
@@ -1216,6 +1272,13 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.set.views": "लेआउट और स्कैन ड्राफ़्ट (एसेट और सीमाएँ) शामिल करें",
+    "unified.set.restoreViews": "लेआउट आयात करें और मेल खाते ड्राफ़्ट बदलें",
+    "unified.set.title": "प्लगइन समूह",
+    "unified.set.help": "अधिकतम 16 .cspkg फ़ाइलें और वैकल्पिक JSON लॉक चुनें। बहाली के लिए गुम पैकेज जोड़ें। अनुमतियाँ अलग से दें।",
+    "unified.set.save": "संस्करण लॉक सहेजें",
+    "unified.set.excluded": "निर्यात से बाहर",
+    "unified.set.same": "पहले से सक्रिय",
     "unified.consent.read": "इन रीड अनुरोधों की अनुमति दें। इनमें API क्रेडिट लग सकते हैं।",
     "unified.consent.once": "केवल यह सत्र",
     "unified.consent.remember": "इंस्टॉलेशन की अनुमति समाप्त होने तक याद रखें",
@@ -1368,6 +1431,13 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.set.views": "Elrendezések és vizsgálati vázlatok mentése (eszközök és küszöbök)",
+    "unified.set.restoreViews": "Elrendezések importálása és az egyező vázlatok cseréje",
+    "unified.set.title": "Bővítménykészletek",
+    "unified.set.help": "Válasszon legfeljebb 16 .cspkg fájlt és igény szerint egy JSON zárolási fájlt. Helyreállításkor pótolja a hiányzó csomagokat. A jóváhagyás külön történik.",
+    "unified.set.save": "Verziózár mentése",
+    "unified.set.excluded": "Kihagyva az exportból",
+    "unified.set.same": "Már aktív",
     "unified.consent.read": "Az olvasások engedélyezése API-kreditet használhat fel.",
     "unified.consent.once": "Csak erre a munkamenetre",
     "unified.consent.remember": "Megjegyzés a telepítési engedély lejártáig",
@@ -1520,6 +1590,13 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.set.views": "Sertakan tata letak dan draf pemindaian (aset dan ambang)",
+    "unified.set.restoreViews": "Impor tata letak dan ganti draf yang cocok",
+    "unified.set.title": "Kumpulan plugin",
+    "unified.set.help": "Pilih hingga 16 berkas .cspkg dan kunci JSON opsional. Tambahkan paket yang hilang saat memulihkan. Izin diberikan terpisah.",
+    "unified.set.save": "Simpan kunci versi",
+    "unified.set.excluded": "Tidak diekspor",
+    "unified.set.same": "Sudah aktif",
     "unified.consent.read": "Izinkan pembacaan ini. Kredit API mungkin terpakai.",
     "unified.consent.once": "Hanya sesi ini",
     "unified.consent.remember": "Ingat hingga persetujuan pemasangan berakhir",
@@ -1672,6 +1749,13 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.set.views": "Includi layout e bozze di scansione (strumenti e soglie)",
+    "unified.set.restoreViews": "Importa layout e sostituisci le bozze corrispondenti",
+    "unified.set.title": "Gruppi di plugin",
+    "unified.set.help": "Seleziona fino a 16 file .cspkg e un blocco JSON facoltativo. Per il ripristino aggiungi i pacchetti mancanti. Le autorizzazioni sono separate.",
+    "unified.set.save": "Salva blocco versioni",
+    "unified.set.excluded": "Esclusi dall’esportazione",
+    "unified.set.same": "Già attivo",
     "unified.consent.read": "Consenti queste letture. Possono consumare crediti API.",
     "unified.consent.once": "Solo questa sessione",
     "unified.consent.remember": "Ricorda fino alla scadenza dell’autorizzazione di installazione",
@@ -1824,6 +1908,13 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.set.views": "レイアウトとスキャン下書き（銘柄としきい値）を含める",
+    "unified.set.restoreViews": "レイアウトを読み込み一致する下書きを置換",
+    "unified.set.title": "プラグインセット",
+    "unified.set.help": "最大 16 個の .cspkg と任意の JSON ロックファイルをまとめて選択します。復元時は不足するパッケージを追加し、権限を個別に承認してください。",
+    "unified.set.save": "バージョンロックを保存",
+    "unified.set.excluded": "エクスポート対象外",
+    "unified.set.same": "有効化済み",
     "unified.consent.read": "これらの読み取りを許可します。API 枠を消費する場合があります。",
     "unified.consent.once": "今回のみ",
     "unified.consent.remember": "インストールの承認期限まで記憶",
@@ -1976,6 +2067,13 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.set.views": "레이아웃 및 스캔 초안(종목과 기준값) 포함",
+    "unified.set.restoreViews": "레이아웃을 가져오고 일치하는 초안 바꾸기",
+    "unified.set.title": "플러그인 세트",
+    "unified.set.help": ".cspkg 파일을 최대 16개 선택하고 선택 사항으로 JSON 잠금 파일을 추가하세요. 복원할 때 누락된 패키지를 추가하고 권한은 따로 승인하세요.",
+    "unified.set.save": "버전 잠금 저장",
+    "unified.set.excluded": "내보내기 제외",
+    "unified.set.same": "이미 활성화됨",
     "unified.consent.read": "이 읽기를 허용합니다. API 사용량이 차감될 수 있습니다.",
     "unified.consent.once": "이번 세션만",
     "unified.consent.remember": "설치 승인 만료 시까지 기억",
@@ -2128,6 +2226,13 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.set.views": "Sertakan susun atur dan draf imbasan (aset dan ambang)",
+    "unified.set.restoreViews": "Import susun atur dan ganti draf yang sepadan",
+    "unified.set.title": "Set pemalam",
+    "unified.set.help": "Pilih sehingga 16 fail .cspkg dan kunci JSON pilihan. Untuk memulihkan, tambah pakej yang hilang. Kelulusan dibuat berasingan.",
+    "unified.set.save": "Simpan kunci versi",
+    "unified.set.excluded": "Tidak dieksport",
+    "unified.set.same": "Sudah aktif",
     "unified.consent.read": "Benarkan bacaan ini. Kredit API mungkin digunakan.",
     "unified.consent.once": "Sesi ini sahaja",
     "unified.consent.remember": "Ingat sehingga kelulusan pemasangan tamat",
@@ -2280,6 +2385,13 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.set.views": "Indelingen en scanconcepten (activa en drempels) opnemen",
+    "unified.set.restoreViews": "Indelingen importeren en bijbehorende concepten vervangen",
+    "unified.set.title": "Pluginsets",
+    "unified.set.help": "Kies maximaal 16 .cspkg-bestanden en eventueel een JSON-vergrendeling. Voeg ontbrekende pakketten toe bij herstel. Toestemming wordt apart gegeven.",
+    "unified.set.save": "Versies vastleggen",
+    "unified.set.excluded": "Niet geëxporteerd",
+    "unified.set.same": "Al actief",
     "unified.consent.read": "Deze leesacties toestaan. Ze kunnen API-tegoed verbruiken.",
     "unified.consent.once": "Alleen deze sessie",
     "unified.consent.remember": "Onthouden tot de installatiegoedkeuring verloopt",
@@ -2432,6 +2544,13 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.set.views": "Dołącz układy i szkice skanów (aktywa i progi)",
+    "unified.set.restoreViews": "Importuj układy i zastąp pasujące szkice",
+    "unified.set.title": "Zestawy wtyczek",
+    "unified.set.help": "Wybierz do 16 plików .cspkg i opcjonalny plik blokady JSON. Przy przywracaniu dodaj brakujące pakiety. Zgody są oddzielne.",
+    "unified.set.save": "Zapisz blokadę wersji",
+    "unified.set.excluded": "Pominięto w eksporcie",
+    "unified.set.same": "Już aktywne",
     "unified.consent.read": "Zezwól na te odczyty. Mogą zużywać limit API.",
     "unified.consent.once": "Tylko w tej sesji",
     "unified.consent.remember": "Zapamiętaj do wygaśnięcia zgody na instalację",
@@ -2584,6 +2703,13 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.set.views": "Incluir layouts e rascunhos de varredura (ativos e limites)",
+    "unified.set.restoreViews": "Importar layouts e substituir os rascunhos correspondentes",
+    "unified.set.title": "Conjuntos de plugins",
+    "unified.set.help": "Selecione até 16 arquivos .cspkg e um bloqueio JSON opcional. Para restaurar, adicione os pacotes ausentes. Autorize separadamente.",
+    "unified.set.save": "Salvar bloqueio de versões",
+    "unified.set.excluded": "Fora da exportação",
+    "unified.set.same": "Já ativo",
     "unified.consent.read": "Permitir estas leituras. Elas podem consumir créditos de API.",
     "unified.consent.once": "Somente nesta sessão",
     "unified.consent.remember": "Lembrar até expirar a aprovação da instalação",
@@ -2736,6 +2862,13 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.set.views": "Incluir esquemas e rascunhos de análise (ativos e limites)",
+    "unified.set.restoreViews": "Importar esquemas e substituir os rascunhos correspondentes",
+    "unified.set.title": "Conjuntos de extensões",
+    "unified.set.help": "Selecione até 16 ficheiros .cspkg e um bloqueio JSON opcional. Para restaurar, adicione os pacotes em falta. Autorize em separado.",
+    "unified.set.save": "Guardar bloqueio de versões",
+    "unified.set.excluded": "Excluído da exportação",
+    "unified.set.same": "Já ativo",
     "unified.consent.read": "Permitir estas leituras. Podem consumir créditos de API.",
     "unified.consent.once": "Só nesta sessão",
     "unified.consent.remember": "Memorizar até expirar a aprovação da instalação",
@@ -2888,6 +3021,13 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.set.views": "Include aranjamente și schițe de scanare (active și praguri)",
+    "unified.set.restoreViews": "Importă aranjamente și înlocuiește schițele corespunzătoare",
+    "unified.set.title": "Seturi de extensii",
+    "unified.set.help": "Selectează până la 16 fișiere .cspkg și opțional o blocare JSON. La restaurare adaugă pachetele lipsă. Permisiunile se aprobă separat.",
+    "unified.set.save": "Salvează blocarea versiunilor",
+    "unified.set.excluded": "Exclus de la export",
+    "unified.set.same": "Deja activ",
     "unified.consent.read": "Permite aceste citiri. Pot consuma credite API.",
     "unified.consent.once": "Doar în această sesiune",
     "unified.consent.remember": "Reține până la expirarea aprobării instalării",
@@ -3040,6 +3180,13 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.set.views": "Включить макеты и черновики сканирования (активы и пороги)",
+    "unified.set.restoreViews": "Импортировать макеты и заменить совпадающие черновики",
+    "unified.set.title": "Наборы плагинов",
+    "unified.set.help": "Выберите до 16 файлов .cspkg и при желании файл фиксации JSON. Для восстановления добавьте недостающие пакеты. Разрешения выдаются отдельно.",
+    "unified.set.save": "Сохранить версии",
+    "unified.set.excluded": "Исключено из экспорта",
+    "unified.set.same": "Уже активен",
     "unified.consent.read": "Разрешить чтение. Оно может расходовать квоту API.",
     "unified.consent.once": "Только в этом сеансе",
     "unified.consent.remember": "Запомнить до истечения разрешения на установку",
@@ -3192,6 +3339,13 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.set.views": "Ta med layouter och skanningsutkast (tillgångar och trösklar)",
+    "unified.set.restoreViews": "Importera layouter och ersätt motsvarande utkast",
+    "unified.set.title": "Pluginuppsättningar",
+    "unified.set.help": "Välj upp till 16 .cspkg-filer och en valfri JSON-låsfil. Lägg till saknade paket vid återställning. Godkänn behörigheter separat.",
+    "unified.set.save": "Spara versionslås",
+    "unified.set.excluded": "Ingår inte i exporten",
+    "unified.set.same": "Redan aktiv",
     "unified.consent.read": "Tillåt dessa läsningar. De kan förbruka API-krediter.",
     "unified.consent.once": "Bara denna session",
     "unified.consent.remember": "Kom ihåg tills installationsgodkännandet löper ut",
@@ -3344,6 +3498,13 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.set.views": "รวมเค้าโครงและแบบร่างการสแกน (สินทรัพย์และเกณฑ์)",
+    "unified.set.restoreViews": "นำเข้าเค้าโครงและแทนที่แบบร่างที่ตรงกัน",
+    "unified.set.title": "ชุดปลั๊กอิน",
+    "unified.set.help": "เลือกไฟล์ .cspkg ได้สูงสุด 16 ไฟล์พร้อมไฟล์ล็อก JSON หากต้องการ เพิ่มแพ็กเกจที่ขาดเมื่อกู้คืนและอนุมัติสิทธิ์แยกกัน",
+    "unified.set.save": "บันทึกไฟล์ล็อกเวอร์ชัน",
+    "unified.set.excluded": "ไม่ได้ส่งออก",
+    "unified.set.same": "ใช้งานอยู่แล้ว",
     "unified.consent.read": "อนุญาตการอ่านเหล่านี้ ซึ่งอาจใช้โควตา API",
     "unified.consent.once": "เฉพาะเซสชันนี้",
     "unified.consent.remember": "จดจำจนกว่าการอนุมัติการติดตั้งจะหมดอายุ",
@@ -3496,6 +3657,13 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.set.views": "Düzenleri ve tarama taslaklarını (varlık ve eşikler) ekle",
+    "unified.set.restoreViews": "Düzenleri al ve eşleşen taslakları değiştir",
+    "unified.set.title": "Eklenti grupları",
+    "unified.set.help": "En fazla 16 .cspkg dosyası ve isteğe bağlı bir JSON kilidi seçin. Geri yüklerken eksik paketleri ekleyin. İzinleri ayrı ayrı onaylayın.",
+    "unified.set.save": "Sürüm kilidini kaydet",
+    "unified.set.excluded": "Dışa aktarılmadı",
+    "unified.set.same": "Zaten etkin",
     "unified.consent.read": "Bu okumalara izin ver. API kotası kullanılabilir.",
     "unified.consent.once": "Yalnızca bu oturum",
     "unified.consent.remember": "Kurulum onayı sona erene kadar hatırla",
@@ -3648,6 +3816,13 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.set.views": "Додати макети й чернетки сканування (активи та пороги)",
+    "unified.set.restoreViews": "Імпортувати макети й замінити відповідні чернетки",
+    "unified.set.title": "Набори плагінів",
+    "unified.set.help": "Виберіть до 16 файлів .cspkg і за бажанням файл фіксації JSON. Для відновлення додайте відсутні пакети. Дозволи надаються окремо.",
+    "unified.set.save": "Зберегти версії",
+    "unified.set.excluded": "Не експортовано",
+    "unified.set.same": "Уже активний",
     "unified.consent.read": "Дозволити ці запити на читання. Вони можуть витрачати квоту API.",
     "unified.consent.once": "Лише в цьому сеансі",
     "unified.consent.remember": "Запам’ятати до завершення дозволу на встановлення",
@@ -3800,6 +3975,13 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.set.views": "Bao gồm bố cục và bản nháp quét (tài sản và ngưỡng)",
+    "unified.set.restoreViews": "Nhập bố cục và thay thế bản nháp tương ứng",
+    "unified.set.title": "Bộ tiện ích",
+    "unified.set.help": "Chọn tối đa 16 tệp .cspkg và tệp khóa JSON tùy chọn. Thêm gói còn thiếu khi khôi phục. Cấp quyền riêng.",
+    "unified.set.save": "Lưu khóa phiên bản",
+    "unified.set.excluded": "Không xuất",
+    "unified.set.same": "Đã bật",
     "unified.consent.read": "Cho phép các lượt đọc này. Chúng có thể dùng hạn mức API.",
     "unified.consent.once": "Chỉ phiên này",
     "unified.consent.remember": "Ghi nhớ đến khi phê duyệt cài đặt hết hạn",
@@ -3952,6 +4134,13 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.set.views": "包含工作區配置及掃描草稿（品種與門檻）",
+    "unified.set.restoreViews": "匯入配置並取代對應的掃描草稿",
+    "unified.set.title": "外掛組合",
+    "unified.set.help": "可同時選擇最多 16 個 .cspkg 檔案和一份可選的 JSON 鎖定檔。還原時請補齊缺少的套件，授權需另行確認。",
+    "unified.set.save": "儲存版本鎖定檔",
+    "unified.set.excluded": "未匯出",
+    "unified.set.same": "已啟用",
     "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
     "unified.consent.once": "僅本次啟用",
     "unified.consent.remember": "記住至本次安裝授權到期",
@@ -4104,6 +4293,13 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.set.views": "包含工作區配置及掃描草稿（品種與門檻）",
+    "unified.set.restoreViews": "匯入配置並取代對應的掃描草稿",
+    "unified.set.title": "外掛組合",
+    "unified.set.help": "可同時選擇最多 16 個 .cspkg 檔案和一份可選的 JSON 鎖定檔。還原時請補齊缺少的套件，授權需另行確認。",
+    "unified.set.save": "儲存版本鎖定檔",
+    "unified.set.excluded": "未匯出",
+    "unified.set.same": "已啟用",
     "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
     "unified.consent.once": "僅本次啟用",
     "unified.consent.remember": "記住至本次安裝授權到期",
@@ -4256,6 +4452,13 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.set.views": "包含工作區配置及掃描草稿（品種與門檻）",
+    "unified.set.restoreViews": "匯入配置並取代對應的掃描草稿",
+    "unified.set.title": "外掛組合",
+    "unified.set.help": "可同時選擇最多 16 個 .cspkg 檔案和一份可選的 JSON 鎖定檔。還原時請補齊缺少的套件，授權需另行確認。",
+    "unified.set.save": "儲存版本鎖定檔",
+    "unified.set.excluded": "未匯出",
+    "unified.set.same": "已啟用",
     "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
     "unified.consent.once": "僅本次啟用",
     "unified.consent.remember": "記住至本次安裝授權到期",
@@ -4408,6 +4611,13 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.set.views": "包含工作區配置及掃描草稿（品種與門檻）",
+    "unified.set.restoreViews": "匯入配置並取代對應的掃描草稿",
+    "unified.set.title": "外掛組合",
+    "unified.set.help": "可同時選擇最多 16 個 .cspkg 檔案和一份可選的 JSON 鎖定檔。還原時請補齊缺少的套件，授權需另行確認。",
+    "unified.set.save": "儲存版本鎖定檔",
+    "unified.set.excluded": "未匯出",
+    "unified.set.same": "已啟用",
     "unified.consent.read": "允許這些讀取操作，可能消耗 API 額度。",
     "unified.consent.once": "僅本次啟用",
     "unified.consent.remember": "記住至本次安裝授權到期",
