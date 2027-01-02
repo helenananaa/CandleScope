@@ -26,7 +26,7 @@ SOURCE = "research-source"
 def test_workspace_contract(case):
     manifest = json.loads((EXAMPLES / BOARD / "manifest.json").read_bytes())
     assert Manifest.from_wire(manifest).id == "example." + BOARD
-    summary, pulse, compare, button = manifest["contributions"][-1]["configuration"]["widgets"]
+    summary, button, compare, pulse = manifest["contributions"][-1]["configuration"]["widgets"]
     surface = compare["surface"]
     if case == "missing":
         del manifest["requires"]["isolated-views"]

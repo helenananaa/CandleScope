@@ -95,6 +95,12 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
       await until(() => !!find(choice)?.textContent?.includes("ETHUSDT"), "Missing sorted result");
       if (market.length || stats.commands || find(ranking + " table")?.textContent?.includes("sample"))
         throw Error("Page executed a command or received a hidden field");
+      const expand = find("[data-workspace-expand]")!;
+      expand.click();
+      await until(() => !!find("[data-workspace-wide]"), "Cannot expand workspace");
+      expand.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await until(() => !find("[data-workspace-wide]"), "Cannot leave expanded mode");
+      if (find(ranking + " iframe") !== frame) throw Error("Resizing replaced the authorized page");
       const firstMs = Math.round(performance.now() - start);
       find(choice)!.click();
       await until(() => market.join() === "ETHUSDT", "Host did not confirm the pinned market");

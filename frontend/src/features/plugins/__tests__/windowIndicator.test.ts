@@ -6,7 +6,7 @@ import { marketSignals, parseExtensions, type FieldInput, type IndicatorEntry } 
 import { candleWindows, evaluateWindow, validWindow, type CandleInput } from "../windowIndicator.js";
 import { alignObservations } from "../../indicators/extensionIndicators.js";
 
-const input: CandleInput = { type: "candles", field: "close", window: { version: 1, operation: "mean", length: 3 } };
+const input = { type: "candles", field: "close", window: { version: 1, operation: "mean", length: 3 } } satisfies CandleInput;
 const market = { exchange: "local", marketType: "spot", symbol: "BTCUSDT" };
 const plot: IndicatorEntry = {
   kind: "indicator/1", id: "average", pluginId: "example.rolling-channel", instanceId: "a".repeat(32),

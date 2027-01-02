@@ -274,18 +274,14 @@
             ]
           },
           {
-            "id": "pulse",
-            "title": "Score history",
-            "method": "use-pulse",
-            "view": "surface",
+            "id": "anchor",
+            "title": "Save reference",
+            "method": "use-anchor",
+            "view": "button",
             "columns": [
-              "index",
-              "score"
-            ],
-            "surface": {
-              "entryId": "spark",
-              "height": 208
-            }
+              "asset",
+              "anchor"
+            ]
           },
           {
             "id": "compare",
@@ -323,14 +319,18 @@
             }
           },
           {
-            "id": "anchor",
-            "title": "Save reference",
-            "method": "use-anchor",
-            "view": "button",
+            "id": "pulse",
+            "title": "Score history",
+            "method": "use-pulse",
+            "view": "surface",
             "columns": [
-              "asset",
-              "anchor"
-            ]
+              "index",
+              "score"
+            ],
+            "surface": {
+              "entryId": "spark",
+              "height": 208
+            }
           }
         ]
       }

@@ -7,6 +7,7 @@
  * Pass --practice to check P8 in an isolated exercise ledger, including native confirmation.
  * Pass --extensions --upgrade-from EXE for P14 across a previous and current build.
  * Pass --installed-extensions for installed-profile restart coverage (no upgrade claim).
+ * Pass --research for the cross-market isolated ranking and canvas examples.
  * Pass --composition for a signed set and persistent opt-in read approvals.
  * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
 import assert from "node:assert/strict";
@@ -37,6 +38,7 @@ const source = path.join(output, "author");
 const historyMode = process.argv.includes("--release-history");
 const id = historyMode ? "independent.public-releases" : "independent.close-average";
 const publisher = "independent.studies";
+const researchMode = process.argv.includes("--research");
 const compositionMode = process.argv.includes("--composition");
 const presentationMode = process.argv.includes("--presentations");
 const scanMode = process.argv.includes("--scanners");
@@ -46,8 +48,8 @@ const extensionsMode = process.argv.includes("--extensions") || installedMode;
 assert.ok(!(installedMode && (process.argv.includes("--extensions") || process.argv.includes("--upgrade-from"))));
 const previous = installedMode ? executable : extensionsMode ? arg("--upgrade-from") : null;
 const distribution = process.argv.includes("--service-market") ? arg("--service-market") : null;
-assert.ok([historyMode, compositionMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
-const testAuthors = compositionMode || presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
+assert.ok([historyMode, researchMode, compositionMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
+const testAuthors = researchMode || compositionMode || presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -486,7 +488,13 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 // The fresh directory belongs only to this test. Never adopt an existing profile.
 await mkdir(output);
 try {
-  if (compositionMode) {
+  if (researchMode) {
+    const { exerciseResearch } = await import("./desktop-research.mjs");
+    await exerciseResearch({
+      output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
+      launch: async () => { await launch(); return { page, center }; },
+    });
+  } else if (compositionMode) {
     const { exerciseComposition } = await import("./desktop-composition.mjs");
     await exerciseComposition({
       output, report, testAuthors, running, installed, cli, generate, close, step, pass, registry, receipts,
@@ -530,7 +538,7 @@ try {
   else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, compositionMode ? 5 : extensionsMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
+  assert.equal(receipts.size, compositionMode ? 5 : extensionsMode || researchMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path
@@ -549,7 +557,7 @@ for token in argv[2:]:
 } catch (error) {
   report.result = "failed";
   report.error = String(error).slice(0, 1200);
-  if (extensionsMode) console.error(error);
+  if (extensionsMode || researchMode) console.error(error);
   await page?.screenshot({ path: path.join(output, "failure.png"), timeout: 5000 }).catch(() => {});
   process.exitCode = 1;
 } finally {

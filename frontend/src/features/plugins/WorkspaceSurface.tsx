@@ -129,8 +129,10 @@ function Session({ item, view, widget, inputs, stop, onMarket }: Props & {
     }
   }
   return <div className="ext-surface" data-surface-session="" data-surface-revision={data?.revision ?? 0}>
-    <div className="ext-method-filters">
-      <Button size="sm" data-surface-stop="" onClick={() => stop()}>{t("unified.method.stop")}</Button>
+    <div className="ext-surface-controls">
+      <Button size="sm" data-surface-stop="" onClick={() => stop()}>
+        {t(widget.link.request.mode === "subscription" ? "unified.method.stop" : "common.close")}
+      </Button>
       <small role="status">{loaded && data ? data.rows.length + " · #" + data.revision : t("indicator.loading")}</small>
     </div>
     <OpaquePluginFrame title={widget.title} frameRef={frame} height={height}

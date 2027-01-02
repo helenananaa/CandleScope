@@ -54,12 +54,29 @@ export function PresentationPanel({ view, close, children, focus = null }: {
   // when the user is returning to the same event after scrolling away.
   const [fold, setFold] = useState<{ focus: EventFocus } | null>(null);
   const folded = fold?.focus === focus;
-  return <section className="ext-panel" aria-label={view.title} data-ext-panel={view.pluginId + ":" + view.id}>
+  const [wide, setWide] = useState(false);
+  const expanded = !folded && wide && view.view === "workspace";
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (expanded) panel.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [expanded]);
+  return <section className="ext-panel" aria-label={view.title} data-ext-panel={view.pluginId + ":" + view.id}
+    ref={panel} data-workspace-wide={expanded || undefined}
+    onKeyDown={e => {
+      if (expanded && e.key === "Escape" && !e.defaultPrevented) {
+        e.stopPropagation();
+        setWide(false);
+      }
+    }}>
     <header>
       <IconButton label={t(folded ? "pane.expand" : "rail.collapse") + " · " + view.title} size="sm"
         icon={<Icon name={folded ? "chevron-right" : "chevron-down"} size={15} />}
         aria-expanded={!folded} onClick={() => setFold(folded ? null : { focus })} />
       <div><strong><bdi>{view.title}</bdi></strong><small dir="ltr">{view.pluginId}</small></div>
+      {view.view === "workspace" && !folded &&
+        <IconButton size="sm" label={t(expanded ? "pane.exitFullscreenAria" : "pane.fullscreenAria", { title: view.title })}
+          data-workspace-expand="" aria-pressed={expanded} onClick={() => setWide(!wide)}
+          icon={<Icon name={expanded ? "minimize" : "maximize"} size={15} />} />}
       <IconButton size="sm" label={t("common.close") + " · " + view.title}
         icon={<Icon name="close" size={15} />} onClick={close} />
     </header>

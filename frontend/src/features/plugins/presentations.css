@@ -225,7 +225,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.ext-surface .plugin-sandbox-frame { width: 100%; min-width: 0; border: 0; border-radius: var(--radius-md); }
+.ext-surface .plugin-sandbox-frame { width: 100%; min-width: 0; min-height: 120px; color-scheme: inherit; border: 0; border-radius: var(--radius-md); }
 .ext-surface-choice {
   display: flex;
   flex-wrap: wrap;
@@ -236,3 +236,45 @@
   font-variant-numeric: tabular-nums;
 }
 .ext-surface summary { cursor: pointer; color: var(--text-muted); }
+
+.ext-surface-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.ext-panel > header:has([data-workspace-expand]) {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+.ext-panel-dock:has(> [data-workspace-wide]) {
+  top: var(--space-2);
+  inset-inline: var(--space-2);
+  margin-inline: auto;
+  max-height: calc(100% - 2 * var(--space-2));
+  width: min(960px, calc(100% - 2 * var(--space-2)));
+}
+.ext-panel[data-workspace-wide] { container-type: inline-size; }
+.ext-panel[data-workspace-wide] > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-overlay);
+  border-radius: var(--radius-md);
+}
+@container (min-width: 580px) {
+  .ext-panel[data-workspace-wide] .ext-method-desk {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+    align-items: start;
+  }
+  .ext-panel[data-workspace-wide] .ext-method-desk > .ext-method-filters {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  .ext-panel[data-workspace-wide] .ext-method-filters > :not(:last-child) { max-width: 192px; }
+  .ext-panel[data-workspace-wide] .ext-method-widget {
+    padding: var(--space-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+}
