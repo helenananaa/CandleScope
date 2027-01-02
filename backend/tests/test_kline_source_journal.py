@@ -147,6 +147,98 @@ def rc35_record(value, watermark=None):
 RC35_SETTLED = RC35_CLOSE + BINANCE_REST_SETTLE_MS + 1
 
 
+def test_history_connections_reuse_only_idle_committed_handles(database, monkeypatch, tmp_path):
+    import sqlite3
+
+    with klines_repo.history_batch_connections():
+        with klines_repo.history_connection() as first:
+            first.execute("CREATE TABLE scratch (value INTEGER)")
+            first.execute("INSERT INTO scratch VALUES (1)")
+            with klines_repo.history_connection() as sibling:
+                assert first is not sibling
+                assert sibling.execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 0
+        with pytest.raises(RuntimeError, match="abort"), klines_repo.history_connection() as reused:
+            assert reused is first and not reused.in_transaction
+            reused.execute("INSERT INTO scratch VALUES (2)")
+            raise RuntimeError("abort")
+        with pytest.raises(sqlite3.ProgrammingError):
+            first.execute("SELECT 1")
+        with klines_repo.history_connection() as other:
+            assert other.execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 1
+        monkeypatch.setattr(klines_repo, "KLINES_DB_PATH", tmp_path / "other.sqlite")
+        with klines_repo.history_connection() as fresh:
+            assert fresh.execute("SELECT 1 FROM sqlite_master WHERE name='scratch'").fetchone() is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        other.execute("SELECT 1")
+
+
+def test_history_batch_exit_leaves_a_busy_worker_in_charge_of_its_own_close(database):
+    import sqlite3
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+
+    busy, resume = threading.Event(), threading.Event()
+
+    def worker():
+        with klines_repo.history_connection() as conn:
+            busy.set()
+            assert resume.wait(10)
+            assert conn.execute("SELECT 1").fetchone()[0] == 1
+        return conn
+
+    with ThreadPoolExecutor(1) as executor:
+        try:
+            with klines_repo.history_batch_connections():
+                done = executor.submit(copy_context().run, worker)
+                assert busy.wait(10)
+        finally:
+            resume.set()
+        with pytest.raises(sqlite3.ProgrammingError):
+            done.result(timeout=10).execute("SELECT 1")
+
+
+def _history_minute(offset):
+    row = list(RC35_WS_CLOSE)
+    row[0] += offset * 60_000
+    row[6] += offset * 60_000
+    value = rc35_rest(row, server_time=RC35_SETTLED + 180_000)
+    value.data["source_candle"]["_source_delivery_owner"] = "history"
+    return value
+
+
+def test_empty_history_batch_then_overlap_and_duplicate_preserve_receipts(database, monkeypatch):
+    lookups = []
+    head = kline_sources._head
+
+    def lookup(conn, key, opened):
+        lookups.append(opened)
+        return head(conn, key, opened)
+
+    monkeypatch.setattr(kline_sources, "_head", lookup)
+    a, b, c = map(_history_minute, range(3))
+    before = kline_sources.rest_watermark()
+    first = kline_sources.record_batch([a, b], RC35, before)
+    assert not lookups
+    assert [r["status"] for r in first] == ["selected", "selected"]
+    second = kline_sources.record_batch([b, c], RC35, before)
+    assert second[0] == first[1]
+    assert lookups == [RC35_OPEN + 60_000, RC35_OPEN + 120_000]
+    d = _history_minute(3)
+    duplicate = kline_sources.record_batch([d, d], RC35, before)
+    assert duplicate[0] == duplicate[1]
+    assert len(kline_sources.observations(RC35, RC35_OPEN + 180_000)) == 1
+
+
+def test_history_batch_preserves_a_newer_websocket_close(database):
+    before = kline_sources.rest_watermark()
+    winner = rc35_record(rc35_ws(RC35_REST_LAGGING))
+    first, second = kline_sources.record_batch([_history_minute(0), _history_minute(1)], RC35, before)
+    assert first["status"] == "stale" and second["status"] == "selected"
+    assert kline_sources.latest(RC35, RC35_OPEN)["revision"] == winner["ref"]["revision"]
+
+
+
 @pytest.mark.parametrize("ws_closed", [True, False])
 @pytest.mark.parametrize("server_time", [RC35_CLOSE + 2_242, RC35_CLOSE + 20_000])
 def test_lagging_rest_snapshot_cannot_replace_a_newer_ws_candle(database, ws_closed, server_time):

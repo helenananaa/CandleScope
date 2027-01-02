@@ -23,6 +23,18 @@ async def _binance_snapshot_time(exchange, req: TransportRequest, *, futures: bo
     reading that bucket as pending until some other request refreshed it.
     The cache has at most two entries and dies with the pooled exchange client.
     """
+    if futures and req.history_projection:
+        # A new pooled client can receive several cold pages together. Only
+        # the first needs /time if its observation also settles the others.
+        lock = getattr(exchange, "_candlescope_history_time_lock", None)
+        if lock is None:
+            lock = exchange._candlescope_history_time_lock = asyncio.Lock()
+        async with lock:
+            return await _observe_binance_time(exchange, req, futures=True)
+    return await _observe_binance_time(exchange, req, futures=futures)
+
+
+async def _observe_binance_time(exchange, req, *, futures):
     from app.data_engine.interval_policy import parse_interval_spec
     from .fork_kline import rest_candle_settled
 
@@ -108,6 +120,11 @@ async def _fetch_binance_raw(
                     request_limit=limit,
                     headers=exchange.last_response_headers,
                 )
+                if req.staged_page is not None:
+                    # A future scheduler turn may use these exact raw messages.
+                    # Do not select a source or issue a receipt speculatively.
+                    req.staged_page.watermark = watermark
+                    return messages
                 await prepare_source_messages(
                     messages, descriptor, watermark=watermark,
                     history_projection=req.history_projection,

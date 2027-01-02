@@ -23,18 +23,21 @@ from app.data_engine.history.calendar import (
 )
 from app.data_engine.history.models import BoundaryReason
 from app.data_engine.interval_policy import (
+    IntervalAlignment,
     IntervalSpec,
     is_monthly_interval,
     parse_interval_ms,
     parse_interval_spec,
 )
-from app.data_engine.interval_resolution import IntervalPurpose, IntervalResolver
-from app.data_engine.interval_work_plan import IntervalWorkPlan, resolve_interval_work_plan
+from app.data_engine.interval_resolution import IntervalPurpose, IntervalResolutionError, IntervalResolver
+from app.data_engine.interval_work_plan import IntervalWorkPlan, build_interval_work_plan
 from app.data_engine.kline_quality import repair_requires_trusted_finality, reuses_bybit_gap_inputs
+from app.data_engine.series_identity import identity_from_metadata
 from app.exchanges.public_admission import (
     PublicDemand, TrafficClass, get_public_admission, public_demand,
 )
 from app.exchanges.rate_limits import RateLimitDeferred
+from .symbol_history.pieces import MAX_PIECE_BARS
 from .backfill_contracts import (
     RepairOutcome,
     RepairRequest,
@@ -124,6 +127,7 @@ class _FetchChunk:
     defer_count: int = 0
     public_demand: PublicDemand | None = None
     dispatch_bypasses: int = 0
+    read_ahead: Any = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +181,7 @@ class _RequestState:
     cancel_reason: str | None = None
     progress_revision: int = 0
     last_dispatch_sequence: int = 0
+    last_reread_turn: int = 0
 
     @property
     def total(self) -> int:
@@ -267,6 +272,7 @@ class BackfillScheduler:
         finalize: Callable[[RepairRequest, RepairOutcome], Awaitable[None]],
         on_queued: Callable[[RepairRequest], None],
         on_progress: Callable[[RepairRequest, dict[str, Any]], None] | None = None,
+        on_verified_page: Callable[[RepairRequest], None] | None = None,
         max_concurrency: int = 4,
         chunk_bars: int = 1000,
         calendars: CalendarRegistry | None = None,
@@ -277,6 +283,7 @@ class BackfillScheduler:
         self._finalize = finalize
         self._on_queued = on_queued
         self._on_progress = on_progress
+        self._on_verified_page = on_verified_page
         self._max_concurrency = max(1, max_concurrency)
         self._chunk_bars = max(1, chunk_bars)
         self._interval_resolver = IntervalResolver()
@@ -340,7 +347,7 @@ class BackfillScheduler:
             and not active_state.cancel_requested
             and self._can_coalesce(active_state.request, request)
             and self._can_accept_persistent_interest(active_state, request)
-            and self._covers(active_state.request, request)
+            and self._covers_remaining(active_state, request)
             and not self._requires_stronger_finality(
                 active_state.request,
                 request,
@@ -358,9 +365,10 @@ class BackfillScheduler:
             state = self._requests.get(request_id)
             if state is None or state.stale:
                 continue
-            if self._can_accept_persistent_interest(state, request) and self._can_coalesce(state.request, request) and self._covers(
-                state.request,
-                request,
+            if (
+                self._can_accept_persistent_interest(state, request)
+                and self._can_coalesce(state.request, request)
+                and self._covers_remaining(state, request)
             ):
                 stronger_finality = self._requires_stronger_finality(
                     state.request,
@@ -521,7 +529,12 @@ class BackfillScheduler:
         pending = {key for key in state.chunk_ids if key in self._chunks and key not in self._tasks}
         self._ready = [entry for entry in self._ready if entry[3] not in pending]
         heapq.heapify(self._ready)
-        chunk_ids = reversed(state.chunk_ids) if promoted and self._newest_first(state.request) else state.chunk_ids
+        chunk_ids = state.chunk_ids
+        if promoted and self._newest_first(state.request):
+            # _split_request already reversed a tail or seed, whereas a
+            # background audit may still be chronological. Promote by open.
+            chunk_ids = sorted((key for key in chunk_ids if key in self._chunks),
+                               key=lambda key: self._chunks[key].request.start_ms, reverse=True)
         for chunk_id in chunk_ids:
             chunk = self._chunks.get(chunk_id)
             if chunk is None:
@@ -629,6 +642,18 @@ class BackfillScheduler:
                 chunk.request.metadata["derived_repair_targets"] = [
                     dict(target) for target in targets
                 ]
+
+    def update_piece_priority(self, request_id: str, owner_id: str, reason: str, priority: int) -> None:
+        """Rerank only the planner lease, preserving other consumers and cooldowns."""
+        state = self._requests.get(request_id)
+        if state is None or state.stale or state.cancel_requested:
+            return
+        lease = state.demand_leases.get(owner_id)
+        if lease is None or lease.scheduling is None:
+            return
+        state.demand_leases[owner_id] = replace(
+            lease, scheduling=replace(lease.scheduling, reason=reason, priority=priority))
+        self._restore_remaining_interest(state)
 
     def acquire_demand(
         self,
@@ -851,10 +876,15 @@ class BackfillScheduler:
     async def shutdown(self) -> None:
         self._shutdown = True
         self._cancel_drain_timer()
+        # A just-dispatched owner can be cancelled before _run_chunk starts.
+        # Its done callback requests cancellation, but shutdown must drain it.
+        unclaimed = [chunk.read_ahead for chunk in self._chunks.values() if chunk.read_ahead is not None]
         for task in list(self._tasks.values()):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        for read in unclaimed:
+            await read.close()
 
         for state in list(self._requests.values()):
             if state.future.done():
@@ -1172,20 +1202,42 @@ class BackfillScheduler:
         source_row_budget: int | None = None,
     ) -> IntervalWorkPlan:
         budget = self._chunk_bars if source_row_budget is None else source_row_budget
+        local_budget = budget
         page_size = request.metadata.get("history_page_size")
-        if isinstance(page_size, int) and not isinstance(page_size, bool) and page_size > 0:
+        if request.metadata.get("symbol_history_served") == "derive":
+            # The source piece has already committed. Group its local folds
+            # instead of paying one ledger/verification cycle per candle when
+            # a venue's REST page is small. Physical fetches still use the
+            # provider's own paging and admission if inputs changed meanwhile.
+            if source_row_budget is None:
+                budget = min(MAX_PIECE_BARS, self._chunk_bars * 4)
+        elif isinstance(page_size, int) and not isinstance(page_size, bool) and page_size > 0:
             budget = min(budget, page_size)
         try:
-            plan = resolve_interval_work_plan(
-                self._interval_resolver,
+            route = self._interval_resolver.resolve(
                 exchange=request.exchange,
                 market_type=request.market_type,
                 interval=request.interval,
-                requested_target_bars=max(1, int(requested_target_bars)),
-                source_row_budget=budget,
-                source_padding_bars=3,
                 purpose=IntervalPurpose.HISTORY,
             )
+            requested = max(1, int(requested_target_bars))
+            plan = build_interval_work_plan(route, requested, budget)
+            if (budget < local_budget and plan.derived and plan.base_interval == "1m"
+                    and request.exchange == "okx" and request.market_type in {"spot", "futures"}
+                    and request.metadata.get("history_calendar_id") == "crypto.24x7.utc"
+                    and request.metadata.get("bounded_history_batch_contract") is None
+                    and request.metadata.get("required_history_composition") is None
+                    and ((identity := identity_from_metadata(request.exchange, request.metadata)) is None
+                         or identity.is_legacy_default_for(request.exchange))
+                    and self._is_interactive(request)
+                    and route.spec.alignment is IntervalAlignment.FIXED_EPOCH and not route.spec.phase_ms
+                    and request.start_ms % route.spec.nominal_ms == request.end_ms % route.spec.nominal_ms == 0):
+                # An aligned custom gap fetches exactly N full target buckets.
+                # The three lookaround buckets are local reconstruction work.
+                # Keep both bounds: N * factor <= provider page, and the
+                # padded total <= scheduler budget (89m fits 3 per OKX page).
+                padded = min(local_budget, budget + plan.source_padding_bars * plan.source_factor)
+                plan = build_interval_work_plan(route, requested, padded)
             if plan.effective_target_bars > 0:
                 return plan
             # One derived candle can legitimately exceed the ordinary source
@@ -1193,16 +1245,7 @@ class BackfillScheduler:
             # Admit exactly one target with an explicit, finite source budget
             # instead of falling back to the old unbounded target chunk.
             minimum_budget = max(1, (plan.source_padding_bars + 1) * plan.source_factor)
-            return resolve_interval_work_plan(
-                self._interval_resolver,
-                exchange=request.exchange,
-                market_type=request.market_type,
-                interval=request.interval,
-                requested_target_bars=1,
-                source_row_budget=minimum_budget,
-                source_padding_bars=plan.source_padding_bars,
-                purpose=IntervalPurpose.HISTORY,
-            )
+            return build_interval_work_plan(route, 1, minimum_budget, plan.source_padding_bars)
         except Exception:
             logger.debug(
                 "Source-aware chunk planning fell back to native sizing for %s@%s",
@@ -1266,6 +1309,8 @@ class BackfillScheduler:
             for part in str(request.reason or "").split("+")
             if part.strip()
         }
+        if "ledger_recovery" in reasons and request.metadata.get("required_history_composition"):
+            return True
         return bool(reasons & {
             "initial_history",
             "active_history_hydration",
@@ -1315,8 +1360,38 @@ class BackfillScheduler:
             item = min(self._ready, key=lambda row: (row[0], turn(row), row[1], row[2]))
             if item != self._ready[0]:
                 self.fairness_rotations += 1
+            item = self._prefer_discarded_candle(item)
         self._ready.remove(item)
         heapq.heapify(self._ready)
+        return item
+
+    def _prefer_discarded_candle(self, item: tuple[int, int, int, str]) -> tuple[int, int, int, str]:
+        """Spend at most one page turn per completed chunk on a newer hole.
+
+        The page has already won its turn. Leave aged work alone, and run
+        the reread through all of the ordinary eligibility and quota checks.
+        """
+        chunk = self._chunks.get(item[3])
+        if chunk is None or not chunk.request.metadata.get("required_history_composition"):
+            return item
+        page = self._requests.get(chunk.parent_id)
+        series = self._series.get(chunk.request.series_key)
+        if (page is None or page.completed <= page.last_reread_turn or not self._is_interactive(chunk.request)
+                or series is None or series.active or len(series.pending) < 2):
+            return item
+        for key in series.pending:
+            other = self._requests.get(key)
+            if other is None or other.total != 1 or other.stale or other.cancel_requested:
+                continue
+            new = other.request
+            if (new.start_ms <= chunk.request.end_ms or new.start_ms != new.end_ms
+                    or not new.metadata.get("query_reason") or not self._is_interactive(new)
+                    or not self._can_coalesce(page.request, new) or not self._covers(page.request, new)):
+                continue
+            for ready in self._ready:
+                if ready[3] == other.chunk_ids[0]:
+                    page.last_reread_turn = page.completed
+                    return ready
         return item
 
     @staticmethod
@@ -1349,19 +1424,31 @@ class BackfillScheduler:
         get_public_admission().refresh()
         if self._shutdown:
             return
+        if len(self._tasks) >= self._max_concurrency and not self._has_foreground_reserve():
+            return
         skipped: list[tuple[int, int, int, str]] = []
         next_delay: float | None = None
         # Read once per pass: a gap audit can queue thousands of chunks, and
         # this pass changes no deferred chunk it would find.
         retrying_series = self._series_with_foreground_retry()
         try:
-            # The extra candidate slot exists only for the deliberately
-            # single-lane configuration. It is admitted below solely for one
-            # interactive request while maintenance occupies that lane.
-            candidate_capacity = self._max_concurrency + (
-                1 if self._max_concurrency == 1 else 0
-            )
-            while len(self._tasks) < candidate_capacity and self._ready:
+            # Take one eligibility snapshot. Repeatedly ranking and popping
+            # every deferred candle is quadratic and can let a probe expire
+            # halfway through the pass, starting an older candle first.
+            now = time.monotonic()
+            runnable = []
+            for item in self._ready:
+                chunk = self._chunks.get(item[3])
+                if chunk is not None and chunk.eligible_at_monotonic > now:
+                    skipped.append(item)
+                    delay = chunk.eligible_at_monotonic - now
+                    next_delay = delay if next_delay is None else min(next_delay, delay)
+                else:
+                    runnable.append(item)
+            if skipped:
+                self._ready = runnable
+                heapq.heapify(self._ready)
+            while self._ready and (len(self._tasks) < self._max_concurrency or self._has_foreground_reserve()):
                 item = self._pop_ready()
                 chunk = self._chunks.get(item[3])
                 if chunk is None:
@@ -1378,11 +1465,6 @@ class BackfillScheduler:
                     skipped.append(item)
                     continue
                 now_monotonic = time.monotonic()
-                if chunk.eligible_at_monotonic > now_monotonic:
-                    delay = chunk.eligible_at_monotonic - now_monotonic
-                    next_delay = delay if next_delay is None else min(next_delay, delay)
-                    skipped.append(item)
-                    continue
                 series = self._series.setdefault(chunk.request.series_key, _SeriesState())
                 # Leave overlapping Bybit component work in the queue. When
                 # it runs it can read the canonical inputs the first job wrote.
@@ -1521,18 +1603,16 @@ class BackfillScheduler:
             and reasons.issubset(_MAINTENANCE_BACKFILL_REASONS)
         )
 
-    def _can_use_foreground_reserve(self, request: RepairRequest) -> bool:
-        """Admit one visible request beside one single-lane maintenance task."""
-
-        if (
-            self._max_concurrency != 1
-            or len(self._tasks) != 1
-            or not self._is_interactive(request)
-        ):
+    def _has_foreground_reserve(self) -> bool:
+        """Only a single-lane maintenance job leaves one interactive slot."""
+        if self._max_concurrency != 1 or len(self._tasks) != 1:
             return False
         active_chunk_id = next(iter(self._tasks), None)
         active_chunk = self._chunks.get(active_chunk_id or "")
         return active_chunk is not None and self._is_maintenance(active_chunk.request)
+
+    def _can_use_foreground_reserve(self, request: RepairRequest) -> bool:
+        return self._is_interactive(request) and self._has_foreground_reserve()
 
     def _can_protect_deferred_quota(self, request: RepairRequest) -> bool:
         # The business owner already chose the running jobs. A queued chunk
@@ -1560,6 +1640,10 @@ class BackfillScheduler:
         demand_scope = str(metadata.get("demand_scope") or "").strip()
         if demand_scope:
             return demand_scope
+        # Separate recovered composition work from the incompatible broad
+        # audit of the same symbol. Both retain ordinary recovery priority.
+        if request.requester == "ledger_reconcile" and metadata.get("required_history_composition"):
+            return f"ledger_reconcile:composed:{':'.join(request.series_key)}"
         return f"{request.requester}:{':'.join(request.series_key)}"
 
     @classmethod
@@ -1649,6 +1733,34 @@ class BackfillScheduler:
 
         return self._has_foreground_work()
 
+    def composed_input_ranges(self) -> dict[tuple, list[tuple[int, int]]]:
+        """Snapshot half-open inputs of active, explicitly composed chart reads.
+
+        A sparse edge on a minute grid and a contiguous hourly interior
+        describe one target. The unrequested minutes in between are not an
+        invitation to backfill years of data during that read.
+        """
+        ranges: dict[tuple, list[tuple[int, int]]] = {}
+        for state in self._requests.values():
+            request = state.request
+            contract = request.metadata.get("required_history_composition")
+            if (not contract or state.stale or state.failed is not None or state.cancel_requested
+                    or not self._is_interactive(request) or len(request.series_key) != 4):
+                continue
+            try:
+                declaration = self._interval_resolver.history_composition_routes(
+                    exchange=request.exchange, market_type=request.market_type, interval=request.interval)
+            except IntervalResolutionError:
+                continue
+            if declaration is None or declaration[0].contract_id != contract:
+                continue
+            width = parse_interval_ms(request.interval)
+            windows = [(start, end + width) for start, end in self._planned_ranges(request)]
+            for route in declaration[1]:
+                key = (*request.series_key[:3], route.canonical_interval)
+                ranges.setdefault(key, []).extend(windows)
+        return ranges
+
     def has_backfill_work(self) -> bool:
         """Return whether any runnable/deferred/running repair owns resources.
 
@@ -1712,7 +1824,108 @@ class BackfillScheduler:
             return None
         return max(0, int((self._next_drain_at - loop.time()) * 1000))
 
+    def _competing_chart(self, chunk: _FetchChunk) -> bool:
+        """Apply the same chart priority to grouping and optional next-page reads."""
+        return any(
+            peer.parent_id != chunk.parent_id
+            and peer.request.priority <= chunk.request.priority
+            and self._is_interactive(peer.request)
+            and (owner := self._requests.get(peer.parent_id)) is not None
+            and not owner.stale and not owner.cancel_requested and owner.failed is None
+            for peer in self._chunks.values()
+        )
+
+    def _cold_group(self, chunk: _FetchChunk) -> RepairRequest | None:
+        """Offer adjacent, untouched candles from the same cold viewport.
+
+        Keep the first candle independent. A fixed mixed cover has no
+        lookaround, so its reserved three padding buckets can instead join
+        contiguous older work. Only actual committed ranges retire the
+        original single-candle chunks.
+        """
+        request = chunk.request
+        metadata = request.metadata
+        if (not metadata.get("required_history_composition") or chunk.defer_count
+                or metadata.get("resume_cold_cover")
+                or request.start_ms != request.end_ms or metadata.get("query_reason") != "query_empty"
+                or metadata.get("history_calendar_id") != "crypto.24x7.utc"
+                or "initial_history" not in self._reasons(request)):
+            return None
+        state = self._requests[chunk.parent_id]
+        plan = metadata["interval_work_plan"]
+        if not state.completed or plan["source_factor"] <= MAX_PIECE_BARS:
+            return None
+        width = parse_interval_ms(request.interval)
+        if not width or request.start_ms % width:
+            return None
+        # A short page is latency-sensitive throughout. Count the original
+        # demand, since covered siblings leave the scheduler as we progress.
+        padding = plan["source_padding_bars"]
+        group_size = min(4, 1 + padding)
+        if state.request.end_ms - state.request.start_ms < 2 * group_size * width:
+            return None
+        # Dispatch fairness rotates per chunk, not per HTTP page. A group
+        # can occupy nine REST turns. Keep rotations short while another
+        # visible page of equal or higher priority still needs the lane.
+        # A warm tail can share just one chunk with the visible page.
+        # Its parent retains that rank after the visible chunk has finished.
+        if self._competing_chart(chunk):
+            return None
+        start = request.start_ms
+        now = time.monotonic()
+        for offset in range(1, group_size):
+            older = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
+            # A startup probe briefly holds untouched siblings. An expired
+            # hold is not an actual attempt or a pending provider cooldown.
+            if (older is None or older.defer_count or older.request.metadata.get("resume_cold_cover")
+                    or older.eligible_at_monotonic > now
+                    or older.request.priority != request.priority or older.request.reason != request.reason
+                    or older.request.start_ms != start - width or older.request.end_ms != start - width):
+                break
+            start -= width
+        if start == request.start_ms:
+            return None
+        count = (request.end_ms - start) // width + 1
+        work = dict(plan, requested_target_bars=count, effective_target_bars=count,
+                    source_padding_bars=padding - count + 1)
+        return replace(request, start_ms=start, metadata={**metadata, "interval_work_plan": work})
+
+    def _lookahead_successor(self, chunk, first):
+        request = chunk.request
+        width = parse_interval_ms(request.interval)
+        if (not width or (request.start_ms - first) % width or request.start_ms < first
+                or request.metadata.get("interval_work_plan", {}).get("source_factor", 0) <= MAX_PIECE_BARS):
+            return None
+        offset = (request.start_ms - first) // width + 1
+        peer = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
+        if (peer is None or peer.request.end_ms != first - width
+                or peer.request.start_ms != peer.request.end_ms or peer.defer_count
+                or peer.request.metadata.get("resume_cold_cover")
+                or peer.request.priority != request.priority or peer.request.reason != request.reason):
+            return None
+
+        def live():
+            state = self._requests.get(chunk.parent_id)
+            return (state is not None and state.completed and not state.cancel_requested
+                    and not state.stale and state.failed is None and not self._shutdown
+                    and self._chunks.get(peer.chunk_id) is peer and len(self._tasks) == 1
+                    and peer.eligible_at_monotonic <= time.monotonic()
+                    and not self._competing_chart(peer))
+
+        return (peer, self._cold_group(peer), live) if live() else None
+
     async def _run_chunk(self, chunk: _FetchChunk) -> None:
+        from app.data_engine.backfill.lookahead import ColdTurn, current_turn
+        turn = None
+        request = chunk.request
+        if (self._max_concurrency == 1 and request.exchange == "binance" and request.market_type == "futures"
+                and request.metadata.get("required_history_composition")
+                and request.metadata.get("query_reason") == "query_empty"
+                and "initial_history" in self._reasons(request)):
+            turn = ColdTurn(chunk.read_ahead, lambda first: self._lookahead_successor(chunk, first))
+            chunk.read_ahead = None
+        token = current_turn.set(turn)
+        verified = False
         foreground_chunk = not self._is_background(chunk.request)
         if foreground_chunk:
             self._active_foreground_chunks.add(chunk.chunk_id)
@@ -1732,7 +1945,30 @@ class BackfillScheduler:
                     )
                 get_public_admission().forget(chunk.public_demand)
                 with public_demand(chunk.public_demand):
-                    outcome = await self._execute(chunk.request)
+                    proposal = self._cold_group(chunk)
+                    chunk.request._cold_group = proposal
+                    try:
+                        outcome = await self._execute(chunk.request)
+                    except RateLimitDeferred:
+                        # A group is a temporary copy. If native pages were
+                        # committed before deferral, each original candle must
+                        # resume its own grid instead of treating the partial
+                        # writes as unrelated warm history.
+                        if (proposal is not None and proposal.metadata.get("resume_cold_cover")
+                                and self._chunks.get(chunk.chunk_id) is chunk):
+                            count = proposal.metadata["interval_work_plan"]["effective_target_bars"]
+                            for offset in range(count):
+                                peer = self._chunks.get(f"{chunk.parent_id}:{chunk.sequence - offset}")
+                                if peer is not None:
+                                    peer.request.metadata["resume_cold_cover"] = True
+                        raise
+                    finally:
+                        chunk.request._cold_group = None
+                    if (proposal is not None and outcome.verified_contiguous is True
+                            and outcome.request.start_ms == proposal.start_ms):
+                        # Verification, progress and the coverage receipt
+                        # describe the same admitted range.
+                        chunk.request = outcome.request
             except RepairRetryDeferred as exc:
                 chunk.request._retry_attempt = exc.attempt + 1
                 await self._defer_chunk(chunk, exc)
@@ -1760,7 +1996,9 @@ class BackfillScheduler:
                     error=str(exc),
                 )
             await self._finish_chunk(chunk, outcome)
+            verified = outcome.verified_contiguous is True and not outcome.retryable
         finally:
+            current_turn.reset(token)
             if foreground_chunk or not self._is_background(chunk.request):
                 self._last_foreground_activity_at = time.monotonic()
             self._active_foreground_chunks.discard(chunk.chunk_id)
@@ -1768,7 +2006,44 @@ class BackfillScheduler:
             self._tasks.pop(chunk.chunk_id, None)
             if chunk.public_demand is not None and not chunk.public_demand.alive():
                 get_public_admission().forget(chunk.public_demand)
-            self._drain()
+            try:
+                self._drain()
+            finally:
+                if turn is not None:
+                    peer = turn.peer
+                    owner = (self._tasks.get(peer.chunk_id) if verified and peer is not None
+                             and self._chunks.get(peer.chunk_id) is peer else None)
+                    await turn.finish(owner)
+
+    def _hold_older_history(self, chunk: _FetchChunk, until: float) -> None:
+        """Give a visible edge its short admission recheck before older work.
+
+        A mixed request has one chunk per candle. Shared source pieces have
+        separate request IDs. Both can otherwise occupy the same series lane
+        for seconds while the newest data waits for a brief metadata probe.
+        """
+        request = chunk.request
+        shared = request.metadata.get("symbol_history_piece")
+        composed = request.metadata.get("required_history_composition")
+        if not (shared or composed) or not self._is_interactive(request):
+            return
+        now = time.monotonic()
+        until = min(until, now + _PROBE_RECHECK_SECONDS)
+        retry = int(time.time() * 1000 + 1000 * (until - now))
+        series = request.series_key
+        for older in self._chunks.values():
+            if (older.defer_count or older.eligible_at_monotonic >= until
+                    or older.request.end_ms >= request.start_ms
+                    or older.request.priority < request.priority):
+                continue
+            if older.parent_id != chunk.parent_id and not (
+                shared and older.request.metadata.get("symbol_history_piece")
+                and older.request.series_key == series
+            ):
+                continue
+            older.eligible_at_monotonic = until
+            older.retry_at_ms = retry
+            older.defer_reason = "waiting_for_history_edge"
 
     async def _defer_chunk(
         self,
@@ -1814,13 +2089,11 @@ class BackfillScheduler:
             int(time.time() * 1000)
             + max(1, int((eligible_at - now_monotonic) * 1000))
         )
-        if (sys.platform == "emscripten" and isinstance(exc, RateLimitDeferred)
-                and exc.reason == "probe_in_flight"):
-            # The deferral names the probe's fail-safe lease (30 s), not when
-            # its response arrives. In a browser tab the first request of a
-            # start is the venue catalog, which takes seconds on a visitor's
-            # connection; a chart that asked meanwhile stayed empty until the
-            # lease ran out. Look again shortly instead.
+        if (isinstance(exc, RateLimitDeferred) and exc.reason == "probe_in_flight"
+                and (sys.platform == "emscripten" or self._is_interactive(chunk.request))):
+            # The catalog probe can finish well before its fail-safe lease (30 s).
+            # Visible charts recheck admission. Actual quota and server cooldown
+            # deferrals keep their full deadlines.
             eligible_at = min(eligible_at, now_monotonic + _PROBE_RECHECK_SECONDS)
             retry_at_ms = min(int(retry_at_ms), int(time.time() * 1000) + int(_PROBE_RECHECK_SECONDS * 1000))
         chunk.eligible_at_monotonic = eligible_at
@@ -1830,6 +2103,8 @@ class BackfillScheduler:
         chunk.defer_count += 1
         if isinstance(exc, RateLimitDeferred):
             self.exchange_rate_limit_deferrals += 1
+            if exc.reason in {"probe_in_flight", "metadata_pending", "endpoint_concurrency"}:
+                self._hold_older_history(chunk, eligible_at)
         if series is None:
             series = self._series.setdefault(
                 chunk.request.series_key,
@@ -1899,6 +2174,8 @@ class BackfillScheduler:
                 "completed_chunk_sequence": chunk.sequence,
                 "completed_chunk_start_ms": chunk.request.start_ms,
                 "completed_chunk_end_ms": chunk.request.end_ms,
+                **({"symbol_history_source_interval": chunk.request.interval}
+                   if chunk.request.metadata.get("symbol_history_piece") else {}),
                 "completed_chunk_target_bars": int(
                     (
                         chunk.request.metadata.get("interval_work_plan")
@@ -1925,6 +2202,14 @@ class BackfillScheduler:
                 "start_ms": chunk.request.start_ms,
                 "end_ms": chunk.request.end_ms,
             })
+            # A multi-page source piece can take several seconds. Signal its
+            # newest verified page without releasing the parent or its leases.
+            if (self._on_verified_page is not None and chunk.request.metadata.get("symbol_history_piece")
+                    and state.pending_count and state.failed is None and not state.stale
+                    and not state.cancel_requested and not outcome.retryable
+                    and repair_status_value(outcome.status) == "completed" and not outcome.terminal_reason
+                    and outcome.remaining_missing_bars == 0 and chunk.request.end_ms == state.request.end_ms):
+                self._on_verified_page(chunk.request)
 
         if state.failed is not None or state.completed >= state.total:
             final = (
@@ -2300,6 +2585,23 @@ class BackfillScheduler:
             "retryable": outcome.retryable,
         }
 
+    def _covers_remaining(self, state: _RequestState, new: RepairRequest) -> bool:
+        if not self._covers(state.request, new):
+            return False
+        # A finer source commit can invalidate a completed mixed candle
+        # while this parent is still fetching older candles. A fresh query
+        # reporting that single hole needs a successor. Keep broad polls
+        # attached to the same page and share any still-live chunk.
+        if (0 < state.completed < state.total and new.start_ms == new.end_ms
+                and new.metadata.get("required_history_composition")
+                and new.metadata.get("query_reason")):
+            return any(
+                chunk.request.start_ms <= new.start_ms <= chunk.request.end_ms
+                for chunk_id in state.chunk_ids
+                if (chunk := self._chunks.get(chunk_id)) is not None
+            )
+        return True
+
     @classmethod
     def _covers(cls, existing: RepairRequest, new: RepairRequest) -> bool:
         """Whether ``existing`` will fetch every open ``new`` plans, not just span them.
@@ -2315,6 +2617,11 @@ class BackfillScheduler:
 
     @classmethod
     def _should_merge(cls, existing: RepairRequest, new: RepairRequest) -> bool:
+        # A piece's request id is its commit signal. Joining adjacent pieces
+        # makes every waiter depend on the oldest page. Covering requests still
+        # share their original handle through _covers above.
+        if "symbol_history_piece" in existing.metadata or "symbol_history_piece" in new.metadata:
+            return False
         interval_ms = parse_interval_ms(existing.interval) or 60_000
         tolerance = interval_ms * 3
         return (

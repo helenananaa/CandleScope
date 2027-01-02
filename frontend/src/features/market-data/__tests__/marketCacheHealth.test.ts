@@ -127,6 +127,26 @@ test("an unstable custom-period response cannot restore coverage revoked by back
   assert.equal(cache.read(custom).rows[0]?.close, 20);
 });
 
+test("rejecting an unstable viewport preserves only explicit non-admission for the next retry", () => {
+  const cache = new SharedMarketCache({ now: () => now });
+  const token = cache.beginRead(series);
+  try {
+    for (const triggered of [false, true, undefined]) {
+      const pending = cache.admitResponse(token, {
+        ...proof(wire(1, 1, { stable: false })), endpoint: "history",
+        ...(triggered === undefined ? {} : { backfill_triggered: triggered }),
+        terminal_reason: "gap_ledger_failed", retry_at_ms: now + 900_000,
+      });
+      assert.equal(pending.backfill_triggered, triggered === false ? false : undefined);
+      assert.deepEqual(pending.data, []);
+      assert.equal(pending.complete, false);
+      assert.equal(pending.terminal_reason, undefined);
+      assert.equal(pending.retry_at_ms, undefined);
+      assert.equal(cache.read(series).complete, false);
+    }
+  } finally { token.release(); }
+});
+
 test("a delayed stable response cannot undo a newer durable correction at the same stream cursor", () => {
   const cache = healthy();
   const older = cache.beginRead(series);

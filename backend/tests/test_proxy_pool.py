@@ -419,3 +419,39 @@ async def test_binance_ticker_fallback_uses_pool_route(monkeypatch, market, stre
     req = TransportRequest(StreamDescriptor("BTCUSDT", stream, market_type=market), limit=1)
     await transport.http_fetch(req)
     assert calls == ["a"]
+
+
+@pytest.mark.anyio
+async def test_history_routing_samples_cold_exits_then_prefers_recent_fast_capacity():
+    pool, manager, cfg = ProxyPool(), RateLimitManager(), config()
+    for route in cfg.proxy_routes:
+        route["max_concurrency"] = 4
+    first, slow = pool.routes(cfg, "binance")
+    page = HistoricalRequest("binance", "futures", "/fapi/v1/klines", "BTCUSDT", limit=30)
+    quota = BinancePlugin._rate_limit_policy().rule_for(page)
+
+    async def choice():
+        return await pool.select_rest(cfg, page, quota, manager, spread_egress=True)
+
+    pool.begin(first, "binance")
+    try:
+        # A single cold handshake is not a steady-state estimate.
+        pool.record(slow, "binance", elapsed=5.5, history=True)
+        assert await choice() == slow
+        for _ in range(4):
+            pool.record(first, "binance", elapsed=.1, history=True)
+            pool.record(slow, "binance", elapsed=.5, history=True)
+        assert await choice() == first
+        pool.begin(first, "binance")
+        try:
+            assert await choice() == slow
+        finally:
+            pool.end(first)
+        for _ in range(4):
+            # Ordinary RTT differences do not justify a second tunnel.
+            pool.record(slow, "binance", elapsed=.22, history=True)
+        assert await choice() == slow
+        manager.record_response(scope_rate_limit_rule(quota, slow.egress_group), status_code=429, retry_after=60)
+        assert await choice() == first
+    finally:
+        pool.end(first)

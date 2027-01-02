@@ -13,7 +13,9 @@ from typing import Any
 
 from app.core.executors import run_storage
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
+from app.data_engine.backfill.models import ColdGroupDeclined
 from app.data_engine.backfill.native_progress import NativeBackfillDeferred
+from app.data_engine.custom_materialization import automatic_recovery, custom_materialization_registry
 from app.data_engine.history.native_seconds import NativeSparseSecondsCalendar
 from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 from app.data_engine.kline_quality import repair_requires_trusted_finality, source_is_trusted_final
@@ -33,12 +35,51 @@ class BackfillExecution:
     """Run one request with retries, verify it and hand its bars to the cache."""
 
     async def _run_with_retries(self, request: RepairRequest) -> RepairOutcome:
+        composed = request.metadata.get("required_history_composition")
+        maintenance = automatic_recovery(request.reason, request.requester, request.metadata)
+        if not composed and not maintenance:
+            return await self._execute_range(request)
+        registry = custom_materialization_registry
+        series = registry.series_key(exchange=request.exchange, market_type=request.market_type,
+                                     symbol=request.symbol, interval=request.interval)
+        group = request._cold_group
+        from app.data_engine.backfill.lookahead import current_turn
+        turn = current_turn.get()
+        if turn is not None:
+            turn.prepare = self._history_planner.prepare
+        # D126 checks the target series across sibling chunks. A late
+        # readback of a deferred sibling would otherwise invalidate the
+        # next acquisition, repeating the conflict down the entire page.
+        # Only optional query persistence yields. Actual writer permissions
+        # and verification remain limited to the admitted chunk or group.
+        # A stale recovery lease can span years. Only yield to its actual
+        # chunk, never suppress a viewport while it works outside the chart.
+        page = {} if maintenance else request.metadata.get("ledger_range") or {}
+        start = page.get("start_ms", (group or request).start_ms)
+        end = page.get("end_ms", request.end_ms)
+        with registry.preparing_repair(series, start, end):
+            if group is not None:
+                from app.data_engine.backfill import BackfillEngine
+                if (type(self._engine) is BackfillEngine
+                        and getattr(self._engine.run, "__func__", None) is BackfillEngine.run):
+                    try:
+                        return await self._execute_range(group, cold_group=True)
+                    except ColdGroupDeclined:
+                        # No fetch or publication. Keep each attempt budget.
+                        pass
+            return await self._execute_range(request)
+
+    async def _execute_range(self, request: RepairRequest, *, cold_group: bool = False) -> RepairOutcome:
         next_attempt = request._retry_attempt
         scheduled_request = request
         if request.exchange == "upbit" and request.interval == "1s":
             prepared = await run_storage(self._history_planner.prepare, request)
         else:
             prepared = self._history_planner.prepare(request)
+        if cold_group and (prepared.request is None or prepared.request.start_ms != request.start_ms
+                or prepared.request.end_ms != request.end_ms
+                or prepared.plan is not None and len(prepared.plan.fetch_ranges) != 1):
+            raise ColdGroupDeclined()
         close_delay = self._history_planner.source_second_close_delay(request, prepared.plan)
         if close_delay is not None:
             # No physical attempt occurred. Preserve the retry budget while
@@ -80,6 +121,7 @@ class BackfillExecution:
                     },
                     **({"native_progress": scheduled_request._native_progress}
                        if scheduled_request._native_progress is not None else {}),
+                    **({"_cold_group": True} if cold_group else {}),
                 )
                 await self._notify_source_storage(request, report)
                 # Sparse verification trusts the provider's omissions only
@@ -205,12 +247,14 @@ class BackfillExecution:
                         or self._report_retryable(report)
                     ),
                 )
-            except RepairRetryDeferred:
+            except (RepairRetryDeferred, ColdGroupDeclined):
                 raise
             except RateLimitDeferred as exc:
                 progress = exc.progress if isinstance(exc, NativeBackfillDeferred) else None
                 if progress is not None:
                     scheduled_request._native_progress = progress
+                if isinstance(exc, StreamBackfillDeferred) and exc.resume_cold_cover:
+                    scheduled_request.metadata["resume_cold_cover"] = True
                 await self._ledger_mark_retry_wait(
                     request,
                     attempt=attempt,

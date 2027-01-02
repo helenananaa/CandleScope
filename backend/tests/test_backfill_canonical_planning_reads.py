@@ -5,7 +5,9 @@ import pytest
 
 from app.data_engine.series_identity import KlineSeriesIdentity
 from app.data_engine.storage.klines_repo import AsyncKlinesRepoAdapter
-from tests.test_default_mixed_history_query import mixed_query
+from tests.test_default_mixed_history_query import (
+    mixed_query as mixed_query,  # noqa: PLC0414 - re-export shared pytest fixture
+)
 from tests.test_mixed_history_reader import row, MINUTE
 
 
@@ -31,6 +33,36 @@ def test_async_pages_keep_full_canonical_rows_and_page_without_identity_leak(mix
         assert await storage.query_canonical_page("BTCUSDT", "1m", 0, 301 * MINUTE,
                                                   market_type="spot") == []
     asyncio.run(read())
+
+
+def test_scoped_pages_see_new_commits_and_close_on_cancellation(mixed_query, monkeypatch):
+    import sqlite3
+
+    from app.data_engine.storage import klines_repo
+
+    repo = AsyncKlinesRepoAdapter(market_type="futures")
+    original = klines_repo.query_klines
+    used = []
+
+    def observed(*args, **kwargs):
+        used.append(kwargs["_connection"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(klines_repo, "query_klines", observed)
+
+    async def run():
+        async with repo.canonical_pages() as read:
+            assert await read("BTCUSDT", "1m", 0, MINUTE) == []
+            mixed_query.storage.upsert_bars("BTCUSDT", "1m", [row(0, MINUTE)],
+                                            source="backfill", market_type="futures")
+            assert len(await read("BTCUSDT", "1m", 0, MINUTE)) == 1
+            assert used[0] is used[1] and not used[0].in_transaction
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(run())
+    with pytest.raises(sqlite3.ProgrammingError):
+        used[0].execute("SELECT 1")
 
 
 @pytest.mark.parametrize("limit", [0, 257, True, 1.5])

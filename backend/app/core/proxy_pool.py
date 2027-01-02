@@ -10,6 +10,7 @@ import asyncio
 import re
 import threading
 from functools import wraps
+from statistics import quantiles
 import time
 import weakref
 import uuid
@@ -147,6 +148,8 @@ class _Health:
     retry_at: float = 0.0
     last_status: int | None = None
     latency_samples: int = 0
+    # A cold handshake must not determine placement for a whole viewport.
+    history_times: deque = field(default_factory=lambda: deque(maxlen=7))
 
 
 def ws_payload_bytes(payload: Any) -> int:
@@ -456,23 +459,53 @@ class ProxyPool:
     def health(self, route: ProxyRoute, exchange: str, kind: str = "rest") -> _Health:
         return self._health.setdefault((route.url, exchange, kind), _Health())
 
-    async def select_rest(self, config: Any, request: Any, rule: Any, manager: Any) -> ProxyRoute | None:
+    @_http_locked
+    def _history_load(self, routes, exchange, now):
+        load: dict[str, int] = {}
+        seconds = {}
+        for route in routes:
+            group = route.egress_group
+            load[group] = load.get(group, 0) + self._active.get(route.url, 0)
+            samples = [elapsed for stamp, elapsed in self.health(route, exchange).history_times
+                       if now - stamp <= 60]
+            if len(samples) >= 3:
+                seconds[route.url] = quantiles(samples, n=4, method="inclusive")
+        return load, seconds
+
+    async def select_rest(
+        self, config: Any, request: Any, rule: Any, manager: Any, *, spread_egress: bool = False,
+        preferred_groups: set[str] | None = None,
+    ) -> ProxyRoute | None:
         from app.exchanges.rate_limits import scope_rate_limit_rule
 
         routes = self.routes(config, request.exchange)
         if not routes:
             return None
-        now = time.monotonic()
-        choices = []
-        for index, route in enumerate(routes):
+        candidates = []
+        for route in routes:
             scoped = scope_rate_limit_rule(rule, route.egress_group)
             admission = await manager.inspect(scoped, request)
             health = self.health(route, request.exchange)
             active = self._active.get(route.url, 0)
+            now = time.monotonic()
             wait = max(admission.retry_after_seconds if not admission.allowed else 0.0,
                        health.retry_at - now, 0.0)
+            # Initial quota probes can temporarily cap a new exit at the
+            # smallest inspected weight. Keep its place for connection reuse
+            # only. It remains ineligible for dispatch until quota allows it.
+            if (spread_egress and preferred_groups is not None and admission.initial_probe_wait
+                    and health.retry_at <= now and active < route.max_concurrency):
+                preferred_groups.add(route.egress_group)
             if active >= route.max_concurrency:
                 wait = max(wait, 0.05)
+            candidates.append((route, scoped, health, active, wait))
+
+        choices = []
+        if spread_egress:
+            group_load, seconds = self._history_load(routes, request.exchange, time.monotonic())
+            fastest_upper = min((seconds[r.url][2] for r, _, _, _, wait in candidates
+                                 if not wait and r.url in seconds), default=0.0)
+        for index, (route, scoped, health, active, wait) in enumerate(candidates):
             delay = (active + 1) * health.latency_ms / 1000.0 + health.failures * 0.25
             if getattr(config, "proxy_strategy", "failover") == "failover":
                 score = (wait > 0, wait, index)
@@ -482,7 +515,27 @@ class ProxyPool:
                 available = manager.available_capacity(scoped)
                 refill = scoped.capacity / max(scoped.refill_interval_seconds, 0.001)
                 scarcity = scoped.request_cost(request) / max(available + refill, 1.0)
-                score = (wait > 0, wait + delay + scarcity, index)
+                load = 0
+                saturated = False
+                if spread_egress and not wait:
+                    # Idle exits usually reuse a connection. Opening a second
+                    # tunnel can cost seconds, so keep least-loaded placement
+                    # unless a warm route is persistently >3x slower.
+                    load = group_load[route.egress_group]
+                    saturated = load >= max(1, rule.max_concurrency or 1)
+                    slow = False
+                    if route.url in seconds:
+                        lower, latency, _ = seconds[route.url]
+                        delay = latency * (1 + load) + health.failures * 0.25
+                        # Score by the median. Open another tunnel only for
+                        # sustained separation, not a short burst of jitter.
+                        slow = lower > 3 * fastest_upper
+                        load += int(slow)
+                    # The single-tunnel preference must use the same snapshot
+                    # as placement, including this request's cost and cooldown.
+                    if not slow and preferred_groups is not None:
+                        preferred_groups.add(route.egress_group)
+                score = (wait > 0, saturated, load, wait + delay + scarcity, index)
             choices.append((score, route))
         return min(choices, key=lambda item: item[0])[1]
 
@@ -736,7 +789,7 @@ class ProxyPool:
 
     @_http_locked
     def record(self, route: ProxyRoute | None, exchange: str, *, elapsed: float = 0,
-               error: BaseException | None = None, kind: str = "rest") -> None:
+               error: BaseException | None = None, kind: str = "rest", history: bool = False) -> None:
         if route is None:
             return
         from app.exchanges.rate_limits import RateLimitDeferred
@@ -759,6 +812,8 @@ class ProxyPool:
                 health.latency_ms = (health.latency_ms * 0.8 + elapsed * 1000 * 0.2
                                      if health.latency_samples else elapsed * 1000)
                 health.latency_samples += 1
+                if history:
+                    health.history_times.append((time.monotonic(), elapsed))
         elif status in {418, 429} or body_code in {"-1003", "50011"}:
             # Exchange quota is handled by RateLimitManager, never by health
             # failover or resetting a connection's budget.

@@ -53,6 +53,9 @@ class Piece:
     end_ms: int
     urgency: int
     owners: frozenset[DemandOwner] = field(compare=False)
+    # Route cost before calendar slicing. This is never a fetch/write range.
+    demand_bars: int = 0
+    demand_start_ms: int | None = None
 
     @property
     def bars(self) -> int:
@@ -66,10 +69,11 @@ def cut_pieces(source_interval: str, width_ms: int, segments: Iterable[Segment],
     pieces = []
     for segment in segments:
         end = segment.end_ms
+        demand_bars = (end - segment.start_ms) // width_ms
         while end > segment.start_ms:
             start = max(segment.start_ms, (end - 1) // block * block)
             pieces.append(Piece(f"p{next(_ids)}", source_interval, width_ms, start, end,
-                                segment.urgency, segment.owners))
+                                segment.urgency, segment.owners, demand_bars, segment.start_ms))
             end = start
     pieces.sort(key=lambda piece: (piece.urgency, -piece.end_ms))
     return pieces

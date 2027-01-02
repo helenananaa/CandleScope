@@ -80,6 +80,7 @@ from .models import (
     BackfillPlan,
     BackfillStatus,
     CacheBackend,
+    ColdGroupDeclined,
     FetchResult,
     FetchReceipt,
     GapInfo,
@@ -108,9 +109,18 @@ def _is_read_repair(metadata: dict[str, Any]) -> bool:
     requester = metadata.get("requester")
     if isinstance(requester, str) and requester in _READ_REPAIR_REQUESTERS:
         return True
+    if requester == "shared_history" and metadata.get("symbol_history_served") == "derive":
+        # A merged target chunk can outlive its last overlapping pane. The
+        # scheduler demotes it, but the source piece has still committed.
+        return True
     kinds = metadata.get("requester_kinds")
+    # The tail and the chart can join a single target run after a source
+    # commit. Both reuse trusted components. An explicit refresh still wins.
     return (requester == "mixed" and isinstance(kinds, (list, tuple))
-            and 0 < len(kinds) <= 32 and all(isinstance(kind, str) and kind in _READ_REPAIR_REQUESTERS for kind in kinds))
+            and 0 < len(kinds) <= 32
+            and all(isinstance(kind, str) and (kind in _READ_REPAIR_REQUESTERS
+                    or kind == "warm_start_custom_tail") for kind in kinds)
+            and any(kind in _READ_REPAIR_REQUESTERS for kind in kinds))
 
 __all__ = [
     # Engine
@@ -292,6 +302,7 @@ class BackfillEngine:
         *,
         native_progress: NativeBackfillProgress | None = None,
         _receipt_mode: bool = False,
+        _cold_group: bool = False,
     ) -> RepairReport:
         """Execute a complete backfill run.
 
@@ -394,6 +405,10 @@ class BackfillEngine:
                     market_type=market_type,
                 )
 
+            if _cold_group and (len(gaps) != 1 or gaps[0].start_ms != range_start_ms
+                    or gaps[0].end_ms != range_end_ms):
+                raise ColdGroupDeclined()
+
             if not gaps:
                 logger.info("No gaps detected for %s — nothing to do", symbol)
                 status = BackfillStatus.COMPLETED
@@ -425,7 +440,10 @@ class BackfillEngine:
                         contract_id=required_contract, identity=identity_from_metadata(gap.exchange, metadata),
                         enabled=self._cfg.mixed_custom_history and self._cfg.reconcile_generate_custom
                             and self._cfg.custom_alignment_mode == 'epoch' and not self._cfg.alignment_epoch_ms)
-            plan = await build_mixed_backfill_plan(self, gaps, metadata, mixed_diagnostics)
+            plan = await build_mixed_backfill_plan(self, gaps, metadata, mixed_diagnostics,
+                                                  cold_group=_cold_group)
+            if _cold_group and plan is None:
+                raise ColdGroupDeclined()
             if plan is None:
                 if required_contract is not None:
                     raise IntervalResolutionError(
@@ -477,6 +495,8 @@ class BackfillEngine:
                          and self.reconciler._custom_aggregator is None)
             page_options = {'on_native_page':consume_native_page} if page_mode else {}
             if page_mode:
+                if plan.mixed_binding and metadata.get("mixed_cold_candidates"):
+                    page_options["cold_batch"] = (self, plan)
                 self.fetcher.memory_budget = getattr(self,'memory_budget',None)
                 page_binding = ((self._storage,self._cfg,self._reconciler,self._fetcher,
                     getattr(self,'memory_budget',None),self._reconciler._custom_dedup_fn,
@@ -600,12 +620,16 @@ class BackfillEngine:
                 else:
                     status = BackfillStatus.COMPLETED
 
+        except ColdGroupDeclined:
+            raise
         except RateLimitDeferred as exc:
             # Quota deferral never publishes a terminal report for the batch.
             if plan is not None:
                 plan.mixed_binding = None
             if streamed is not None and streamed.pages:
-                raise StreamBackfillDeferred(exc,streamed.result) from exc
+                raise StreamBackfillDeferred(exc, streamed.result, resume_cold_cover=bool(
+                    metadata.get("required_history_composition") and metadata.get("mixed_cold_candidates")
+                )) from exc
             raise
         except Exception as exc:
             status = BackfillStatus.FAILED
@@ -736,7 +760,7 @@ class BackfillEngine:
         native_progress: NativeBackfillProgress | None,
     ) -> list[GapInfo]:
         if (self._storage is None or len(gaps) != 1
-                or (not bybit_gap and metadata.get("requester") != "warm_start_custom_seed")
+                or (not bybit_gap and metadata.get("requester") not in ("warm_start_custom_seed", "symbol_history"))
                 or metadata.get("history_calendar_id") != "crypto.24x7.utc"):
             return gaps
         gap = gaps[0]

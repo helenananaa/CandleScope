@@ -53,6 +53,7 @@ from app.data_engine.backfill.native_progress import (
 )
 from app.data_engine.backfill.fetch_stream import StreamBackfillDeferred
 from app.data_engine.storage.gap_ledger import COMPLETED_NATIVE_CHUNKS_FIELD, NATIVE_PROGRESS_FIELD
+from .composed_audit import ComposedAuditWindows
 from .backfill_contracts import (
     BACKFILL_REASON_PRIORITIES,
     RepairSeries,
@@ -232,6 +233,7 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
             finalize=self._ledger_finalize_parent,
             on_queued=self._ledger_upsert_detected,
             on_progress=self._note_progress,
+            on_verified_page=lambda page: self._notify_demand_listeners("source_page", page),
             max_concurrency=max_concurrency,
             chunk_bars=chunk_bars,
             calendars=history_service.calendars if history_service is not None else None,
@@ -634,6 +636,11 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                 continue
             normalized_series.append(key)
         normalized_tail_series = {repair_series_key(*raw) for raw in tail_series or ()}
+        # Defer speculative interior repairs only for the duration of this
+        # audit pass. Explicit maintenance, live tails, storage gap reporting
+        # and ledger verification keep their usual contracts.
+        composed = self._scheduler.composed_input_ranges() if repair and not detailed else {}
+        retained = ComposedAuditWindows(self._storage) if repair and not detailed else None
 
         async def _queue_scan_gaps(
             scan: dict[str, Any],
@@ -676,9 +683,18 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                         **({"requires_trusted_finality": True} if identity_metadata else {}),
                         "origin": "background_gap_audit",
                         "audit_lane": lane,
+                        **({"manual_audit": True} if detailed else {}),
                         "gap_type": gap.get("reason", "unknown"),
                     },
                 )
+                if lane == "interior" and any(
+                    request.start_ms < stop and request.end_ms + parse_interval_ms(interval) > start
+                    for start, stop in composed.get(request.series_key, ())
+                ):
+                    continue
+                if (retained is not None and lane == "interior" and gap.get("reason") == "interior_gap"
+                        and await retained.covers(request)):
+                    continue
                 decision: dict[str, Any] = {}
                 skip = (
                     await self._should_skip_audited_gap(request, decision=decision)
@@ -1285,6 +1301,7 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
         now_ms = int(time.time() * 1000)
         remaining_page_budget = _LEDGER_RECONCILE_MAX_TOTAL_PAGES
         seen_ranges: set[tuple[tuple[str, ...], int, int]] = set()
+        retained = ComposedAuditWindows(self._storage)
         for raw_request, ledger_row_id in candidates:
             if self._shutdown:
                 break
@@ -1527,6 +1544,19 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
                     continue
 
                 prior_status = str(request.metadata.get("ledger_status") or "")
+                # An earlier version could have queued these inferred ranges
+                # before restart. Lease only stale background work. No native
+                # gap is resolved, and no user-visible suppression is created.
+                if (gap_count > 0 and ledger_row_id is not None
+                        and prior_status in {"queued", "repairing", "verifying", "partial", "retry_wait"}
+                        and request.metadata.get("inferred_interior") and await retained.covers(request)):
+                    await self._defer_ledger_reconciliation(
+                        request=request, row_id=ledger_row_id,
+                        reason="periodic gap inside a retained composed chart",
+                        clear_checkpoint=True,
+                    )
+                    report.skipped += 1
+                    continue
                 if gap_count > 0 and prior_status in {
                     "queued",
                     "repairing",
@@ -2292,11 +2322,25 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
         }
         raw_metadata = row.get("metadata_json")
         decoded_metadata = _decode_metadata_object(raw_metadata)
+        if (row.get("reason") == "background_gap_audit"
+                and decoded_metadata.get("origin") == "background_gap_audit"
+                and decoded_metadata.get("audit_lane") == "interior"
+                and decoded_metadata.get("gap_type") == "interior_gap"
+                and not decoded_metadata.get("manual_audit")):
+            metadata["inferred_interior"] = True
         exchange = str(row.get("exchange") or "binance").strip().lower()
         market_type = str(row.get("market_type") or "spot").strip().lower()
         identity = identity_from_metadata(exchange, decoded_metadata)
         if identity is not None:
             metadata["series_identity"] = identity.to_dict()
+        composition = decoded_metadata.get("required_history_composition")
+        if composition is not None:
+            if not isinstance(composition, str) or not composition.strip():
+                raise ValueError("ledger row has an invalid composition contract")
+            # Recovery must requalify the original contract. Otherwise an
+            # older ordinary audit can absorb the page and replace its
+            # bounded covers with full minute downloads.
+            metadata["required_history_composition"] = composition
         if repair_requires_trusted_finality(
             decoded_metadata,
             reason=row.get("reason"),
@@ -2327,6 +2371,8 @@ class BackfillCoordinator(BackfillAdmission, BackfillExecution):
         )
         revision = decoded_metadata.get("acquisition_revision")
         if type(revision) is int and revision >= 0:
+            if composition is not None:
+                request.metadata["acquisition_revision"] = revision
             source_gap_id = bybit_recovery_source_gap_id(exchange, market_type, row.get("reason"), decoded_metadata)
             if source_gap_id is not None:
                 request.metadata["source_gap_id"] = source_gap_id

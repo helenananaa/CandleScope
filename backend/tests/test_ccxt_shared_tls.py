@@ -1,5 +1,6 @@
 import asyncio
 import shutil
+import socket
 import ssl
 import sys
 
@@ -38,6 +39,89 @@ def _generic(exchange_id: str, market_type: str, *, websocket: bool = False):
         market_type=market_type,
         websocket=websocket,
     )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows OKX session binding")
+@pytest.mark.parametrize("client_type", [CandleScopeOkxSpot, CandleScopeOkx])
+def test_okx_uses_an_ipv4_answer_if_the_windows_dual_stack_lookup_has_no_data(monkeypatch, client_type):
+    calls = []
+    answer = [{"host": "192.0.2.1"}]
+
+    async def resolve(self, host, port, family):
+        calls.append((host, port, family))
+        if family == socket.AF_UNSPEC:
+            raise socket.gaierror(11004, "getaddrinfo failed")
+        return answer
+
+    async def run():
+        exchange = client_type({})
+        try:
+            exchange.open()
+            resolver = exchange.tcp_connector._resolver
+            assert await resolver.resolve("www.okx.com", 443, socket.AF_UNSPEC) is answer
+        finally:
+            await close_ccxt_exchange(exchange)
+
+    monkeypatch.setattr(aiohttp.ThreadedResolver, "resolve", resolve)
+    asyncio.run(run())
+    assert calls == [("www.okx.com", 443, socket.AF_UNSPEC), ("www.okx.com", 443, socket.AF_INET)]
+
+
+@pytest.mark.parametrize("family, code", [
+    (socket.AF_UNSPEC, 11001), (socket.AF_UNSPEC, 11002),
+    (socket.AF_INET, 11004), (socket.AF_INET6, 11004), (socket.AF_UNSPEC, 11004),
+])
+def test_windows_okx_resolver_propagates_dns_failures_without_repeating_them(monkeypatch, family, code):
+    from app.exchanges.ccxt_ext.okx import _WindowsOkxResolver
+
+    calls = []
+
+    async def fail(self, host, port, family):
+        calls.append(family)
+        raise socket.gaierror(code if len(calls) == 1 else 11002, "failed")
+
+    async def run():
+        resolver = _WindowsOkxResolver()
+        try:
+            with pytest.raises(socket.gaierror) as failure:
+                await resolver.resolve("www.okx.com", 443, family)
+            retry = family == socket.AF_UNSPEC and code == 11004
+            assert calls == ([family, socket.AF_INET] if retry else [family])
+            assert failure.value.errno == (11002 if retry else code)
+        finally:
+            await resolver.close()
+
+    monkeypatch.setattr(aiohttp.ThreadedResolver, "resolve", fail)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_windows_okx_resolver_keeps_successful_dual_stack_answers_and_cancellation(monkeypatch, cancel):
+    from app.exchanges.ccxt_ext.okx import _WindowsOkxResolver
+
+    answer = [{"host": "2001:db8::1"}, {"host": "192.0.2.1"}]
+    calls = []
+
+    async def resolve(self, host, port, family):
+        calls.append(family)
+        if cancel:
+            raise asyncio.CancelledError
+        return answer
+
+    async def run():
+        resolver = _WindowsOkxResolver()
+        try:
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await resolver.resolve("www.okx.com", 443, socket.AF_UNSPEC)
+            else:
+                assert await resolver.resolve("www.okx.com", 443, socket.AF_UNSPEC) is answer
+            assert calls == [socket.AF_UNSPEC]
+        finally:
+            await resolver.close()
+
+    monkeypatch.setattr(aiohttp.ThreadedResolver, "resolve", resolve)
+    asyncio.run(run())
 
 
 def test_every_ccxt_client_opens_with_one_shared_verifying_context(context_builds):

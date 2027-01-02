@@ -88,6 +88,7 @@ from typing import Any, AsyncIterator, Protocol
 
 from app.core.async_cleanup import apply_thread_guard, finish_cleanup
 from app.core.executors import run_storage
+from app.data_engine.custom_materialization import custom_materialization_registry
 from app.data_engine.interval_policy import parse_interval_ms, parse_interval_spec
 from app.data_engine.interval_resolution import IntervalResolver, IntervalPurpose, IntervalResolutionError
 from app.data_engine.market_data.catalog import (
@@ -1267,6 +1268,28 @@ class DataManager(DataManagerCore):
         version_key = SeriesKey.create(symbol, interval, exchange=exchange,
                                        market_type=market_type, identity=series_identity)
         version_before = self.event_bus.stream_versions.snapshot(version_key)
+        # While a chart is filling, read its committed target page instead of
+        # refolding an expanding minute window on every range notification.
+        # All gaps still go through suppression, planner admission and normal
+        # fallback. Explicit compositions and other consumers keep their reader.
+        target_poll = (
+            self._history_router is not None and composition_contract is None
+            and backfill_requester in ("klines_history", "klines_range")
+            and version_key.identity.is_legacy_default_for(exchange)
+            and self._history_router.pending_read(symbol, interval, exchange, market_type,
+                                                  start_ms, end_ms, backfill_metadata)
+        )
+        recovery_preview = False
+        if (composition_contract is not None and backfill_requester in ("klines_history", "klines_range")
+                and start_ms is not None and end_ms is not None):
+            registry = custom_materialization_registry
+            series = registry.series_key(exchange=exchange, market_type=market_type,
+                                         symbol=symbol, interval=interval)
+            recovery_preview = (
+                (auto_backfill is False and backfill_requester == "klines_history"
+                 and backfill_reason == "initial_history")
+                or registry.repair_pending(series, start_ms, end_ms)
+            )
         result = self.query_engine.query(
             symbol=symbol,
             interval=interval,
@@ -1276,10 +1299,14 @@ class DataManager(DataManagerCore):
             exchange=exchange,
             market_type=market_type,
             series_identity=series_identity,
-            auto_backfill=auto_backfill,
+            auto_backfill=False if target_poll else auto_backfill,
+            **({"_materialized_only": True} if target_poll else {}),
+            **({"_recovery_preview": True} if recovery_preview else {}),
             **({"min_revision": min_revision} if min_revision is not None else {}),
             **({'composition_contract': composition_contract} if composition_contract is not None else {}),
         )
+        if target_poll:
+            result.metadata["planner_target_probe"] = True
         self._finish_query_snapshot(version_key, version_before, result, start_ms=start_ms, end_ms=end_ms)
         return self._submit_missing_ranges(
             result,
@@ -1422,6 +1449,17 @@ class DataManager(DataManagerCore):
         version_key = SeriesKey.create(symbol, interval, exchange=exchange,
                                        market_type=market_type, identity=series_identity)
         version_before = self.event_bus.stream_versions.snapshot(version_key)
+        # A left-page waiter polls with repairs disabled. During a shared
+        # source repair it only needs the newly committed target rows.
+        target_poll = False
+        if (self._history_router is not None and auto_backfill is False
+                and backfill_requester == "klines_history_before" and composition_contract is None
+                and version_key.identity.is_legacy_default_for(exchange)):
+            width = parse_interval_ms(interval)
+            if width and before_ms % width == 0:
+                target_poll = self._history_router.pending_read(
+                    symbol, interval, exchange, market_type, before_ms - limit * width,
+                    before_ms - width, backfill_metadata)
         result = self.query_engine.query_before(
             symbol,
             interval,
@@ -1431,6 +1469,7 @@ class DataManager(DataManagerCore):
             market_type=market_type,
             series_identity=series_identity,
             auto_backfill=auto_backfill,
+            **({"_materialized_only": True} if target_poll else {}),
             **({"min_revision": min_revision} if min_revision is not None else {}),
             **({'composition_contract': composition_contract} if composition_contract is not None else {}),
         )
@@ -1460,6 +1499,28 @@ class DataManager(DataManagerCore):
         if pending or source_pending:
             version["stable"] = False
         result.metadata["stream_version"] = version
+
+    def plan_chart_gap(
+        self, *, symbol: str, interval: str, exchange: str, market_type: str,
+        start_ms: int, end_ms: int, reason: str, requester: str,
+        metadata: dict[str, Any], base_interval: str | None = None,
+    ) -> list[str] | None:
+        """Plan an unsuppressed chart gap, including gaps found by API verification."""
+        router = self._history_router
+        if router is None or self._backfill_trigger is None:
+            return None
+        if base_interval is None:
+            planned = router.base_range_of(exchange=exchange, market_type=market_type,
+                target_interval=interval, start_ms=start_ms, end_ms=end_ms)
+            if planned is None:
+                return None
+            base_interval, start_ms, end_ms = planned
+        if not router.takes(exchange=exchange, market_type=market_type, target_interval=interval,
+                            base_interval=base_interval, requester=requester, metadata=metadata):
+            return None
+        return router.register(symbol=symbol, exchange=exchange, market_type=market_type,
+            target_interval=interval, base_interval=base_interval, start_ms=start_ms, end_ms=end_ms,
+            reason=reason, requester=requester, metadata=metadata)
 
     def _submit_missing_ranges(
         self,
@@ -1554,50 +1615,24 @@ class DataManager(DataManagerCore):
             if not submit or self._backfill_trigger is None:
                 continue
             demand_reason = reason or self._semantic_reason_for_missing(missing.reason)
-            router = self._history_router
-            # The base slots this gap needs, for the planner: a derived read's
-            # base gap as it is; a cold mixed read reports closed target
-            # buckets instead (mixed_query), whose repair fetches the single
-            # base anyway, so plan their base slots.
-            planned_base = None
-            if router is not None and result_identity.is_legacy_default_for(result.exchange):
-                if derived_target is not None:
-                    planned_base = (missing.interval, missing.start_ms, missing.end_ms)
-                elif (
-                    missing.interval == result.interval
-                    and result.metadata.get("mixed_target_repair") is True
-                ):
-                    planned_base = router.base_range_of(
-                        exchange=missing.exchange,
-                        market_type=missing.market_type,
-                        target_interval=result.interval,
-                        start_ms=missing.start_ms,
-                        end_ms=missing.end_ms,
-                    )
-            if (
-                planned_base is not None
-                and router.takes(
-                    exchange=missing.exchange,
-                    market_type=missing.market_type,
-                    target_interval=result.interval,
-                    base_interval=planned_base[0],
-                    requester=requester,
-                    metadata=backfill_metadata,
-                )
-            ):
-                piece_ids = router.register(
+            if (self._history_router is not None and result_identity.is_legacy_default_for(result.exchange)
+                    and (derived_target is not None or (missing.interval == result.interval
+                         and (result.interval == "1m" or result.metadata.get("mixed_target_repair") is True
+                              or result.metadata.get("planner_target_probe") is True)))):
+                piece_ids = self.plan_chart_gap(
                     symbol=missing.symbol,
                     exchange=missing.exchange,
                     market_type=missing.market_type,
-                    target_interval=result.interval,
-                    base_interval=planned_base[0],
-                    start_ms=planned_base[1],
-                    end_ms=planned_base[2],
+                    interval=result.interval,
+                    base_interval=missing.interval if derived_target is not None else None,
+                    start_ms=missing.start_ms,
+                    end_ms=missing.end_ms,
                     reason=demand_reason,
                     requester=requester,
                     metadata={
                         **dict(backfill_metadata or {}),
                         "query_reason": missing.reason,
+                        **({"split_gap": True} if len(result.missing_ranges) > 1 else {}),
                     },
                 )
                 if piece_ids:

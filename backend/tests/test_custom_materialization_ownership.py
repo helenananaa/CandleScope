@@ -19,6 +19,25 @@ from app.data_engine.data_manager.custom_query import CustomIntervalQueryService
 from app.data_engine.data_manager.models import BarData, QueryResult
 
 
+def test_preparation_hints_are_bounded_and_released_on_cancellation() -> None:
+    registry = CustomMaterializationRegistry()
+    key = ("binance", "futures", "BTCUSDT", "10007m")
+    other = (*key[:3], "89m")
+    with registry.preparing_repair(key, 20, 40):
+        assert registry.repair_pending(key, 10, 20)
+        assert not registry.repair_pending(key, 41, 50)
+        assert not registry.repair_pending(other, 20, 40)
+        try:
+            with registry.preparing_repair(key, 30, 60):
+                assert registry.repair_pending(key, 60, 60)
+                raise asyncio.CancelledError
+        except asyncio.CancelledError:
+            pass
+        assert registry.repair_pending(key, 40, 40)
+        assert not registry.repair_pending(key, 41, 60)
+    assert not registry.repair_pending(key, 20, 60)
+
+
 def test_query_and_reconciler_join_one_covering_target_materialization() -> None:
     entered = threading.Event()
     release = threading.Event()
@@ -332,6 +351,64 @@ def _query_materialization_fixture(
         for open_ms in open_times
     ]
     return service, bars, QueryResult(metadata={"all_rows_final": True})
+
+
+def test_maintenance_yields_only_its_active_chunk_and_releases_on_cancellation():
+    from app.data_engine.data_manager.backfill_contracts import RepairRequest
+    from app.data_engine.data_manager.backfill_execution import BackfillExecution
+
+    width = 10007 * 60_000
+    registry = custom_materialization_registry
+    series = registry.series_key(exchange="binance", market_type="futures", symbol="BTCUSDT", interval="10007m")
+
+    class Execution(BackfillExecution):
+        async def _execute_range(self, request):
+            assert registry.repair_pending(series, 0, 2 * width) is False
+            assert registry.repair_pending(series, 3 * width, 6 * width) is True
+            assert registry.repair_pending(series, 4 * width, 6 * width) is False
+            raise asyncio.CancelledError
+
+    for contract in (None, "binance.usdm.trade-klines/base-utc/1"):
+        request = RepairRequest("BTCUSDT", "10007m", 3 * width, 3 * width, market_type="futures",
+            reason="background_gap_audit+ledger_recovery", requester="mixed",
+            metadata={"required_history_composition": contract,
+                      "requester_kinds": ["background_audit", "ledger_reconcile"],
+                      "ledger_range": {"start_ms": 0, "end_ms": 5 * width}})
+        try:
+            asyncio.run(Execution()._run_with_retries(request))
+        except asyncio.CancelledError:
+            pass
+        assert not registry.repair_pending(series, 0, 6 * width)
+
+
+def test_late_readback_of_a_sibling_cannot_move_the_active_composed_page_revision():
+    from app.data_engine.data_manager.backfill_contracts import RepairRequest
+    from app.data_engine.data_manager.backfill_execution import BackfillExecution
+
+    width = 10007 * 60_000
+    writes = []
+    def persist(opened):
+        service, bars, result = _query_materialization_fixture(open_times=(opened,), writes=writes)
+        return service._persist_rebuilt_target(bars, result, symbol="BTCUSDT",
+            interval="10007m", exchange="binance", market_type="futures")
+
+    class Execution(BackfillExecution):
+        async def _execute_range(self, request):
+            # The most recent candle's readback arrives after its deferred
+            # write and after the next acquisition has already started.
+            assert persist(5 * width) == (0, "repair_pending")
+            assert persist(6 * width) == (1, "owner")
+            raise asyncio.CancelledError
+
+    request = RepairRequest("BTCUSDT", "10007m", 3 * width, 3 * width, market_type="futures",
+        metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1",
+                  "ledger_range": {"start_ms": 0, "end_ms": 5 * width}})
+    try:
+        asyncio.run(Execution()._run_with_retries(request))
+    except asyncio.CancelledError:
+        pass
+    assert persist(5 * width) == (1, "owner")
+    assert len(writes) == 2
 
 
 def test_query_materialization_does_not_wait_for_covering_owner(

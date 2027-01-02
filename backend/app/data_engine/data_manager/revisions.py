@@ -12,6 +12,7 @@ import sys
 import time
 
 from .models import BarData, QueryResult, QuerySource, SeriesKey
+from app.data_engine.interval_policy import IntervalAlignment, parse_interval_spec
 from app.data_engine.storage.revisions import ensure_acquisition, StaleAcquisition
 from app.data_engine.memory_budget import MemoryBudgetExceeded, budgeted_query
 
@@ -32,6 +33,21 @@ def _key_estimated_bytes(key):
     # Shared string/key references may be counted repeatedly here; opt-in heap
     # diagnostics deduplicate the actual values instead.
     return sys.getsizeof(key) + sum(sys.getsizeof(getattr(key, name)) for name in key.__slots__)
+
+
+def wider_sibling(changed: SeriesKey, target: SeriesKey) -> bool:
+    """Exact UTC covers cannot split a wider sibling to build a smaller bar.
+
+    Only used for content changes within the same default crypto family.
+    Session, calendar and shifted grids keep family-wide invalidation.
+    A direct mutation of the target always has its own change record.
+    """
+    if (changed.exchange not in {"binance", "okx"} or changed.market_type not in {"spot", "futures"}
+            or not changed.identity.is_legacy_default_for(changed.exchange)):
+        return False
+    source, dest = parse_interval_spec(changed.interval), parse_interval_spec(target.interval)
+    return bool(source and dest and source.alignment is dest.alignment is IntervalAlignment.FIXED_EPOCH
+                and not source.phase_ms and not dest.phase_ms and source.nominal_ms > dest.nominal_ms)
 
 
 class CacheRevisionConsumer:
@@ -82,13 +98,17 @@ class CacheRevisionConsumer:
                             "venue", "asset_class", "series_variant", "price_adjustment",
                             "session_variant", "volume_semantics")})
                         self.cache.invalidate(key)
-                        self.cache.invalidate_dependents(key)
+                        # A later insert can mask a delete in the coalesced
+                        # operation. Its durable deletion watermark cannot.
+                        content_only = (change.get("operation") in ("insert", "update")
+                                        and change.get("delete_revision", batch["revision"]) <= self.revision)
+                        self.cache.invalidate_dependents(key, content_only=content_only)
                         if self.readbacks_enabled and (change.get("readback_revision") or 0) > self.revision:
                             self._queue_readback(key, change)
                         if len(self._recent) == self._recent.maxlen:
                             self._history_floor = max(self._history_floor, self._recent[0][0])
                             self._recent_bytes -= 512 + _key_estimated_bytes(self._recent[0][1])
-                        self._recent.append((int(change["revision"]), key))
+                        self._recent.append((int(change["revision"]), key, content_only))
                         self._recent_bytes += 512 + _key_estimated_bytes(key)
                         self.invalidations += 1
                 self.revision = int(batch["revision"])
@@ -111,10 +131,10 @@ class CacheRevisionConsumer:
             self._reset_readbacks()
             return
         start, end = change["readback_start_ms"], change["readback_end_ms"]
-        # The database keeps the last exact mutation. If an observer skipped
-        # another mutation of this series, the safe range is the whole series.
+        # Across multiple writes only a complete journal can bound an
+        # import. Missing evidence still revokes the whole series.
         bounds = ((start, end) if start is not None and end is not None
-                  and change["readback_previous"] <= self.revision else None)
+                  and change["readback_previous"] <= self.revision else change.get("readback_bounds"))
         if previous is not None:
             if previous.revision == change["readback_revision"]:
                 return  # retry after a partially adopted batch
@@ -151,7 +171,9 @@ class CacheRevisionConsumer:
             return revision < self._history_floor or any(
                 changed > max(revision, accepted.get((other.exchange, other.market_type,
                     other.symbol, other.interval, *other.identity.storage_values), 0))
-                and _family(other) == _family(key) for changed, other in self._recent)
+                and _family(other) == _family(key)
+                and not (content_only and wider_sibling(other, key))
+                for changed, other, content_only in self._recent)
 
     def memory_usage(self):
         with self._lock:

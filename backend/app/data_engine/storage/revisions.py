@@ -305,6 +305,38 @@ def block_change_receipts(conn, revision, head):
     return receipts if len(receipts) == head - revision else ()
 
 
+def _add_batch_readback_bounds(conn, revision, head, changes):
+    """Bound a coalesced import by the complete B130 open-time journal.
+
+    The last direct write alone cannot identify every affected candle.
+    Include even owner-announced changes in the envelope, using the same
+    SQLite snapshot. Deletions and an incomplete suffix keep the full read.
+    """
+    if not 0 < head - revision <= BLOCK_CHANGE_WINDOW:
+        return
+    imports = {
+        tuple(change[name] for name in IDENTITY_COLUMNS): change
+        for change in changes
+        if (change["operation"] == "insert" and change["delete_revision"] <= revision
+            and (change["readback_previous"] or 0) > revision)
+    }
+    if not imports:
+        return
+    # revision is the primary key. A row for every revision is required
+    # before a per-series envelope can narrow a history notification.
+    keys = ",".join(IDENTITY_COLUMNS)
+    rows = conn.execute(f"""
+        SELECT {keys}, COUNT(*) AS n, MIN(start_ms) AS first_ms, MAX(end_ms) AS last_ms
+        FROM kline_block_changes WHERE revision>? AND revision<=? GROUP BY {keys}
+        """, (revision, head)).fetchall()
+    if sum(row["n"] for row in rows) != head - revision:
+        return
+    for row in rows:
+        change = imports.get(tuple(row[name] for name in IDENTITY_COLUMNS))
+        if change is not None:
+            change["readback_bounds"] = (row["first_ms"], row["last_ms"])
+
+
 def series_values(symbol, interval, exchange, market_type, identity=None):
     identity = identity or KlineSeriesIdentity.for_exchange(exchange)
     return (exchange, market_type, symbol, interval, *identity.storage_values)
@@ -393,9 +425,12 @@ class RevisionStore:
                 FROM kline_series_changes c LEFT JOIN kline_history_readback h USING ({keys})
                 WHERE c.revision>? ORDER BY c.revision LIMIT ?
                 """, (revision, limit + 1)).fetchall()
+            reset = len(rows) > limit or revision > head
+            changes = [dict(row) for row in rows[:limit]]
+            if not reset:
+                _add_batch_readback_bounds(conn, revision, head, changes)
             self.observed_revision = head
-            return {"revision": head, "reset": len(rows) > limit or revision > head,
-                    "changes": [dict(row) for row in rows[:limit]]}
+            return {"revision": head, "reset": reset, "changes": changes}
 
     def head(self):
         with closing(self.connect()) as conn:
@@ -492,12 +527,24 @@ class Acquisition:
         # built from a source deleted/repaired after acquisition, even when
         # that target did not exist at deletion time.
         family = [(name, value) for name, value in zip(IDENTITY_COLUMNS, values) if name != "interval"]
+        projection = _rebuilt_projection.get()
+        rebuilt = projection is not None and projection[0] is self and projection[1] == values
         for row in conn.execute("SELECT * FROM kline_series_changes WHERE " +
                                 " AND ".join(f"{name}=?" for name, _ in family),
                                 tuple(value for _, value in family)):
             key = tuple(row[name] for name in IDENTITY_COLUMNS)
             allowed = self.accepted.get(key, self.revision)
             delete_floor = self.revision if self.delete_revision is None else self.delete_revision
+            if rebuilt and int(row["delete_revision"]) > delete_floor:
+                from .derived_history_fence import check_deletions
+                # One minute repair can invalidate several derived charts.
+                # Check each real deletion at the original permission floor.
+                # Only a registered projection discarded before the new
+                # canonical read may pass. Keep the content fence below.
+                check_deletions(conn, self, key)
+                if conn.execute("SELECT 1 FROM kline_derived_series WHERE " +
+                                " AND ".join(f"{name}=?" for name in IDENTITY_COLUMNS), key).fetchone():
+                    delete_floor = max(delete_floor, self.revision)
             if int(row["revision"]) > allowed or int(row["delete_revision"]) > max(delete_floor, self.accepted.get(key, 0)):
                 raise StaleAcquisition("canonical series family changed after acquisition began")
 
@@ -532,6 +579,17 @@ class ManualDerivedAcquisition(Acquisition):
 
 
 _acquisition: ContextVar[Acquisition | None] = ContextVar("kline_acquisition", default=None)
+_rebuilt_projection: ContextVar[tuple | None] = ContextVar("rebuilt_history_projection", default=None)
+
+
+@contextmanager
+def rebuilt_composition(symbol, interval, exchange, market_type):
+    """Scope a verified canonical recomputation to its exact writer and target."""
+    token = _rebuilt_projection.set((_acquisition.get(), series_values(symbol, interval, exchange, market_type)))
+    try:
+        yield
+    finally:
+        _rebuilt_projection.reset(token)
 
 
 def acquisition_revision():

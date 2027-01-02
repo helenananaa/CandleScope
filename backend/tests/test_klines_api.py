@@ -1046,6 +1046,31 @@ def test_empty_cold_history_waits_for_one_whole_chunk_then_returns_pending(
     assert coordinator.released[0]["cancel_if_unobserved"] is False
 
 
+def test_planner_progress_counts_whole_target_buckets_and_checks_the_left_page_seam():
+    width = 89 * 60_000
+    # A native source chunk touches four 89m buckets, two entirely.
+    progress = dict(completed_chunk_target_bars=180, symbol_history_source_interval="1m",
+                    completed_chunk_start_ms=width - 60_000, completed_chunk_end_ms=3 * width)
+
+    def ready(indexes, *, final=True, before=3, event=progress):
+        value = QueryResult(symbol="BTCUSDT", interval="89m", exchange="binance", market_type="futures",
+            source=QuerySource.STORAGE, total=len(indexes),
+            bars=[BarData(time=i * width // 1000, open=1, high=2, low=1, close=2, volume=1)
+                  for i in indexes],
+            metadata={"all_rows_final": final, "backfill_progress": event})
+        return klines_api._returned_history_page_ready(value, symbol="BTCUSDT", interval="89m",
+            exchange="binance", market_type="futures", calendar=AlwaysOpenCalendar(), calendar_known=True,
+            before_ms=before * width)
+
+    assert ready([1, 2])
+    assert not ready([2])
+    assert not ready([0, 2])
+    assert not ready([1, 2], final=False)
+    assert not ready([1, 2], before=4)
+    assert not ready([0, 1], before=2)
+    assert not ready([1, 2], event={"completed_chunk_target_bars": 180})
+
+
 def test_existing_partial_history_does_not_use_progressive_early_ready(
     monkeypatch,
 ) -> None:

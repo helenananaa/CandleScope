@@ -32,6 +32,7 @@ from app.exchanges.plugins.binance.archive import BinanceKlineArchiveProvider
 from app.exchanges.rate_limits import RateLimitAdmission, RateLimitDeferred, RateLimitManager
 from tests.test_history_archive_routing import (
     _ArchiveHttp,
+    _ArchiveHttpMany,
     _RestTransport,
     _archive_payload,
     _config,
@@ -130,6 +131,103 @@ def test_urgency_follows_scheduler_priority_and_reasons() -> None:
     assert not is_urgent_history_demand(None)
 
 
+def test_plan_prices_the_full_demand_but_imports_only_days_inside_the_piece(tmp_path):
+    async def run():
+        month = _january_ref()
+        start = month.start_ms + 6 * 86_400_000
+        stop = start + 2 * 86_400_000
+        refs = BinanceKlineArchiveProvider().plan_objects(
+            market_type="spot", symbol="BTCUSDT", interval="1m",
+            start_ms=start, end_ms=stop - 1, now_ms=month.end_ms + 5 * 86_400_000)
+        payloads = {ref.expected_filename: _archive_payload(ref, 1440)
+                    for ref in refs if ref.period.startswith("2024-01-")}
+        assert len(payloads) == 2
+        http = _ArchiveHttpMany(payloads)
+        router, rest, fetcher = _parts(tmp_path, http, [])
+        try:
+            task = _urgent(_task(month, 6 * 1440, 6 * 1440 + 999))
+            task.metadata.update(requester="symbol_history", symbol_history_piece="p1",
+                                 ledger_range={"start_ms": start, "end_ms": stop - 60_000},
+                                 symbol_history_demand_bars=2880)
+            assert not (await router.prepare([task])).futures
+            assert http.downloads == []
+            task.metadata["symbol_history_demand_bars"] = 221 * 89
+            # On a fresh router the foreground chunk touches only the
+            # first file. The next page can reuse the prefilled second day.
+            [result] = await fetcher.fetch([task])
+            assert result.status is BackfillStatus.COMPLETED
+            assert result.bars_count == 1440
+            assert {bar.open_time for bar in result.bars} == set(range(start, start + 86_400_000, 60_000))
+            assert not router.snapshot()["deferred_prefetch_objects"]
+            assert not rest.requests
+            # A second page reuses the parsed archives. No extra source day
+            # or whole month is eligible even though the demand is much larger.
+            again = _urgent(_task(month, 7 * 1440, 8 * 1440 - 1))
+            again.metadata.update(task.metadata)
+            await fetcher.fetch([again])
+            assert sorted(http.downloads) == sorted(payloads)
+            assert not rest.requests
+        finally:
+            await fetcher.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("origin", [
+    {"recovery_watch_id": "delivery", "reason": "bar_delivery_recovery+initial_history"},
+    {"history_composition_contract": "binance.usdm.trade-klines/base-utc/1"},
+])
+def test_composed_edge_does_not_prefetch_a_multiyear_parent_or_a_partial_month(tmp_path, origin):
+    async def run():
+        month = _january_ref()
+        http = _ArchiveHttpMany({})
+        router, _, fetcher = _parts(tmp_path, http, [])
+        try:
+            # The outer ledger spans several years. This canonical source
+            # task is only a small edge of a single large target candle.
+            task = _urgent(_task(month, 100, 250))
+            task.metadata.update(custom_interval="10007m", **origin,
+                ledger_range={"start_ms": month.start_ms - 720 * 86_400_000, "end_ms": month.end_ms})
+            plan = await router.prepare([task])
+            assert not plan.futures and not plan.deferred_prefetch
+            assert not router.snapshot()["deferred_prefetch_objects"]
+            assert not http.downloads
+        finally:
+            await fetcher.close()
+    asyncio.run(run())
+
+
+def test_lookahead_only_populates_cache_and_stays_inside_the_read(tmp_path):
+    async def run():
+        month = _january_ref()
+        day = 86_400_000
+        start = month.start_ms + 10 * day
+        stop = start + 2 * day
+        refs = BinanceKlineArchiveProvider().plan_objects(
+            market_type="spot", symbol="BTCUSDT", interval="1m",
+            start_ms=start - 2 * day, end_ms=stop - 1, now_ms=month.end_ms + 5 * day)
+        daily = [ref for ref in refs if ref.period.startswith("2024-01-")]
+        http = _ArchiveHttpMany({ref.expected_filename: _archive_payload(ref, 1440) for ref in daily})
+        router, rest, fetcher = _parts(tmp_path, http, [])
+        try:
+            router.start_deferred_prefetch(await router.prepare([_urgent(_own_range(_task(month, 0, 5)))]))
+            task = _urgent(_task(month, 10 * 1440, 10 * 1440 + 999))
+            task.metadata.update(requester="symbol_history", symbol_history_piece="p2",
+                ledger_range={"start_ms": start, "end_ms": stop - 60_000},
+                symbol_history_demand_bars=19000, symbol_history_demand_start_ms=start - day)
+            [result] = await fetcher.fetch([task])
+            assert result.status is BackfillStatus.COMPLETED
+            assert {bar.open_time for bar in result.bars} == set(range(start, stop, 60_000))
+            for _ in range(100):
+                if len(http.downloads) >= 3:
+                    break
+                await asyncio.sleep(.01)
+            assert sorted(http.downloads) == sorted(ref.expected_filename for ref in daily[1:])
+            assert not rest.requests
+        finally:
+            await fetcher.close()
+    asyncio.run(run())
+
+
 def test_only_transport_trouble_counts_against_a_host() -> None:
     assert counts_against_health(ArchiveTransportError("budget"))
     assert counts_against_health(ArchiveHttpStatusError(503, "download"))
@@ -163,6 +261,36 @@ def test_breaker_skips_a_failing_host_for_the_cooldown_then_retries() -> None:
     health.record_success("binance", 40)
     assert not health.record_failure("binance", "budget")
     assert health.snapshot()["binance"]["consecutive_failures"] == 1
+
+
+def test_route_preparation_and_download_share_the_urgent_budget(tmp_path, monkeypatch):
+    async def run():
+        ref = _january_ref()
+        count = 8_001
+        router, rest, fetcher = _parts(tmp_path, _StalledArchive(stall_s=1), _rest_rows(ref.start_ms, count))
+        prepare = router.prepare
+        wait = fetcher._await_archive
+        budgets = []
+
+        async def slow_prepare(tasks):
+            plan = await prepare(tasks)
+            assert plan.started_at_monotonic is not None
+            plan.started_at_monotonic = time.monotonic() - 7.7
+            return plan
+
+        def measured(future, obj, deadline):
+            budgets.append(deadline)
+            return wait(future, obj, deadline)
+
+        monkeypatch.setattr(router, "prepare", slow_prepare)
+        monkeypatch.setattr(fetcher, "_await_archive", measured)
+        try:
+            [result] = await fetcher.fetch([_urgent(_own_range(_task(ref, 0, count - 1)))])
+            assert rest.at and result.status is BackfillStatus.COMPLETED and result.bars_count == count
+            assert budgets and all(0 <= seconds <= .3 for seconds in budgets)
+        finally:
+            await fetcher.close()
+    asyncio.run(run())
 
 
 def test_urgent_range_takes_rest_when_the_archive_misses_its_deadline(tmp_path, monkeypatch) -> None:

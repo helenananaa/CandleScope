@@ -240,9 +240,12 @@ class AggregatorWarmStartService:
             else bucket_start_ms
         )
         if (self.history_prefix_runtime is not None and base_spec is not None
-                and self.history_prefix_runtime.owns_target(source, interval)):
-            # A subsequent small/new current bucket can use ordinary fine
-            # components. Do not expand/replay its already-owned old prefix.
+                and (self.history_prefix_runtime.owns_target(source, interval)
+                     or (self.history_prefix_runtime.supports_grid(source, interval)
+                         and now_ms - bucket_start_ms < self.history_prefix_runtime.MIN_ROWS * base_spec.nominal_ms))):
+            # Even a first subscription can be early in a large bucket. Its
+            # short current suffix uses ordinary components. Closed history
+            # stays with the target repair, not a replay of the previous week.
             fetch_start_ms = bucket_start_ms
 
         target_source = SeriesKey.create(symbol, base_interval, exchange=exchange,
@@ -261,6 +264,16 @@ class AggregatorWarmStartService:
         if self._bar_aggregator.history_target_token(target_source, interval) != target_token:
             # An unsubscribe/re-subscribe must not adopt the old read into the
             # new target, even when its market identity is unchanged.
+            return
+        # A live input can establish a source receipt during the storage read
+        # without changing the subscription token. Respect it before asking
+        # for repairs or replaying a now-outdated component snapshot.
+        current_state = self._bar_aggregator.get_bucket_state(
+            symbol, interval, bucket_start_ms, exchange=exchange,
+            market_type=market_type, series_identity=series_identity)
+        if current_state is not None and current_state._source_recovery is not None:
+            self._keep_source_recovery(current_state, base_interval, base_seconds, now_ms,
+                                       focus_scope, subscription_tier)
             return
         base_key = SeriesKey.create(
             symbol,
@@ -386,14 +399,6 @@ class AggregatorWarmStartService:
             return
 
         rows = sorted(rows_by_open_time.values(), key=lambda row: int(row["open_time"]))
-        current_state = self._bar_aggregator.get_bucket_state(
-            symbol,
-            interval,
-            bucket_start_ms,
-            exchange=exchange,
-            market_type=market_type,
-            series_identity=series_identity,
-        )
         components: list[BarInput] = []
         for row in rows:
             open_time_ms = int(row["open_time"])

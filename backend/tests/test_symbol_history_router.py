@@ -39,6 +39,10 @@ class FakeCoordinator:
         self.outcomes: dict[str, asyncio.Future] = {}
         self.listeners: list = []
         self.released: list[tuple[str, str]] = []
+        self.priority_changes: list[tuple[str, str, str, int]] = []
+
+    def update_piece_priority(self, request_id, owner_id, reason, priority):
+        self.priority_changes.append((request_id, owner_id, reason, priority))
 
     async def release_demand(self, request_id, *, owner_id, cancel_if_unobserved=True, reason=""):
         self.released.append((request_id, owner_id))
@@ -113,11 +117,13 @@ def test_only_single_base_chart_reads_go_to_the_planner():
         assert not takes(requester="query")  # not a chart read: the engine would not reuse stored base
         # Warm-start demand (S5b): the forming bucket's components and the tail rebuild.
         assert takes(requester="warm_start_custom_seed") and takes(requester="warm_start_custom_tail")
-        assert not takes(target_interval="1m", base_interval="1m")  # native
+        assert takes(target_interval="1m", base_interval="1m")  # native chart shares the same source
+        assert not takes(target_interval="1m", base_interval="1m", requester="warm_start_custom_tail")
         assert not takes(base_interval="5m")  # not this interval's history base
         assert not takes(metadata={"required_history_composition": {"policy": "k130"}})
         assert not takes(metadata={"series_identity": {"provider_id": "x"}})
         assert takes(exchange="okx")
+        assert not takes(market_type="options")
         # The engine reuses stored base only on 1m-or-wider Binance/OKX bases; elsewhere the
         # served read's target run would fetch the whole base again.
         assert not takes(exchange="binance", market_type="spot", target_interval="90s", base_interval="1s")
@@ -135,6 +141,39 @@ def test_a_target_gap_maps_to_the_base_slots_of_its_buckets():
                                     start_ms=first + MINUTE, end_ms=last) is None  # not a bucket open
         assert router.base_range_of(exchange="binance", market_type="futures", target_interval="1h",
                                     start_ms=0, end_ms=3_600_000) is None  # native
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("native_first", [True, False])
+def test_native_and_three_custom_charts_share_minute_input_and_cancel_independently(native_first):
+    async def run():
+        coordinator = FakeCoordinator()
+        loop = asyncio.get_running_loop()
+        router = HistoryDemandRouter(coordinator, loop=loop, project_target=project,
+            trigger_target=coordinator.trigger, clock_ms=lambda: NOW)
+        intervals = ["1m", "89m", "97m", "101m"]
+        if not native_first:
+            intervals.reverse()
+        for interval in intervals:
+            assert router.takes(exchange="binance", market_type="futures", target_interval=interval,
+                base_interval="1m", requester="klines_history", metadata={})
+            ids = router.register(symbol="BTCUSDT", exchange="binance", market_type="futures",
+                target_interval=interval, base_interval="1m", start_ms=T0, end_ms=T0 + 3 * DAY - MINUTE,
+                reason="initial_history", requester="klines_history", metadata={"demand_owner_id": interval})
+            assert len(ids) == 2
+        assert not router.takes(exchange="binance", market_type="futures", target_interval="10007m",
+            base_interval="1m", requester="klines_history", metadata={})
+        assert len(coordinator.pieces()) == 2
+        coordinator.listeners[0]("owner", "97m")
+        await tick()
+        assert not coordinator.released
+        for request_id in ids:
+            coordinator.finish(request_id)
+        await tick()
+        assert {call["interval"] for call in coordinator.targets()} == {"89m", "101m"}
+        assert router.snapshot()["served_native"] == 1
+        assert router.snapshot()["planners"][0]["demands"] == 0
+        await router.close()
     asyncio.run(run())
 
 
@@ -188,6 +227,27 @@ def test_a_loop_that_does_not_answer_keeps_the_existing_path(monkeypatch):
         idle_loop.close()
 
 
+def test_chart_promotes_shared_tail_then_release_restores_priority_without_another_submission():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        [tail] = router.register(symbol="BTCUSDT", exchange="binance", market_type="futures",
+            target_interval="89m", base_interval="1m", start_ms=T0 + 2 * DAY, end_ms=T0 + 3 * DAY - MINUTE,
+            reason="tail_gap", requester="warm_start_custom_tail", metadata={})
+        for _ in range(3):
+            assert read(router)[0] == tail
+        assert len(coordinator.pieces()) == 2
+        coordinator.listeners[0]("scope", "pane-1", 4)
+        await tick()
+        assert coordinator.priority_changes == [
+            (tail, coordinator.lease(tail), "initial_history", 10),
+            (tail, coordinator.lease(tail), "tail_gap", 25),
+        ]
+        assert all(rid != tail for rid, _ in coordinator.released)
+        await router.close()
+    asyncio.run(run())
+
+
 def test_a_read_with_nothing_to_plan_keeps_the_existing_path():
     async def run():
         coordinator = FakeCoordinator()
@@ -225,6 +285,169 @@ def test_a_served_read_derives_its_target_window_once_as_a_chart_read():
         assert router.snapshot()["planners"][0]["demands"] == 0
         await tick()
         assert len(coordinator.calls) == 3
+        await router.close()
+    asyncio.run(run())
+
+
+def test_cold_read_derives_only_the_newly_complete_suffix_including_cross_piece_buckets():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        start = end - 129 * TARGET
+        ids = read(router, start=start, end=end - MINUTE)
+        assert len(ids) >= 4
+        stop = end
+        for request_id, piece in zip(ids, coordinator.pieces()):
+            coordinator.finish(request_id)
+            await tick()
+            first = piece["start_ms"] + (-piece["start_ms"]) % TARGET
+            request = coordinator.targets()[-1]
+            assert (request["start_ms"], request["end_ms"]) == (first, stop - TARGET)
+            metadata = request["metadata"]
+            assert metadata["base_missing_range"] == {"start_ms": first, "end_ms": stop - MINUTE}
+            assert metadata["demand_generation"] == 3 and metadata["requires_trusted_finality"]
+            stop = first
+            if stop > start:
+                assert read(router, start=start, end=end - MINUTE)
+        assert stop == start and len(coordinator.targets()) == len(ids)
+        assert router.snapshot()["planners"][0]["demands"] == 0
+        await router.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_first_verified_page_serves_complete_buckets_while_older_pages_are_blocked(verified):
+    from app.data_engine.data_manager.backfill_coordinator import BackfillCoordinator
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        coordinator = BackfillCoordinator(storage=SimpleNamespace(), bars_backfilled=None,
+            emit_event=None, loop=loop, chunk_bars=300, max_concurrency=1)
+        targets = []
+        router = HistoryDemandRouter(coordinator, loop=loop, project_target=project,
+            trigger_target=lambda *args, **kw: targets.append((args[2], args[3], kw["metadata"])),
+            resolver=FakeResolver(), clock_ms=lambda: NOW)
+        end = NOW - NOW % TARGET
+        start = end - 16 * TARGET
+        older, release = asyncio.Event(), asyncio.Event()
+
+        async def execute(req):
+            if req.end_ms != end - MINUTE:
+                older.set()
+                await release.wait()
+            return RepairOutcome(req, "completed", verified_contiguous=verified,
+                                 remaining_missing_bars=0 if verified else 1)
+
+        coordinator._scheduler._execute = execute
+        try:
+            [handle] = read(router, start=start, end=end - MINUTE)
+            await asyncio.wait_for(older.wait(), 2)
+            await tick()
+            if verified:
+                # 1,424 source rows split into 224 newest + four pages of 300.
+                # Only two whole 89m bars belong to the first page.
+                assert [(a, b) for a, b, _ in targets] == [(end - 2 * TARGET, end - TARGET)]
+                assert targets[0][2]["requires_trusted_finality"]
+                assert targets[0][2]["demand_generation"] == 3
+            else:
+                assert not targets
+            release.set()
+            await asyncio.wait_for(coordinator.wait_for_request(handle), 3)
+            await tick()
+            if verified:
+                assert [(a, b) for a, b, _ in targets[1:]] == [(start, end - 3 * TARGET)]
+        finally:
+            release.set()
+            await router.close()
+            await coordinator.shutdown()
+    asyncio.run(run())
+
+
+def test_newest_page_hint_cannot_outlive_its_chart_generation_or_settle_a_warm_tail():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        start = end - 16 * TARGET
+        [tail] = router.register(symbol="BTCUSDT", exchange="binance", market_type="futures",
+            target_interval="89m", base_interval="1m", start_ms=start, end_ms=end - MINUTE,
+            reason="tail_gap", requester="warm_start_custom_tail", metadata={})
+        assert read(router, start=start, end=end - MINUTE) == [tail]
+        page = SimpleNamespace(**{**coordinator.pieces()[0], "start_ms": end - 224 * MINUTE})
+        coordinator.listeners[0]("source_page", page)
+        coordinator.listeners[0]("scope", "pane-1", 4)
+        await tick()
+        assert not coordinator.targets() and not coordinator.released
+        coordinator.finish(tail)
+        await tick()
+        [repair] = coordinator.targets()
+        assert repair["requester"] == "warm_start_custom_tail"
+        assert (repair["start_ms"], repair["end_ms"]) == (start, end - TARGET)
+        await router.close()
+    asyncio.run(run())
+
+
+def test_progress_waits_for_the_right_edge_and_hands_back_only_the_unserved_prefix():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        start = end - 90 * TARGET
+        ids = read(router, start=start, end=end - MINUTE)
+        assert len(ids) == 3
+        coordinator.finish(ids[1])
+        await tick()
+        assert coordinator.targets() == []
+        coordinator.finish(ids[0])
+        await tick()
+        [tail] = coordinator.targets()
+        assert tail["end_ms"] == end - TARGET
+        assert tail["start_ms"] > start
+        coordinator.finish(ids[2], "failed", error="timeout")
+        await tick()
+        _, prefix = coordinator.targets()
+        assert prefix["metadata"]["symbol_history_served"] == "fetch_handed_back"
+        assert (prefix["start_ms"], prefix["end_ms"]) == (start, tail["start_ms"] - TARGET)
+        await router.close()
+    asyncio.run(run())
+
+
+def test_progress_stops_at_generation_change():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        ids = read(router, start=end - 90 * TARGET, end=end - MINUTE)
+        coordinator.finish(ids[0])
+        await tick()
+        assert len(coordinator.targets()) == 1
+        coordinator.listeners[0]("scope", "pane-1", 4)
+        for request_id in ids[1:]:
+            coordinator.finish(request_id)
+        await tick()
+        assert len(coordinator.targets()) == 1
+        assert router.snapshot()["planners"] == [] or not router.snapshot()["planners"][0]["demands"]
+        await router.close()
+    asyncio.run(run())
+
+
+def test_later_pieces_and_early_derivation_keep_original_deletion_permission(monkeypatch):
+    monkeypatch.setattr(router_module, "MAX_SUBMITTED_PIECES", 1)
+    async def run():
+        coordinator = FakeCoordinator()
+        coordinator.acquisition_floor = lambda: 10
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        start = end - 90 * TARGET
+        [first] = read(router, start=start, end=end - MINUTE)
+        coordinator.acquisition_floor = lambda: 99
+        assert read(router, start=start, end=end - MINUTE) == [first]
+        for i in range(3):
+            coordinator.finish(coordinator.pieces()[i]["id"])
+            await tick()
+        assert len(coordinator.targets()) == 3
+        assert {call["metadata"]["acquisition_revision"] for call in coordinator.calls} == {10}
         await router.close()
     asyncio.run(run())
 
@@ -402,5 +625,105 @@ def test_data_manager_builds_the_router_on_the_coordinator():
         router = dm.enable_history_planner(coordinator, loop=asyncio.get_running_loop())
         assert dm.get_history_router() is router
         assert coordinator.listeners == [router.on_demand_event]
+        await router.close()
+    asyncio.run(run())
+
+
+def test_verifier_and_bounded_read_join_the_same_planner_and_keep_disjoint_gaps():
+    from app.api.v1.klines import _submit_verification_repairs
+
+    async def run():
+        dm = DataManager()
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        dm.set_history_router(router)
+        dm.set_backfill_trigger(coordinator.trigger)
+        dm.set_backfill_suppression_lookup(lambda *args, **kwargs: None)
+        owner = {"demand_owner_id": "http", "demand_scope": "chart", "demand_generation": 5}
+        stop = NOW - NOW % TARGET
+        first = stop - 95 * TARGET
+        try:
+            read_ids = read(router, start=stop - 20 * TARGET, end=stop - MINUTE, metadata=owner)
+            gaps = [dict(symbol="BTCUSDT", interval="89m", exchange="binance", market_type="futures",
+                         start_ms=lo, end_ms=hi - TARGET)
+                    for lo, hi in [(first, first + 20 * TARGET), (stop - 60 * TARGET, stop - 20 * TARGET)]]
+            submitted, ids, excluded = _submit_verification_repairs(
+                dm, gaps, reason="initial_history", requester="klines_history", demand_metadata=owner)
+            assert submitted == 2 and ids and not excluded
+            assert set(ids).isdisjoint(read_ids) and not coordinator.targets()
+            assert router.snapshot()["planners"][0]["demands"] == 3
+            for request_id in [*read_ids, *ids]:
+                coordinator.finish(request_id)
+            await tick()
+            actual = [t for call in coordinator.targets()
+                      for t in range(call["start_ms"], call["end_ms"] + 1, TARGET)]
+            assert sorted(actual) == [*range(first, first + 20 * TARGET, TARGET), *range(stop - 60 * TARGET, stop, TARGET)]
+            assert router.snapshot()["planners"][0]["demands"] == 0
+        finally:
+            await router.close()
+            await dm.shutdown()
+    asyncio.run(run())
+
+
+def test_left_page_only_polls_materialized_rows_while_its_own_source_pieces_are_active(monkeypatch):
+    async def run():
+        coordinator = FakeCoordinator()
+        dm = DataManager()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        dm._history_router = router
+        end = NOW - NOW % TARGET
+        owner = dict(demand_scope="pane-1", demand_generation=3, demand_owner_id="pane-1")
+        ids = read(router, start=end - 109 * TARGET, end=end - MINUTE,
+                   requester="klines_history_before", metadata=owner)
+        calls = []
+
+        def query(*args, **kwargs):
+            calls.append(kwargs.get("_materialized_only", False))
+            return QueryResult(bars=[], symbol="BTCUSDT", interval="89m", exchange="binance",
+                               market_type="futures", source=QuerySource.EMPTY)
+        monkeypatch.setattr(dm.query_engine, "query_before", query)
+
+        def poll(before=end, auto_backfill=False):
+            dm.query_before("BTCUSDT", "89m", before, 109, market_type="futures",
+                            backfill_requester="klines_history_before", auto_backfill=auto_backfill,
+                            backfill_metadata=owner)
+        try:
+            poll(auto_backfill=None)
+            poll()
+            poll(before=end - 109 * TARGET)
+            for request_id in ids:
+                coordinator.finish(request_id)
+            await tick()
+            poll()
+            assert calls == [False, True, False, False]
+        finally:
+            await router.close()
+            await dm.shutdown()
+    asyncio.run(run())
+
+
+def test_polls_reuse_committed_targets_only_for_the_same_active_chart_generation():
+    async def run():
+        coordinator = FakeCoordinator()
+        router = make_router(coordinator, asyncio.get_running_loop())
+        end = NOW - NOW % TARGET
+        ids = read(router, start=end - 90 * TARGET, end=end - MINUTE)
+        owner = dict(demand_scope="pane-1", demand_generation=3)
+        def poll(interval="89m", symbol="BTCUSDT", start=end - 100 * TARGET, stop=end - TARGET, **changes):
+            return router.pending_read(symbol, interval, "binance", "futures", start, stop, {**owner, **changes})
+        assert poll()
+        assert not poll(stop=end - 91 * TARGET)
+        assert poll(stop=end - 90 * TARGET)
+        assert not poll(start=None)
+        assert not poll(bounded_history_batch_contract="separate-contract")
+        assert not poll(required_history_composition="separate-composition")
+        assert not poll(demand_generation=4)
+        assert not poll(demand_scope="pane-2")
+        assert not poll(symbol="ETHUSDT") and not poll(interval="97m")
+        assert not poll(stop=end)
+        for request_id in ids:
+            coordinator.finish(request_id)
+        await tick()
+        assert not poll()
         await router.close()
     asyncio.run(run())

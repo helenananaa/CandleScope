@@ -17,6 +17,7 @@ from app.data_engine.history.cover_plan import (
     CoverBudgetExceeded, CoverUnavailable, plan_fixed_range, plan_fixed_target,
 )
 from app.data_engine.interval_policy import parse_interval_spec
+from app.data_engine.history.source_precedence import MAX_SPLIT_ROWS
 from app.data_engine.memory_budget import MemoryBudgetExceeded, retained_size
 from .models import SeriesKey
 
@@ -64,7 +65,7 @@ class MixedHistoryReader:
     @contextmanager
     def read(self, target, start_ms, end_ms, sources, *, max_positions=32_768,
              page_rows=256, required_fields=frozenset({"open", "high", "low", "close", "volume"}),
-             cancel=None, admit_span=None, on_page=None):
+             cancel=None, admit_span=None, on_page=None, split_at_finer_inputs=None):
         """Prepare one closed target; publish only after successful context exit.
 
         Runs on the caller's storage worker, using the synchronous H127 reader;
@@ -119,6 +120,16 @@ class MixedHistoryReader:
                     cursor = None
                     span_summary = None
                     unavailable = admit_span is not None and not admit_span(span)
+                    # A run may contain a cached 15m interior next to minutes
+                    # from a daily archive. Refine only the bars touched by
+                    # finer evidence. Never split a native bar itself.
+                    if (unavailable and split_at_finer_inputs is not None and 1 < span.rows <= MAX_SPLIT_ROWS
+                            and explored + span.rows <= max_positions):
+                        runs = split_at_finer_inputs(span)
+                        if runs:
+                            explored += span.rows
+                            pending.extendleft(reversed(runs))
+                            continue
                     while not unavailable:
                         history._cancelled(cancel)
                         with history.read(span.source.series, span.start_ms, span.end_ms,

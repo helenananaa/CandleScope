@@ -77,7 +77,7 @@ RateLimitRule(
     capacity=2400,
     refill_interval_seconds=60.0,
     cost=binance_futures_kline_cost,
-    max_concurrency=1,
+    max_concurrency=2,
     cooldown_seconds=60.0,
 )
 ```
@@ -117,7 +117,9 @@ limit < 100          -> 1
 limit > 1000         -> 10
 ```
 
-The current backfill page size is commonly `1000`, so futures pages usually cost `5`, not `1`.
+For bounded fixed-width USD-M klines, each page requests at most the number of opens that can fit in the remaining inclusive interval. A window of 83 one-minute candles requests 83 and costs 1. The configured page size still caps longer windows. Calendar months retain the usual page size.
+
+The default is two simultaneous USD-M kline reads per IP budget. Other futures endpoints keep their own limits. `BACKFILL_FETCH_BINANCE_FUTURES_CONCURRENCY=1` restores serial requests per exit. Balanced history requests prefer the less occupied egress group among available routes. Routes sharing an IP must share the same `egress_group`. The global fetch limit still applies across all groups and defaults to two. CCXT throttling, admission, weight feedback and cooldowns remain enabled.
 
 ### OKX Market Candles
 

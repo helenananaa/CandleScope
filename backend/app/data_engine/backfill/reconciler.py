@@ -24,6 +24,7 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 import logging
 import time
@@ -34,7 +35,9 @@ from app.core.executors import run_preparation
 from app.data_engine.aggregation.semantics import valid_ohlcv
 from app.data_engine.interval_policy import ClosedKlineRowStream, aggregate_kline_rows, parse_interval_spec
 from app.data_engine.kline_quality import source_is_trusted_final, source_rank
-from app.data_engine.storage.revisions import StaleAcquisition, fenced_acquisition, prepare_derived_inputs
+from app.data_engine.storage.revisions import (
+    StaleAcquisition, fenced_acquisition, prepare_derived_inputs, rebuilt_composition,
+)
 from app.data_engine.storage.derived_history_fence import computation_scope
 from app.data_engine.series_identity import KlineSeriesIdentity, resolve_kline_series_identity
 from app.data_engine.series_key import SeriesKey
@@ -963,7 +966,7 @@ class Reconciler:
             expected = None
             rejected_windows = False
             if policy is not None:
-                from .mixed_plan import checked_mixed_windows, MAX_TARGETS
+                from .mixed_plan import canonical_pages, checked_mixed_windows, MAX_TARGETS
                 if not callable(binding_check):
                     raise StaleAcquisition("mixed materialization has no owner binding fence")
                 binding_check()
@@ -983,9 +986,11 @@ class Reconciler:
                 rejected_windows = len(checked) != len(windows)
                 windows = checked
             if policy is not None:
-                custom_bars, observed_rows = await self._stream_component_windows(
-                    windows, symbol, target, exchange, market_type, bounds, owner_check or binding_check,
-                )
+                async with canonical_pages(self._storage) as read_page:
+                    custom_bars, observed_rows = await self._stream_component_windows(
+                        windows, symbol, target, exchange, market_type, bounds, owner_check or binding_check,
+                        read_page,
+                    )
             else:
                 canonical_rows = {}
                 for interval, start_ms, end_ms, identity in windows:
@@ -1010,10 +1015,13 @@ class Reconciler:
             if policy is not None:
                 binding_check()
             generated += len(custom_bars)
-            count, write_failures, ranges = await self._write_custom_materialization(
-                exchange=exchange, market_type=market_type, symbol=symbol,
-                interval=target, bars=custom_bars, phase="custom",
-            )
+            projection = (rebuilt_composition(symbol, target, exchange, market_type)
+                          if policy is not None else nullcontext())
+            with projection:
+                count, write_failures, ranges = await self._write_custom_materialization(
+                    exchange=exchange, market_type=market_type, symbol=symbol,
+                    interval=target, bars=custom_bars, phase="custom",
+                )
             written += count
             failures.extend(write_failures)
             written_ranges.extend(ranges)
@@ -1021,7 +1029,7 @@ class Reconciler:
         return generated, written, failures, written_ranges
 
     async def _stream_component_windows(
-        self, windows, symbol, target, exchange, market_type, bounds, owner_check,
+        self, windows, symbol, target, exchange, market_type, bounds, owner_check, read_page,
     ):
         """Fold/release each qualified canonical page before requesting another.
 
@@ -1070,7 +1078,7 @@ class Reconciler:
             }
             while cursor <= last:
                 owner_check()
-                page = await self._storage.query_canonical_page(
+                page = await read_page(
                     symbol, interval, cursor, last, limit=256,
                     exchange=exchange, market_type=market_type, **_identity_kwargs(identity),
                 )

@@ -7,9 +7,11 @@ from app.data_engine.aggregation.blocks import BlockRevisionChanged, BlockUnavai
 from app.data_engine.aggregation.source_window import (
     MAX_SOURCE_SUMMARY_PARTS,
     SOURCE_SUMMARY_BYTES,
+    SourceFoldExpired,
 )
 from app.data_engine.bar_aggregator.bar_state import ComponentSnapshotOHLCVMerge
 from app.data_engine.bar_aggregator.component_accumulator import (
+    ENHANCED,
     _Summary,
     _combine,
     SourceWindowSummary,
@@ -49,6 +51,9 @@ def fold_source_window(key, start, end, width, incoming, cancel):
         interval=incoming.source_interval,
         series_identity=incoming.identity,
     )
+    select_canonical = (
+        "SELECT " + ",".join(kline_sources._VALUES) + " FROM klines WHERE " + " AND ".join(where)
+    )
     with closing(klines_repo._connect()) as conn:
         conn.execute("BEGIN")
         if not kline_sources.source_window_current(conn, version):
@@ -65,19 +70,22 @@ def fold_source_window(key, start, end, width, incoming, cancel):
             )
             pages += 1
             count += len(page.components)
+            # The exact selected opens (at most 128) stay inside the same
+            # pinned view. A wide, sparse range must not read the gaps.
+            opens = [component["data"]["open_time"] for component in page.components]
+            canonical_rows = {
+                row["open_time"]: row
+                for row in conn.execute(
+                    select_canonical + " AND open_time IN (" + ",".join("?" for _ in opens) + ")",
+                    (*params, *opens),
+                )
+            }
             for component in page.components:
                 data = component["data"]
                 # SourceJournal-only evidence is valid. If a native canonical
                 # value exists, however, an old source observation must not
                 # overwrite a manual/canonical correction that it contradicts.
-                canonical = conn.execute(
-                    "SELECT "
-                    + ",".join(kline_sources._VALUES)
-                    + " FROM klines WHERE "
-                    + " AND ".join(where)
-                    + " AND open_time=?",
-                    (*params, data["open_time"]),
-                ).fetchone()
+                canonical = canonical_rows.get(data["open_time"])
                 mask = declared_enhanced_fields(
                     incoming.exchange, incoming.market_type, data
                 )
@@ -118,35 +126,17 @@ def fold_source_window(key, start, end, width, incoming, cancel):
                         )
                     found = True
                     continue
-                sibling = replace(
-                    incoming,
-                    open_time_ms=data["open_time"],
-                    close_time_ms=data["close_time"],
-                    # The selected page contains closed history regardless
-                    # of whether the triggering live input is still forming.
-                    is_closed=True,
-                    enhanced_fields=declared_enhanced_fields(
-                        incoming.exchange, incoming.market_type, data
-                    ),
-                    **{
-                        name: data.get(name) if data.get(name) is not None else 0
-                        for name in (
-                            "open",
-                            "high",
-                            "low",
-                            "close",
-                            "volume",
-                            "quote_volume",
-                            "trades",
-                            "taker_buy_base",
-                            "taker_buy_quote",
-                        )
-                    },
-                    extra={},
-                )
-                leaf = _Summary.leaf(
-                    ComponentSnapshotOHLCVMerge._snapshot_from_input(sibling)
-                )
+                # The selected page has already validated the closed grid
+                # and OHLCV. Pass the same fields to the normal leaf reducer
+                # without constructing a live BarInput for each historical row.
+                leaf = _Summary.leaf({
+                    "open_time_ms": data["open_time"],
+                    "close_time_ms": data["close_time"],
+                    "is_closed": True,
+                    "enhanced_fields": mask,
+                    **{name: data[name] for name in ("open", "high", "low", "close", "volume")},
+                    **{name: data[name] if data.get(name) is not None else 0 for name in ENHANCED},
+                })
                 if parts and parts[-1].end == leaf.first:
                     parts[-1] = _combine(parts[-1], leaf)
                 else:
@@ -155,6 +145,7 @@ def fold_source_window(key, start, end, width, incoming, cancel):
                             "selected-source reconstruction is too fragmented"
                         )
                     parts.append(leaf)
+            del canonical_rows
             position = page.next_position_ms
             page = None
             if retained_size((parts,))[0] > SOURCE_SUMMARY_BYTES - 4096:
@@ -166,6 +157,15 @@ def fold_source_window(key, start, end, width, incoming, cancel):
     with closing(klines_repo._connect()) as conn:
         conn.execute("BEGIN")
         if not kline_sources.source_window_current(conn, version):
+            # A native close may project already-selected data while this
+            # pinned read runs. The owner can compare one completely fresh
+            # fold, with the original deletion floor and all fences intact.
+            from .revisions import current_revision
+
+            if current_revision(conn) > version.acquisition_revision and kline_sources._source_window_counts(
+                conn, version.series, version.start_ms, version.through_ms, version.source_width_ms
+            ) == (version.closed_count, version.revision_sum, version.permission_floor):
+                raise SourceFoldExpired(version, tuple(parts), incoming.open_time_ms)
             raise BlockRevisionChanged("source changed during bounded reconstruction")
         watermark = conn.execute("SELECT COALESCE(MAX(id),0) FROM kline_source_observations").fetchone()[0]
     result = SourceWindowSummary(version, tuple(parts), incoming.open_time_ms, pages, 0, observation_watermark=watermark)

@@ -52,6 +52,10 @@ class DeduplicationStrategy(str, enum.Enum):
     NEWER_WINS = "newer_wins"        # legacy alias for BACKFILL_WINS behavior
 
 
+class ColdGroupDeclined(Exception):
+    """A speculative mixed group could not be proven before fetching."""
+
+
 class BackfillStatus(str, enum.Enum):
     """Lifecycle status of a backfill run."""
     PENDING = "pending"

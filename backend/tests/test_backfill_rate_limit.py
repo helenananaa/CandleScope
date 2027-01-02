@@ -101,15 +101,19 @@ def test_okx_backfill_defaults_are_more_conservative() -> None:
     assert fetcher._get_exchange_semaphore(okx_task)._value == cfg.fetch_okx_concurrency
 
 
-def test_binance_futures_backfill_defaults_are_conservative() -> None:
+def test_only_binance_futures_klines_overlap_by_default() -> None:
     cfg = BackfillConfig()
     fetcher = HistoricalFetcher(cfg, _DummyTransport())  # type: ignore[arg-type]
 
     task = _task("binance", "futures")
 
     assert fetcher._base_delay_for_task(task) == cfg.fetch_binance_futures_rate_limit_delay
-    assert fetcher._get_exchange_semaphore(task)._value == cfg.fetch_binance_futures_concurrency
-    assert cfg.fetch_binance_futures_concurrency == 1
+    assert fetcher._get_exchange_semaphore(task)._value == 2
+    policy = fetcher._rate_limit_policy(task)
+    assert policy.concurrency_for("futures") == 1
+    assert policy.rule_for(HistoricalRequest(
+        exchange="binance", market_type="futures", endpoint="/fapi/v1/time", symbol="",
+    )).max_concurrency == 1
     assert cfg.fetch_429_backoff_seconds >= 30
 
 

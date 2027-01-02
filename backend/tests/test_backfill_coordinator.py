@@ -122,6 +122,46 @@ def _quota_deferral(
     ))
 
 
+def test_planner_pieces_keep_independent_commit_handles_and_promote_overlapping_demand():
+    async def run():
+        calls = []
+        release = asyncio.Event()
+
+        class Engine:
+            async def run(self, **kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    await release.wait()
+                return _RepairReport(status="completed")
+
+        dm = _DataManager()
+        coord = BackfillCoordinator(storage=_Storage(), bars_backfilled=dm.on_bars_backfilled,
+            emit_event=dm.event_bus.emit, engine=Engine(), loop=asyncio.get_running_loop())
+        minute = 60_000
+        def piece(name, start, end):
+            return coord.trigger("BTCUSDT", "1m", start * minute, end * minute,
+                requester="symbol_history", reason="tail_gap", priority=25,
+                metadata={"symbol_history_piece": name, "demand_owner_id": name,
+                          "requires_trusted_finality": True})
+        try:
+            coord.request(_request(0, 0))
+            await _wait_until(lambda: len(calls) == 1)
+            older = piece("older", 1, 10)
+            newer = piece("newer", 11, 20)
+            assert older != newer
+            assert piece("other_reader", 15, 18) == newer
+            coord.update_piece_priority(newer, "newer", "initial_history", 10)
+            release.set()
+            await asyncio.wait_for(asyncio.gather(coord.wait_for_request(older),
+                                                  coord.wait_for_request(newer)), 3)
+            assert [(c["range_start_ms"], c["metadata"]["priority"]) for c in calls[1:]] == [
+                (11 * minute, 10), (minute, 25)]
+        finally:
+            release.set()
+            await coord.shutdown()
+    asyncio.run(run())
+
+
 def test_backfill_coordinator_merges_pending_requests_for_same_series() -> None:
     async def _run() -> None:
         class _Engine:
@@ -4906,6 +4946,62 @@ def test_gap_audit_only_extends_explicit_live_series_to_closed_tail() -> None:
     asyncio.run(_run())
 
 
+def test_periodic_audit_leaves_sparse_composed_inputs_to_the_active_reader(monkeypatch):
+    async def run():
+        width = 10007 * 60_000
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class Engine:
+            async def run(self, **kwargs):
+                started.set()
+                await release.wait()
+                return _RepairReport(status="completed")
+
+        class Storage:
+            def get_bounds(self, *args, **kwargs):
+                return {"earliest_open_time": 0, "latest_open_time": width}
+
+            def scan_gaps(self, **kw):
+                inside = {"start_ms": width, "end_ms": 2 * width - 60_000}
+                outside = {"start_ms": 2 * width, "end_ms": 2 * width}
+                return {"gaps": [inside] if "end_ms" in kw else [inside, outside], "truncated": False}
+
+        dm, requests = _DataManager(), []
+        coord = BackfillCoordinator(storage=Storage(), bars_backfilled=dm.on_bars_backfilled,
+            emit_event=dm.event_bus.emit, engine=Engine(), loop=asyncio.get_running_loop())
+        primary = ("binance", "futures", "BTCUSDT", "1m")
+        other = ("binance", "futures", "ETHUSDT", "1m")
+        request = RepairRequest("BTCUSDT", "10007m", width, width, market_type="futures",
+            reason="initial_history", requester="klines_history",
+            metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1"})
+        work = asyncio.create_task(coord.request_and_wait(request))
+        try:
+            await asyncio.wait_for(started.wait(), 15)
+
+            def record(req):
+                requests.append((req.symbol, req.metadata["audit_lane"], req.start_ms))
+                return req.request_id
+            monkeypatch.setattr(coord, "request", record)
+            report = await coord.audit_storage_series([primary, other], tail_series=[primary])
+            assert not report.failed and report.queued == 4
+            assert sorted(requests) == sorted([
+                ("BTCUSDT", "tail", width), ("BTCUSDT", "interior", 2 * width),
+                ("ETHUSDT", "interior", width), ("ETHUSDT", "interior", 2 * width)])
+            requests.clear()
+            await coord.audit_storage_series([primary], detailed=True)
+            assert ("BTCUSDT", "interior", width) in requests
+            release.set()
+            await asyncio.wait_for(work, 3)
+            requests.clear()
+            await coord.audit_storage_series([primary])
+            assert ("BTCUSDT", "interior", width) in requests
+        finally:
+            release.set()
+            await coord.shutdown()
+            await asyncio.gather(work, return_exceptions=True)
+    asyncio.run(run())
+
+
 def test_live_tail_lane_runs_before_truncated_interior_cursor_page() -> None:
     async def _run() -> None:
         class _LargeStorage:
@@ -5366,6 +5462,37 @@ def test_scheduler_bounds_sparse_native_seconds_by_provider_page() -> None:
         assert outcome.status == "completed"
         windows = sorted((call['range_start_ms'], call['range_end_ms']) for call in engine.calls)
         assert windows == [(0, 199_000), (200_000, 399_000), (400_000, 500_000)]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason", ["probe_in_flight", "metadata_pending", "endpoint_concurrency"])
+def test_composed_history_retries_visible_edge_before_planning_older_candles(reason):
+    async def run():
+        starts = []
+        width = 10007 * 60_000
+
+        class Engine:
+            async def run(self, **kwargs):
+                starts.append(kwargs["range_start_ms"])
+                if len(starts) == 1:
+                    raise RateLimitDeferred(RateLimitAdmission(
+                        False, "binance:futures:request_weight:ip", 1, reason, 0.08,
+                        time.monotonic() + 0.08, int(time.time() * 1000) + 80, "binance_futures_klines"))
+                return _RepairReport(status="completed")
+
+        dm = _DataManager()
+        coord = BackfillCoordinator(storage=_Storage(), bars_backfilled=dm.on_bars_backfilled,
+            emit_event=dm.event_bus.emit, engine=Engine(), loop=asyncio.get_running_loop(), chunk_bars=1000)
+        request = RepairRequest(symbol="BTCUSDT", interval="10007m", start_ms=0, end_ms=2 * width,
+            exchange="binance", market_type="futures", reason="initial_history", priority=10,
+            metadata={"required_history_composition": "binance.usdm.trade-klines/base-utc/1"})
+        try:
+            outcome = await asyncio.wait_for(coord.request_and_wait(request), 3)
+            assert outcome.status == "completed"
+            assert starts == [2 * width, 2 * width, width, 0]
+            assert coord.snapshot()["deferred_chunks"] == 0
+        finally:
+            await coord.shutdown()
     asyncio.run(run())
 
 

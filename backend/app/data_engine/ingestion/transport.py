@@ -431,7 +431,8 @@ class TransportLayer:
                         raise
                     await asyncio.sleep(exc.retry_after_seconds)
             result = await self._http_fetch(req)
-            pool.record(route, req.descriptor.exchange, elapsed=time.monotonic() - started)
+            pool.record(route, req.descriptor.exchange, elapsed=time.monotonic() - started,
+                        history=req.history_projection and req.descriptor.market_type == "futures")
             return result
         except RateLimitDeferred:
             if reservation is not None and not reservation.settled:

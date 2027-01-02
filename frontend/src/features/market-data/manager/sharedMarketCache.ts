@@ -154,8 +154,10 @@ export class SharedMarketCache {
       && revision < entry.storageVersion.revision;
     if (serverVersion && (serverVersion.stable !== true || behindStorage)) {
       // An unstable or superseded response cannot supply rows, coverage or pagination.
-      // Keep current evidence intact and let the requesting lane retry.
+      // Whether the probe submitted work is independent of snapshot freshness.
+      // Preserve an explicit negative so an empty viewport can reread promptly.
       const pending: KlineFetchResult = { endpoint, stream_version: response.stream_version,
+        ...(endpoint === "history" && response.backfill_triggered === false ? { backfill_triggered: false } : {}),
         data: [], history_state: "pending", complete: false, retryable: true };
       return { ...pending, quality: assessKlineQuality(pending, endpoint), cacheRevision: entry.version };
     }

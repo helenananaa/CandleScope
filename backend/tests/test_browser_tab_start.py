@@ -32,7 +32,7 @@ class _Status(Enum):
     COMPLETED = "completed"
 
 
-async def _deferred_behind_probe(lease_seconds: float) -> tuple[int, float | None]:
+async def _deferred_behind_probe(lease_seconds: float, reason="query_gap") -> tuple[int, float | None]:
     """Run one chunk that first meets another request's cold-start probe.
 
     Returns how often it ran within 1.5 s and when it completed.
@@ -74,7 +74,7 @@ async def _deferred_behind_probe(lease_seconds: float) -> tuple[int, float | Non
     )
     try:
         _, future = scheduler.submit(RepairRequest(
-            symbol="BTCUSDT", interval="1h", start_ms=0, end_ms=0, request_id="chart",
+            symbol="BTCUSDT", interval="1h", start_ms=0, end_ms=0, request_id="chart", reason=reason,
         ))
         await asyncio.wait({future}, timeout=1.5)
     finally:
@@ -85,6 +85,12 @@ async def _deferred_behind_probe(lease_seconds: float) -> tuple[int, float | Non
 def test_native_chunk_behind_a_probe_waits_for_the_lease() -> None:
     runs, completed_after = asyncio.run(_deferred_behind_probe(30.0))
     assert (runs, completed_after) == (1, None)
+
+
+def test_native_visible_seed_rechecks_the_probe_before_the_failsafe_lease_expires() -> None:
+    runs, completed_after = asyncio.run(_deferred_behind_probe(30.0, "visible_seed_gap"))
+    assert runs == 2
+    assert completed_after is not None and completed_after < 1.0
 
 
 def test_browser_tab_chunk_behind_a_probe_looks_again_shortly(monkeypatch) -> None:

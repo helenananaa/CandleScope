@@ -363,6 +363,37 @@ def test_folding_large_source_only_window_keeps_summary_and_one_leaf(database):
     assert not klines_repo.query_klines("BTCUSDT", "1m", market_type="futures")
 
 
+def test_fold_checks_only_one_canonical_query_per_source_page_and_rejects_late_conflict(
+    database, monkeypatch
+):
+    from contextlib import closing
+
+    with closing(klines_repo._connect()) as conn, conn:
+        kline_sources._schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        for i in range(259):
+            record(i, conn=conn, quote=1.25 + i * 0.001)
+    tail = kline_sources.latest(DESC, 258 * W)["data"]
+    klines_repo.upsert_klines("BTCUSDT", "1m", [tail], source="backfill", market_type="futures")
+    connect = klines_repo._connect
+    canonical_reads = []
+
+    def traced():
+        conn = connect()
+        conn.set_trace_callback(lambda sql: canonical_reads.append(sql) if "FROM klines WHERE" in sql else None)
+        return conn
+
+    monkeypatch.setattr(klines_repo, "_connect", traced)
+    summary = fold(259, source=incoming(0, quote=1.25))
+    assert len(canonical_reads) == summary.pages == 3
+    assert summary.parts[0].count == 258
+    assert summary.parts[0].values.trades == 258
+    with closing(connect()) as conn, conn:
+        conn.execute("UPDATE klines SET high=101 WHERE interval='1m' AND open_time=?", (258 * W,))
+    with pytest.raises(BlockRevisionChanged, match="canonical source differs"):
+        fold(259, source=incoming(0, quote=1.25))
+
+
 def test_sparse_closed_runs_merge_interior_forming_hole_in_time_order(database):
     from app.data_engine.bar_aggregator.bar_state import ComponentSnapshotOHLCVMerge
 
@@ -990,6 +1021,59 @@ def test_forming_input_cannot_publish_a_stale_selected_source_summary(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("timing", ["during_fold", "before_adoption"])
+@pytest.mark.parametrize("change", ["same_close", "amend", "delete", "second_race"])
+def test_native_commit_during_source_handoff_can_restage_only_unchanged_content_once(
+    database, monkeypatch, change, timing
+):
+    import asyncio
+
+    async def run():
+        record(0)
+        record(1)
+        manager = manager_for("3m")
+        storage = manager.query_engine.storage
+        owner, name = ((kline_sources, "read_source_window_page") if timing == "during_fold"
+                       else (storage, "fold_source_window"))
+        original = getattr(owner, name)
+        versions = []
+
+        def race(*args, **kwargs):
+            summary = original(*args, **kwargs)
+            versions.append(summary.version)
+            if len(versions) == 1:
+                row = kline_sources.latest(DESC, W)["data"]
+                klines_repo.upsert_klines("BTCUSDT", "1m", [row], source="backfill", market_type="futures")
+                if change == "amend":
+                    record(1, quote=3., sequence=10 * W)
+                if change == "delete":
+                    klines_repo.delete_klines("BTCUSDT", "3m", market_type="futures")
+            elif change == "second_race":
+                row = kline_sources.latest(DESC, 0)["data"]
+                klines_repo.upsert_klines("BTCUSDT", "1m", [row], source="backfill", market_type="futures")
+            return summary
+
+        monkeypatch.setattr(owner, name, race)
+        reader = manager.bar_aggregator.source_recovery_reader
+        try:
+            stage = reader.stage(incoming(0), 0, 3 * W, target_interval="3m", is_current=lambda: True)
+            if change == "same_close":
+                async with stage as (summary, current, _):
+                    assert current() and len(versions) == 2 and summary.version == versions[-1]
+                    assert summary.version.permission_floor == versions[0].permission_floor
+                    assert summary.version.acquisition_revision > versions[0].acquisition_revision
+            else:
+                with pytest.raises(BlockRevisionChanged):
+                    async with stage:
+                        pytest.fail("a changed or expired receipt must not be adopted")
+            assert len(versions) <= 2
+        finally:
+            await manager.shutdown()
+        assert manager.memory_budget.snapshot()["reserved_bytes"] == 0
+
+    asyncio.run(run())
+
+
 def test_canonical_changes_outside_selected_source_seam_do_not_expire_content(database):
     record(0)
     record(1)
@@ -1470,6 +1554,43 @@ def test_canonical_warm_start_cannot_discard_source_only_history_or_block_next_i
         finally:
             await manager.shutdown()
 
+    asyncio.run(run())
+
+
+def test_live_receipt_adopted_during_warm_read_prevents_redundant_seed_repair(database, monkeypatch):
+    import asyncio
+    from app.data_engine.data_manager import warm_start
+
+    monkeypatch.setattr("time.time", lambda: (2 * W + 1000) / 1000)
+
+    async def run():
+        record(0)
+        record(1)
+        manager = manager_for("10007m")
+        repairs = []
+        monkeypatch.setattr(manager.warm_start, "_call_backfill_trigger", lambda **kw: repairs.append(kw))
+        run_storage = warm_start.run_storage
+        adopted = []
+
+        async def complete_after_live_input(reader, *args, **kwargs):
+            rows = await run_storage(reader, *args, **kwargs)
+            if reader == manager.query_engine.storage.query_bars:
+                assert not rows
+                await feed(manager, "10007m", incoming(0))
+                adopted.append(manager.bar_aggregator.get_pipeline("10007m").bar_state.get_state(
+                    "binance", "futures", "BTCUSDT", 0)._source_recovery)
+            return rows
+
+        monkeypatch.setattr(warm_start, "run_storage", complete_after_live_input)
+        try:
+            await manager.warm_start._seed_custom_interval("BTCUSDT", "10007m", market_type="futures")
+            state = manager.bar_aggregator.get_pipeline("10007m").bar_state.get_state(
+                "binance", "futures", "BTCUSDT", 0)
+            assert len(adopted) == 1 and adopted[0] is not None
+            assert state._source_recovery is adopted[0] and state.tick_count == 2
+            assert not repairs
+        finally:
+            await manager.shutdown()
     asyncio.run(run())
 
 

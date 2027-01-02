@@ -17,7 +17,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from .demands import Demand, DemandOwner
@@ -133,6 +133,7 @@ class SymbolHistoryPlanner:
         changed = changed or (previous is not None and previous[1] != source)
         self.metrics["registered" if changed else "unchanged"] += 1
         if changed:
+            self._refresh_running_interests()
             self._schedule_pump()
         return changed
 
@@ -144,9 +145,24 @@ class SymbolHistoryPlanner:
             self._slots[source].unwant(key)
         if keys:
             self.metrics["released"] += len(keys)
+            self._refresh_running_interests()
             self._release_unwanted()
             self._schedule_pump()
         return len(keys)
+
+    def _refresh_running_interests(self) -> None:
+        """A viewport can join a tail already queued at a lower priority."""
+        update = getattr(self._executor, "reprioritize", None)
+        if not callable(update):
+            return
+        for piece_id, (piece, task) in self._running.items():
+            handle = self._handles.get(piece_id)
+            if handle is None or piece_id in self._releasing:
+                continue
+            urgency = min((d.urgency for d in self.demands_over(piece)), default=piece.urgency)
+            if urgency != piece.urgency:
+                update(handle, piece, urgency)
+                self._running[piece_id] = (replace(piece, urgency=urgency), task)
 
     def _release_unwanted(self) -> None:
         """Tell the executor about submitted pieces that no demand wants any more (§6)."""
@@ -177,6 +193,26 @@ class SymbolHistoryPlanner:
         return [demand for demand, source in self._demands.values()
                 if source == piece.source_interval and demand.start_ms < piece.end_ms
                 and piece.start_ms < demand.end_ms]
+
+    def active_piece(self, piece_id: str) -> Piece | None:
+        current = self._running.get(piece_id)
+        if self._closed or current is None or piece_id in self._releasing:
+            return None
+        return current[0]
+
+    def ready_suffix(self, piece: Piece, demand: Demand, end: int, target_ms: int) -> int:
+        """First complete target of the contiguous committed suffix ending at end.
+
+        The block grid cuts through target buckets. Round *inward* after joining
+        adjacent source commits, so neither side can claim a straddling candle
+        until its other side is present. A gap inside a bucket still needs the
+        normal projection/verification when the demand settles.
+        """
+        if end % target_ms or end > self._closed_until(piece.source_interval):
+            return end
+        missing = self._slots[piece.source_interval].present.minus(demand.start_ms, end)
+        start = missing[-1][1] if missing else demand.start_ms
+        return start + (-start) % target_ms
 
     def settled(self, piece: Piece) -> list[tuple[Demand, tuple[int, int], bool]]:
         """Demands over this piece with nothing left to plan: ``(demand, (start, end), complete)``.
