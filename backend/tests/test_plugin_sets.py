@@ -294,3 +294,19 @@ async def test_set_disconnect_cannot_abandon_partial_activation(tmp_path, monkey
         proceed.set()
         await asyncio.gather(request, return_exceptions=True)
         await runtime.stop()
+
+
+def test_scaffold_normalizes_only_its_own_templates_not_author_edits(tmp_path):
+    from scripts import plugin_author
+    from types import SimpleNamespace
+
+    for i, template in enumerate(plugin_author.TEMPLATES):
+        dest = tmp_path / str(i)
+        plugin_author.run_command(SimpleNamespace(command="scaffold", destination=dest, template=template,
+                                  name="Generated", peer_id=None, plugin_id=f"demo.item{i}"))
+        assert all(b"\r" not in p.read_bytes() for p in dest.rglob("*") if p.is_file())
+    source = tmp_path / "0"
+    manifest = source / "manifest.json"
+    original = plugin_author._candidate(source)
+    manifest.write_bytes(manifest.read_bytes().replace(b"\n", b"\r\n"))
+    assert plugin_author._candidate(source).digest != original.digest

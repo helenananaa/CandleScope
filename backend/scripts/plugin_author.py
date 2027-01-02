@@ -98,7 +98,7 @@ def run_command(args):
     if args.command == "doctor":
         return doctor(args.projects)
     if args.command == "fixture":
-        data = (EXAMPLES.parent / "plugin-lab" / (args.name + ".json")).read_bytes()
+        data = (EXAMPLES.parent / "plugin-lab" / (args.name + ".json")).read_bytes().replace(b"\r\n", b"\n")
         with args.destination.open("xb") as target:
             target.write(data)
         return {"scenario": args.name}
@@ -164,12 +164,14 @@ def run_command(args):
         raise ValueError("Choose an independent plugin ID")
     typescript = args.template.endswith("-ts")
     source = EXAMPLES / args.template.removesuffix("-ts")
-    files = {entry: (source / entry).read_bytes() for entry in TEMPLATES[args.template]}
+    # Templates are text. Generate the same bytes from the wheel and from
+    # either checkout convention. Never normalize a user's project or a lock.
+    files = {entry: (source / entry).read_bytes().replace(b"\r\n", b"\n") for entry in TEMPLATES[args.template]}
     manifest = json.loads((source / "manifest.json").read_bytes())
     manifest.update(id=pid, name=args.name, version="0.1.0")
     if typescript:
         sdk = EXAMPLES.parents[1] / "packages/candlescope-plugin-sdk/typescript/series.mts"
-        files["candlescope.mts"] = sdk.read_bytes()
+        files["candlescope.mts"] = sdk.read_bytes().replace(b"\r\n", b"\n")
         entry = next(e for e in manifest["entries"] if e["kind"] == "sidecar")
         entry.update(runtime="node-module", path="source.mts")
     if args.peer_id:
@@ -187,7 +189,7 @@ def run_command(args):
             raise ValueError("--peer-id requires a paired service example")
     Manifest.from_wire(manifest)
     args.destination.mkdir(parents=True, exist_ok=False)
-    with (args.destination / "manifest.json").open("x", encoding="utf8") as output:
+    with (args.destination / "manifest.json").open("x", encoding="utf8", newline="\n") as output:
         output.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     for entry, contents in files.items():
         if entry == "sbom/cyclonedx.json":

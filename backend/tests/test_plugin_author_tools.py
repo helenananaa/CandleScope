@@ -55,5 +55,11 @@ def test_preview_wheels_include_the_same_sdk_and_run_outside_the_checkout(tmp_pa
     assert (tmp_path / "feed.json").read_bytes() == (ROOT / "examples/plugin-lab/feed.json").read_bytes().replace(
         b"\r\n", b"\n",
     )
+    run("scaffold", "typed", "--plugin-id", "demo.published", "--name", "Published",
+        "--template", "shared-releases-ts", "--peer-id", "demo.view")
+    for name in ("provider", "consumer", "typed"):
+        for path in (tmp_path / name).rglob("*"):
+            if path.is_file():
+                assert b"\r" not in path.read_bytes()
     doctor = run("doctor")
     assert not doctor["executionTested"] and not doctor["trustGranted"]
