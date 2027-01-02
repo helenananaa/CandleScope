@@ -100,7 +100,7 @@ export async function exercisePublicExtensions({
 
   step("new profile opens its own preview from a confirmed user action");
   await start("normal");
-  await checkPreviewWindow({ page, center, app, executable, output });
+  report.childWindow = await checkPreviewWindow({ page, center, app, executable, output });
   await finish();
   pass();
 

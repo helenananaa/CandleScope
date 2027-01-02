@@ -8,9 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from app.backtest.errors import BacktestError
-from app.backtest.strategy.registry import StrategyRevisionDescriptor, StrategyRevisionRegistry
+from app.backtest.strategy.registry import (
+    StrategyRevisionDescriptor,
+    StrategyRevisionRegistry,
+)
 from app.backtest.strategy_inputs import StrategyInputs
 from app.numeric.contract import InputError
 from app.numeric.projection import Timeline

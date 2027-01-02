@@ -46,8 +46,9 @@ class ReleaseInputs:
             start, end = int(payload["start_time_ms"]), int(payload["end_time_ms"])
             signal = self.prepare(params.get("extension_snapshot"), market, start, end)
             if signal.timeline is None:
-                from app.data_engine.interval_policy import parse_interval_spec
                 from candlescope_plugin_sdk.unified.program import fields_for
+
+                from app.data_engine.interval_policy import parse_interval_spec
 
                 step = parse_interval_spec(str(manifest.get("interval") or ""))
                 if (step is None or payload.get("interval") != manifest.get("interval")

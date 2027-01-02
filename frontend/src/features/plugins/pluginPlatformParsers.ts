@@ -1616,7 +1616,9 @@ export function parsePluginCatalog(value: unknown): PluginCatalog {
   exact(data, ["schemaVersion", "platform", "plugins", "compatibility"], ["runtimeRegistry", "trustUx"], "catalog");
   if (data.schemaVersion !== "candlescope.plugin-catalog/2") fail("catalog.schemaVersion");
   const platform = record(data.platform, "catalog.platform");
-  exact(platform, ["enabled", "started", "status", "registryRevision"], ["notices"], "catalog.platform");
+  exact(platform, ["enabled", "started", "status", "registryRevision"], ["notices", "startupIssue"], "catalog.platform");
+  if ("startupIssue" in platform && (platform.enabled !== false || platform.started !== false || platform.status !== "disabled"))
+    fail("catalog.platform.startupIssue");
   const contributionIds = new Set<string>();
   const plugins = array(data.plugins, "catalog.plugins", 256).map((item, index) => catalogPlugin(item, `catalog.plugins[${index}]`, contributionIds));
   if (new Set(plugins.map((item) => item.id)).size !== plugins.length) fail("catalog.plugins");
@@ -1627,6 +1629,8 @@ export function parsePluginCatalog(value: unknown): PluginCatalog {
       started: boolean(platform.started, "catalog.platform.started"),
       status: oneOf(platform.status, new Set(["disabled", "ok", "degraded"] as const), "catalog.platform.status"),
       registryRevision: integer(platform.registryRevision, "catalog.platform.registryRevision"),
+      ...("startupIssue" in platform ? { startupIssue: oneOf(platform.startupIssue,
+        new Set(["marketplace-source", "startup"] as const), "catalog.platform.startupIssue") } : {}),
       ...(platform.notices === undefined ? {} : { notices: platformNotices(platform.notices, "catalog.platform.notices") }),
     },
     plugins,

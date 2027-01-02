@@ -307,3 +307,19 @@ def test_shipped_marketplace_roots_load_from_the_backend_app_directory() -> None
     # ADR-PLUGIN-001 P5 moved bootstrap.py into app/plugins/center; the shipped
     # official-marketplace-roots.json stays in app/, where packaging puts it.
     assert marketplace_roots_from_environment({}) == ()
+
+
+def test_invalid_root_reports_only_safe_category_without_admitting_a_market(tmp_path):
+    from app.plugins.center.disabled import DisabledCorePluginPlatform
+    from app.plugins.center.errors import CorePluginError
+
+    path = tmp_path / "private-config.json"
+    path.write_bytes(b"not a market")
+    with pytest.raises(CorePluginError) as exc:
+        marketplace_roots_from_environment({"CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS": str(path)})
+    rejected = DisabledCorePluginPlatform(startup_error=exc.value)
+    overview = rejected.catalog()
+    assert not overview["platform"]["enabled"] and overview["platform"]["startupIssue"] == "marketplace-source"
+    assert "private-config" not in str(overview) and not hasattr(rejected, "marketplace")
+    assert "startupIssue" not in DisabledCorePluginPlatform().catalog()["platform"]
+    assert DisabledCorePluginPlatform(startup_error=ValueError()).catalog()["platform"]["startupIssue"] == "startup"

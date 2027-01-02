@@ -600,7 +600,7 @@ async def _start_plugin_plane() -> None:
     except Exception as exc:
         code, message = _plugin_plane_issue_from_exception(exc)
         _mark_plugin_plane_degraded(code=code, message=message)
-        plugin_platform_v2 = DisabledCorePluginPlatform(notices=notices)
+        plugin_platform_v2 = DisabledCorePluginPlatform(notices=notices, startup_error=exc)
     try:
         plugin_platform_v2_guard = build_management_guard_from_environment()
     except Exception as exc:
@@ -888,10 +888,11 @@ async def _startup_event_impl() -> None:
             _mark_plugin_plane_degraded(code=code, message=message)
             await _stop_plugin_owner(plugin_platform_v2)
             app.state.unified_plugin_runtime.marketplace_policy = None
+            app.state.unified_plugin_runtime.retire_update_receipts = None
             from app.plugins.center import DisabledCorePluginPlatform
 
             plugin_platform_v2 = DisabledCorePluginPlatform(
-                notices=getattr(plugin_platform_v2, "notices", ())
+                notices=getattr(plugin_platform_v2, "notices", ()), startup_error=exc
             )
             app.state.plugin_platform_v2 = plugin_platform_v2
             print("[startup] Plugin Platform v2 degraded; core market runtime continues")

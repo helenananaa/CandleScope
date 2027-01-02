@@ -34,8 +34,12 @@ class DisabledCorePluginPlatform:
 
     enabled = False
 
-    def __init__(self, *, notices: Iterable[dict[str, Any]] = ()) -> None:
+    def __init__(self, *, notices: Iterable[dict[str, Any]] = (), startup_error=None) -> None:
         self.notices = tuple(dict(item) for item in notices)
+        self.startup_issue = None
+        if startup_error is not None:
+            self.startup_issue = ("marketplace-source" if getattr(startup_error, "code", None)
+                                  == "PLUGIN_CORE_MARKETPLACE_ROOTS_INVALID" else "startup")
 
     async def start(self) -> None:
         return None
@@ -52,6 +56,7 @@ class DisabledCorePluginPlatform:
                 "status": "disabled",
                 "registryRevision": 0,
                 **({"notices": list(self.notices)} if self.notices else {}),
+                **({"startupIssue": self.startup_issue} if self.startup_issue else {}),
             },
             "plugins": [],
             "compatibility": _empty_v1_compatibility_catalog(),

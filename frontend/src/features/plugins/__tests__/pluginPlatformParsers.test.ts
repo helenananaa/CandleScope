@@ -888,7 +888,13 @@ test("marketplace catalog and status preserve only verified distribution metadat
   for (const patch of [{ version: "0.1.0" }, { pluginId: "other" }, { packageSha256: "sha256:" + "4".repeat(64) },
     { features: [...info.features, ...info.features] }, { approved: true }])
     assert.throws(() => parsePluginMarketplaceStatus(prepared({ ...info, ...patch })), /invalid/);
-  assert.equal(currentCandidate({ ...plugin, latest: { ...plugin.latest, revoked: true } }, found), null);
+  const revoked = { ...plugin, latest: { ...plugin.latest, revoked: true }, installable: false };
+  assert.equal(currentCandidate(revoked, found), null);
+  const quarantine = { ...found, phase: "quarantined" as const };
+  assert.equal(currentCandidate(revoked, quarantine), quarantine);
+  assert.equal(currentCandidate(revoked, { ...quarantine, version: "0.9.0" }), null);
+  assert.equal(discovery([revoked], [quarantine], "").counts.attention, 1);
+  assert.equal(discovery([revoked], [quarantine], "").counts.available, 0);
   const disabled = { ...unifiedCatalog, plugins: [{ ...unifiedCatalog.plugins[0], installable: false, blockedBy: "owner" }] };
   assert.equal(parsePluginMarketplaceCatalog(disabled).plugins[0]?.blockedBy, "owner");
   assert.throws(() => parsePluginMarketplaceCatalog({ ...disabled,
@@ -1134,4 +1140,14 @@ test("catalog platform notices are optional, exact and keep the folders they nam
   const notList = structuredClone(withNotice);
   notList.platform.notices = notice;
   assert.throws(() => parsePluginCatalog(notList), /notices/);
+});
+
+test("a disabled center only reports the known sanitized startup category", () => {
+  const src = catalog();
+  const platform = { enabled: false, started: false, status: "disabled", registryRevision: 0 };
+  for (const startupIssue of ["marketplace-source", "startup"]) {
+    assert.equal(parsePluginCatalog({ ...src, platform: { ...platform, startupIssue } }).platform.startupIssue, startupIssue);
+    assert.throws(() => parsePluginCatalog({ ...src, platform: { ...src.platform, enabled: true, startupIssue } }), /invalid/);
+  }
+  assert.throws(() => parsePluginCatalog({ ...src, platform: { ...platform, startupIssue: "raw log" } }), /invalid/);
 });

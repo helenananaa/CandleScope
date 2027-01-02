@@ -1,5 +1,7 @@
 export const unifiedMessages = {
   "en": {
+    "unified.discover.invalidSource": "Marketplace source verification failed. Check that the signed source matches this build, then restart.",
+    "unified.discover.failed": "Plugin center failed to start. Review diagnostics and restart.",
     "unified.discover.restored": "Update failed. Restored {version}.",
     "unified.discover.recheck": "Review and retry",
     "unified.requirement.api": "API capabilities",
@@ -184,6 +186,8 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.discover.invalidSource": "插件市场来源校验失败。请核对市场配置与此版本信任的发布密钥，重启后再试。",
+    "unified.discover.failed": "插件中心启动失败。请查看诊断信息并重新启动。",
     "unified.discover.restored": "更新失败，已恢复到 {version}。",
     "unified.discover.recheck": "重新审核并重试",
     "unified.requirement.api": "接口能力",
@@ -368,6 +372,8 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.discover.invalidSource": "تعذّر التحقق من مصدر المتجر. تحقّق من توافق إعدادات المصدر مع الإصدار ثم أعد التشغيل.",
+    "unified.discover.failed": "تعذّر بدء مركز الإضافات. راجع التشخيص وأعد التشغيل.",
     "unified.discover.restored": "فشل التحديث. تمت استعادة {version}.",
     "unified.discover.recheck": "مراجعة وإعادة المحاولة",
     "unified.requirement.api": "إمكانات الواجهة",
@@ -552,6 +558,8 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.discover.invalidSource": "Ověření zdroje obchodu selhalo. Zkontrolujte zdroj pro tuto verzi a restartujte aplikaci.",
+    "unified.discover.failed": "Centrum pluginů se nespustilo. Zkontrolujte diagnostiku a restartujte aplikaci.",
     "unified.discover.restored": "Aktualizace se nezdařila. Obnovena verze {version}.",
     "unified.discover.recheck": "Zkontrolovat a opakovat",
     "unified.requirement.api": "Funkce API",
@@ -736,6 +744,8 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.discover.invalidSource": "Quelle des Marktplatzes nicht verifiziert. Konfiguration und Schlüssel für diese Version prüfen und neu starten.",
+    "unified.discover.failed": "Plugin-Center konnte nicht starten. Diagnose prüfen und neu starten.",
     "unified.discover.restored": "Update fehlgeschlagen. {version} wiederhergestellt.",
     "unified.discover.recheck": "Prüfen und erneut versuchen",
     "unified.requirement.api": "API-Funktionen",
@@ -920,6 +930,8 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.discover.invalidSource": "No se pudo verificar el origen del mercado. Revisa la configuración y las claves de esta versión y reinicia.",
+    "unified.discover.failed": "El centro de complementos no se inició. Revisa el diagnóstico y reinicia.",
     "unified.discover.restored": "La actualización falló. Se restauró {version}.",
     "unified.discover.recheck": "Revisar y reintentar",
     "unified.requirement.api": "Funciones de la API",
@@ -1104,6 +1116,8 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.discover.invalidSource": "La source du catalogue n’a pas pu être vérifiée. Vérifiez les clés de cette version et redémarrez.",
+    "unified.discover.failed": "Le centre des modules n’a pas démarré. Consultez le diagnostic et redémarrez.",
     "unified.discover.restored": "Échec de la mise à jour. Version {version} restaurée.",
     "unified.discover.recheck": "Vérifier et réessayer",
     "unified.requirement.api": "Fonctions de l’API",
@@ -1288,6 +1302,8 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.discover.invalidSource": "אימות מקור החנות נכשל. יש לבדוק התאמה לגרסה ולהפעיל מחדש.",
+    "unified.discover.failed": "מרכז התוספים לא הופעל. יש לבדוק את האבחון ולהפעיל מחדש.",
     "unified.discover.restored": "העדכון נכשל. גרסה {version} שוחזרה.",
     "unified.discover.recheck": "בדיקה וניסיון חוזר",
     "unified.requirement.api": "יכולות הממשק",
@@ -1472,6 +1488,8 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.discover.invalidSource": "मार्केट के स्रोत का सत्यापन विफल हुआ। इस संस्करण की सेटिंग और कुंजियाँ जाँचें और फिर शुरू करें।",
+    "unified.discover.failed": "प्लगइन केंद्र शुरू नहीं हुआ। निदान जाँचें और फिर शुरू करें।",
     "unified.discover.restored": "अपडेट विफल हुआ। {version} बहाल किया गया।",
     "unified.discover.recheck": "समीक्षा करें और फिर प्रयास करें",
     "unified.requirement.api": "API क्षमताएँ",
@@ -1656,6 +1674,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.discover.invalidSource": "A piactér forrása nem ellenőrizhető. Ellenőrizze a verzió kulcsait és indítsa újra az alkalmazást.",
+    "unified.discover.failed": "A bővítményközpont nem indult el. Ellenőrizze a diagnosztikát és indítsa újra.",
     "unified.discover.restored": "Sikertelen frissítés. A(z) {version} verzió visszaállítva.",
     "unified.discover.recheck": "Ellenőrzés és újrapróbálkozás",
     "unified.requirement.api": "API-funkciók",
@@ -1840,6 +1860,8 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.discover.invalidSource": "Verifikasi sumber gagal. Periksa konfigurasi dan kunci versi ini, lalu mulai ulang.",
+    "unified.discover.failed": "Pusat plugin gagal dimulai. Periksa diagnostik dan mulai ulang.",
     "unified.discover.restored": "Pembaruan gagal. Versi {version} dipulihkan.",
     "unified.discover.recheck": "Tinjau dan coba lagi",
     "unified.requirement.api": "Fitur API",
@@ -2024,6 +2046,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.discover.invalidSource": "Verifica della fonte del catalogo non riuscita. Controlla le chiavi di questa versione e riavvia.",
+    "unified.discover.failed": "Impossibile avviare il centro plugin. Controlla la diagnostica e riavvia.",
     "unified.discover.restored": "Aggiornamento non riuscito. Ripristinata la versione {version}.",
     "unified.discover.recheck": "Verifica e riprova",
     "unified.requirement.api": "Funzionalità API",
@@ -2208,6 +2232,8 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.discover.invalidSource": "マーケットの配布元を検証できませんでした。このバージョンの設定と鍵を確認して再起動してください。",
+    "unified.discover.failed": "プラグインセンターを起動できませんでした。診断情報を確認して再起動してください。",
     "unified.discover.restored": "更新に失敗し、{version} に戻しました。",
     "unified.discover.recheck": "確認して再試行",
     "unified.requirement.api": "API 機能",
@@ -2392,6 +2418,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.discover.invalidSource": "마켓 출처를 확인할 수 없습니다. 이 버전의 설정과 키를 확인한 후 다시 시작하세요.",
+    "unified.discover.failed": "플러그인 센터를 시작하지 못했습니다. 진단 정보를 확인하고 다시 시작하세요.",
     "unified.discover.restored": "업데이트에 실패해 {version} 버전으로 복원했습니다.",
     "unified.discover.recheck": "검토 후 다시 시도",
     "unified.requirement.api": "API 기능",
@@ -2576,6 +2604,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.discover.invalidSource": "Pengesahan sumber gagal. Semak tetapan dan kunci versi ini, kemudian mulakan semula.",
+    "unified.discover.failed": "Pusat pemalam gagal dimulakan. Semak diagnostik dan mulakan semula.",
     "unified.discover.restored": "Kemas kini gagal. Versi {version} dipulihkan.",
     "unified.discover.recheck": "Semak dan cuba lagi",
     "unified.requirement.api": "Keupayaan API",
@@ -2760,6 +2790,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.discover.invalidSource": "Marktplaatsbron niet geverifieerd. Controleer de configuratie en sleutels van deze versie en start opnieuw.",
+    "unified.discover.failed": "Plug-incentrum kon niet starten. Controleer de diagnose en start opnieuw.",
     "unified.discover.restored": "Bijwerken mislukt. {version} hersteld.",
     "unified.discover.recheck": "Controleren en opnieuw proberen",
     "unified.requirement.api": "API-functies",
@@ -2944,6 +2976,8 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.discover.invalidSource": "Nie udało się zweryfikować źródła. Sprawdź ustawienia i klucze tej wersji, a następnie uruchom ponownie.",
+    "unified.discover.failed": "Nie udało się uruchomić centrum wtyczek. Sprawdź diagnostykę i uruchom ponownie.",
     "unified.discover.restored": "Aktualizacja nie powiodła się. Przywrócono {version}.",
     "unified.discover.recheck": "Sprawdź i ponów próbę",
     "unified.requirement.api": "Funkcje API",
@@ -3128,6 +3162,8 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.discover.invalidSource": "Falha ao verificar a origem da loja. Confira as chaves desta versão e reinicie.",
+    "unified.discover.failed": "Falha ao iniciar a central de plugins. Confira o diagnóstico e reinicie.",
     "unified.discover.restored": "Falha na atualização. Versão {version} restaurada.",
     "unified.discover.recheck": "Revisar e tentar de novo",
     "unified.requirement.api": "Recursos da API",
@@ -3312,6 +3348,8 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.discover.invalidSource": "Falha ao verificar a origem do catálogo. Verifique as chaves desta versão e reinicie.",
+    "unified.discover.failed": "Falha ao iniciar o centro de suplementos. Verifique o diagnóstico e reinicie.",
     "unified.discover.restored": "Falha na atualização. Versão {version} restaurada.",
     "unified.discover.recheck": "Rever e tentar de novo",
     "unified.requirement.api": "Funcionalidades da API",
@@ -3496,6 +3534,8 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.discover.invalidSource": "Sursa catalogului nu a putut fi verificată. Verificați cheile acestei versiuni și reporniți.",
+    "unified.discover.failed": "Centrul de extensii nu a pornit. Verificați diagnosticul și reporniți.",
     "unified.discover.restored": "Actualizare nereușită. Versiunea {version} a fost restaurată.",
     "unified.discover.recheck": "Revizuiți și reîncercați",
     "unified.requirement.api": "Funcții API",
@@ -3680,6 +3720,8 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.discover.invalidSource": "Не удалось проверить источник каталога. Проверьте настройки и ключи этой версии и перезапустите приложение.",
+    "unified.discover.failed": "Не удалось запустить центр плагинов. Проверьте диагностику и перезапустите приложение.",
     "unified.discover.restored": "Не удалось обновить. Восстановлена версия {version}.",
     "unified.discover.recheck": "Проверить и повторить",
     "unified.requirement.api": "Возможности API",
@@ -3864,6 +3906,8 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.discover.invalidSource": "Källan kunde inte verifieras. Kontrollera versionens inställningar och nycklar och starta om.",
+    "unified.discover.failed": "Tilläggscentret kunde inte starta. Kontrollera diagnostiken och starta om.",
     "unified.discover.restored": "Uppdateringen misslyckades. {version} återställdes.",
     "unified.discover.recheck": "Granska och försök igen",
     "unified.requirement.api": "API-funktioner",
@@ -4048,6 +4092,8 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.discover.invalidSource": "ตรวจสอบแหล่งที่มาไม่สำเร็จ โปรดตรวจสอบการตั้งค่าและคีย์ของเวอร์ชันนี้แล้วเริ่มใหม่",
+    "unified.discover.failed": "ไม่สามารถเริ่มศูนย์ปลั๊กอินได้ ตรวจสอบข้อมูลวินิจฉัยแล้วเริ่มใหม่",
     "unified.discover.restored": "อัปเดตไม่สำเร็จ คืนค่าเป็น {version} แล้ว",
     "unified.discover.recheck": "ตรวจสอบแล้วลองอีกครั้ง",
     "unified.requirement.api": "ความสามารถของ API",
@@ -4232,6 +4278,8 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.discover.invalidSource": "Pazar kaynağı doğrulanamadı. Bu sürümün ayarlarını ve anahtarlarını denetleyip yeniden başlatın.",
+    "unified.discover.failed": "Eklenti merkezi başlatılamadı. Tanılamayı kontrol edip yeniden başlatın.",
     "unified.discover.restored": "Güncelleme başarısız. {version} geri yüklendi.",
     "unified.discover.recheck": "İncele ve tekrar dene",
     "unified.requirement.api": "API özellikleri",
@@ -4416,6 +4464,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.discover.invalidSource": "Не вдалося перевірити джерело каталогу. Перевірте налаштування й ключі цієї версії та перезапустіть застосунок.",
+    "unified.discover.failed": "Не вдалося запустити центр плагінів. Перевірте діагностику й перезапустіть застосунок.",
     "unified.discover.restored": "Не вдалося оновити. Відновлено версію {version}.",
     "unified.discover.recheck": "Перевірити й повторити",
     "unified.requirement.api": "Можливості API",
@@ -4600,6 +4650,8 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.discover.invalidSource": "Không xác minh được nguồn. Kiểm tra cấu hình và khóa của phiên bản này rồi khởi động lại.",
+    "unified.discover.failed": "Không thể khởi động trung tâm phần bổ trợ. Kiểm tra chẩn đoán rồi khởi động lại.",
     "unified.discover.restored": "Cập nhật thất bại. Đã khôi phục {version}.",
     "unified.discover.recheck": "Xem lại và thử lại",
     "unified.requirement.api": "Tính năng API",
@@ -4784,6 +4836,8 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.discover.invalidSource": "外掛程式市集來源驗證失敗。請核對市集設定與此版本信任的發佈金鑰，重新啟動後再試。",
+    "unified.discover.failed": "外掛程式中心啟動失敗。請查看診斷資訊並重新啟動。",
     "unified.discover.restored": "更新失敗，已還原至 {version}。",
     "unified.discover.recheck": "重新審核並再試一次",
     "unified.requirement.api": "介面能力",
@@ -4968,6 +5022,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.discover.invalidSource": "外掛程式市集來源驗證失敗。請核對市集設定與此版本信任的發佈金鑰，重新啟動後再試。",
+    "unified.discover.failed": "外掛程式中心啟動失敗。請查看診斷資訊並重新啟動。",
     "unified.discover.restored": "更新失敗，已還原至 {version}。",
     "unified.discover.recheck": "重新審核並再試一次",
     "unified.requirement.api": "介面能力",
@@ -5152,6 +5208,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.discover.invalidSource": "外掛程式市集來源驗證失敗。請核對市集設定與此版本信任的發佈金鑰，重新啟動後再試。",
+    "unified.discover.failed": "外掛程式中心啟動失敗。請查看診斷資訊並重新啟動。",
     "unified.discover.restored": "更新失敗，已還原至 {version}。",
     "unified.discover.recheck": "重新審核並再試一次",
     "unified.requirement.api": "介面能力",
@@ -5336,6 +5394,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.discover.invalidSource": "外掛程式市集來源驗證失敗。請核對市集設定與此版本信任的發佈金鑰，重新啟動後再試。",
+    "unified.discover.failed": "外掛程式中心啟動失敗。請查看診斷資訊並重新啟動。",
     "unified.discover.restored": "更新失敗，已還原至 {version}。",
     "unified.discover.recheck": "重新審核並再試一次",
     "unified.requirement.api": "介面能力",

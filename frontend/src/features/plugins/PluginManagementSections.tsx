@@ -165,7 +165,8 @@ export function MarketplacePanel({
           const approval = candidate?.unifiedApproval;
           const rollback = entry.legacyRollback;
           const info = candidate?.compatibility.overview;
-          const mayProceed = runtime.view.managementAvailable && catalog.enabled && entry.installable && unifiedRelease;
+          const mayProceed = runtime.view.managementAvailable && catalog.enabled && entry.installable && unifiedRelease
+            && !entry.latest.revoked;
           return (
             <article key={entry.pluginId} data-marketplace-plugin={entry.pluginId}>
               <div className="plugin-marketplace-title">

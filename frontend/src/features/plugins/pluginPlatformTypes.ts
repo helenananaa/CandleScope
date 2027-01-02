@@ -606,6 +606,7 @@ export interface PluginCatalog {
     registryRevision: number;
     /** Startup notices for retired features, such as Paper and the Live Broker. */
     notices?: PluginPlatformNotice[];
+    startupIssue?: "marketplace-source" | "startup";
   };
   plugins: PluginCatalogPlugin[];
   compatibility: PluginV1CompatibilityCatalog;

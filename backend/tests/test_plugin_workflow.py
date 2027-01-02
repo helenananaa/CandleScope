@@ -8,8 +8,8 @@ import subprocess
 import sys
 
 import pytest
-
 from scripts.plugin_workflow import PreviewSession
+
 from tests.test_plugin_lab import CASES, EXAMPLES, ROOT, _cli
 
 

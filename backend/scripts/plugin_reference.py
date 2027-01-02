@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 
-from candlescope_plugin_sdk.unified import Manifest, public_api as api
+from candlescope_plugin_sdk.unified import Manifest
+from candlescope_plugin_sdk.unified import public_api as api
 from scripts.plugin_author import EXAMPLES, TEMPLATES
 from scripts.plugin_report import page, text
 
@@ -41,7 +42,7 @@ def reference(search, output):
         raise ValueError("Choose a shorter search")
     needle = search.strip().casefold()
     rows = [{"section": category, "name": name, "description": value}
-            for category, name, value in _rows() if needle in " ".join((category, name, value)).casefold()]
+            for category, name, value in _rows() if needle in f"{category} {name} {value}".casefold()]
     result = {"contract": api.API, "matches": len(rows)}
     if not output:
         return {**result, "items": rows}

@@ -21,10 +21,11 @@ export function hostArtifact(entry: MarketEntry) {
     ?? entry.latest.artifact;
 }
 
-/** Approval can only be offered for the exact artifact shown in this card. */
+/** Match the exact artifact. A revoked release can only disclose its quarantine state. */
 export function currentCandidate(entry: MarketEntry, candidate?: PluginMarketplaceCandidate) {
   if (!candidate || candidate.pluginId !== entry.pluginId || candidate.version !== entry.latest.version ||
-      candidate.publisherId !== entry.publisher.publisherId || entry.latest.revoked ||
+      candidate.publisherId !== entry.publisher.publisherId ||
+      (entry.latest.revoked && candidate.phase !== "quarantined") ||
       (entry.marketplaceId && candidate.marketplaceId !== entry.marketplaceId) ||
       (entry.assurances && !entry.assurances.platform.available) ||
       candidate.bundleSha256 !== hostArtifact(entry).sha256) return null;

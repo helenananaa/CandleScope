@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 from . import restricted_node as node
 from .paths import is_link

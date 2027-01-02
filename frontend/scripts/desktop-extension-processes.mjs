@@ -61,7 +61,7 @@ export async function checkPreviewWindow({ app, page, center, executable, output
   const child = query(
     '$end=(Get-Date).AddSeconds(90)\n' +
     '$where="ParentProcessId=$([int]$env:TEST_PARENT) AND Name=\'CandleScope.exe\'"\n' +
-    '$seen=$null\n' +
+    '$seen=$null;$early=$false;$watch=[Diagnostics.Stopwatch]::StartNew()\n' +
     'do {\n' +
     '  $found=@(Get-CimInstance -ClassName Win32_Process -Filter $where | Where-Object {\n' +
     '    $_.ExecutablePath -eq $env:TEST_BINARY -and $_.CommandLine -match "(^|\\s)--publisher-preview(\\s|$)" -and $_.CommandLine -notmatch "--type="\n' +
@@ -70,7 +70,12 @@ export async function checkPreviewWindow({ app, page, center, executable, output
     '  if ($found.Count -eq 1) {\n' +
     '    $main=Get-Process -Id $found[0].ProcessId -ErrorAction Stop\n' +
     '    if ($main.Path -ne $env:TEST_BINARY) {throw "Image changed"}\n' +
-    '    if ($main.MainWindowHandle -ne 0 -and (Test-Path -LiteralPath $env:TEST_REGISTRY)) {\n' +
+    // Chromium can create an earlier native window before navigation. Only
+    // target the titled workspace from index.html, then time the same exit.
+    '    $visible=($main.MainWindowHandle -ne [IntPtr]::Zero)\n' +
+    '    $loaded=($main.MainWindowTitle -like "* *CandleScope")\n' +
+    '    if ($visible -and !$loaded) { $early=$true }\n' +
+    '    if ($visible -and $loaded -and (Test-Path -LiteralPath $env:TEST_REGISTRY)) {\n' +
     '      if ((Get-Content -LiteralPath $env:TEST_MARKER -Raw) -ne "candlescope.publisher-preview/1") {throw "Unmarked profile"}\n' +
     '      $seen=$main.Id\n' +
     '      if (-not $main.CloseMainWindow()) {throw "Window close failed"}\n' +
@@ -80,10 +85,13 @@ export async function checkPreviewWindow({ app, page, center, executable, output
     '  Start-Sleep -Milliseconds 500\n' +
     '} while ((Get-Date) -lt $end)\n' +
     'if (-not $seen) {throw "New isolated preview did not become ready"}\n' +
-    'Write-Output $seen',
+    'ConvertTo-Json -InputObject @{pid=$seen;earlierWindow=$early;loadedMs=$watch.ElapsedMilliseconds} -Compress',
     { TEST_PARENT: String(pid), TEST_BINARY: executable, TEST_MARKER: marker,
       TEST_REGISTRY: path.join(profile, "platform", "unified", "registry.json") });
-  await awaitStopped([child], performance.now());
+  assert.ok(Number.isSafeInteger(child.pid) && child.pid > 0);
+  const began = performance.now();
+  await awaitStopped([child.pid], began);
   assert.equal(await readFile(marker, "utf8"), "candlescope.publisher-preview/1");
   assert.ok(await page.evaluate(() => !window.candlescopeDesktop.publisherPreview));
+  return { earlierWindow: child.earlierWindow, loadedMs: child.loadedMs, exitMs: Math.round(performance.now() - began) };
 }

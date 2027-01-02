@@ -7,6 +7,7 @@
  * Pass --practice to check P8 in an isolated exercise ledger, including native confirmation.
  * Pass --extensions --upgrade-from EXE for P14 across a previous and current build.
  * Pass --installed-extensions for installed-profile restart coverage (no upgrade claim).
+ * Pass --preview-window or --blocked-market ROOTS to probe startup without installing code.
  * Pass --research for the cross-market isolated ranking and canvas examples.
  * Pass --composition for a signed set and persistent opt-in read approvals.
  * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
@@ -38,6 +39,8 @@ const source = path.join(output, "author");
 const historyMode = process.argv.includes("--release-history");
 const id = historyMode ? "independent.public-releases" : "independent.close-average";
 const publisher = "independent.studies";
+const windowMode = process.argv.includes("--preview-window");
+const untrustedRoots = process.argv.includes("--blocked-market") ? arg("--blocked-market") : null;
 const researchMode = process.argv.includes("--research");
 const compositionMode = process.argv.includes("--composition");
 const presentationMode = process.argv.includes("--presentations");
@@ -48,8 +51,8 @@ const extensionsMode = process.argv.includes("--extensions") || installedMode;
 assert.ok(!(installedMode && (process.argv.includes("--extensions") || process.argv.includes("--upgrade-from"))));
 const previous = installedMode ? executable : extensionsMode ? arg("--upgrade-from") : null;
 const distribution = process.argv.includes("--service-market") ? arg("--service-market") : null;
-assert.ok([historyMode, researchMode, compositionMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
-const testAuthors = researchMode || compositionMode || presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
+assert.ok([historyMode, windowMode, untrustedRoots, researchMode, compositionMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
+const testAuthors = windowMode || untrustedRoots || researchMode || compositionMode || presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -65,9 +68,9 @@ for (const key of ["ELECTRON_RUN_AS_NODE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_
   "CANDLESCOPE_DESKTOP_URL", "CANDLESCOPE_DESKTOP_SKIP_SIDECAR", "CANDLESCOPE_PLUGIN_DEVELOPMENT",
   "CANDLESCOPE_DESKTOP_SIDECAR_COMMAND_JSON", "CANDLESCOPE_PYTHON", "CANDLESCOPE_EXTENSIONS_SAFE_MODE",
   "CANDLESCOPE_DISABLE_UNIFIED_PLUGIN"]) delete env[key];
-if (distribution) {
+if (distribution || untrustedRoots) {
   delete env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ENABLED;
-  env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS = path.join(distribution, "roots.json");
+  env.CANDLESCOPE_PLUGIN_PLATFORM_V2_MARKETPLACE_ROOTS = untrustedRoots || path.join(distribution, "roots.json");
 }
 
 function cli(...args) {
@@ -115,6 +118,12 @@ async function launch(preview = true, practice = false, binary = executable, saf
     args: ["--lang=zh-CN", ...(preview ? ["--publisher-preview"] : []), ...(practice ? ["--practice-extensions"] : []),
       ...(safe ? ["--extensions-safe-mode"] : [])] });
   page = await app.firstWindow({ timeout: 120_000 });
+  if (untrustedRoots) {
+    report.marketplaceCalls = 0;
+    page.on("request", request => {
+      if (/\/plugins\/(manage\/)?marketplace\//.test(new URL(request.url()).pathname)) report.marketplaceCalls++;
+    });
+  }
   page.setDefaultTimeout(45_000);
   await page.waitForURL(url => url.hostname === "127.0.0.1" && (url.pathname === "/" || url.pathname.endsWith(".html")),
     { waitUntil: "load", timeout: 120_000 });
@@ -488,7 +497,25 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 // The fresh directory belongs only to this test. Never adopt an existing profile.
 await mkdir(output);
 try {
-  if (researchMode) {
+  if (windowMode) {
+    step("close the new preview window after loading the workspace");
+    const { checkPreviewWindow } = await import("./desktop-extension-processes.mjs");
+    await launch(false);
+    report.childWindow = await checkPreviewWindow({ page, center, app, executable, output });
+    await close();
+    pass();
+  } else if (untrustedRoots) {
+    step("show a safe source verification issue for a non-pinned market without querying a disabled center");
+    await launch();
+    await center.getByRole("tab", { name: /发现插件|Discover/i }).click();
+    await center.locator('[data-market-startup="marketplace-source"]').waitFor();
+    assert.equal(await center.locator("[data-marketplace-access]").count(), 0);
+    assert.equal(await center.getByText(/404/).count(), 0);
+    assert.equal(report.marketplaceCalls, 0);
+    await capture("unavailable");
+    await close();
+    pass();
+  } else if (researchMode) {
     const { exerciseResearch } = await import("./desktop-research.mjs");
     await exerciseResearch({
       output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
@@ -538,7 +565,7 @@ try {
   else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, compositionMode ? 5 : extensionsMode || researchMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
+  assert.equal(receipts.size, windowMode || untrustedRoots ? 0 : compositionMode ? 5 : extensionsMode || researchMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path

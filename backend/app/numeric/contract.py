@@ -1,7 +1,6 @@
 """Pure series identity and execution-clock checks. No transport, database or plugin state."""
 from __future__ import annotations
 
-
 from candlescope_plugin_sdk.unified.alignment import InputError, visible_at
 
 __all__ = ["InputError", "market_asset", "visible_at"]

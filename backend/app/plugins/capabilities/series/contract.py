@@ -5,9 +5,11 @@ import math
 
 from candlescope_plugin_sdk.unified.series import MAX_OBSERVATIONS
 
+from app.numeric import contract
 
-from app.numeric.contract import InputError as ExtensionError
-from app.numeric.contract import market_asset as market_asset
+# Preserve the original service-facing import names for existing consumers.
+ExtensionError = contract.InputError
+market_asset = contract.market_asset
 
 
 def number(value) -> bool:

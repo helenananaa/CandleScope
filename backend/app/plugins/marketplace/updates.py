@@ -11,12 +11,14 @@ from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 
 from app.host_credentials import CredentialVaultError, open_host_vault, vault_supported
 from app.plugins.lifecycle.paths import is_link
+from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.storage import atomic_write_json, read_json, security_lock
 
 from .errors import MarketplaceError
 
 logger = logging.getLogger(__name__)
 INTERVAL = 6 * 3600
+_RECEIPT_ERRORS = (OSError, ValueError, MarketplaceError, PlatformSecurityError, CredentialVaultError)
 _STABLE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 _TOKEN = re.compile("[a-f0-9]{32}")
 
@@ -122,11 +124,11 @@ class AutomaticUpdates:
                         self.vault.delete(existing["id"])
                         self._path(pid).unlink(missing_ok=True)
                         self._reviews.pop(pid, None)
-                    except Exception as exc:
+                    except _RECEIPT_ERRORS as exc:
                         # Cleanup is advisory. Never invalidate a completed rollback
                         # or make a second plugin depend on the first one's vault.
                         logger.warning("Could not retire stale plugin update receipt (%s)", type(exc).__name__)
-        except Exception as exc:
+        except _RECEIPT_ERRORS as exc:
             logger.warning("Update receipt cleanup unavailable (%s)", type(exc).__name__)
 
     def _write(self, pid, permission):

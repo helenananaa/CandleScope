@@ -165,7 +165,8 @@ async def test_session_switch_does_not_grant_a_package_or_allow_cached_execution
             assert overview["services"] == [{"provider": "example.funding-rates", "version": "0.1.0"}]
             assert len(overview["features"]) == 4
             assert "configuration" not in str(overview)
-            from app.plugins.marketplace import MarketplaceError, service as service_module
+            from app.plugins.marketplace import MarketplaceError
+            from app.plugins.marketplace import service as service_module
             from candlescope_plugin_sdk.platform_v2 import JsonLimits
 
             original = market.state_path.read_bytes()

@@ -3,13 +3,13 @@ import json
 import shutil
 
 import pytest
-from candlescope_plugin_sdk.unified import Manifest
-from candlescope_plugin_sdk.unified.manifest import ManifestError
-
 from app.plugins.capabilities.series.methods import call
 from app.plugins.lifecycle import build_package
 from app.plugins.lifecycle.preflight import validate_data
+from candlescope_plugin_sdk.unified import Manifest
+from candlescope_plugin_sdk.unified.manifest import ManifestError
 from scripts.plugin_signing import SigningKey
+
 from tests.test_extension_services import decision
 from tests.test_unified_extensions import windows
 from tests.test_unified_providers import EXAMPLES
