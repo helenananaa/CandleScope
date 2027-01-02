@@ -82,7 +82,14 @@ def _source(config: dict, data_entries: set[str]) -> set[str]:
 def _indicator(config: dict, entry: str, sources: dict) -> bool:
     """Whether the calculation needs an explicit live chart input grant."""
     from .layers import validate_bars, validate_layers
+    from .program import validate_program
     from .rolling import FIELDS, validate_window
+
+    def validate(plan, candles):
+        if isinstance(plan, dict) and plan.get("version") == 2:
+            validate_program(plan, candles=candles)
+        else:
+            validate_window(plan)
 
     _object(config, {"title", "plot", "color", "input"}, {"parameters", "layers", "numericOutputs"}, INDICATOR)
     _label(config["title"], "indicator title")
@@ -99,12 +106,12 @@ def _indicator(config: dict, entry: str, sources: dict) -> bool:
         _object(spec, {"type", "field", "window"}, set(), "candle input")
         if spec["field"] not in FIELDS or "parameters" in config or "layers" in config:
             raise ManifestError("candle calculations require a fixed OHLCV field")
-        validate_window(spec["window"])
+        validate(spec["window"], True)
         return False
     if spec.get("type") == "series":
         _object(spec, {"type", "source", "field", "maxAgeMs"}, {"window"}, "series input")
         if "window" in spec:
-            validate_window(spec["window"])
+            validate(spec["window"], False)
             if "layers" in config:
                 raise ManifestError("window calculation requires a single projection")
         _integer(spec["maxAgeMs"], "maxAgeMs", 1, 366 * 86_400_000)

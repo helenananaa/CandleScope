@@ -27,8 +27,9 @@ else:
 
 pin_in_repo_plugin_sdk(BACKEND_ROOT)
 
-from app.plugins.capabilities.series.candles import CandleWindow, alert_values
-from app.plugins.capabilities.series.projection import Timeline
+from app.numeric.candles import CandleWindow, alert_values
+from app.numeric.projection import Timeline
+from candlescope_plugin_sdk.unified.formula import Formula
 from candlescope_plugin_sdk.unified.rolling import FIELDS, OPERATIONS, validate_window
 
 SEED = 1063
@@ -49,6 +50,22 @@ def fixtures():
          "window": validate_window({"version": 1, "operation": op, "length": n})}
         for j, op in enumerate(OPERATIONS) for k, n in enumerate(LENGTHS)
     ]
+    for length in (8, 41, 96):
+        graph = Formula()
+        result = graph.value.ema(7)
+        specs.append({"field": "close", "type": "candles",
+                      "window": graph.compile(result, length=length, warmup=4)})
+    graph = Formula()
+    close = graph.value
+    score = (abs(close).sqrt() / 3).minimum(400).maximum(-2)
+    mixed = (close > close.lag(2)).choose(score, -score)
+    specs.append({"field": "close", "type": "candles", "window": graph.compile(mixed, length=30)})
+    graph = Formula()
+    prior = graph.previous(graph.value)
+    result = prior + (graph.value - prior) * (graph.value < prior).choose(0.5, 0.1)
+    prior.update(result)
+    specs.append({"field": "close", "type": "candles",
+                  "window": graph.compile(result, length=1024, warmup=2, anchor_ms=1000)})
     observations = []
 
     def publish(event, revision, delay, value):
@@ -118,6 +135,8 @@ def qualify():
         for i in (0, 1, 19, 127, 254, 255, 256, 265, 399, 430, 529):
             current, prior = alert_values(spec, bars[:i + 1], (i + 1) * 1000, i * 1000 if i else None)
             compare(plan, "alerts", [full[i], full[i - 1] if i else None], [current, prior])
+        if "anchorMs" in plan:
+            continue
         timeline = Timeline.build(case["observations"], {"window": plan, "field": "value", "maxAgeMs": 300000})
         expected = [timeline.at(s * 1000, s * 1000).value for s in times]
         if not any(x is not None for x in expected):
@@ -127,6 +146,7 @@ def qualify():
         compare(plan, "reverseTimeline", output["timeline"][::-1], rewind)
     return {
         "result": "passed", "seed": SEED, "operations": OPERATIONS, "lengths": LENGTHS, "fields": FIELDS,
+        "programs": sum(s["window"]["version"] == 2 for s in case["specs"]),
         "profiles": len(case["specs"]), "candles": len(values), "publications": len(case["observations"]),
         "asOfTimes": len(times), "checkpointRestores": len(case["specs"]) * 2 * len(CHECKPOINTS),
         "counts": counts, "total": sum(counts.values()), "digest": digest.hexdigest(),

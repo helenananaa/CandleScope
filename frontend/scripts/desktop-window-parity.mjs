@@ -21,6 +21,7 @@ const outputs = specs.map(spec => {
   const all = project(bars);
   const rewound = project(bars, 147);
   const after = project(bars.map((bar, i) => i === 131 ? { ...bar, [spec.field]: 0.6084 } : bar));
+  if (spec.window.anchorMs !== undefined) return { prefix, all, rewound, after };
   const points = alignObservations(decisions, observations, {
     type: "series", source: "index", field: "value", maxAgeMs: 300000, window: spec.window,
   });

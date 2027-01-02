@@ -11,7 +11,7 @@ from candlescope_plugin_sdk.unified.manifest import (
     SERIES_EXPORT,
     SERIES_PROVIDER,
 )
-from candlescope_plugin_sdk.unified.public_api import API, CAPABILITIES, TYPES
+from candlescope_plugin_sdk.unified.public_api import API, CAPABILITIES, FORMULA, TYPES
 from candlescope_plugin_sdk.unified.rolling import OPERATIONS
 
 from app.plugins.security.sandbox import restricted_runtime_profile
@@ -28,6 +28,8 @@ def contracts():
         "capabilities": {name: list(versions) for name, versions in CAPABILITIES.items()},
         "contributions": sorted(CONTRIBUTION_KINDS), "optionalServices": ["exact", "stable-range"],
         "window": {"version": 1, "operations": list(OPERATIONS), "maxLength": TYPES["WindowLength"]["range"][1]},
+        "program": {"version": 2, "ops": list(FORMULA["arity"]), "maxSteps": TYPES["Instructions"]["list"][-1],
+                    "maxLength": TYPES["ProgramLength"]["range"][1], "work": FORMULA["windowWork"]},
         "sets": {"lock": LOCK_SCHEMA, "maxChanges": MAX_CHANGES},
         "node": {"version": restricted_node.NODE_VERSION, "sha256": restricted_node.NODE_SHA256,
                  "contributions": [SERIES_PROVIDER, INDICATOR, SCANNER, SERIES_EXPORT], "permissions": [],

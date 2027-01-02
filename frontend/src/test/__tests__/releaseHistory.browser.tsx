@@ -45,7 +45,8 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
   };
   let runtime: IndicatorRuntime;
   let selected = "";
-  const candle = fixture.project === "rolling-channel";
+  const adaptive = fixture.project === "adaptive-study";
+  const candle = fixture.project === "rolling-channel" || adaptive;
   const layered = fixture.project === "layered-releases";
   const shared = fixture.project === "shared-releases";
   const line = (index = 0) => runtime.view.subPanes[0]?.lines[index]?.data;
@@ -93,7 +94,7 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
     if (candle) {
       await until(() => !!document.querySelector("#research select"), "No recipe in research");
       const select = document.querySelector<HTMLSelectElement>("#research select")!;
-      select.selectedIndex = 1;
+      select.selectedIndex = adaptive ? 3 : 1;
       select.dispatchEvent(new Event("change", { bubbles: true }));
       fill(document.querySelector("#research textarea")!, "signal - 3");
       const run = document.querySelector<HTMLButtonElement>("#research button")!;
@@ -101,17 +102,20 @@ export async function checkReleaseHistory(host: { sessionToken: string; csrfToke
       run.click();
       if (selected !== select.value + "/signal - 3" || !selected.startsWith("sha256:")) throw Error("Lost recipe pin");
       show(first + 120000, true);
-      const button = () => document.querySelector<HTMLButtonElement>('[data-indicator-id$=":average"] .indicator-add-btn');
+      const expected = adaptive ? 2.7 + 0.35 * (6 - 2.7) : 4;
+      const button = () => document.querySelector<HTMLButtonElement>(adaptive
+        ? '[data-indicator-id$=":adaptive"] .indicator-add-btn'
+        : '[data-indicator-id$=":average"] .indicator-add-btn');
       await until(() => !!button() && !button()!.disabled, "No candle preset");
       const start = performance.now();
       button()!.click();
-      await until(() => line()?.[0]?.value === 4, "Unexpected average");
+      await until(() => line()?.[0]?.value === expected, "Unexpected average");
       const firstMs = Math.round(performance.now() - start);
       if (line()?.length !== 1 || line()?.[0]?.time !== (first + 60000) / 1000) throw Error("Used open candle");
       show(first);
       if (line()?.length) throw Error("Retained future average after rewind");
       show(first + 60000);
-      await until(() => line()?.[0]?.value === 4, "Did not recover after rewind");
+      await until(() => line()?.[0]?.value === expected, "Did not recover after rewind");
       if (live || reads || writes) throw Error("A host-only recipe requested plugin data");
       return { live, reads, writes, firstMs, checked: ["recipe", "research", "warm-up", "rewind"] };
     }

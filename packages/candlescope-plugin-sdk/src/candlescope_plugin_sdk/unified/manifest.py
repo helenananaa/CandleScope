@@ -406,6 +406,10 @@ class Manifest:
             from .series import validate_extensions
 
             validate_extensions(services, permissions, self.permission_scope, entries)
+            plans = [item.configuration["input"].get("window") for item in services if item.kind == INDICATOR]
+            graphs = [plan for plan in plans if isinstance(plan, dict) and plan["version"] == 2]
+            if graphs and dict(self.requires).get("programs") != "1":
+                raise ManifestError("programs must explicitly require the programs/1 capability")
         projections = set()
         if any(item.kind in METHOD_KINDS for item in contributions):
             from .methods import validate_methods

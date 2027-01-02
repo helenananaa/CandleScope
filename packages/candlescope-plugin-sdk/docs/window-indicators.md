@@ -1,5 +1,7 @@
 # Deterministic window indicators
 
+[Version 2 programs](computation.md) support custom recurrences and explicit seed boundaries.
+
 This optional extension to indicator/1 uses host calculations. Old manifests keep their original behavior. Older hosts must reject an unknown input or transform. See the rolling-channel and release-desk examples.
 
 A restricted, data-only package with no privileges, executable entries or commands may declare this input on an indicator.

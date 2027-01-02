@@ -18,6 +18,7 @@ Generated from packages/plugin-protocol/protocol.json. Edit the protocol and run
 | alerts | 1 |
 | scanners | 1 |
 | sets | 1 |
+| programs | 1 |
 
 ## Wire objects
 
@@ -55,6 +56,14 @@ A leading ? denotes an optional field. See [schema](manifest.schema.json).
 
 `schema SetSchema`, `artifacts Pins`
 
+### Instruction
+
+`op Opcode`, `field ?CandleField`, `value ?number`, `args ?Arguments`, `period ?ProgramLength`
+
+### Program
+
+`version ProgramVersion`, `length ProgramLength`, `warmup ProgramLength`, `steps Instructions`, `anchorMs ?EpochMs`
+
 ## Enums
 
 - **ManifestSchema** · `candlescope.unified-plugin/1`
@@ -69,8 +78,10 @@ A leading ? denotes an optional field. See [schema](manifest.schema.json).
 - **PinKind** · `source`, `archive`
 - **MethodMode** · `query`, `subscription`, `command`
 - **ScalarType** · `integer`, `text`, `boolean`, `number`
+- **ProgramVersion** · `2`
 - **ContributionKind** · `series-provider/1`, `series-export/1`, `series-import/1`, `service-method/1`, `service-use/1`, `workspace/1`, `indicator/1`, `scanner/1`, `practice-account/1`, `practice-ticket/1`, `event-source/1`, `panel/1`, `chart-layer/1`, `menu-item/1`, `symbol-provider/2`, `market-data-provider/2`
 - **PublicError** · `CAPABILITY_REQUIRED`, `CAPABILITY_OPTIONAL`, `INVALID_INPUT`, `NO_COVERAGE`, `SERVICE_UNAVAILABLE`, `SERVICE_SCOPE`, `SERVICE_VERSION`, `SET_ARCHIVE_CHANGED`
+- **Opcode** · `sample`, `field`, `constant`, `abs`, `negate`, `lag`, `sqrt`, `add`, `subtract`, `multiply`, `divide`, `minimum`, `maximum`, `greater`, `less`, `equal`, `prior`, `select`
 
 ## Errors
 

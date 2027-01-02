@@ -23,7 +23,10 @@ export function ResearchReleaseInput({ symbol, busy, source, onRun }: {
     ? [{ item, pin: { snapshotId: item.candleSnapshot }, ledger: undefined }] : [])];
   const selected = signals.find(choice => choice.pin.snapshotId === snapshotId);
   const archive = selected?.ledger;
-  const covered = !!source && (!!selected?.item.candleSnapshot ||
+  const input = selected?.item.configuration.input;
+  const window = input?.type === "candles" ? input.window : undefined;
+  const anchor = window?.version === 2 ? window.anchorMs : undefined;
+  const covered = !!source && (anchor === undefined || anchor === source.startTimeMs) && (!!selected?.item.candleSnapshot ||
     (!!archive && source.startTimeMs >= archive.startMs && source.endTimeMs - 1 <= archive.throughMs));
   if (catalog.state === "loading") return <p className="research-empty">{t("indicator.loading")}</p>;
   if (!signals.length) return <InlineAlert>{t("unified.history.required")} · {symbol}</InlineAlert>;
@@ -36,9 +39,10 @@ export function ResearchReleaseInput({ symbol, busy, source, onRun }: {
         </option>)}
       </Select>
     </Field>
-    {selected?.item.configuration.input.type === "candles" && <p className="research-panel-copy">
-      <bdi>{selected.item.configuration.input.field} · {selected.item.configuration.input.window.operation}
-        {" × "}{selected.item.configuration.input.window.length}</bdi>
+    {input?.type === "candles" && window && <p className="research-panel-copy">
+      <bdi>{input.field} · {window.version === 1 ? window.operation + " × " + window.length
+        : "ƒ (" + window.steps.length + ") · " + window.warmup + " / " + window.length}</bdi>
+      {anchor !== undefined && <bdi> · {new Date(anchor).toISOString()}</bdi>}
       <br /><code dir="ltr" title={snapshotId}>{snapshotId.slice(0, 23)}…</code>
     </p>}
     {archive && <p className="research-panel-copy">

@@ -138,3 +138,60 @@ async def test_two_real_backtests_produce_identical_pinned_candle_traces(tmp_pat
         trace = b"".join(struct.pack(">d", math.fsum(samples[i-2:i+1]) / 3) for i in range(2, len(samples)))
         assert hashlib.sha256(trace).hexdigest() == "0787f3fac62aeaef6e54d486051d81ed005d6c8140ae3e4627dc60568998d05e"
         await _repeat_backtest(tmp_path, host, plot, expected=expected)
+
+
+@pytest.mark.anyio
+async def test_compiled_ema_in_two_real_runs_and_resume_matches_an_independent_loop(tmp_path):
+    store = independent(tmp_path / "store", _Vault())
+    install_sample(store, tmp_path, "adaptive-study", data=True)
+    async with running(store) as host:
+        average, *others = await host.catalog()
+        assert average["id"] == "smooth" and len(others) == 2
+        assert host.candle_lookback([average["signalId"]]) == 96
+        with (EXAMPLES.parent / "Release-demo-BTCUSDT-1h.csv").open() as stream:
+            rows = list(csv.reader(stream))[1:]
+        prices, expected = [], []
+        for row in rows:
+            at = int(row[0])
+            if stamp(3, 5) <= at < stamp(10, 13):
+                prices.append(float(row[4]))
+                tail = prices[-96:]
+                value = tail[0]
+                for x in tail[1:]:
+                    value += (x - value) * (2 / 13)
+                if len(tail) < 12:
+                    value = None
+                if not expected or expected[-1][1] != value:
+                    expected.append((at, value))
+        assert len(prices) == 176
+        await _repeat_backtest(tmp_path, host, average, expected=expected)
+
+
+def test_cumulative_input_requires_the_exact_anchor_and_measured_fields():
+    from app.numeric.candles import EVALUATOR, CandleWindow, alert_values
+    from candlescope_plugin_sdk.unified.formula import Formula
+
+    graph = Formula()
+    price = (graph.value + graph.field("high")) / 2
+    spec = {"field": "close", "type": "candles",
+            "window": graph.compile(price.ema(3), length=5, warmup=2, anchor_ms=100)}
+    signal = SimpleNamespace(snapshot_id="test", receipt={"evaluator": EVALUATOR, "input": spec})
+    stream = CandleWindow(signal)
+    with pytest.raises(ExtensionError, match="NO_COVERAGE"):
+        stream.observe({"open_time_ms": 101, "close": 3}, 101)
+    bars = [SimpleNamespace(time_ms=100 + i, close=p, high=p + 2) for i, p in enumerate([2, 3, 0, 7, 8])]
+    assert alert_values(spec, bars, 104, 103) == (7.0625, 5.125)
+    with pytest.raises(ExtensionError, match="NO_COVERAGE"):
+        alert_values(spec, bars[1:], 104, 103)
+    results = []
+    for row in bars:
+        results.append(stream.observe({"open_time_ms": row.time_ms, "close": row.close, "high": row.high}, row.time_ms))
+    assert results == [None, 3.5, 2.25, 5.125, 7.0625]
+    saved = stream.snapshot()
+    clone = CandleWindow(signal)
+    clone.restore(saved, 5)
+    assert clone.observe({"open_time_ms": 105, "close": 9}, 105) is None
+    assert clone.observe({"open_time_ms": 106, "close": 9, "high": 11}, 106) is None
+    for bad in [{"count": 6}, {"previous": []}, {"delays": {"1": []}}]:
+        with pytest.raises(ExtensionError, match="INVALID_INPUT"):
+            clone.restore({**saved, "program": {**saved["program"], **bad}}, 5)

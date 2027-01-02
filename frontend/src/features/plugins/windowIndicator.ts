@@ -1,16 +1,19 @@
-import { isWindow, type Window as WindowPlan, type CandleField } from "./publicProtocol.js";
+import { programWindows, scalarProgram, validProgram } from "./indicatorProgram.js";
+import { isWindow, type Window as FixedWindow, type Program, type CandleField } from "./publicProtocol.js";
 import type { StudyBar } from "../indicators/studyCalculation.js";
 import type { IndicatorValuePoint } from "../indicators/indicatorTypes.js";
 import type { Observation } from "./extensionCatalog.js";
 
-export type { WindowPlan };
+export type WindowPlan = FixedWindow | Program;
 export type CandleInput = { type: "candles"; field: CandleField; window: WindowPlan };
 
-export const validWindow = isWindow;
+export const validWindow = (value: unknown, candles = false): value is WindowPlan =>
+  isWindow(value) || validProgram(value, candles);
 
 const numeric = (value: unknown): value is number => typeof value === "number" && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
 
 export function evaluateWindow(plan: WindowPlan, samples: readonly (number | null)[]): number | null {
+  if (plan.version === 2) return scalarProgram(plan, samples);
   if (samples.length !== plan.length || !samples.every(numeric)) return null;
   const op = plan.operation;
   if (op === "minimum") return Math.min(...samples);
@@ -44,7 +47,9 @@ type Prefix = { times: number[]; samples: (number | null)[]; points: IndicatorVa
 /** The cache contains only the currently visible prefix. Discard the suffix on rewind or correction. */
 export function candleWindows() {
   const cache = new WeakMap<CandleInput, Prefix>();
+  const programs = programWindows();
   return (spec: CandleInput, rows: readonly StudyBar[], throughMs = Infinity) => {
+    if (spec.window.version === 2) return programs(spec.window, spec.field, rows, throughMs);
     const previous = cache.get(spec);
     const samples: (number | null)[] = [], times: number[] = [];
     let first = 0;

@@ -4,7 +4,7 @@
 
 [独立作者工具、兼容范围与多图层数值输出](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md)提供从空目录开始的安装、双包与多包联调、升级演练、签名和平台支持矩阵。
 
-使用[窗口指标](docs/window-indicators.md)处理收盘 K 线和已公布数据。参阅[跨包字段授权](docs/services.md)和[组合安装、恢复与运行诊断](../../docs/PLUGIN_COMPOSITION_zh.md)。
+用[公式与多来源对齐 SDK](docs/computation.md)编写递推指标，或使用[窗口指标](docs/window-indicators.md)处理收盘 K 线和已公布数据。参阅[跨包字段授权](docs/services.md)和[组合安装、恢复与运行诊断](../../docs/PLUGIN_COMPOSITION_zh.md)。
 
 **多资产扫描和历史对比**　使用 [Python 和 TypeScript 脚手架](docs/scanners.md)实现相同的字段契约，参阅[示例、时点规则与支持矩阵](../../docs/PLUGIN_SCANNERS_zh.md)。
 

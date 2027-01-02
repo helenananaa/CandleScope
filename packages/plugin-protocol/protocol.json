@@ -36,6 +36,9 @@
     ],
     "sets": [
       "1"
+    ],
+    "programs": [
+      "1"
     ]
   },
   "contributions": {
@@ -130,6 +133,9 @@
       "text",
       "boolean",
       "number"
+    ],
+    "ProgramVersion": [
+      2
     ]
   },
   "types": {
@@ -212,6 +218,38 @@
         1,
         256
       ]
+    },
+    "ProgramLength": {
+      "range": [
+        1,
+        4096
+      ]
+    },
+    "EpochMs": {
+      "range": [
+        0,
+        8640000000000000
+      ]
+    },
+    "Index": {
+      "range": [
+        0,
+        31
+      ]
+    },
+    "Arguments": {
+      "list": [
+        "Index",
+        1,
+        3
+      ]
+    },
+    "Instructions": {
+      "list": [
+        "Instruction",
+        1,
+        32
+      ]
     }
   },
   "records": {
@@ -267,6 +305,20 @@
     "SetLock": {
       "schema": "SetSchema",
       "artifacts": "Pins"
+    },
+    "Instruction": {
+      "op": "Opcode",
+      "field": "?CandleField",
+      "value": "?number",
+      "args": "?Arguments",
+      "period": "?ProgramLength"
+    },
+    "Program": {
+      "version": "ProgramVersion",
+      "length": "ProgramLength",
+      "warmup": "ProgramLength",
+      "steps": "Instructions",
+      "anchorMs": "?EpochMs"
     }
   },
   "fixtures": [
@@ -349,11 +401,64 @@
         "schema": "candlescope.unified-plugin/1",
         "entries": []
       }
+    ],
+    [
+      "Program",
+      true,
+      {
+        "version": 2,
+        "length": 32,
+        "warmup": 1,
+        "steps": [
+          {
+            "op": "sample"
+          }
+        ]
+      }
+    ],
+    [
+      "Program",
+      false,
+      {
+        "version": 2,
+        "length": 3,
+        "warmup": 1,
+        "steps": [
+          {
+            "op": "exec"
+          }
+        ]
+      }
     ]
   ],
   "api2Only": [
     "contributions",
     "requires",
     "optional"
-  ]
+  ],
+  "formula": {
+    "arity": {
+      "sample": 0,
+      "field": 0,
+      "constant": 0,
+      "abs": 1,
+      "negate": 1,
+      "lag": 1,
+      "sqrt": 1,
+      "add": 2,
+      "subtract": 2,
+      "multiply": 2,
+      "divide": 2,
+      "minimum": 2,
+      "maximum": 2,
+      "greater": 2,
+      "less": 2,
+      "equal": 2,
+      "prior": 2,
+      "select": 3
+    },
+    "delaySlots": 1024,
+    "windowWork": 4096,
+    "publishedWork": 1024
+  }
 }

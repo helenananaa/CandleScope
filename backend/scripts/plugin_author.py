@@ -25,6 +25,7 @@ TEMPLATES = {
     "shared-releases-ts": ("source.mts", "releases.json"),
     "release-desk": ("data.json",),
     "rolling-channel": ("data.json",),
+    "adaptive-study": ("data.json",),
     "metrics-desk": ("desk.json",),
     "public-releases": ("source.py", "releases.json"),
     "layered-releases": ("source.py", "releases.json"),

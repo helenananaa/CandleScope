@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
+from candlescope_plugin_sdk.unified.alignment import align
 from candlescope_plugin_sdk.unified.manifest import SCANNER, SERIES_IMPORT
 from candlescope_plugin_sdk.unified.scanners import MAX_SCAN_ASSETS, RESEARCH_INTERVALS, valid_rule
 
@@ -147,7 +148,7 @@ class Scanners:
         signal = self.owner._signals[screen.item.plugin_id, screen.indicator.id]
         start, end = body["fromMs"], body["throughMs"]
         samples = [start + (end - start) * i // RESEARCH_INTERVALS for i in range(RESEARCH_INTERVALS + 1)]
-        result = []
+        result, timelines = [], {}
         for asset in body["assets"]:
             pinned = signal.frozen.get(asset)
             try:
@@ -160,12 +161,16 @@ class Scanners:
                     raise
                 result.append({"asset": asset, "error": "NO_COVERAGE"})
                 continue
-            timeline = ledger.timeline
+            timeline = timelines[asset] = ledger.timeline
             result.append({
                 "asset": asset, "snapshotId": ledger.snapshot_id, "basis": ledger.receipt["archive"]["basis"],
                 "before": _point(timeline, start), "reading": _point(timeline, end),
-                "samples": [timeline.at(t, t).value for t in samples],
             })
+        if timelines:
+            grid = align(timelines, samples, revealed_ms=end)
+            for row in result:
+                if "error" not in row:
+                    row["samples"] = [tick[row["asset"]].value for tick in grid]
         return result
 
     async def _live(self, screen, body, cutoff):

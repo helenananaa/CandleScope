@@ -6,8 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from app.numeric.contract import InputError as ExtensionError
-
 from .errors import BacktestError
 from .strategy.builtin import BUILTIN_RELEASE_REVISION
 
@@ -23,6 +21,7 @@ class ReleaseInputs:
     def resolve(self, payload, params) -> FrozenSignal:
         """Recheck both owners before dispatch, never from the evaluation loop."""
         from app.local_data.service import LocalDatasetError
+        from app.numeric.contract import InputError as ExtensionError
 
         if (payload.get("fidelity_mode") != "BAR_APPROX" or payload.get("signal_chart")
                 or payload.get("strategy_source") or payload.get("external_connection_id")
@@ -48,13 +47,15 @@ class ReleaseInputs:
             signal = self.prepare(params.get("extension_snapshot"), market, start, end)
             if signal.timeline is None:
                 from app.data_engine.interval_policy import parse_interval_spec
+                from candlescope_plugin_sdk.unified.program import fields_for
 
                 step = parse_interval_spec(str(manifest.get("interval") or ""))
                 if (step is None or payload.get("interval") != manifest.get("interval")
                         or manifest.get("data_epoch") != payload.get("data_epoch")
                         or manifest.get("all_rows_final") is not True or manifest.get("excluded_range_count") != 0
                         or not manifest["first_open_ms"] <= start <= end < step.next_ms(manifest["last_open_ms"])
-                        or (signal.receipt["input"]["field"] == "volume" and not manifest.get("volume_available"))):
+                        or signal.receipt["input"]["window"].get("anchorMs", start) != start
+                        or ("volume" in fields_for(signal.receipt["input"]) and not manifest.get("volume_available"))):
                     raise BacktestError("DATA_QUALITY_FAILED", "candle window needs complete, final native bars")
             return signal
         except ExtensionError as exc:
@@ -75,6 +76,8 @@ def resolve(inputs, payload, parameters):
 
 
 def value_for_bar(timeline, bar, watermark_ms, *, window=None):
+    from app.numeric.contract import InputError as ExtensionError
+
     opening = bar.get("open_time_ms")
     if type(opening) is not int or opening > watermark_ms:
         raise BacktestError("DATA_QUALITY_FAILED", "invalid release signal bar clock")
@@ -95,6 +98,8 @@ def window_for(signal):
 
 
 def restore_window(window, payload, observed):
+    from app.numeric.contract import InputError as ExtensionError
+
     if window is None:
         if "indicatorWindow" in payload:
             raise BacktestError("CHECKPOINT_CORRUPT", "unexpected indicator window")

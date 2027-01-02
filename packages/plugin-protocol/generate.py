@@ -17,6 +17,7 @@ ENUMS = {
     **SPEC["enums"],
     "ContributionKind": list(SPEC["contributions"].values()),
     "PublicError": list(SPEC["errors"]),
+    "Opcode": list(SPEC["formula"]["arity"]),
 }
 HEADER = "Generated from packages/plugin-protocol/protocol.json. Edit the protocol and run generate.py."
 UNIVERSAL = {"string": "str", "object": "dict[str, Any]", "number": "float", "boolean": "bool"}
@@ -104,6 +105,7 @@ def generate_python():
         "CAPABILITIES = " + repr({k: tuple(v) for k, v in SPEC["capabilities"].items()}),
         "ERRORS = " + repr(SPEC["errors"]),
         "KINDS = " + repr(SPEC["contributions"]),
+        "FORMULA = " + repr(SPEC["formula"]),
         "ENUMS = " + repr({k: tuple(v) for k, v in ENUMS.items()}),
         "TYPES = " + repr(TYPES),
         "RECORDS = " + repr(RECORDS),
@@ -126,6 +128,7 @@ def generate_typescript():
         "export const api = " + encode(SPEC["schema"]) + ";",
         "export const capabilities = " + encode(SPEC["capabilities"]) + " as const;",
         "export const errors = " + encode(SPEC["errors"]) + " as const;",
+        "export const formula = " + encode(SPEC["formula"]) + " as const;",
         "export const contributions = " + encode(SPEC["contributions"]) + " as const;",
         "export const enums = " + encode(ENUMS) + " as const;",
         "export const types = " + encode(TYPES) + " as const;",
@@ -203,7 +206,7 @@ def generate_rust():
             f"impl<'a> {key}<'a> {{",
             "    pub fn checked(value: &'a Value) -> Option<Self> {",
             f'        valid_wire("{key}", value).then_some(Self(value))', "    }",
-            "    pub fn value(&self) -> &'a Value { self.0 }",
+            "    pub fn wire_value(&self) -> &'a Value { self.0 }",
         ])
         for k, ty in RECORDS[key].items():
             field = re.sub(r"(?<!^)(?=[A-Z])", "_", k).lower()
@@ -244,7 +247,7 @@ def verify_floor():
     floor = HERE / "compatibility-v1.json"
     if floor.exists():
         previous = json.loads(floor.read_text(encoding="utf-8"))
-        for part in ("schema", "api2Only"):
+        for part in ("schema", "api2Only", "formula"):
             if SPEC[part] != previous[part]:
                 raise ValueError(f"Incompatible change to {part}")
         for group in ("types", "contributions", "enums", "capabilities", "records", "errors"):

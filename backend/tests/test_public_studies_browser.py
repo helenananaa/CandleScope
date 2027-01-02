@@ -74,7 +74,7 @@ async def test_browser_signed_studies(tmp_path, record_property):
 )
 @pytest.mark.usefixtures("signed_plugin_host")
 @pytest.mark.anyio
-@pytest.mark.parametrize("project", ["public-releases", "layered-releases", "shared-releases", "rolling-channel"])
+@pytest.mark.parametrize("project", ["public-releases", "layered-releases", "shared-releases", "rolling-channel", "adaptive-study"])
 async def test_browser_release_history(tmp_path, monkeypatch, record_property, project):
     import hashlib
 
@@ -82,7 +82,7 @@ async def test_browser_release_history(tmp_path, monkeypatch, record_property, p
     from tests.test_unified_providers import provider_package
 
     async with owner(tmp_path) as runtime:
-        candle = project == "rolling-channel"
+        candle = project in ("rolling-channel", "adaptive-study")
         if candle:
             path = tmp_path / "host-only.cspkg"
             build_package(EXAMPLES / project, path, signer=sign_fixture)

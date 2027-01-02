@@ -43,7 +43,7 @@ fn pattern(value: &Value, kind: &str) -> bool {
 }
 
 pub const API: &str = "candlescope.public-api/1";
-pub const CAPABILITIES: &[(&str,&str)] = &[("data", "1"), ("indicators", "1"), ("charts", "1"), ("workspace", "1"), ("commands", "1"), ("events", "1"), ("storage", "1"), ("services", "1"), ("history", "1"), ("alerts", "1"), ("scanners", "1"), ("sets", "1")];
+pub const CAPABILITIES: &[(&str,&str)] = &[("data", "1"), ("indicators", "1"), ("charts", "1"), ("workspace", "1"), ("commands", "1"), ("events", "1"), ("storage", "1"), ("services", "1"), ("history", "1"), ("alerts", "1"), ("scanners", "1"), ("sets", "1"), ("programs", "1")];
 pub const ERRORS: &[(&str,&str)] = &[("CAPABILITY_REQUIRED", "Update the host or select a release with compatible requirements."), ("CAPABILITY_OPTIONAL", "Optional features are unavailable. Other compatible features remain usable."), ("INVALID_INPUT", "Check the declared type, range and input identity."), ("NO_COVERAGE", "The requested interval does not have complete evidence."), ("SERVICE_UNAVAILABLE", "Activate the named service provider first."), ("SERVICE_SCOPE", "Review the field, market and data-use scope on both sides."), ("SERVICE_VERSION", "Choose a compatible provider version."), ("SET_ARCHIVE_CHANGED", "Select the packages matching the saved lock.")];
 pub fn valid_wire(name: &str, value: &Value) -> bool {
     match name {
@@ -63,8 +63,10 @@ pub fn valid_wire(name: &str, value: &Value) -> bool {
         "PinKind" => matches!(value, Value::String(s) if matches!(s.as_str(), "source" | "archive")),
         "MethodMode" => matches!(value, Value::String(s) if matches!(s.as_str(), "query" | "subscription" | "command")),
         "ScalarType" => matches!(value, Value::String(s) if matches!(s.as_str(), "integer" | "text" | "boolean" | "number")),
+        "ProgramVersion" => matches!(integer(value), Some(2)),
         "ContributionKind" => matches!(value, Value::String(s) if matches!(s.as_str(), "series-provider/1" | "series-export/1" | "series-import/1" | "service-method/1" | "service-use/1" | "workspace/1" | "indicator/1" | "scanner/1" | "practice-account/1" | "practice-ticket/1" | "event-source/1" | "panel/1" | "chart-layer/1" | "menu-item/1" | "symbol-provider/2" | "market-data-provider/2")),
         "PublicError" => matches!(value, Value::String(s) if matches!(s.as_str(), "CAPABILITY_REQUIRED" | "CAPABILITY_OPTIONAL" | "INVALID_INPUT" | "NO_COVERAGE" | "SERVICE_UNAVAILABLE" | "SERVICE_SCOPE" | "SERVICE_VERSION" | "SET_ARCHIVE_CHANGED")),
+        "Opcode" => matches!(value, Value::String(s) if matches!(s.as_str(), "sample" | "field" | "constant" | "abs" | "negate" | "lag" | "sqrt" | "add" | "subtract" | "multiply" | "divide" | "minimum" | "maximum" | "greater" | "less" | "equal" | "prior" | "select")),
         "Identifier" => pattern(value, name),
         "Digest" => pattern(value, name),
         "Capability" => pattern(value, name),
@@ -79,6 +81,11 @@ pub fn valid_wire(name: &str, value: &Value) -> bool {
         "Targets" => list(value, "string", 0, 16),
         "Permission" => valid_wire("string", value) || valid_wire("Scope", value),
         "Pins" => list(value, "Pin", 1, 256),
+        "ProgramLength" => matches!(integer(value), Some(1..=4096)),
+        "EpochMs" => matches!(integer(value), Some(0..=8640000000000000)),
+        "Index" => matches!(integer(value), Some(0..=31)),
+        "Arguments" => list(value, "Index", 1, 3),
+        "Instructions" => list(value, "Instruction", 1, 32),
         "Window" => object(value, &[("version", "WindowVersion"), ("operation", "Operation"), ("length", "WindowLength")]),
         "Entry" => object(value, &[("id", "Identifier"), ("kind", "EntryKind"), ("path", "string"), ("runtime", "?Runtime"), ("startup", "?Targets")]),
         "Command" => object(value, &[("id", "Identifier"), ("title", "string"), ("entryId", "Identifier"), ("exampleInput", "?object")]),
@@ -87,6 +94,8 @@ pub fn valid_wire(name: &str, value: &Value) -> bool {
         "Manifest" => object(value, &[("schema", "ManifestSchema"), ("id", "Identifier"), ("name", "string"), ("version", "string"), ("hostApiVersion", "ApiVersion"), ("trust", "Trust"), ("entries", "Entries"), ("commands", "?Commands"), ("contributions", "?Contributions"), ("permissions", "?Permissions"), ("dependencies", "?Dependencies"), ("requires", "?Capabilities"), ("optional", "?Capabilities")]) && !matches!(value, Value::Object(m) if m.get("hostApiVersion").and_then(integer) == Some(1) && (m.contains_key("contributions") || m.contains_key("requires") || m.contains_key("optional"))),
         "Pin" => object(value, &[("pluginId", "Identifier"), ("version", "string"), ("kind", "PinKind"), ("sha256", "Digest")]),
         "SetLock" => object(value, &[("schema", "SetSchema"), ("artifacts", "Pins")]),
+        "Instruction" => object(value, &[("op", "Opcode"), ("field", "?CandleField"), ("value", "?number"), ("args", "?Arguments"), ("period", "?ProgramLength")]),
+        "Program" => object(value, &[("version", "ProgramVersion"), ("length", "ProgramLength"), ("warmup", "ProgramLength"), ("steps", "Instructions"), ("anchorMs", "?EpochMs")]),
         _ => false,
     }
 }
@@ -102,6 +111,8 @@ fn public_wire_cases() {
     assert_eq!(valid_wire("Capabilities", &crate::parse_json(r##"{"charts":"01"}"##).unwrap()), false);
     assert_eq!(valid_wire("Manifest", &crate::parse_json(r##"{"schema":"candlescope.unified-plugin/1","id":"example.simple","name":"Demo","version":"1.0.0","hostApiVersion":2,"trust":"restricted","requires":{"data":"1"},"entries":[{"id":"catalog","kind":"data","path":"catalog.json"}]}"##).unwrap()), true);
     assert_eq!(valid_wire("Manifest", &crate::parse_json(r##"{"schema":"candlescope.unified-plugin/1","entries":[]}"##).unwrap()), false);
+    assert_eq!(valid_wire("Program", &crate::parse_json(r##"{"version":2,"length":32,"warmup":1,"steps":[{"op":"sample"}]}"##).unwrap()), true);
+    assert_eq!(valid_wire("Program", &crate::parse_json(r##"{"version":2,"length":3,"warmup":1,"steps":[{"op":"exec"}]}"##).unwrap()), false);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +121,7 @@ impl<'a> Window<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Window", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn version(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["version"] } else { unreachable!() }
     }
@@ -128,7 +139,7 @@ impl<'a> Entry<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Entry", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn id(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["id"] } else { unreachable!() }
     }
@@ -152,7 +163,7 @@ impl<'a> Command<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Command", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn id(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["id"] } else { unreachable!() }
     }
@@ -173,7 +184,7 @@ impl<'a> Scope<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Scope", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn id(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["id"] } else { unreachable!() }
     }
@@ -188,7 +199,7 @@ impl<'a> Contribution<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Contribution", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn id(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["id"] } else { unreachable!() }
     }
@@ -209,7 +220,7 @@ impl<'a> Manifest<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Manifest", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn schema(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["schema"] } else { unreachable!() }
     }
@@ -257,7 +268,7 @@ impl<'a> Pin<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("Pin", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn plugin_id(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["pluginId"] } else { unreachable!() }
     }
@@ -278,11 +289,59 @@ impl<'a> SetLock<'a> {
     pub fn checked(value: &'a Value) -> Option<Self> {
         valid_wire("SetLock", value).then_some(Self(value))
     }
-    pub fn value(&self) -> &'a Value { self.0 }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
     pub fn schema(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["schema"] } else { unreachable!() }
     }
     pub fn artifacts(&self) -> &'a Value {
         if let Value::Object(m) = self.0 { &m["artifacts"] } else { unreachable!() }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Instruction<'a>(&'a Value);
+impl<'a> Instruction<'a> {
+    pub fn checked(value: &'a Value) -> Option<Self> {
+        valid_wire("Instruction", value).then_some(Self(value))
+    }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
+    pub fn op(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["op"] } else { unreachable!() }
+    }
+    pub fn field(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("field") } else { None }
+    }
+    pub fn value(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("value") } else { None }
+    }
+    pub fn args(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("args") } else { None }
+    }
+    pub fn period(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("period") } else { None }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Program<'a>(&'a Value);
+impl<'a> Program<'a> {
+    pub fn checked(value: &'a Value) -> Option<Self> {
+        valid_wire("Program", value).then_some(Self(value))
+    }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
+    pub fn version(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["version"] } else { unreachable!() }
+    }
+    pub fn length(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["length"] } else { unreachable!() }
+    }
+    pub fn warmup(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["warmup"] } else { unreachable!() }
+    }
+    pub fn steps(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["steps"] } else { unreachable!() }
+    }
+    pub fn anchor_ms(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("anchorMs") } else { None }
     }
 }

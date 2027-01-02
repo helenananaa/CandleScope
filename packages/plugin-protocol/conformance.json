@@ -78,5 +78,33 @@
       "schema": "candlescope.unified-plugin/1",
       "entries": []
     }
+  ],
+  [
+    "Program",
+    true,
+    {
+      "version": 2,
+      "length": 32,
+      "warmup": 1,
+      "steps": [
+        {
+          "op": "sample"
+        }
+      ]
+    }
+  ],
+  [
+    "Program",
+    false,
+    {
+      "version": 2,
+      "length": 3,
+      "warmup": 1,
+      "steps": [
+        {
+          "op": "exec"
+        }
+      ]
+    }
   ]
 ]

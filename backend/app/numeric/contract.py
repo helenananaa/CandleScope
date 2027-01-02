@@ -2,14 +2,9 @@
 from __future__ import annotations
 
 
-class InputError(ValueError):
-    """Stable domain reason. Never include a provider payload."""
+from candlescope_plugin_sdk.unified.alignment import InputError, visible_at
 
-
-def visible_at(decision_ms: int, revealed_ms: int) -> int:
-    if not all(type(t) is int and 0 <= t <= 2**53 - 1 for t in (decision_ms, revealed_ms)):
-        raise InputError("INVALID_INPUT")
-    return min(decision_ms, revealed_ms)
+__all__ = ["InputError", "market_asset", "visible_at"]
 
 
 def market_asset(config: dict, market: dict) -> str:

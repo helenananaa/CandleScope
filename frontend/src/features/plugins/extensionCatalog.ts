@@ -179,7 +179,7 @@ function validEntry(item: unknown): item is Extension {
     return c.input.type === "candles" && typeof item.candleSnapshot === "string"
       && /^sha256:[a-f0-9]{64}$/.test(item.candleSnapshot) && !!signalId && item.modes.includes("alert")
       && !history && c.layers === undefined && c.parameters === undefined && c.numericOutputs === undefined
-      && Object.keys(c.input).length === 3 && validWindow(c.input.window)
+      && Object.keys(c.input).length === 3 && validWindow(c.input.window, true)
       && typeof c.input.field === "string" && ["open", "high", "low", "close", "volume"].includes(c.input.field);
   }
   if (c.layers !== undefined && (signalId || c.input.type === "close"
