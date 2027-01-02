@@ -27,7 +27,7 @@ class Calls:
 
     @contextmanager
     def observe(self):
-        start = time.monotonic()
+        start = time.perf_counter_ns()
         self.active += 1
         try:
             yield
@@ -51,7 +51,7 @@ class Calls:
             self.completed += 1
         finally:
             self.active -= 1
-            self.last = round((time.monotonic() - start) * 1000, 2)
+            self.last = round((time.perf_counter_ns() - start) / 1_000_000, 3)
             self.maximum = max(self.maximum or 0, self.last)
 
     def snapshot(self):
@@ -129,7 +129,7 @@ def _entry(run, sample):
         "isolated": transport.process_spec.sandbox_policy is not None, "resources": sample,
         "calls": {**run.executor.calls.snapshot(), "pending": stats["pending"],
                   "hostCalls": stats["hostCalls"], "hostCallsPending": stats["hostCallsPending"],
-                  "lateResponses": stats["lateResponses"], "limit": transport.max_in_flight},
+                  "lateResponses": stats["lateResponses"], "limit": run.executor.call_capacity},
     }
 
 

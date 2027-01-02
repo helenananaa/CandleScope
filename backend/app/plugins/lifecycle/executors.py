@@ -342,6 +342,10 @@ class SidecarEntry:
             ),
         )
 
+        # The transport also reserves slots for in-flight cancellations.
+        # Those extra frames are never additional capacity for an author.
+        self.call_capacity = contribution_calls if capabilities is not None else self.transport.max_in_flight
+
     async def start(self):
         if self.node_copy:
             await restricted_node.provision(self.node_copy)

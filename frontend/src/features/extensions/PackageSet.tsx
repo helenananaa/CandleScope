@@ -62,7 +62,15 @@ export function PackageSetReview({ plan, busy, run, problem, onClose, onInstalle
   const active = settled || !plan.reviews.length;
   return <div className="extension-review" data-set-plan="">
     <strong>{t("unified.set.title")}</strong>
-    <ol>{plan.lock.artifacts.map(row => <li key={row.pluginId}><bdi>{row.pluginId} · {row.version}</bdi>
+    <ol>{plan.lock.artifacts.map(row => <li key={row.pluginId}>
+      {!settled && plan.reviews.some(r => r.packageSha256 === row.sha256) ?
+        <Button size="sm" variant="ghost" data-set-target={row.pluginId} onClick={() => {
+          const member = document.getElementById("set-" + row.sha256);
+          member?.scrollIntoView({ block: "center" });
+          member?.querySelector<HTMLInputElement>("input:enabled")?.focus({ preventScroll: true });
+        }}><bdi>{row.pluginId} · {row.version}</bdi>
+          {choices[row.sha256]?.accepted && <> ✓</>}
+        </Button> : <bdi>{row.pluginId} · {row.version}</bdi>}
       {(settled || !plan.reviews.some(r => r.packageSha256 === row.sha256)) && <> · {t("unified.set.same")}</>}
     </li>)}</ol>
     {plan.links.map(link => <div key={link.consumer + ":" + link.id} dir="ltr">
@@ -76,20 +84,20 @@ export function PackageSetReview({ plan, busy, run, problem, onClose, onInstalle
       const change = (entry: Partial<Choice>) => setChoices(prev => ({
         ...prev, [digest]: { ...prev[digest] ?? blank, ...entry },
       }));
-      return <article className="extension-item" key={digest} data-set-member={row.manifest.id}>
+      return <article className="extension-item" key={digest} id={"set-" + digest} data-set-member={row.manifest.id}>
         <PackageConsent review={row} busy={busy} problem={problem} {...c}
           setFingerprint={fingerprint => change({ fingerprint, accepted: false })}
           setAccepted={accepted => change({ accepted })} />
       </article>;
     })}
-    <div className="extension-actions">
+    <div className="extension-actions extension-set-actions">
       {active && plan.options && <Button disabled={busy} data-restore-options="" size="sm" variant="primary"
         onClick={() => void run(async () => {
           await importOptions(plan.lock, plan.options!);
           onInstalled();
         })}>{t("unified.set.restoreViews")} ({plan.options.workspace.length + plan.options.scans.length})</Button>}
       {!active && <Button size="sm" variant="primary" data-set-apply="" disabled={busy || !ready}
-        onClick={() => void run(apply)}>{t("extensions.confirm")} ({plan.reviews.length})</Button>}
+        onClick={() => void run(apply)}>{t("extensions.confirm")} ({plan.reviews.filter(r => choices[r.packageSha256]?.accepted).length}/{plan.reviews.length})</Button>}
       <Button size="sm" disabled={busy} onClick={() => download(plan.lock)}>{t("unified.set.save")}</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={settled ? onInstalled : onClose}>{t(settled ? "common.close" : "common.cancel")}</Button>
     </div>

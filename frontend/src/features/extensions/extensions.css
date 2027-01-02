@@ -83,3 +83,13 @@
 .extension-inspection dl > div { background: var(--surface-1); border-radius: var(--radius-sm); padding: var(--space-2); }
 .extension-inspection dt, .extension-inspection time { color: var(--text-secondary); font-size: var(--font-size-xs); }
 .extension-inspection dd { font-variant-numeric: tabular-nums; margin: 0; font-size: var(--font-size-sm); text-align: start; }
+
+.extension-set-actions {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  background: var(--surface-0);
+  border-top: 1px solid var(--border-subtle);
+  padding-block: var(--space-3);
+}
+[data-set-member] { scroll-margin-block-end: 7rem; }

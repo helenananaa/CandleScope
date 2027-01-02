@@ -7,6 +7,7 @@
  * Pass --practice to check P8 in an isolated exercise ledger, including native confirmation.
  * Pass --extensions --upgrade-from EXE for P14 across a previous and current build.
  * Pass --installed-extensions for installed-profile restart coverage (no upgrade claim).
+ * Pass --composition for a signed set and persistent opt-in read approvals.
  * Pass --service-market DIR for P6 with the matching build-pinned offline index sequence. */
 import assert from "node:assert/strict";
 import { uninstallWithImpact } from "./desktop-impact.mjs";
@@ -36,6 +37,7 @@ const source = path.join(output, "author");
 const historyMode = process.argv.includes("--release-history");
 const id = historyMode ? "independent.public-releases" : "independent.close-average";
 const publisher = "independent.studies";
+const compositionMode = process.argv.includes("--composition");
 const presentationMode = process.argv.includes("--presentations");
 const scanMode = process.argv.includes("--scanners");
 const practiceMode = process.argv.includes("--practice");
@@ -44,8 +46,8 @@ const extensionsMode = process.argv.includes("--extensions") || installedMode;
 assert.ok(!(installedMode && (process.argv.includes("--extensions") || process.argv.includes("--upgrade-from"))));
 const previous = installedMode ? executable : extensionsMode ? arg("--upgrade-from") : null;
 const distribution = process.argv.includes("--service-market") ? arg("--service-market") : null;
-assert.ok([historyMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
-const testAuthors = presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
+assert.ok([historyMode, compositionMode, presentationMode, distribution, scanMode, practiceMode, extensionsMode].filter(Boolean).length <= 1, "Choose one desktop exercise");
+const testAuthors = compositionMode || presentationMode || scanMode || practiceMode || extensionsMode ? new Map() : new Map([[id, publisher]]);
 const registry = path.join(profile, "platform", "unified", "registry.json");
 const receipts = new Set();
 const manifest = path.join(source, "manifest.json");
@@ -484,7 +486,13 @@ with ZipFile(argv[1]) as source, ZipFile(argv[2], "x") as target:
 // The fresh directory belongs only to this test. Never adopt an existing profile.
 await mkdir(output);
 try {
-  if (extensionsMode) {
+  if (compositionMode) {
+    const { exerciseComposition } = await import("./desktop-composition.mjs");
+    await exerciseComposition({
+      output, report, testAuthors, running, installed, cli, generate, close, step, pass, registry, receipts,
+      launch: async () => { await launch(); return { page, center }; },
+    });
+  } else if (extensionsMode) {
     const { exercisePublicExtensions } = await import("./desktop-public-extensions.mjs");
     await exercisePublicExtensions({
       executable, previous, installedMode, output, report, testAuthors, stage, authorize, running, installed, cli, generate, close, step, pass,
@@ -522,7 +530,7 @@ try {
   else if (historyMode) await exerciseHistory();
   else await exerciseAverage();
   step("no test approval remains in the system credential store");
-  assert.equal(receipts.size, extensionsMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
+  assert.equal(receipts.size, compositionMode ? 5 : extensionsMode ? testAuthors.size : presentationMode || scanMode || practiceMode ? 2 : historyMode || distribution ? 1 : 6);
   pythonCheck(`
 from sys import argv
 from pathlib import Path
@@ -549,6 +557,19 @@ for token in argv[2:]:
   await close();
   // The output was created exclusively for this run. If a UI assertion failed,
   // clean up only this test publisher's receipt in that disposable OS namespace.
+  if (compositionMode && report.result !== "passed") {
+    pythonCheck(`
+from pathlib import Path
+from sys import argv
+from app.plugins.lifecycle.local_publishers import LocalPublishers
+from app.plugins.lifecycle import PackageStore
+root = Path(argv[1])
+if (root / "read-decisions.json").is_file():
+    store = PackageStore(root, local_publishers=LocalPublishers(root))
+    with store._locked():
+        store.read_decisions.prune({"plugins": {}})
+`, path.dirname(registry));
+  }
   if (report.result !== "passed") for (const [pluginId, owner] of testAuthors) {
     pythonCheck(`
 import json

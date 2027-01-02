@@ -15,6 +15,16 @@ from tests.test_extension_scanners import TS, PY, active, descriptor, direct, wi
 from tests.test_local_publishers import BASE
 
 
+def test_short_dispatch_does_not_round_down_to_a_windows_clock_tick(monkeypatch):
+    ticks = iter([1000000000, 1000825000])
+    calls = diag.Calls()
+    with monkeypatch.context() as patch:
+        patch.setattr(diag.time, "perf_counter_ns", lambda: next(ticks))
+        with calls.observe():
+            pass
+    assert calls.snapshot()["lastMs"] == calls.snapshot()["maxMs"] == 0.825
+
+
 def test_counters_and_resource_markers_have_no_untrusted_messages(tmp_path):
     calls = diag.Calls()
     with calls.observe():
@@ -68,6 +78,7 @@ async def test_guarded_sampling_observes_real_isolated_runners_without_plugin_ca
                 usage = entry["resources"]
                 assert entry["isolated"] and entry["calls"]["completed"] == 1
                 assert not entry["calls"]["inFlight"] and not entry["calls"]["failed"]
+                assert entry["calls"]["limit"] == 4  # excludes 512 cancellation-only frames
                 assert usage and usage["peakMemoryBytes"] > 0 and usage["cpuMs"] >= 0 and usage["diskBytes"] >= 0
                 assert 0 <= time.time_ns() // 1000000 - usage["sampledAtMs"] < 5000
                 record_property(entry["runtime"], json.dumps(usage))
