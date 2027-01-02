@@ -1,3 +1,4 @@
+import { isSurface, type Surface } from "./publicProtocol.js";
 import { name, positive, record } from "./extensionValidation.js";
 import { acceptsVersion, label, party, type ServiceLink } from "./serviceLinks.js";
 
@@ -14,12 +15,13 @@ export type Method = Omit<ServiceLink, "request"> & {
 };
 type Control = Input & { title: string; default: Value };
 export type Widget = {
-  id: string; title: string; method: string; view: "metrics" | "table" | "button" | "trend";
-  columns: string[]; link: Method;
+  id: string; title: string; method: string; view: "metrics" | "table" | "button" | "trend" | "surface";
+  columns: string[]; link: Method; surface?: Surface;
 };
 export type Workspace = {
   view: "workspace"; pluginId: string; id: string; instanceId: string; viewKey: string;
   title: string; command: string; controls: Control[]; widgets: Widget[];
+  packageIdentity?: { generation: number; packageSha256: string };
 };
 
 const key = (x: unknown): x is string =>
@@ -80,10 +82,12 @@ function resolve(raw: unknown, links: Method[]): Workspace | null {
     || !unique(c.controls.map(k => k.id)) || !Array.isArray(c.widgets) || !positive(c.widgets.length, 8)) return null;
   const controls = c.controls;
   const widgets: Widget[] = [];
+  let packageIdentity: Workspace["packageIdentity"];
+  const surfaces = new Set<string>();
   for (const w of c.widgets as unknown[]) {
     if (!record(w) || !key(w.id) || !label(w.title) || !name(w.method) || !Array.isArray(w.columns)
         || !positive(w.columns.length, 8) || !w.columns.every(key) || !unique(w.columns)
-        || (w.view !== "metrics" && w.view !== "trend" && w.view !== "button" && w.view !== "table")) return null;
+        || (w.view !== "metrics" && w.view !== "trend" && w.view !== "button" && w.view !== "table" && w.view !== "surface")) return null;
     const link = links.find(m => m.pluginId === raw.pluginId && m.id === w.method);
     if (!link || (w.view === "button") !== (link.request.mode === "command")
       || !w.columns.every(id => link.request.outputs.some(field => field.id === id))
@@ -91,11 +95,31 @@ function resolve(raw: unknown, links: Method[]): Workspace | null {
         f.id === (w.columns as string[])[0] && (f.type === "number" || f.type === "integer"))))
       || !link.request.inputs.every(f => controls.some(k => f.id === k.id && f.type === k.type
         && JSON.stringify(f.choices) === JSON.stringify(k.choices)))) return null;
-    widgets.push({ id: w.id, title: w.title, view: w.view, columns: w.columns, method: w.method, link });
+    let surface: Surface | undefined;
+    if (w.view === "surface") {
+      const owner = raw.identity;
+      if (!isSurface(w.surface) || !record(owner) || owner.pluginId !== raw.pluginId
+          || !Number.isSafeInteger(owner.generation) || Number(owner.generation) < 1
+          || typeof owner.packageSha256 !== "string" || !/^sha256:[a-f0-9]{64}$/.test(owner.packageSha256)
+          || surfaces.has(w.surface.entryId)) return null;
+      surface = w.surface;
+      const { focusColumn, markets } = surface;
+      if (focusColumn !== undefined || markets !== undefined) {
+        if (!focusColumn || !markets || !w.columns.includes(focusColumn)
+            || !link.request.outputs.some(f => f.id === focusColumn && f.type === "text")
+            || !unique(markets.map(m => m.key))
+            || !markets.every(m => label(m.key) && [m.symbol, m.marketType, m.exchange]
+              .every(v => /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/.test(v)))) return null;
+      }
+      surfaces.add(surface.entryId);
+      packageIdentity = { packageSha256: owner.packageSha256, generation: Number(owner.generation) };
+    } else if (w.surface !== undefined) return null;
+    widgets.push({ id: w.id, title: w.title, view: w.view, columns: w.columns, method: w.method, link,
+      ...(surface ? { surface } : {}) });
   }
   if (!unique(widgets.map(w => w.method)) || !unique(widgets.map(w => w.id))) return null;
   return { view: "workspace", pluginId: raw.pluginId, id: raw.id, instanceId: raw.instanceId,
-    viewKey: raw.viewKey, command: c.title, title: c.title, widgets, controls };
+    viewKey: raw.viewKey, command: c.title, title: c.title, widgets, controls, ...(packageIdentity ? { packageIdentity } : {}) };
 }
 
 export function workspacesFor(raw: unknown, methods: Method[]): Workspace[] {

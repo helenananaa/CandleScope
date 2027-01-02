@@ -15,7 +15,7 @@ import { ExtensionPreview } from "../plugins/ExtensionPreview.js";
 import { PracticeDesk } from "../plugins/PracticeDesk.js";
 import type { PluginMarketplaceCatalog } from "../plugins/pluginPlatformTypes.js";
 import { pluginManagementAvailable, stageUnifiedPackage, unifiedAssetBase, unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
-import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView } from "./unifiedRuntime.js";
+import { getUnifiedState, subscribeUnified, refreshUnified, reportUnifiedView, workspaceDocument } from "./unifiedRuntime.js";
 import { PublisherStatus } from "./LocalPublisher.js";
 import { enabled, fingerprintReady, localProblem, type LocalApproval } from "./localPublisherModel.js";
 import { confirmAction } from "../../components/ui/overlay/overlayApi.js";
@@ -293,6 +293,6 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
         <ArchiveHistory key={"history-" + catalog!.revision} id={plugin.id} revision={catalog!.revision}
           disabled={busy} review={digest => void run(() => openReview(digest))} />}
     </article>)}
-    {!installOnly && state.views.map((item) => <SandboxView key={item.instanceId} item={item} />)}
+    {!installOnly && state.views.filter(item => !workspaceDocument(item)).map((item) => <SandboxView key={item.instanceId} item={item} />)}
   </section>;
 }

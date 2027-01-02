@@ -35,19 +35,19 @@ def install(store, tmp_path, name):
     key = SigningKey.generate()
     path = tmp_path / (name + ".cspkg")
     build_package(EXAMPLES / name, path, signer=key.bundle_signer("author." + name),
-                  python_sdk=SDK if name == "metrics-service" else None)
+                  python_sdk=SDK if name in ("metrics-service", "research-source") else None)
     review = stage(store, path)
     store.activate(review["packageSha256"], **request(review, key))
 
 
 @asynccontextmanager
-async def session(tmp_path, *, late=False):
+async def session(tmp_path, *, late=False, pair=("metrics-desk", "metrics-service")):
     store = independent(tmp_path / "store", _Vault())
     runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace()), store)
     try:
-        install(store, tmp_path, "metrics-desk")
+        install(store, tmp_path, pair[0])
         if not late:
-            install(store, tmp_path, "metrics-service")
+            install(store, tmp_path, pair[1])
         await runtime.start()
         assert not runtime.errors, runtime.errors
         yield runtime, runtime.providers.extensions

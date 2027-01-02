@@ -8,6 +8,7 @@ import zipfile
 from candlescope_plugin_sdk.platform_v2 import JsonLimits, loads_strict
 from candlescope_plugin_sdk.unified.history import validate_history
 from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.methods import workspace_view
 from candlescope_plugin_sdk.unified.presentation import validate_events
 
 from .appearance import appearance_kind, parse_appearance
@@ -26,15 +27,22 @@ def parse_data(manifest, entry, raw, digest):
 
 def validate_data(archive, package):
     manifest = package.manifest
-    entries = [entry for entry in manifest.entries if entry.kind == "data"]
+    entries = [entry for entry in manifest.entries if entry.kind == "data" or workspace_view(manifest, entry)]
     if not entries:
         return
     now = time.time_ns() // 1_000_000
     with zipfile.ZipFile(archive) as source:
         for entry in entries:
+            limit = LIMIT if entry.kind == "data" else 512 * 1024
             with source.open(entry.path) as stream:
-                raw = stream.read(LIMIT + 1)
+                raw = stream.read(limit + 1)
             digest = package.files[entry.path]["sha256"].removeprefix("sha256:")
+            if entry.kind == "sandbox-view":
+                if (len(raw) > limit or not raw.strip() or b"\0" in raw
+                        or hashlib.sha256(raw).hexdigest() != digest):
+                    raise ValueError("invalid, oversized or changed workspace document")
+                raw.decode("utf-8")
+                continue
             value = parse_data(manifest, entry, raw, digest)
             for item in manifest.contributions:
                 config = item.configuration

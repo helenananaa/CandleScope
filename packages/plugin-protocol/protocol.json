@@ -11,7 +11,8 @@
       "1"
     ],
     "workspace": [
-      "1"
+      "1",
+      "2"
     ],
     "commands": [
       "1"
@@ -38,6 +39,15 @@
       "1"
     ],
     "programs": [
+      "1"
+    ],
+    "isolated-views": [
+      "1"
+    ],
+    "tasks": [
+      "1"
+    ],
+    "notifications": [
       "1"
     ]
   },
@@ -136,6 +146,15 @@
     ],
     "ProgramVersion": [
       2
+    ],
+    "ViewProtocol": [
+      "candlescope.workspace-view/1"
+    ],
+    "ViewAction": [
+      "ready",
+      "select",
+      "height",
+      "notice"
     ]
   },
   "types": {
@@ -250,6 +269,31 @@
         1,
         32
       ]
+    },
+    "SurfaceHeight": {
+      "range": [
+        120,
+        540
+      ]
+    },
+    "SurfaceTargets": {
+      "list": [
+        "ChartTarget",
+        1,
+        24
+      ]
+    },
+    "RowIndex": {
+      "range": [
+        0,
+        63
+      ]
+    },
+    "MessageSequence": {
+      "range": [
+        1,
+        2147483647
+      ]
     }
   },
   "records": {
@@ -319,6 +363,26 @@
       "warmup": "ProgramLength",
       "steps": "Instructions",
       "anchorMs": "?EpochMs"
+    },
+    "ChartTarget": {
+      "key": "string",
+      "exchange": "string",
+      "marketType": "string",
+      "symbol": "string"
+    },
+    "Surface": {
+      "entryId": "Identifier",
+      "height": "SurfaceHeight",
+      "focusColumn": "?string",
+      "markets": "?SurfaceTargets"
+    },
+    "SurfaceMessage": {
+      "type": "ViewAction",
+      "sequence": "MessageSequence",
+      "challenge": "string",
+      "row": "?RowIndex",
+      "height": "?SurfaceHeight",
+      "revision": "?MessageSequence"
     }
   },
   "fixtures": [
@@ -428,6 +492,31 @@
             "op": "exec"
           }
         ]
+      }
+    ],
+    [
+      "Surface",
+      true,
+      {
+        "entryId": "chart",
+        "height": 210
+      }
+    ],
+    [
+      "Surface",
+      false,
+      {
+        "entryId": "canvas",
+        "height": 544
+      }
+    ],
+    [
+      "SurfaceMessage",
+      false,
+      {
+        "type": "command",
+        "challenge": "x",
+        "sequence": 1
       }
     ]
   ],

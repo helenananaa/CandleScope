@@ -193,3 +193,17 @@ export function reportUnifiedView(item: UnifiedItem, state: "running" | "ready")
   if (!currentPlan || !host.current(item)) return;
   void unifiedBackgroundRequest("/report", { sessionId: currentPlan.sessionId, instanceId: item.instanceId, state }).catch(() => undefined);
 }
+
+
+/** Workspace documents run only when the user opens that specific widget. */
+export function workspaceDocument(item: UnifiedItem): boolean {
+  return item.entry.kind === "sandbox-view" && item.manifest.trust === "restricted"
+    && !!item.manifest.contributions?.some(row => row.kind === "workspace/1");
+}
+
+export async function checkUnifiedView(item: UnifiedItem, signal: AbortSignal) {
+  const plan = currentPlan;
+  if (!plan || !host.current(item) || plan.safeMode || signal.aborted) throw Error("ACTIVATION_CHANGED");
+  await unifiedBackgroundRequest("/check", { sessionId: plan.sessionId, instanceId: item.instanceId }, signal);
+  if (signal.aborted || !host.current(item) || currentPlan?.sessionId !== plan.sessionId) throw Error("ACTIVATION_CHANGED");
+}

@@ -3,7 +3,8 @@ import { Icon } from "../../components/icons/Icon.js";
 import { Button, Field, IconButton, Select } from "../../components/ui/index.js";
 import { getNumberLocale, t } from "../../i18n/index.js";
 import { useLocale } from "../../i18n/useLocale.js";
-import { extensionError, extensionMessage } from "./extensionCatalog.js";
+import { WorkspaceSurface } from "./WorkspaceSurface.js";
+import { extensionError, extensionMessage, type Market } from "./extensionCatalog.js";
 import { serviceStatus } from "./serviceLinks.js";
 import type { Value, Widget, Workspace } from "./workspaceCatalog.js";
 import { command, inputsFor, observe, workspaceLayout, type DataRow, type Layout } from "./workspaceState.js";
@@ -115,7 +116,7 @@ function Observation({ view, widget, inputs, revision }: PanelProps & { revision
   </>;
 }
 
-export function MethodWorkspace({ view, scope }: { view: Workspace; scope: string }) {
+export function MethodWorkspace({ view, scope, onMarket }: { view: Workspace; scope: string; onMarket?: ((market: Market) => void) | undefined }) {
   const store = useMemo(() => workspaceLayout(view, scope), [view, scope]);
   const [layout, setLayout] = useState(store.load);
   const [revision, setRevision] = useState(0);
@@ -169,6 +170,7 @@ export function MethodWorkspace({ view, scope }: { view: Workspace; scope: strin
         {!folded && (!link.approved
           ? <p role="status">{t(link.reason && link.reason !== "SERVICE_UNAVAILABLE"
             ? "unified.method.incompatible" : serviceStatus(link))} · <bdi>{link.request.provider}</bdi></p>
+          : widget.view === "surface" ? <WorkspaceSurface key={binding + "/" + revision} {...{ view, widget, inputs, onMarket }} />
           : widget.view === "button" ? <Action key={binding} {...{ view, widget, inputs, refresh }} />
           : <Observation key={binding} {...{ view, widget, inputs, refresh, revision }} />)}
       </section>;

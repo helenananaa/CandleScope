@@ -3,6 +3,8 @@ import test from "node:test";
 import { checkAndMerge, optionsFor } from "../portableViews.js";
 import { viewKeys } from "../studyViewPreferences.js";
 import desk from "../../../../../examples/unified-plugins/metrics-desk/manifest.json" with { type: "json" };
+import board from "../../../../../examples/unified-plugins/research-board/manifest.json" with { type: "json" };
+import { chartTarget, displayRows, readPacket } from "../surfaceChannel.js";
 import { methodLinks, workspacesFor } from "../workspaceCatalog.js";
 import { inputsFor, observe, rowsFor, workspaceLayout } from "../workspaceState.js";
 
@@ -95,4 +97,44 @@ test("portable layout is inert, pinned, and a fallback only for unconfigured cha
     await assert.rejects(checkAndMerge(catalog, { ...pack, workspace: [{ ...pack.workspace[0], ...change }] }, store));
   }
   assert.equal(cells.get(viewKeys.workspace), before);
+});
+
+test("only a signed visible column can resolve a chart market", () => {
+  const methods = methodLinks(board.contributions.slice(0, -1).map((entry, i) => ({
+    ...reviews[i], id: entry.id, request: entry.configuration, pluginId: board.id, consumer: party(board.id),
+    provider: party("example.research-source"),
+  })));
+  const active = { ...wire, ...board.contributions.at(-1)!, pluginId: board.id, identity: party(board.id) };
+  const desk = workspacesFor([active], methods)[0]!;
+  const compare = desk.widgets.find(w => w.id === "compare")!;
+  const rows = displayRows(compare, [{ asset: "BTC", score: 60, sample: 10, extra: "kept private" }]);
+  assert.deepEqual(rows, [{ asset: "BTC", score: 60 }]);
+  assert.equal(chartTarget(compare.surface!, rows[0])?.symbol, "BTCUSDT");
+  assert.equal(chartTarget(compare.surface!, { asset: "BTCUSDT" }), undefined);
+  assert.equal(chartTarget(compare.surface!), undefined);
+  assert.deepEqual(workspacesFor([{ ...active, identity: party("elsewhere") }], methods), []);
+  const invalid = structuredClone(active);
+  invalid.configuration.widgets![2]!.surface!.focusColumn = "sample";
+  assert.deepEqual(workspacesFor([invalid], methods), []);
+});
+
+test("the isolated bridge binds sequence, revision, challenge, bounds and direction", () => {
+  const challenge = "a".repeat(32);
+  const ready = { challenge, sequence: 1, type: "ready" };
+  const select = { challenge, sequence: 2, type: "select", row: 0, revision: 3 };
+  const read = (data: unknown, n = 2) => readPacket(JSON.stringify(data), challenge, n, 3, 2);
+  assert.deepEqual(read(ready, 1), ready);
+  assert.equal(read(ready), null);
+  assert.equal(read({ ...ready, height: 120 }, 1), null);
+  assert.deepEqual(read(select), select);
+  assert.ok(read({ ...select, type: "notice", row: 1 }));
+  assert.ok(read({ challenge, sequence: 2, type: "height", height: 540 }));
+  for (const patch of [{ type: "command" }, { type: "ready" }, { challenge: "a" }, { row: -1 }, { row: 2 },
+    { row: false }, { row: 0.1 }, { sequence: 1 }, { revision: 1 }, { revision: 4 }, { symbol: "other" },
+    { type: "height", height: 280 }, { method: "anchor" }]) {
+    assert.equal(read({ ...select, ...patch }), null);
+  }
+  assert.equal(readPacket("not json", challenge, 2, 3, 2), null);
+  assert.equal(readPacket(select, challenge, 2, 3, 2), null);
+  assert.equal(readPacket(" ".repeat(512) + JSON.stringify(select), challenge, 2, 3, 2), null);
 });

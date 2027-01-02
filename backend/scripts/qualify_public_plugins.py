@@ -24,6 +24,7 @@ EXAMPLES = REPOSITORY_ROOT / "examples" / "unified-plugins"
 CONTRACT = "candlescope.public-plugins.portable/1"
 REQUIRED = {
     "activity-scan", "close-average", "economic-calendar", "funding-rates", "funding-board",
+    "research-board", "research-source",
     "live-feed", "market-heatmap", "metrics-desk", "metrics-service", "paged-activity",
     "rolling-channel", "adaptive-study", "release-desk", "shared-releases",
     "practice-balance", "practice-ticket", "public-releases", "layered-releases", "range-channel", "social-data",
@@ -100,7 +101,7 @@ def qualify(examples=EXAMPLES):
     ordered = [m.id for m in activation_order(manifests.values())]
     if ordered != [m.id for m in activation_order(reversed(list(manifests.values())))]:
         raise ValueError("Activation order depends on traversal order")
-    for user, owner in (("metrics-desk", "metrics-service"), ("funding-board", "funding-rates")):
+    for user, owner in (("research-board", "research-source"), ("metrics-desk", "metrics-service"), ("funding-board", "funding-rates")):
         if ordered.index(manifests[owner].id) >= ordered.index(manifests[user].id):
             raise ValueError("Service was scheduled after its consumer")
     rejected = list(negative_cases(manifests))

@@ -15,7 +15,7 @@ import { MethodWorkspace } from "./MethodWorkspace.js";
 
 type Context = {
   scope: string; enabled: boolean; series: SeriesWindowView | null; market: Market; interval: string; chartType: unknown;
-  unmapped?: boolean;
+  unmapped?: boolean; onMarket?: (market: Market) => void;
 } & ({ mode: "live" | "reference" } | { mode: "replay"; clock: CalendarClock | "hidden" | null });
 
 function block(source: EventSource, context: Context) {
@@ -59,7 +59,7 @@ export function useChartPresentations(context: Context) {
     const close = () => preferences.set(view, false, views);
     if (view.view === "workspace")
       return <PresentationPanel key={scope + ":" + view.viewKey + ":" + view.instanceId} view={view} close={close}>
-        <MethodWorkspace scope={scope} view={view} />
+        <MethodWorkspace scope={scope} view={view} onMarket={context.onMarket} />
       </PresentationPanel>;
     if (view.view === "heatmap") return <PresentationPanel key={scope + ":" + heatKey(view)} view={view} close={close}>
       <Heatmap view={view} start={preferences.armed.has(heatKey(view))} />

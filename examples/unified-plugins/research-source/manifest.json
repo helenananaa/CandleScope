@@ -1,0 +1,233 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "hostApiVersion": 2,
+  "version": "0.1.0",
+  "trust": "restricted",
+  "permissions": [],
+  "id": "example.research-source",
+  "name": "Cross-market lab",
+  "entries": [
+    {
+      "id": "engine",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "engine.py"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "summary",
+      "kind": "service-method/1",
+      "entryId": "engine",
+      "configuration": {
+        "title": "Market strength",
+        "mode": "query",
+        "protocol": {
+          "min": 1,
+          "max": 3
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "unit": "Asset"
+          },
+          {
+            "id": "score",
+            "type": "integer",
+            "unit": "pts"
+          },
+          {
+            "id": "anchor",
+            "type": "integer",
+            "unit": "pts"
+          }
+        ],
+        "maxRows": 1,
+        "consumers": [
+          "example.research-board"
+        ],
+        "license": "redistributable"
+      }
+    },
+    {
+      "id": "pulse",
+      "kind": "service-method/1",
+      "entryId": "engine",
+      "configuration": {
+        "title": "Rolling samples",
+        "mode": "subscription",
+        "protocol": {
+          "min": 1,
+          "max": 3
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "index",
+            "type": "integer",
+            "unit": "n"
+          },
+          {
+            "id": "score",
+            "type": "integer",
+            "unit": "pts"
+          }
+        ],
+        "maxRows": 16,
+        "intervalMs": 1500,
+        "consumers": [
+          "example.research-board"
+        ],
+        "license": "redistributable"
+      }
+    },
+    {
+      "id": "compare",
+      "kind": "service-method/1",
+      "entryId": "engine",
+      "configuration": {
+        "title": "Peer comparison",
+        "mode": "query",
+        "protocol": {
+          "min": 1,
+          "max": 3
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "unit": "Asset"
+          },
+          {
+            "id": "score",
+            "type": "integer",
+            "unit": "pts"
+          },
+          {
+            "id": "sample",
+            "type": "integer",
+            "unit": "n"
+          }
+        ],
+        "maxRows": 3,
+        "consumers": [
+          "example.research-board"
+        ],
+        "license": "redistributable"
+      }
+    },
+    {
+      "id": "anchor",
+      "kind": "service-method/1",
+      "entryId": "engine",
+      "configuration": {
+        "title": "Save reference",
+        "mode": "command",
+        "protocol": {
+          "min": 1,
+          "max": 3
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "unit": "Asset"
+          },
+          {
+            "id": "anchor",
+            "type": "integer",
+            "unit": "pts"
+          }
+        ],
+        "maxRows": 1,
+        "consumers": [
+          "example.research-board"
+        ],
+        "license": "redistributable"
+      }
+    }
+  ],
+  "requires": {
+    "services": "1"
+  }
+}

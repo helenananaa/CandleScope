@@ -95,6 +95,19 @@
         2
       ]
     },
+    "ViewProtocol": {
+      "enum": [
+        "candlescope.workspace-view/1"
+      ]
+    },
+    "ViewAction": {
+      "enum": [
+        "ready",
+        "select",
+        "height",
+        "notice"
+      ]
+    },
     "ContributionKind": {
       "enum": [
         "series-provider/1",
@@ -278,6 +291,29 @@
       "items": {
         "$ref": "#/$defs/Instruction"
       }
+    },
+    "SurfaceHeight": {
+      "type": "integer",
+      "minimum": 120,
+      "maximum": 540
+    },
+    "SurfaceTargets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 24,
+      "items": {
+        "$ref": "#/$defs/ChartTarget"
+      }
+    },
+    "RowIndex": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 63
+    },
+    "MessageSequence": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
     },
     "Window": {
       "type": "object",
@@ -548,6 +584,81 @@
         },
         "anchorMs": {
           "$ref": "#/$defs/EpochMs"
+        }
+      }
+    },
+    "ChartTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "exchange",
+        "marketType",
+        "symbol"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "exchange": {
+          "type": "string"
+        },
+        "marketType": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      }
+    },
+    "Surface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entryId",
+        "height"
+      ],
+      "properties": {
+        "entryId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "height": {
+          "$ref": "#/$defs/SurfaceHeight"
+        },
+        "focusColumn": {
+          "type": "string"
+        },
+        "markets": {
+          "$ref": "#/$defs/SurfaceTargets"
+        }
+      }
+    },
+    "SurfaceMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "sequence",
+        "challenge"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ViewAction"
+        },
+        "sequence": {
+          "$ref": "#/$defs/MessageSequence"
+        },
+        "challenge": {
+          "type": "string"
+        },
+        "row": {
+          "$ref": "#/$defs/RowIndex"
+        },
+        "height": {
+          "$ref": "#/$defs/SurfaceHeight"
+        },
+        "revision": {
+          "$ref": "#/$defs/MessageSequence"
         }
       }
     }

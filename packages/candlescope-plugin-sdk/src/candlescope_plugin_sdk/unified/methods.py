@@ -14,7 +14,7 @@ from .manifest import (
     _object,
     identifier,
 )
-from .public_api import ENUMS
+from .public_api import ENUMS, valid_wire
 from .series import _integer, _label, _list
 
 METHOD_KEYS = {"title", "mode", "protocol", "inputs", "outputs", "maxRows"}
@@ -106,7 +106,26 @@ def _method(item, plugin, required, sidecars, data):
             raise ManifestError("method requires a separate optional provider and a data entry")
 
 
-def _workspace(item, requests, used, data):
+def _surface(description, columns, fields, available):
+    if not valid_wire("Surface", description) or description["entryId"] not in available:
+        raise ManifestError("isolated widget needs its own signed sandbox view")
+    available.remove(description["entryId"])
+    key = description.get("focusColumn")
+    if key is None and "markets" not in description:
+        return
+    if key not in columns or fields[key] != "text" or not description.get("markets"):
+        raise ManifestError("market mapping requires a named visible text column")
+    seen = set()
+    for row in description["markets"]:
+        if not scalar(row["key"], "text") or row["key"] in seen:
+            raise ManifestError("invalid or duplicate row key")
+        seen.add(row["key"])
+        for field in ("exchange", "marketType", "symbol"):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}", row[field]):
+                raise ManifestError("invalid chart destination")
+
+
+def _workspace(item, requests, used, data, available):
     c = _object(item.configuration, {"title", "controls", "widgets"}, set(), WORKSPACE)
     if item.entry_id not in data:
         raise ManifestError("workspace requires a data entry")
@@ -114,7 +133,7 @@ def _workspace(item, requests, used, data):
     controls = _inputs(c["controls"], controls=True)
     seen, selected, bound = set(), set(), set()
     for row in _list(c["widgets"], "workspace widgets", 8):
-        _object(row, {"id", "title", "method", "view", "columns"}, set(), "widget")
+        _object(row, {"id", "title", "method", "view", "columns"}, {"surface"}, "widget")
         _key(row["id"], seen)
         _label(row["title"], "widget title")
         use = requests.get(identifier(row["method"], "widget method"))
@@ -128,7 +147,7 @@ def _workspace(item, requests, used, data):
                 raise ManifestError("workspace control and method input differ")
             bound.add(field["id"])
         view = row["view"]
-        if (view not in ("metrics", "table", "trend", "button")
+        if (view not in ("metrics", "table", "trend", "button", "surface")
                 or (view == "button") != (request["mode"] == "command")):
             raise ManifestError("commands require an explicit action widget")
         fields = {field["id"]: field["type"] for field in request["outputs"]}
@@ -137,14 +156,21 @@ def _workspace(item, requests, used, data):
                 or len(set(columns)) != len(columns)
                 or (view == "trend" and (len(columns) != 1 or fields[columns[0]] not in ("number", "integer")))):
             raise ManifestError("invalid method display columns")
+        if view == "surface":
+            _surface(row.get("surface"), columns, fields, available)
+        elif "surface" in row:
+            raise ManifestError("renderer is only valid on isolated widgets")
     if bound != set(controls):
         raise ManifestError("workspace contains unbound controls")
 
 
-def validate_methods(plugin, entries, items, required, permissions, commands):
+def validate_methods(plugin, entries, items, required, permissions, commands, *, surfaces=False):
     sidecars = {e.id for e in entries if e.kind == "sidecar" and e.runtime == "python-module"}
     data = {e.id for e in entries if e.kind == "data" and e.id not in ("layout", "theme")}
-    if (permissions or commands or len(sidecars | data) != len(entries)
+    available = {e.id for e in entries if e.kind == "sandbox-view"}
+    if available and (not surfaces or sidecars or required):
+        raise ManifestError("isolated views require an independent restricted workspace and explicit capabilities")
+    if (permissions or commands or len(sidecars | data | available) != len(entries)
             or any(item.kind not in (METHOD, METHOD_USE, WORKSPACE) for item in items)
             or sidecars != {item.entry_id for item in items if item.kind == METHOD}):
         raise ManifestError("typed service packages cannot combine privileged or unrelated entries")
@@ -162,7 +188,9 @@ def validate_methods(plugin, entries, items, required, permissions, commands):
     used = set()
     for item in items:
         if item.kind == WORKSPACE:
-            _workspace(item, requests, used, data)
+            _workspace(item, requests, used, data, available)
+    if available:
+        raise ManifestError("unbound isolated view")
     if used != set(requests):
         raise ManifestError("each service request must be bound to a workspace")
 
@@ -176,3 +204,11 @@ def negotiate(client, request, offer):
                                                for k in ("inputs", "outputs", "maxRows", "mode", "intervalMs")):
         return None, "SERVICE_SCOPE"
     return high, None
+
+
+def workspace_view(manifest, entry):
+    """Only explicitly routed, verified workspace pages are eligible for set or lab handling."""
+    return (entry.kind == "sandbox-view" and manifest.trust == "restricted" and any(
+        c.kind == WORKSPACE and any(w.get("surface", {}).get("entryId") == entry.id
+                                    for w in c.configuration["widgets"]) for c in manifest.contributions
+    ))

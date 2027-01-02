@@ -258,6 +258,24 @@ async def test_browser_chart_layers(tmp_path, record_property):
     reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
 )
 @pytest.mark.anyio
+async def test_browser_surface_workspaces(tmp_path, record_property):
+    from tests.test_workspace_methods import session
+
+    async with session(tmp_path, pair=("research-board", "research-source")) as (runtime, host):
+        result = await _run_browser(tmp_path / "browser", runtime, workspaces=True, surfaces=True)
+        assert result["market"] == ["ETHUSDT"]
+        assert result["commands"] == 0 and result["leases"] == 2 and result["renewals"] >= 1
+        assert not host.services.waiters and not host._running
+        assert not any(link.methods.feeds or link.token for link in host.services.links.values())
+        for name, value in result.items():
+            record_property(name, value)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
 async def test_browser_workspaces(tmp_path, record_property):
     from tests.test_workspace_methods import session
 
@@ -315,7 +333,7 @@ async def test_browser_market_updates(tmp_path, record_property):
 
 
 async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, marketplace=None,
-                       services=False, scanners=False, practice=False, layers=False, workspaces=False, sets=None):
+                       services=False, scanners=False, practice=False, layers=False, workspaces=False, sets=None, surfaces=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
     with socket.socket() as sock, socket.socket() as api_sock:
@@ -344,6 +362,9 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
             app.include_router(create_core_plugin_router())
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
+            if surfaces and route.path in {base + "/realm", base + "/check", base + "/report",
+                                           "/api/v2/plugins/unified-assets/{ticket}/{name:path}"}:
+                app.router.routes.append(route)
             if route.path in {base, base + "/sets", base + "/stage", base + "/archives", base + "/diagnostics",
                               base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
@@ -369,6 +390,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"scanners": True} if scanners else {}),
                 **({"practice": True} if practice else {}),
                 **({"layers": True} if layers else {}),
+                **({"surfaces": True} if surfaces else {}),
                 **({"workspaces": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if workspaces else {}),
                 **({"marketplace": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if marketplace else {}),
             },

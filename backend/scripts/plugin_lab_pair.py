@@ -31,7 +31,9 @@ def validate_pair(manifests):
     for spec in manifests:
         require(spec.trust == "restricted" and not spec.commands and not spec.dependencies
                 and not spec.permissions and spec.host_api_version == 2, "UNSUPPORTED_PAIR")
-    require(all(e.kind == "data" for e in consumer.entries)
+    from candlescope_plugin_sdk.unified.methods import workspace_view
+
+    require(all(e.kind == "data" or workspace_view(consumer, e) for e in consumer.entries)
             and any(e.kind == "sidecar" for e in provider.entries)
             and all(e.kind == "data" or (e.kind == "sidecar" and e.runtime in ("python-module", "node-module"))
                     for e in provider.entries), "UNSUPPORTED_PAIR")
@@ -70,12 +72,15 @@ def _sdk(project):
 
 
 def validate_graph(manifests):
+    from candlescope_plugin_sdk.unified.methods import workspace_view
+
     require(2 <= len(manifests) <= 16, "GRAPH_SIZE")
     for spec in manifests:
         require(spec.trust == "restricted" and spec.host_api_version == 2
                 and not spec.commands and not spec.dependencies and not spec.permissions
                 and not spec.permission_scopes and all(
-                    e.kind == "data" or (e.kind == "sidecar" and e.runtime in ("python-module", "node-module"))
+                    e.kind == "data" or workspace_view(spec, e)
+                    or (e.kind == "sidecar" and e.runtime in ("python-module", "node-module"))
                     for e in spec.entries), "UNSUPPORTED_GRAPH")
         _validate_runtime(spec)
     report = diagnose(manifests)

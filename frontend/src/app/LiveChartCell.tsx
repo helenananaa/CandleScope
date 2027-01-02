@@ -603,6 +603,7 @@ function LiveChartCell({
     market: liveSourceSession, interval: liveSourceSession.interval, chartType: combinedSettings.chartType,
     unmapped: !!klineSeriesIdentityField(liveSourceSession.exchange, liveSourceSession).identity,
     series: pluginInputReady ? pluginStore ?? null : null,
+    onMarket: chartSession.actions.selectSymbol,
   });
   // What this chart draws: the default pair takes its light values on a light background.
   const drawnColors = marketColorsForScheme(

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strength ranking</title>
+<style>
+  :root{color-scheme:light dark;font:13px/1.4 system-ui,sans-serif;--accent:light-dark(#00685b,#6ce3c4)}
+  body{margin:0;padding:12px;color:light-dark(#253346,#e9eff7);background:light-dark(#fafbfd,#111c2b)}
+  header,button{display:flex;gap:8px;align-items:center;justify-content:space-between}
+  header{margin-bottom:10px}small{letter-spacing:.1em;font-weight:700}
+  input,button{border:1px solid #899fb84a;border-radius:7px;background:transparent;color:inherit;font:inherit;padding:6px 9px;min-width:0}
+  input{width:72px}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--accent)}
+  output button{display:grid;grid-template-columns:36px 1fr 28px;margin:6px 0;width:100%;padding:10px}
+  button:hover,button[aria-pressed=true]{border-color:var(--accent);background:#3bba9520}
+  i{display:block;height:7px;background:#94aab928;border-radius:6px}
+  em{display:block;height:7px;border-radius:6px;background:var(--accent)}
+  strong{font-variant-numeric:tabular-nums;text-align:right}
+</style>
+<header><small>STRENGTH</small><input type="search" placeholder="Filter" aria-label="Filter by asset">
+<button id="sort" type="button" aria-label="Reverse ranking">High ↓</button></header>
+<output></output>
+<script src="bridge.js"></script>
+<script>
+  const filter = document.querySelector("input");
+  const toggle = document.querySelector("#sort");
+  const list = document.querySelector("output");
+  let descending = true, selected = -1;
+  CandleView.subscribe((rows, view) => {
+    if (rows.some(row => Object.keys(row).sort().join(",") !== "asset,score")) return;
+    const ranked = rows.map((item, row) => ({ ...item, row }));
+    function render() {
+      ranked.sort((a,b) => descending ? b.score-a.score : a.score-b.score);
+      list.replaceChildren();
+      for (const {asset, score, row} of ranked) {
+        if (!asset.toLowerCase().includes(filter.value.trim().toLowerCase())) continue;
+        const button = document.createElement("button");
+        const bar = document.createElement("i"), fill = document.createElement("em");
+        const value = document.createElement("strong");
+        fill.style.width = Math.min(100, Math.max(0, score)) + "%";
+        bar.append(fill);
+        value.textContent = score;
+        button.setAttribute("aria-pressed", String(selected === row));
+        button.append(asset, bar, value);
+        button.onclick = () => { selected = row; view.select(row); render(); };
+        list.append(button);
+      }
+    }
+    filter.oninput = render;
+    toggle.onclick = () => {
+      descending = !descending;
+      toggle.textContent = descending ? "High ↓" : "Low ↑";
+      render();
+    };
+    render();
+    if (ranked.length) view.notice(ranked[0].row);
+  });
+</script></html>

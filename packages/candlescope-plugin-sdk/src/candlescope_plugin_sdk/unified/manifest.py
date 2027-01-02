@@ -414,7 +414,10 @@ class Manifest:
         if any(item.kind in METHOD_KINDS for item in contributions):
             from .methods import validate_methods
 
-            validate_methods(self.id, entries, contributions, dict(dependencies), permissions, commands)
+            versions = dict(self.requires)
+            validate_methods(self.id, entries, contributions, dict(dependencies), permissions, commands,
+                             surfaces=self.trust == "restricted" and versions.get("workspace") == "2"
+                             and versions.get("isolated-views") == "1")
         if any(item.kind in SERVICE_KINDS for item in contributions):
             from .services import validate_services
 

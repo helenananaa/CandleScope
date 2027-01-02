@@ -244,6 +244,11 @@ def docs():
 
 
 def verify_floor():
+    for name, versions in SPEC["capabilities"].items():
+        if (not re.fullmatch(TYPES["Capability"]["pattern"], name)
+                or not versions or len(set(versions)) != len(versions)
+                or not all(re.fullmatch(TYPES["Major"]["pattern"], v) for v in versions)):
+            raise ValueError(f"Invalid advertised capability {name}")
     floor = HERE / "compatibility-v1.json"
     if floor.exists():
         previous = json.loads(floor.read_text(encoding="utf-8"))

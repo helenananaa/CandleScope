@@ -4,7 +4,7 @@ import { useChartPresentations } from "../../features/plugins/useChartPresentati
 import UnifiedPluginManager from "../../features/extensions/UnifiedPluginManager.js";
 import { unifiedManagementRequest } from "../../features/plugins/pluginPlatformApi.js";
 
-const desk = "example.metrics-desk";
+import { getUnifiedState, refreshUnified } from "../../features/extensions/unifiedRuntime.js";
 const find = (selector: string) => document.querySelector<HTMLElement>(selector);
 async function until(check: () => boolean, message: string) {
   const end = performance.now() + 8000;
@@ -14,7 +14,9 @@ async function until(check: () => boolean, message: string) {
   }
 }
 
-export async function checkMethodWorkspaces(host: { sessionToken: string; csrfToken: string; revision: number; workspaces: string }) {
+export async function checkMethodWorkspaces(host: { sessionToken: string; csrfToken: string; revision: number; workspaces: string; surfaces?: boolean }) {
+  const desk = host.surfaces ? "example.research-board" : "example.metrics-desk";
+  const market: string[] = [];
   window.__CANDLESCOPE_PLUGIN_MANAGEMENT_V1__ = {
     apiBase: host.workspaces + "/api/v2/plugins", sessionToken: host.sessionToken, csrfToken: host.csrfToken,
   };
@@ -36,6 +38,7 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
   };
   function Layout({ live }: { live: boolean }) {
     const menu = useChartPresentations({
+      onMarket: target => market.push(target.symbol),
       scope: "methods:demo", enabled: true, chartType: "candlestick", mode: live ? "live" : "reference",
       interval: "1d", market: { exchange: "binance", marketType: "spot", symbol: "BTCUSDT" }, series: null,
     });
@@ -62,6 +65,10 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
     await until(() => !!find(review(id) + '[data-service-state="approved"]'), "Approval failed " + id);
   }
   try {
+    if (host.surfaces) {
+      await refreshUnified();
+      if (getUnifiedState().views.length !== 2) throw Error("No signed realm " + JSON.stringify(getUnifiedState().errors));
+    }
     show(1);
     await until(() => !!find(".ext-view-menu"), "Workspace unavailable");
     find(".ext-view-menu")!.click();
@@ -70,6 +77,50 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
     await until(() => !!find(widget("summary")), "Failed to open workspace");
     if (stats.queries || find("[data-workspace-command]")) throw Error("Called before approval");
     const start = performance.now();
+    if (host.surfaces) {
+      if (find("iframe") || find("[data-surface-start]")) throw Error("Unapproved document started");
+      await approve("compare");
+      await approve("pulse");
+      const ranking = widget("compare");
+      const pulse = widget("pulse");
+      await until(() => !!find(ranking + " [data-surface-start]"), "Missing separate consent");
+      if (find("iframe") || stats.leases || stats.queries) throw Error("Document started on grant");
+      find(ranking + " [data-surface-start]")!.click();
+      await until(() => !!find(ranking + " iframe"), "No frame");
+      const frame = find(ranking + " iframe") as HTMLIFrameElement;
+      if (frame.sandbox.value !== "allow-scripts" || frame.contentDocument || frame.referrerPolicy !== "no-referrer")
+        throw Error("Unexpected frame environment");
+      window.postMessage({ type: "select", row: 0, symbol: "UNTRUSTED" }, "*");
+      const choice = ranking + " [data-surface-locate]";
+      await until(() => !!find(choice)?.textContent?.includes("ETHUSDT"), "Missing sorted result");
+      if (market.length || stats.commands || find(ranking + " table")?.textContent?.includes("sample"))
+        throw Error("Page executed a command or received a hidden field");
+      const firstMs = Math.round(performance.now() - start);
+      find(choice)!.click();
+      await until(() => market.join() === "ETHUSDT", "Host did not confirm the pinned market");
+      await until(() => !!find(pulse + " [data-surface-start]"), "No Canvas prompt");
+      find(pulse + " [data-surface-start]")!.click();
+      await until(() => !!find(pulse + ' [data-surface-revision="2"] .ext-surface-choice'), "No Canvas renewal");
+      if (find(pulse + " [data-surface-locate]")) throw Error("Unmapped row could drive chart");
+      const oldChoice = find(choice)!;
+      await until(() => !!find(review("compare", "example.research-source") + " button:enabled"), "Missing compare revoke");
+      find(review("compare", "example.research-source") + " button")!.click();
+      await until(() => !find(ranking + " iframe") && !find(choice), "Revoked page still visible");
+      oldChoice.click();
+      if (!find(pulse + " iframe")) throw Error("Unrelated subscription was lost");
+      find(pulse + " [data-surface-stop]")!.click();
+      await until(() => !find("iframe") && stats.closes === 1, "Lease not closed");
+      show(2);
+      await until(() => !!find(pulse + " [data-surface-start]"), "No workspace restore");
+      if (market.join() !== "ETHUSDT" || find("iframe") || stats.commands || Number(stats.leases) !== 1)
+        throw Error("Stale command, view, or automatic subscription");
+      find(pulse + " [data-surface-start]")!.click();
+      await until(() => !!find(pulse + ' .ext-surface-choice'), "Manual restart failed");
+      await until(() => !!find(review("pulse", "example.research-source") + " button:enabled"), "Missing pulse revoke");
+      find(review("pulse", "example.research-source") + " button")!.click();
+      await until(() => !find("iframe") && !find("[data-surface-start]"), "Revoked subscription stayed open");
+      return { market, firstMs, ...stats };
+    }
     const group = '[data-extension-id="' + desk + '"] [data-read-group]';
     await until(() => !!find(group), "Missing batch of read approvals");
     find(group + " summary")!.click();

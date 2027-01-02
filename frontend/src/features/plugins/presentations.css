@@ -218,3 +218,21 @@
 .ext-method-trend { margin: var(--space-1) 0; }
 .ext-method-trend svg { color: var(--text-accent); display: block; width: 100%; }
 .ext-method-trend figcaption { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+
+.ext-surface {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ext-surface .plugin-sandbox-frame { width: 100%; min-width: 0; border: 0; border-radius: var(--radius-md); }
+.ext-surface-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+.ext-surface summary { cursor: pointer; color: var(--text-muted); }

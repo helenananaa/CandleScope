@@ -1,5 +1,8 @@
 export const unifiedMessages = {
   "en": {
+    "unified.view.share": "Show these data columns in the author’s isolated view",
+    "unified.view.start": "Open isolated view",
+    "unified.view.locate": "Open in chart",
     "unified.api.required": "Requires a newer host",
     "unified.api.optional": "Optional features unavailable",
     "unified.diag.title": "Plugin diagnostics",
@@ -171,6 +174,9 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.view.share": "向作者的隔离视图显示以下数据列",
+    "unified.view.start": "打开隔离视图",
+    "unified.view.locate": "在图表中打开",
     "unified.api.required": "需要支持以下功能的应用版本",
     "unified.api.optional": "以下可选功能不可用",
     "unified.diag.title": "插件运行诊断",
@@ -342,6 +348,9 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.view.share": "عرض الأعمدة في واجهة المؤلف المعزولة",
+    "unified.view.start": "فتح العرض المعزول",
+    "unified.view.locate": "فتح في الرسم البياني",
     "unified.api.required": "يتطلب إصدارًا أحدث من التطبيق",
     "unified.api.optional": "الميزات الاختيارية غير المتاحة",
     "unified.diag.title": "تشخيص الإضافات",
@@ -513,6 +522,9 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.view.share": "Zobrazit sloupce v izolovaném zobrazení autora",
+    "unified.view.start": "Otevřít izolované zobrazení",
+    "unified.view.locate": "Otevřít v grafu",
     "unified.api.required": "Vyžaduje novější aplikaci",
     "unified.api.optional": "Nedostupné volitelné funkce",
     "unified.diag.title": "Diagnostika pluginů",
@@ -684,6 +696,9 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.view.share": "Diese Spalten in der isolierten Ansicht des Autors anzeigen",
+    "unified.view.start": "Isolierte Ansicht öffnen",
+    "unified.view.locate": "Im Chart öffnen",
     "unified.api.required": "Neuere Hostversion erforderlich",
     "unified.api.optional": "Nicht verfügbare Zusatzfunktionen",
     "unified.diag.title": "Plugin-Diagnose",
@@ -855,6 +870,9 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.view.share": "Mostrar estas columnas en la vista aislada del autor",
+    "unified.view.start": "Abrir vista aislada",
+    "unified.view.locate": "Abrir en el gráfico",
     "unified.api.required": "Se necesita una versión más reciente",
     "unified.api.optional": "Funciones opcionales no disponibles",
     "unified.diag.title": "Diagnóstico de complementos",
@@ -1026,6 +1044,9 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.view.share": "Afficher ces colonnes dans la vue isolée de l’auteur",
+    "unified.view.start": "Ouvrir la vue isolée",
+    "unified.view.locate": "Ouvrir dans le graphique",
     "unified.api.required": "Une version plus récente est requise",
     "unified.api.optional": "Fonctions facultatives indisponibles",
     "unified.diag.title": "Diagnostic des plugins",
@@ -1197,6 +1218,9 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.view.share": "הצגת העמודות בתצוגה המבודדת של היוצר",
+    "unified.view.start": "פתיחת תצוגה מבודדת",
+    "unified.view.locate": "פתיחה בתרשים",
     "unified.api.required": "דרושה גרסה חדשה יותר",
     "unified.api.optional": "תכונות רשות שאינן זמינות",
     "unified.diag.title": "אבחון תוספים",
@@ -1368,6 +1392,9 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.view.share": "लेखक के आइसोलेट किए गए दृश्य में ये कॉलम दिखाएँ",
+    "unified.view.start": "अलग दृश्य खोलें",
+    "unified.view.locate": "चार्ट में खोलें",
     "unified.api.required": "नया होस्ट आवश्यक है",
     "unified.api.optional": "वैकल्पिक सुविधाएँ उपलब्ध नहीं हैं",
     "unified.diag.title": "प्लगइन निदान",
@@ -1539,6 +1566,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.view.share": "Oszlopok megjelenítése a szerző elkülönített nézetében",
+    "unified.view.start": "Elkülönített nézet megnyitása",
+    "unified.view.locate": "Megnyitás a diagramon",
     "unified.api.required": "Újabb alkalmazás szükséges",
     "unified.api.optional": "Nem elérhető választható funkciók",
     "unified.diag.title": "Bővítménydiagnosztika",
@@ -1710,6 +1740,9 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.view.share": "Tampilkan kolom ini di tampilan terisolasi penulis",
+    "unified.view.start": "Buka tampilan terisolasi",
+    "unified.view.locate": "Buka di grafik",
     "unified.api.required": "Perlu versi yang lebih baru",
     "unified.api.optional": "Fitur opsional tidak tersedia",
     "unified.diag.title": "Diagnostik plugin",
@@ -1881,6 +1914,9 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.view.share": "Mostra le colonne nella vista isolata dell’autore",
+    "unified.view.start": "Apri vista isolata",
+    "unified.view.locate": "Apri nel grafico",
     "unified.api.required": "È richiesta una versione più recente",
     "unified.api.optional": "Funzioni opzionali non disponibili",
     "unified.diag.title": "Diagnostica plugin",
@@ -2052,6 +2088,9 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.view.share": "作者の隔離ビューに次の列を表示",
+    "unified.view.start": "隔離ビューを開く",
+    "unified.view.locate": "チャートで開く",
     "unified.api.required": "対応する新しいバージョンが必要です",
     "unified.api.optional": "利用できないオプション機能",
     "unified.diag.title": "プラグイン診断",
@@ -2223,6 +2262,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.view.share": "제작자의 격리된 보기에 다음 열 표시",
+    "unified.view.start": "격리된 보기 열기",
+    "unified.view.locate": "차트에서 열기",
     "unified.api.required": "새 버전이 필요합니다",
     "unified.api.optional": "사용할 수 없는 선택 기능",
     "unified.diag.title": "플러그인 진단",
@@ -2394,6 +2436,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.view.share": "Tunjukkan lajur ini dalam paparan terasing pengarang",
+    "unified.view.start": "Buka paparan terasing",
+    "unified.view.locate": "Buka dalam carta",
     "unified.api.required": "Versi lebih baharu diperlukan",
     "unified.api.optional": "Ciri pilihan tidak tersedia",
     "unified.diag.title": "Diagnostik pemalam",
@@ -2565,6 +2610,9 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.view.share": "Toon deze kolommen in de geïsoleerde weergave van de maker",
+    "unified.view.start": "Geïsoleerde weergave openen",
+    "unified.view.locate": "Openen in grafiek",
     "unified.api.required": "Nieuwere versie vereist",
     "unified.api.optional": "Niet-beschikbare extra functies",
     "unified.diag.title": "Plugindiagnose",
@@ -2736,6 +2784,9 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.view.share": "Pokaż kolumny w izolowanym widoku autora",
+    "unified.view.start": "Otwórz izolowany widok",
+    "unified.view.locate": "Otwórz na wykresie",
     "unified.api.required": "Wymagana nowsza wersja",
     "unified.api.optional": "Niedostępne funkcje opcjonalne",
     "unified.diag.title": "Diagnostyka wtyczek",
@@ -2907,6 +2958,9 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.view.share": "Mostrar estas colunas na visualização isolada do autor",
+    "unified.view.start": "Abrir visualização isolada",
+    "unified.view.locate": "Abrir no gráfico",
     "unified.api.required": "Requer uma versão mais recente",
     "unified.api.optional": "Recursos opcionais indisponíveis",
     "unified.diag.title": "Diagnóstico de plugins",
@@ -3078,6 +3132,9 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.view.share": "Mostrar estas colunas na vista isolada do autor",
+    "unified.view.start": "Abrir vista isolada",
+    "unified.view.locate": "Abrir no gráfico",
     "unified.api.required": "Requer uma versão mais recente",
     "unified.api.optional": "Funcionalidades opcionais indisponíveis",
     "unified.diag.title": "Diagnóstico de extensões",
@@ -3249,6 +3306,9 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.view.share": "Arată coloanele în vizualizarea izolată a autorului",
+    "unified.view.start": "Deschide vizualizarea izolată",
+    "unified.view.locate": "Deschide în grafic",
     "unified.api.required": "Necesită o versiune mai nouă",
     "unified.api.optional": "Funcții opționale indisponibile",
     "unified.diag.title": "Diagnostic extensii",
@@ -3420,6 +3480,9 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.view.share": "Показать столбцы в изолированном представлении автора",
+    "unified.view.start": "Открыть изолированное представление",
+    "unified.view.locate": "Открыть на графике",
     "unified.api.required": "Нужна новая версия приложения",
     "unified.api.optional": "Недоступные дополнительные функции",
     "unified.diag.title": "Диагностика плагинов",
@@ -3591,6 +3654,9 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.view.share": "Visa kolumner i upphovspersonens isolerade vy",
+    "unified.view.start": "Öppna isolerad vy",
+    "unified.view.locate": "Öppna i diagrammet",
     "unified.api.required": "En nyare version krävs",
     "unified.api.optional": "Valfria funktioner som saknas",
     "unified.diag.title": "Plugindiagnostik",
@@ -3762,6 +3828,9 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.view.share": "แสดงคอลัมน์เหล่านี้ในมุมมองแยกของผู้เขียน",
+    "unified.view.start": "เปิดมุมมองแยก",
+    "unified.view.locate": "เปิดในกราฟ",
     "unified.api.required": "ต้องใช้แอปรุ่นใหม่กว่า",
     "unified.api.optional": "คุณสมบัติเสริมที่ไม่พร้อมใช้",
     "unified.diag.title": "การวินิจฉัยปลั๊กอิน",
@@ -3933,6 +4002,9 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.view.share": "Bu sütunları yazarın yalıtılmış görünümünde göster",
+    "unified.view.start": "Yalıtılmış görünümü aç",
+    "unified.view.locate": "Grafikte aç",
     "unified.api.required": "Daha yeni bir sürüm gerekli",
     "unified.api.optional": "Kullanılamayan isteğe bağlı özellikler",
     "unified.diag.title": "Eklenti tanılaması",
@@ -4104,6 +4176,9 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.view.share": "Показати стовпці в ізольованому поданні автора",
+    "unified.view.start": "Відкрити ізольоване подання",
+    "unified.view.locate": "Відкрити на графіку",
     "unified.api.required": "Потрібна новіша версія",
     "unified.api.optional": "Недоступні додаткові функції",
     "unified.diag.title": "Діагностика плагінів",
@@ -4275,6 +4350,9 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.view.share": "Hiển thị các cột này trong chế độ xem biệt lập của tác giả",
+    "unified.view.start": "Mở chế độ xem biệt lập",
+    "unified.view.locate": "Mở trên biểu đồ",
     "unified.api.required": "Cần phiên bản mới hơn",
     "unified.api.optional": "Tính năng tùy chọn không có sẵn",
     "unified.diag.title": "Chẩn đoán tiện ích",
@@ -4446,6 +4524,9 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.view.share": "向作者的隔離檢視顯示下列資料欄",
+    "unified.view.start": "開啟隔離檢視",
+    "unified.view.locate": "在圖表中開啟",
     "unified.api.required": "需要支援以下功能的應用程式版本",
     "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
@@ -4617,6 +4698,9 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.view.share": "向作者的隔離檢視顯示下列資料欄",
+    "unified.view.start": "開啟隔離檢視",
+    "unified.view.locate": "在圖表中開啟",
     "unified.api.required": "需要支援以下功能的應用程式版本",
     "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
@@ -4788,6 +4872,9 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.view.share": "向作者的隔離檢視顯示下列資料欄",
+    "unified.view.start": "開啟隔離檢視",
+    "unified.view.locate": "在圖表中開啟",
     "unified.api.required": "需要支援以下功能的應用程式版本",
     "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
@@ -4959,6 +5046,9 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.view.share": "向作者的隔離檢視顯示下列資料欄",
+    "unified.view.start": "開啟隔離檢視",
+    "unified.view.locate": "在圖表中開啟",
     "unified.api.required": "需要支援以下功能的應用程式版本",
     "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",

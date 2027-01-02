@@ -27,6 +27,8 @@ TEMPLATES = {
     "rolling-channel": ("data.json",),
     "adaptive-study": ("data.json",),
     "metrics-desk": ("desk.json",),
+    "research-source": ("engine.py",),
+    "research-board": ("desk.json", "ranking.html", "spark.html", "bridge.js", "bridge.d.ts"),
     "public-releases": ("source.py", "releases.json"),
     "layered-releases": ("source.py", "releases.json"),
     "economic-calendar": ("events.json",),
@@ -182,7 +184,7 @@ def run_command(args):
             manifest["contributions"][0]["configuration"]["provider"] = args.peer_id
         elif args.template in ("funding-rates", "shared-releases", "shared-releases-ts"):
             next(c for c in manifest["contributions"] if c["kind"] == "series-export/1")["configuration"]["consumers"] = [args.peer_id]
-        elif args.template in ("metrics-service", "metrics-desk"):
+        elif args.template in ("metrics-service", "metrics-desk", "research-source", "research-board"):
             for item in manifest["contributions"]:
                 if item["kind"] == "service-method/1":
                     item["configuration"]["consumers"] = [args.peer_id]

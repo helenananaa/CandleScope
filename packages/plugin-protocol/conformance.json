@@ -106,5 +106,30 @@
         }
       ]
     }
+  ],
+  [
+    "Surface",
+    true,
+    {
+      "entryId": "chart",
+      "height": 210
+    }
+  ],
+  [
+    "Surface",
+    false,
+    {
+      "entryId": "canvas",
+      "height": 544
+    }
+  ],
+  [
+    "SurfaceMessage",
+    false,
+    {
+      "type": "command",
+      "challenge": "x",
+      "sequence": 1
+    }
   ]
 ]

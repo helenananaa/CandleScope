@@ -6,6 +6,7 @@ import copy
 
 from candlescope_plugin_sdk.unified.composition import Candidate, lock_rows, make_lock
 from candlescope_plugin_sdk.unified.diagnostics import diagnose
+from candlescope_plugin_sdk.unified.methods import workspace_view
 from candlescope_plugin_sdk.unified.planning import activation_edges
 
 from .store import (
@@ -82,7 +83,7 @@ def _eligible(package, record):
     m = package.manifest
     return (package.signer_id and m.trust == "restricted" and "marketplace" not in record
             and "development" not in record and record.get("trust", "restricted") == "restricted"
-            and all(e.kind in ("sidecar", "data") and not e.startup for e in m.entries))
+            and all((e.kind in ("sidecar", "data") or workspace_view(m, e)) and not e.startup for e in m.entries))
 
 
 def _lock(packages, selected):
