@@ -12,7 +12,7 @@ import platform
 import sys
 from pathlib import Path
 
-from candlescope_plugin_sdk.unified.manifest import INDICATOR, SCANNER, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import INDICATOR, SCANNER, SERIES_EXPORT, SERIES_PROVIDER
 
 from .store import LifecycleError
 
@@ -52,7 +52,7 @@ def validate_scope(manifest) -> None:
             or not entries[0].path.endswith((".mts", ".mjs"))
             or manifest.commands or manifest.permissions or manifest.permission_scopes
             or not any(c.kind == SERIES_PROVIDER for c in manifest.contributions)
-            or any(c.entry_id != entries[0].id or c.kind not in (SERIES_PROVIDER, INDICATOR, SCANNER)
+            or any(c.entry_id != entries[0].id or c.kind not in (SERIES_PROVIDER, INDICATOR, SCANNER, SERIES_EXPORT)
                    or c.kind == SERIES_PROVIDER and (
                        c.configuration["timing"] != "published" or "credentials" in c.configuration
                    ) for c in manifest.contributions)):

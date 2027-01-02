@@ -55,3 +55,5 @@ def test_preview_wheels_include_the_same_sdk_and_run_outside_the_checkout(tmp_pa
     assert (tmp_path / "feed.json").read_bytes() == (ROOT / "examples/plugin-lab/feed.json").read_bytes().replace(
         b"\r\n", b"\n",
     )
+    doctor = run("doctor")
+    assert not doctor["executionTested"] and not doctor["trustGranted"]

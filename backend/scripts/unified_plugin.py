@@ -38,6 +38,10 @@ def main(argv=None) -> int:
     plugin_signing.register_commands(commands)
     plugin_author.register_commands(commands)
     plugin_market.register_commands(commands)
+    graph = commands.add_parser("lab-graph", help="rehearse a complete restricted service graph offline")
+    graph.add_argument("projects", type=Path, nargs="+")
+    graph.add_argument("--commands", action="store_true", help="also exercise test command widgets")
+    graph.add_argument("--report", type=Path, help="write a new offline HTML report without response payloads")
     pair = commands.add_parser("lab-pair", help="exercise restricted paired projects offline")
     pair.add_argument("provider", type=Path)
     pair.add_argument("consumer", type=Path)
@@ -82,6 +86,9 @@ def main(argv=None) -> int:
             )
     args = parser.parse_args(argv)
     try:
+        if args.command == "lab-graph":
+            from scripts.plugin_lab_pair import run_graph
+            return run_graph(args.projects, commands=args.commands, report=args.report)
         if args.command == "lab-pair":
             from scripts.plugin_lab_pair import run_pair
             return run_pair(args.provider, args.consumer, commands=args.commands, upgrade_to=args.upgrade_to)
@@ -176,13 +183,13 @@ def main(argv=None) -> int:
         return 2
     print(
         json.dumps(
-            {"status": "incompatible" if args.command == "check" and not result["compatible"] else "ok",
+            {"status": "incompatible" if args.command in ("check", "doctor") and not result["compatible"] else "ok",
              "executorsAttached": False, "result": result},
             ensure_ascii=False,
             indent=2,
         )
     )
-    return 2 if args.command == "check" and args.strict and not result["compatible"] else 0
+    return 2 if (args.command == "doctor" or (args.command == "check" and args.strict)) and not result["compatible"] else 0
 
 
 if __name__ == "__main__":

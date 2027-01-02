@@ -17,6 +17,26 @@ from tests.test_unified_extensions import windows
 from tests.test_unified_providers import EXAMPLES
 
 
+def install_source(store, tmp_path, language):
+    if language == "python":
+        return install_sample(store, tmp_path, "shared-releases")
+    from app.plugins.lifecycle import build_package
+    from scripts import plugin_author
+    from tests.test_extension_scanners import qualify_node
+    from tests.test_local_publishers import SigningKey, request, stage
+
+    qualify_node()
+    directory, path = tmp_path / "typescript", tmp_path / "typescript.cspkg"
+    plugin_author.run_command(SimpleNamespace(command="scaffold", destination=directory,
+                              template="shared-releases-ts", name="Public data", peer_id="example.release-desk",
+                              plugin_id="example.shared-releases"))
+    signer = SigningKey.generate()
+    build_package(directory, path, signer=signer.bundle_signer("author.shared-releases"))
+    info = stage(store, path)
+    store.activate(info["packageSha256"], **request(info, signer))
+    return info
+
+
 def project(name):
     return json.loads((EXAMPLES / name / "manifest.json").read_bytes())
 
@@ -39,10 +59,11 @@ def test_extra_share_scope_needs_both_parties_and_evidence():
 
 @windows
 @pytest.mark.anyio
-async def test_shared_signal_uses_both_pins_and_three_independent_approvals(tmp_path):
+@pytest.mark.parametrize("language", ["python", "typescript"])
+async def test_shared_signal_uses_both_pins_and_three_independent_approvals(tmp_path, language):
     path, vault = tmp_path / "store", _Vault()
     store = independent(path, vault)
-    install_sample(store, tmp_path, "shared-releases")
+    install_source(store, tmp_path, language)
     install_sample(store, tmp_path, "release-desk", data=True)
     async with running(store) as host:
         items, (offer,) = await host.discovery()
@@ -116,12 +137,13 @@ async def test_shared_signal_uses_both_pins_and_three_independent_approvals(tmp_
 
 @windows
 @pytest.mark.anyio
-async def test_cross_author_alert_replay_and_strategy_seal_the_same_releases(tmp_path, monkeypatch):
+@pytest.mark.parametrize("language", ["python", "typescript"])
+async def test_cross_author_alert_replay_and_strategy_seal_the_same_releases(tmp_path, monkeypatch, language):
     from tests.test_extension_consumers import _real_alert, _repeat_backtest, _replay_product
 
     store = independent(tmp_path / "store", _Vault())
     install_sample(store, tmp_path, "release-desk", data=True)
-    install_sample(store, tmp_path, "shared-releases")
+    install_source(store, tmp_path, language)
     runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace()), store)
     try:
         await runtime.start()

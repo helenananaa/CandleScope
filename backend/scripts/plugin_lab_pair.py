@@ -1,4 +1,4 @@
-"""Two independently signed, permission-free projects using the real service broker."""
+"""Independently signed, permission-free projects using the real service broker."""
 from __future__ import annotations
 
 import asyncio
@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,8 +33,9 @@ def validate_pair(manifests):
                 and not spec.permissions and spec.host_api_version == 2, "UNSUPPORTED_PAIR")
     require(all(e.kind == "data" for e in consumer.entries)
             and any(e.kind == "sidecar" for e in provider.entries)
-            and all(e.kind == "data" or (e.kind == "sidecar" and e.runtime == "python-module")
+            and all(e.kind == "data" or (e.kind == "sidecar" and e.runtime in ("python-module", "node-module"))
                     for e in provider.entries), "UNSUPPORTED_PAIR")
+    _validate_runtime(provider)
     report = diagnose(manifests)
     require(report["links"] and report["compatible"] and all(
         row["provider"] == provider.id and row["consumer"] == consumer.id for row in report["links"]
@@ -51,6 +53,86 @@ def _check_upgrade(packages):
     validate_pair([replacement.manifest, consumer.manifest])
 
 
+def _validate_runtime(manifest):
+    if any(e.runtime == "node-module" for e in manifest.entries):
+        from app.plugins.lifecycle import restricted_node
+
+        restricted_node.validate_scope(manifest)
+        restricted_node.verify_executable()
+
+
+def _sdk(project):
+    from candlescope_plugin_sdk.unified import Manifest
+
+    with (project / "manifest.json").open("rb") as stream:
+        spec = Manifest.from_json(stream.read(256 * 1024 + 1))
+    return SDK if any(e.runtime == "python-module" for e in spec.entries) else None
+
+
+def validate_graph(manifests):
+    require(2 <= len(manifests) <= 16, "GRAPH_SIZE")
+    for spec in manifests:
+        require(spec.trust == "restricted" and spec.host_api_version == 2
+                and not spec.commands and not spec.dependencies and not spec.permissions
+                and not spec.permission_scopes and all(
+                    e.kind == "data" or (e.kind == "sidecar" and e.runtime in ("python-module", "node-module"))
+                    for e in spec.entries), "UNSUPPORTED_GRAPH")
+        _validate_runtime(spec)
+    report = diagnose(manifests)
+    links = report["links"]
+    require(1 <= len(links) <= 64 and report["compatible"], "INCOMPATIBLE_GRAPH")
+    involved = {row[k] for row in links for k in ("consumer", "provider")}
+    require(involved == {p.id for p in manifests}, "UNCONNECTED_PROJECT")
+    return report
+
+
+def _run_worker(root, packages, commands, *, graph=False):
+    try:
+        process = subprocess.run(
+            [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve())],
+            cwd=root, env=_environment(root), input=wire({
+                "packages": [p.sha256 for p in packages], "commands": commands, "graph": graph,
+            }), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300 if graph else 120, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise LabError("WORKER_TIMEOUT") from None
+    require(not process.returncode and 0 < len(process.stdout) <= 1024 * 1024, "WORKER_FAILED")
+    return json.loads(process.stdout.splitlines()[-1])
+
+
+def run_graph(projects, *, commands, report):
+    from scripts.plugin_report import write_report
+
+    require(2 <= len(projects) <= 16, "GRAPH_SIZE")
+    if report:
+        require(report.suffix.lower() == ".html" and not report.exists()
+                and not any(report.resolve().is_relative_to(src.resolve()) for src in projects), "INVALID_REPORT")
+    start = time.monotonic()
+    phase = "build"
+    packages = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="cs-graph-") as scratch:
+            root = Path(scratch)
+            for i, source in enumerate(projects):
+                signer = SigningKey.generate().bundle_signer(f"lab.p{i}")
+                packages.append(build_package(source, root / f"p{i}.cspkg", signer=signer, python_sdk=_sdk(source)))
+            phase = "resolve"
+            plan = validate_graph([p.manifest for p in packages])
+            phase = "worker"
+            result = _run_worker(root, packages, commands, graph=True)
+            result["activationOrder"] = plan["activationOrder"]
+    except (ValueError, OSError, RuntimeError) as exc:
+        result = {"status": "failed", "stage": phase,
+                  "error": exc.code if isinstance(exc, LabError) else type(exc).__name__}
+    result["elapsedMs"] = round((time.monotonic() - start) * 1000)
+    result["projects"] = [{"id": p.manifest.id, "version": p.manifest.version, "digest": digest(p.files),
+                           "runtimes": sorted({e.runtime or e.kind for e in p.manifest.entries})} for p in packages]
+    if report:
+        write_report(report, result)
+    print(wire(result).decode())
+    return 0 if result["status"] == "passed" else 2
+
+
 def run_pair(provider, consumer, *, commands, upgrade_to=None):
     with tempfile.TemporaryDirectory(prefix="cs-pair-") as scratch:
         root = Path(scratch)
@@ -59,23 +141,13 @@ def run_pair(provider, consumer, *, commands, upgrade_to=None):
         for name, source in (("provider", provider), ("consumer", consumer)):
             result = build_package(source, root / (name + ".cspkg"),
                                    signer=signer if name == "provider" else SigningKey.generate().bundle_signer("lab.consumer"),
-                                   python_sdk=SDK if name == "provider" else None)
+                                   python_sdk=_sdk(source) if name == "provider" else None)
             packages.append(result)
         validate_pair([p.manifest for p in packages])
         if upgrade_to is not None:
-            packages.append(build_package(upgrade_to, root / "upgrade.cspkg", signer=signer, python_sdk=SDK))
+            packages.append(build_package(upgrade_to, root / "upgrade.cspkg", signer=signer, python_sdk=_sdk(upgrade_to)))
             _check_upgrade(packages)
-        try:
-            process = subprocess.run(
-                [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve())],
-                cwd=root, env=_environment(root), input=wire({
-                    "packages": [p.sha256 for p in packages], "commands": commands,
-                }), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120, check=False,
-            )
-        except subprocess.TimeoutExpired:
-            raise LabError("WORKER_TIMEOUT") from None
-        require(not process.returncode and 0 < len(process.stdout) <= 1024 * 1024, "WORKER_FAILED")
-        result = json.loads(process.stdout.splitlines()[-1])
+        result = _run_worker(root, packages, commands)
         print(wire(result).decode())
         return 0 if result["status"] == "passed" else 2
 
@@ -93,7 +165,7 @@ async def exercise(ext, link, commands):
             k: link["request"][k] for k in ("additionalModes",) if k in link["request"]
         }})
     entries, links = await ext.discovery()
-    current = next(r for r in links if r["id"] == link["id"])
+    current = next(r for r in links if (r["pluginId"], r["id"]) == (link["pluginId"], link["id"]))
     require(current["approved"], "APPROVAL_FAILED")
     try:
         if mode == "live":
@@ -104,7 +176,7 @@ async def exercise(ext, link, commands):
             result = (await ext.query({**target, "mode": "live", "market": market}))["result"]
             values = result["observations"]
         else:
-            desk = next(c for c in entries if c["kind"] == "workspace/1"
+            desk = next(c for c in entries if c["kind"] == "workspace/1" and c["pluginId"] == link["pluginId"]
                         and any(w["method"] == link["id"] for w in c["configuration"]["widgets"]))
             controls = {c["id"]: c["default"] for c in desk["configuration"]["controls"]}
             target = {"pluginId": link["pluginId"], "workspace": desk["id"], "viewKey": desk["viewKey"],
@@ -167,6 +239,81 @@ async def _upgrade(rt, packages, commands):
     }
 
 
+async def graph_worker(root, doc):
+    from app.plugins.lifecycle import package_sets
+    from app.plugins.lifecycle.runtime import UnifiedRuntime
+    from app.plugins.security import delete_appcontainer_profile, sandbox_profile_name
+    from scripts.plugin_lab_worker import Fixtures, MemoryVault
+
+    vault = MemoryVault()
+    store = PackageStore(root / "store", local_publishers=LocalPublishers(root / "store", vault=vault))
+    staged = {}
+    for i, expected in enumerate(doc["packages"]):
+        pkg, _ = store.stage_restoring(root / f"p{i}.cspkg", for_review=True)
+        require(pkg.sha256 == expected and pkg.publisher_id == f"lab.p{i}", "CANDIDATE_CHANGED")
+        staged[expected] = pkg
+    plan = validate_graph([p.manifest for p in staged.values()])
+    proposal = package_sets.plan(store, list(staged))
+    approvals = []
+    for review in proposal["reviews"]:
+        pkg = staged[review["packageSha256"]]
+        approvals.append({"digest": pkg.sha256, "fingerprint": pkg.signer_id,
+                          "decision": review["localReview"]["decision"],
+                          "acknowledgement": grants.acknowledgement(pkg.manifest, pkg.sha256)})
+    require(len(approvals) == len(staged), "INCOMPLETE_PLAN")
+    rt = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace()), store)
+    Fixtures([]).install(rt)
+    results = []
+    stage = "start"
+    result = {"status": "failed", "calls": results}
+    try:
+        await rt.start()
+        stage = "activate"
+        changed = await package_sets.activate_set(rt, {
+            "revision": proposal["revision"], "lock": proposal["lock"], "items": approvals,
+        }, asyncio.Lock())
+        require(changed["status"] == "active" and not rt.errors and bool(rt.running), "ISOLATED_START_FAILED")
+        stage = "discovery"
+        ext = rt.providers.extensions
+        _, links = await ext.discovery()
+        expected = {(r["consumer"], r["id"]) for r in plan["links"]}
+        require(expected == {(r["pluginId"], r["id"]) for r in links}
+                and all(not r["approved"] and not r["reason"] for r in links), "INVALID_INITIAL_APPROVAL")
+        for link in links:
+            stage = "exercise"
+            row = {"provider": link["request"]["provider"], "consumer": link["pluginId"], "link": link["id"],
+                   "mode": link["request"]["mode"]}
+            results.append(row)
+            start = time.monotonic()
+            try:
+                row.update(await exercise(ext, link, doc["commands"]))
+            finally:
+                row["elapsedMs"] = round((time.monotonic() - start) * 1000)
+            stage = "revoke"
+            require(not any(v.token or v.jobs or v.methods.feeds for v in ext.services.links.values())
+                    and not ext.services.waiters and not ext._running, "RESOURCE_LEAK")
+        result.update(status="passed", activeGrants=0)
+    except (ValueError, OSError, RuntimeError) as exc:
+        code = exc.code if isinstance(exc, LabError) else str(exc) if isinstance(exc, ExtensionError) else type(exc).__name__
+        result.update(stage=stage, error=code)
+    finally:
+        try:
+            await rt.stop()
+        finally:
+            if sys.platform == "win32":
+                profiles = [sandbox_profile_name(p.manifest.id, p.sha256, int(p.manifest.version.split(".")[0]))
+                            for p in staged.values() if any(e.kind == "sidecar" for e in p.manifest.entries)]
+                await asyncio.gather(*(asyncio.to_thread(delete_appcontainer_profile, key) for key in profiles))
+    require(not rt.running, "RESOURCE_LEAK")
+    result["running"] = 0
+    if result["status"] == "passed":
+        for pid in reversed(plan["activationOrder"]):
+            store.uninstall(pid, expected_revision=store.snapshot()["revision"])
+        require(not vault.records and not store.snapshot()["plugins"], "RECEIPT_LEAK")
+        result["remainingReceipts"] = 0
+    return result
+
+
 async def worker(root, doc):
     from app.plugins.lifecycle.runtime import UnifiedRuntime
     from app.plugins.security import delete_appcontainer_profile, sandbox_profile_name
@@ -217,7 +364,8 @@ async def worker(root, doc):
 
 if __name__ == "__main__":
     try:
-        result = asyncio.run(worker(Path.cwd(), json.loads(sys.stdin.buffer.read(4096))))
+        doc = json.loads(sys.stdin.buffer.read(4096))
+        result = asyncio.run((graph_worker if doc.get("graph") else worker)(Path.cwd(), doc))
     except LabError as exc:
         result = {"status": "failed", "error": exc.code}
     except ExtensionError as exc:

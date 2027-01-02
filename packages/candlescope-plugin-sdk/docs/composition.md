@@ -45,3 +45,11 @@ One managed set switch can change up to 16 restricted, signed data and sidecar p
 ### Optional local view preferences
 
 Save a separate `candlescope.plugin-profile/1` JSON containing the exact lock and inert view preferences only by explicit choice. Scope is limited to the most recent layout per workspace and scanner drafts (including selected assets and thresholds). Before writing, recheck the active package bytes, view pin, declared controls, scanner fields and limits. A workspace layout is a fallback for charts without their own saved layout. Scanner drafts replace the corresponding preset options. The profile contains no chart identifiers, open-panel flags, auto-run switches, approval receipts, worker identifiers, responses or credentials. Applying packages and importing settings are two separate user actions.
+
+## Author diagnostics and graph rehearsal
+
+`doctor [PROJECT ...]` checks the local build, host contract, supported profiles, static links and runtime prerequisites without executing code. It cannot prove that an operating system will start an isolated sidecar. A strict check and the target desktop remain the authority.
+
+`lab-graph PROJECT PROJECT ... [--commands] [--report PATH.html]` rehearses up to 16 independently signed, restricted, zero-permission source trees together using the desktop set transaction in a disposable profile. Include each participant of an explicitly compatible series or method link. No genuine user data, credentials, external transports, marketplace installs, arbitrary process arguments or full-trust projects are supported. A TypeScript published series may export a restricted redistributable field using the same service broker and original host read protocol. Use the shared-releases-ts scaffold with release-desk. TypeScript execution requires the qualified Windows x64 binary and unchanged sandbox constraints.
+
+An exercise records a consumer, provider, link, operation, protocol, duration, count and digest. A command widget is skipped unless explicitly selected. A successful run must close leases, revoke links and stop processes. A static HTML report is optional. It contains no response bodies, caller-supplied secrets or grants. A source or plan error fails before activation. A startup or call failure must report the failed stage. Existing lab-pair and its upgrade rehearsal remain supported.

@@ -278,3 +278,78 @@ def test_author_check_validates_bundled_data_and_distinguishes_manifest_only(tmp
     )
     assert result.returncode == 2 and json.loads(result.stderr)["status"] == "rejected"
     assert list(tmp_path.iterdir()) == [source]
+
+
+def test_doctor_is_a_non_executing_host_and_graph_probe(tmp_path):
+    probe = _cli(tmp_path, "doctor", EXAMPLES / "rolling-channel")
+    assert not probe["executorsAttached"]
+    report = probe["result"]
+    assert not report["trustGranted"] and not report["executionTested"]
+    assert report["contracts"]["window"]["maxLength"] == 256
+    assert report["contracts"]["sets"]["maxChanges"] == 16
+    assert report["contracts"]["node"]["permissions"] == []
+    assert report["runtimes"]["python-module"]["networkDefault"] == "denied"
+    assert report["projects"][0]["blocked"] is None
+    missing = _cli(tmp_path, "doctor", EXAMPLES / "release-desk", code=2)
+    assert missing["status"] == "incompatible"
+    assert missing["result"]["links"][0]["reason"] == "SERVICE_UNAVAILABLE"
+    assert report["contracts"]["fingerprint"] == missing["result"]["contracts"]["fingerprint"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_graph_rejects_unsupported_permission_before_start_and_reports_without_script(tmp_path):
+    path = tmp_path / "offline.html"
+    report = _cli(tmp_path, "lab-graph", EXAMPLES / "social-data", EXAMPLES / "release-desk",
+                  "--report", path, code=2)
+    assert report["stage"] == "resolve" and report["error"] == "UNSUPPORTED_GRAPH"
+    page = path.read_text(encoding="utf-8")
+    assert "UNSUPPORTED_GRAPH" in page and "<script" not in page
+    assert "default-src 'none'" in page and "https://" not in page
+    assert "Graph verified" not in page and "All links revoked" not in page
+    invalid = _cli(tmp_path, "lab-graph", EXAMPLES / "release-desk", EXAMPLES / "rolling-channel", code=2)
+    assert invalid["error"] == "INCOMPATIBLE_GRAPH"
+
+
+@pytest.mark.skipif(os.environ.get("CANDLESCOPE_TEST_PLUGIN_LAB") != "1" or sys.platform != "win32",
+                    reason="opt-in real restricted workers")
+def test_same_graph_with_python_or_typescript_reports_matching_calls_and_complete_teardown(tmp_path):
+    _cli(tmp_path, "scaffold", "typed", "--plugin-id", "example.shared-releases", "--name", "Typed",
+         "--template", "shared-releases-ts", "--peer-id", "example.release-desk")
+    desk = EXAMPLES / "release-desk"
+    check = _cli(tmp_path, "doctor", "typed", desk)["result"]
+    assert check["compatible"] and not check["projects"][0]["marketplaceScope"]
+    assert check["runtimes"]["node-module"]["binaryVerified"]
+    traces = []
+    for i, source in enumerate([EXAMPLES / "shared-releases", "typed"]):
+        out = tmp_path / f"graph-{i}.html"
+        run = _cli(tmp_path, "lab-graph", source, desk, EXAMPLES / "metrics-desk",
+                   EXAMPLES / "metrics-service", "--report", out)
+        assert run["status"] == "passed" and len(run["activationOrder"]) == 4
+        assert run["activeGrants"] == run["running"] == run["remainingReceipts"] == 0
+        assert len(run["calls"]) == 5 and all(row["elapsedMs"] >= 0 for row in run["calls"])
+        assert [r["mode"] for r in run["calls"] if "skipped" in r] == ["command"]
+        traces.append([{k: v for k, v in row.items() if k != "elapsedMs"} for row in run["calls"]])
+        page = out.read_text(encoding="utf-8")
+        assert "Graph verified" in page and "EXPLICIT_COMMAND_REQUIRED" in page
+        for private in ("reviewId", "subscriptionId", "receiptId", "apiKey", str(tmp_path)):
+            assert private not in page
+    assert traces[0] == traces[1]
+
+
+@pytest.mark.skipif(os.environ.get("CANDLESCOPE_TEST_PLUGIN_LAB") != "1", reason="opt-in real restricted workers")
+def test_graph_distinguishes_two_consumers_using_identical_local_ids(tmp_path):
+    provider = tmp_path / "provider"
+    shutil.copytree(EXAMPLES / "metrics-service", provider)
+    file = provider / "manifest.json"
+    spec = json.loads(file.read_bytes())
+    for c in spec["contributions"]:
+        c["configuration"]["consumers"].append("second.desk")
+    file.write_bytes(wire(spec))
+    _cli(tmp_path, "scaffold", "second", "--template", "metrics-desk",
+         "--name", "Other desk", "--plugin-id", "second.desk", "--peer-id", "example.metrics-service")
+    report = _cli(tmp_path, "lab-graph", "second", EXAMPLES / "metrics-desk", provider, "--commands")
+    assert report["status"] == "passed" and len(report["calls"]) == 8
+    assert {r["consumer"] for r in report["calls"] if r["mode"] == "command" and r["rows"]} == {
+        "example.metrics-desk", "second.desk",
+    }
+    assert report["activeGrants"] == report["running"] == report["remainingReceipts"] == 0

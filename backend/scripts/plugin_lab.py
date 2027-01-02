@@ -71,6 +71,7 @@ def _environment(root):
     env = {k: v for k, v in os.environ.items() if k.upper() in {
         "SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "COMSPEC", "PROCESSOR_ARCHITECTURE",
         "NUMBER_OF_PROCESSORS", "SYSTEMDRIVE", "PROGRAMFILES", "PROGRAMFILES(X86)",
+        "CANDLESCOPE_PLUGIN_NODE_EXECUTABLE",
     }}
     env["PYTHON_DOTENV_DISABLED"] = "1"
     for name in ("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",

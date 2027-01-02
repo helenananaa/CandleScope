@@ -22,6 +22,7 @@ TEMPLATES = {
     "range-channel": ("channel.py",),
     "metrics-service": ("engine.py",),
     "shared-releases": ("source.py", "releases.json"),
+    "shared-releases-ts": ("source.mts", "releases.json"),
     "release-desk": ("data.json",),
     "rolling-channel": ("data.json",),
     "metrics-desk": ("desk.json",),
@@ -36,10 +37,12 @@ TEMPLATES = {
     "practice-balance": ("view.json",),
     "practice-ticket": ("view.json",),
 }
-COMMANDS = {"fixture", "check", "scaffold", "preview-init", "verify-local", "scan-support"}
+COMMANDS = {"doctor", "fixture", "check", "scaffold", "preview-init", "verify-local", "scan-support"}
 
 
 def register_commands(commands):
+    doctor = commands.add_parser("doctor", help="inspect compatibility and runtime prerequisites without execution")
+    doctor.add_argument("projects", nargs="*", type=Path, help="optional sources, archives or manifests")
     fixture = commands.add_parser("fixture", help="copy a bundled offline scenario to a new file")
     fixture.add_argument("name", choices=("feed", "channel", "pages", "http", "denied"))
     fixture.add_argument("destination", type=Path)
@@ -92,6 +95,8 @@ def _candidate(path):
 
 
 def run_command(args):
+    if args.command == "doctor":
+        return doctor(args.projects)
     if args.command == "fixture":
         data = (EXAMPLES.parent / "plugin-lab" / (args.name + ".json")).read_bytes()
         with args.destination.open("xb") as target:
@@ -170,7 +175,7 @@ def run_command(args):
     if args.peer_id:
         if args.template in ("funding-board", "release-desk"):
             manifest["contributions"][0]["configuration"]["provider"] = args.peer_id
-        elif args.template in ("funding-rates", "shared-releases"):
+        elif args.template in ("funding-rates", "shared-releases", "shared-releases-ts"):
             next(c for c in manifest["contributions"] if c["kind"] == "series-export/1")["configuration"]["consumers"] = [args.peer_id]
         elif args.template in ("metrics-service", "metrics-desk"):
             for item in manifest["contributions"]:
@@ -197,6 +202,45 @@ def run_command(args):
         if archive in files:
             result["archiveSha256"] = hashlib.sha256(files[archive]).hexdigest()
     return result
+
+
+def doctor(projects):
+    from types import SimpleNamespace
+    from candlescope_plugin_sdk.unified.diagnostics import diagnose
+    from app.plugins.lifecycle import PackageStore
+    from app.plugins.lifecycle.runtime import UnifiedRuntime
+    from app.plugins.lifecycle.support import support
+
+    if len(projects) > 256:
+        raise ValueError("Too many projects")
+    candidates = [_candidate(project) for project in projects]
+    result = support()
+    graph = diagnose([c.manifest for c in candidates])
+    checks = []
+    # Same static preflight used in the installer, without acquiring its
+    # runtime lock or reading a user's registry.
+    with tempfile.TemporaryDirectory(prefix="cs-check-") as scratch:
+        runtime = UnifiedRuntime(SimpleNamespace(state=SimpleNamespace()), PackageStore(Path(scratch) / "store"))
+        for candidate in candidates:
+            m = candidate.manifest
+            try:
+                runtime.validate_activation(m)
+                reason = None
+            except ValueError as exc:
+                reason = str(exc)
+            try:
+                runtime.validate_marketplace_scope(m)
+                market = True
+            except ValueError:
+                market = False
+            checks.append({
+                "pluginId": m.id, "version": m.version, "input": candidate.kind,
+                "scope": sorted(m.permissions), "runtimes": sorted({e.runtime or e.kind for e in m.entries}),
+                "blocked": reason, "marketplaceScope": market,
+                "contributions": sorted({item.kind for item in m.contributions}),
+            })
+    return {**result, "projects": checks, "links": graph["links"], "activationOrder": graph["activationOrder"],
+            "trustGranted": False, "compatible": graph["compatible"] and not any(c["blocked"] for c in checks)}
 
 
 def scan_support():

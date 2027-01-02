@@ -4,14 +4,14 @@
 
 ## 在空目录开始
 
-构建者在完整的 Git 检出中执行 `python backend/scripts/build_plugin_tools.py dist/plugin-tools`。输出目录必须是新目录。构建器只选择已纳入 Git 的文件，检查 SDK 版本，并为两个 wheel 写入元数据、许可证和逐文件摘要。两者的预览版本均为 `0.2.1+extensions.1058`。不需要上传到包索引。
+构建者在完整的 Git 检出中执行 `python backend/scripts/build_plugin_tools.py dist/plugin-tools`。输出目录必须是新目录。构建器只选择已纳入 Git 的文件，检查 SDK 版本，并为两个 wheel 写入元数据、许可证和逐文件摘要。两者的预览版本均为 `0.2.1+extensions.1063`。不需要上传到包索引。
 
 作者只需取得经核对的两个 wheel。以下命令在 Windows PowerShell 运行。当前目录只有这两个 wheel，示例中的 `python` 指向符合本版隔离要求的 64 位 Python 3.12。第一次安装需要能取得依赖。已有本地依赖目录时可向 pip 传入 `--no-index --find-links`。
 
 ```powershell
 python -m venv .venv
 $python = ".\.venv\Scripts\python.exe"
-$wheels = @(Get-ChildItem -File -Filter "candlescope_plugin_*-0.2.1+extensions.1058-py3-none-any.whl" | ForEach-Object FullName)
+$wheels = @(Get-ChildItem -File -Filter "candlescope_plugin_*-0.2.1+extensions.1063-py3-none-any.whl" | ForEach-Object FullName)
 & $python -m pip install @wheels
 & $python -m pip check
 $cli = ".\.venv\Scripts\candlescope-plugin.exe"
@@ -93,3 +93,25 @@ $cli = ".\.venv\Scripts\candlescope-plugin.exe"
 | 桌面与分发 | [Windows 解包预览和验证范围](PLUGIN_UPGRADE_RECOVERY_zh.md) | 正式安装版、macOS 桌面、官方市场和实盘执行均未由此开放 |
 
 [升级与恢复](PLUGIN_UPGRADE_RECOVERY_zh.md) · [离线场景](PLUGIN_DEVELOPMENT_LAB_zh.md) · [市场连续性](PLUGIN_MARKET_UPDATES_zh.md)
+
+## 诊断本机并联调多个作者
+
+这一组命令在已装好这两个预览 wheel 的新目录执行。只需作者工具，不需要应用的用户目录或生产密钥。
+
+```powershell
+& $cli doctor
+& $cli scaffold provider --template shared-releases-ts --plugin-id demo.feed --name "Published series" --peer-id demo.board
+& $cli scaffold board --template release-desk --plugin-id demo.board --name "Dashboard" --peer-id demo.feed
+& $cli scaffold service --template metrics-service --plugin-id demo.metrics --name "Metrics" --peer-id demo.desk
+& $cli scaffold desk --template metrics-desk --plugin-id demo.desk --name "Desk" --peer-id demo.metrics
+& $cli doctor provider board service desk
+& $cli check board desk --pool provider --pool service --strict --lock-out inputs.lock.json
+& $cli check board desk --pool service --pool provider --strict --locked inputs.lock.json
+& $cli lab-graph provider board service desk --report graph.html
+```
+
+`doctor` 不启动插件，列出当前环境、支持的声明、版本、协议、隔离与资源上限、所需权限、激活前检查结果和缺失的服务。契约摘要用于对照本机 CLI 与桌面能力，不能代替签名验证。只有真正运行才能证实平台能启动受限进程。若本机缺少受支持的 Node，可将第一项模板替换为 `shared-releases`，使用 Python 版本。其他平台能运行纯声明检查，受限子进程支持仍以实际运行环境为准。
+
+`lab-graph` 接收 2 至 16 个参与服务的零权限项目，一次最多 64 条链接。每个项目在临时配置内使用独立测试身份。走桌面的组合事务与受限执行路径，在用户默认输入上读取每个服务，打开并关闭订阅，逐项撤销。只有显式给出 `--commands` 时才触发示例命令。不会连接真实供应商，也不接受真实凭据、通用脚本入口、账户或完全信任包。应用中的历史分享仍需用户批准。需要测试一次升级时，可以继续使用 `lab-pair` 的 `--upgrade-to`。
+
+报告由静态 HTML 组成，可以离线打开。调用时间包括审核和撤销，仅供定位慢步骤。每行给出参与方、服务、数量、结果摘要和耗时，跳过的命令单独标记。失败阶段为 build、resolve、worker、start、activate、discovery、exercise 或 revoke。可以用 `doctor` 和 `check --strict` 进一步定位。报告只能写到新的文件，不能覆盖项目和已有文件。工具不收录响应内容、会话凭据或用户路径。详情见 [SDK 文档](../packages/candlescope-plugin-sdk/docs/composition.md)。
