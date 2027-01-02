@@ -8,7 +8,13 @@ from candlescope_plugin_sdk.unified.composition import Candidate, lock_rows, mak
 from candlescope_plugin_sdk.unified.diagnostics import diagnose
 from candlescope_plugin_sdk.unified.planning import activation_edges
 
-from .store import APPEARANCE_KINDS, MAX_PLAN_ENTRIES, LifecycleError, RevisionConflict, _sha256
+from .store import (
+    APPEARANCE_KINDS,
+    MAX_PLAN_ENTRIES,
+    LifecycleError,
+    RevisionConflict,
+    _sha256,
+)
 
 MAX_CHANGES = 16
 

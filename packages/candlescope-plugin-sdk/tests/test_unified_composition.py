@@ -66,3 +66,59 @@ def test_service_version_contract_shared_with_renderer(case):
         assert accepts_version(case["request"], version)
     for version in case["reject"]:
         assert not accepts_version(case["request"], version)
+
+
+def test_resolver_can_fall_back_by_service_scope_and_recheck_locked_bytes():
+    from candlescope_plugin_sdk.unified.composition import Candidate, make_lock, resolve
+
+    def artifact(raw, digit):
+        return Candidate(Manifest.from_wire(raw), "archive", "sha256:" + digit * 64)
+
+    consumer = artifact(sample("release-desk"), "a")
+    source = sample("shared-releases")
+    first = artifact(source, "b")
+    source["version"] = "0.1.7"
+    preferred = artifact(source, "c")
+    source["version"] = "0.1.9"
+    source["contributions"][-1]["configuration"]["consumers"] = ["another.desk"]
+    incompatible = artifact(source, "d")
+    assert resolve([consumer], [first, incompatible, preferred], services=True) == [preferred, consumer]
+    lock = make_lock([consumer, first])
+    assert resolve([consumer], [preferred, first], services=True, locked=lock) == [first, consumer]
+    with pytest.raises(PlanError, match="Locked input"):
+        resolve([consumer], [preferred], services=True, locked=lock)
+    with pytest.raises(PlanError, match="SERVICE_SCOPE"):
+        resolve([consumer], [incompatible], services=True)
+
+
+@pytest.mark.parametrize("change", [
+    {"operation": "eval"}, {"version": True}, {"operation": ["sum"]},
+    {"length": 0}, {"length": 257}, {"length": 1.5}, {"units": "optional"},
+])
+def test_windows_are_closed_versioned_data_contracts(change):
+    raw = sample("rolling-channel")
+    raw["contributions"][0]["configuration"]["input"]["window"].update(change)
+    with pytest.raises(ManifestError):
+        Manifest.from_wire(raw)
+
+
+@pytest.mark.parametrize(("operation", "result"), [
+    ("sum", 3), ("mean", 1), ("minimum", -2), ("maximum", 4), ("change", 6),
+    ("deviation", 6 ** 0.5), ("upperBand", 1 + 2 * 6 ** 0.5), ("lowerBand", 1 - 2 * 6 ** 0.5),
+])
+def test_each_window_operation_has_warmup_and_gaps(operation, result):
+    from candlescope_plugin_sdk.unified.rolling import evaluate, validate_window
+
+    plan = validate_window({"version": 1, "operation": operation, "length": 3})
+    assert evaluate(plan, [-2, 1, 4]) == result
+    for bad in ([], [1, 2], [0, False, 1], [1, None, 3], [1, float("nan"), 3], [1, 2, 2**53]):
+        assert evaluate(plan, bad) is None
+
+
+def test_compensated_window_does_not_erase_small_values_or_invent_an_overflow():
+    from candlescope_plugin_sdk.unified.rolling import LIMIT, evaluate
+
+    plan = {"version": 1, "operation": "sum", "length": 3}
+    assert evaluate(plan, [LIMIT, 0.125, -LIMIT]) == 0.125
+    assert evaluate(plan, [LIMIT, 0, 1]) is None
+    assert evaluate({**plan, "operation": "mean"}, [LIMIT, 0, 1]) == (LIMIT + 1) / 3

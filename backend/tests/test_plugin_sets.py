@@ -6,8 +6,6 @@ import sys
 
 import httpx
 import pytest
-from fastapi import FastAPI
-
 from app.plugins.lifecycle import PackageStore, grants
 from app.plugins.lifecycle import package_sets as sets
 from app.plugins.lifecycle import store as store_module
@@ -15,11 +13,25 @@ from app.plugins.lifecycle.api import create_unified_router
 from app.plugins.lifecycle.runtime import UnifiedRuntime
 from app.plugins.security.management import LocalManagementGuard
 from app.plugins.trust import PluginTrust
-from scripts.plugin_signing import SigningKey
-from tests.test_local_publishers import BASE, ID, _Vault, independent, policy, signed, stage
-
 from candlescope_plugin_sdk.unified import Manifest, PlanError
-from candlescope_plugin_sdk.unified.composition import Candidate, lock_rows, make_lock, resolve
+from candlescope_plugin_sdk.unified.composition import (
+    Candidate,
+    lock_rows,
+    make_lock,
+    resolve,
+)
+from fastapi import FastAPI
+from scripts.plugin_signing import SigningKey
+
+from tests.test_local_publishers import (
+    BASE,
+    ID,
+    _Vault,
+    independent,
+    policy,
+    signed,
+    stage,
+)
 from tests.test_plugin_lab import EXAMPLES, ROOT, _cli
 
 
@@ -76,7 +88,7 @@ def test_cli_resolves_service_then_rejects_edited_source_and_overwrite(tmp_path)
     data.write_bytes(data.read_bytes() + b" ")
     for flag in ["--locked", "--lock-out"]:
         proc = subprocess.run([sys.executable, "-B", ROOT / "backend/scripts/unified_plugin.py", *args, flag, lock],
-                              cwd=tmp_path, capture_output=True, timeout=40)
+                              cwd=tmp_path, capture_output=True, timeout=40, check=False)
         assert proc.returncode == 2 and json.loads(proc.stderr)["status"] == "rejected"
     assert lock.read_bytes() == original
 
@@ -262,6 +274,7 @@ async def test_guarded_plan_set_rollback_and_lock_restore(tmp_path, monkeypatch)
 async def test_set_disconnect_cannot_abandon_partial_activation(tmp_path, monkeypatch):
     import asyncio
     from contextlib import nullcontext
+
     from app.plugins.lifecycle.api import _settle
 
     key, vault = SigningKey.generate(), _Vault()
@@ -297,8 +310,9 @@ async def test_set_disconnect_cannot_abandon_partial_activation(tmp_path, monkey
 
 
 def test_scaffold_normalizes_only_its_own_templates_not_author_edits(tmp_path):
-    from scripts import plugin_author
     from types import SimpleNamespace
+
+    from scripts import plugin_author
 
     for i, template in enumerate(plugin_author.TEMPLATES):
         dest = tmp_path / str(i)

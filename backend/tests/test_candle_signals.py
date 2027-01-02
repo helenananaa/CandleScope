@@ -1,21 +1,21 @@
 """Identical non-executable candle plans in the UI, alerts and reference BAR strategy."""
 import csv
 import hashlib
-import struct
 import json
 import math
+import struct
 from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from candlescope_plugin_sdk.unified import Manifest, ManifestError
-from candlescope_plugin_sdk.unified.rolling import evaluate
-
 from app.alerts.runtime import AlertRuntimeEngine
 from app.backtest.errors import BacktestError
 from app.backtest.release_input import restore_window, window_for
 from app.plugins.capabilities.series.contract import ExtensionError
 from app.plugins.capabilities.series.projection import Timeline
+from candlescope_plugin_sdk.unified import Manifest, ManifestError
+from candlescope_plugin_sdk.unified.rolling import evaluate
+
 from tests.test_alerts_runtime import FakeDataManager, _bar_event
 from tests.test_extension_consumers import AlertFacade, _repeat_backtest, _rule
 from tests.test_extension_decisions import install_sample, running

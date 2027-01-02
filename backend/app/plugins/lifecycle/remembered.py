@@ -7,11 +7,10 @@ import uuid
 
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 
-from app.plugins.transitions import provisional, suspended
-
 from app.host_credentials import CredentialVaultError
 from app.plugins.security.errors import PlatformSecurityError
 from app.plugins.security.storage import atomic_write_json
+from app.plugins.transitions import provisional, suspended
 
 logger = logging.getLogger(__name__)
 _ID = re.compile(r"[a-f0-9]{32}")

@@ -3,12 +3,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from app.plugins.capabilities.series.contract import ExtensionError
+from app.plugins.lifecycle.runtime import UnifiedRuntime
 from candlescope_plugin_sdk.unified import Manifest
 from candlescope_plugin_sdk.unified.diagnostics import diagnose
 from candlescope_plugin_sdk.unified.manifest import ManifestError
 
-from app.plugins.capabilities.series.contract import ExtensionError
-from app.plugins.lifecycle.runtime import UnifiedRuntime
 from tests.test_extension_decisions import install_sample, running
 from tests.test_extension_history import MARKET, review, stamp
 from tests.test_extension_services import decision
@@ -22,6 +22,7 @@ def install_source(store, tmp_path, language):
         return install_sample(store, tmp_path, "shared-releases")
     from app.plugins.lifecycle import build_package
     from scripts import plugin_author
+
     from tests.test_extension_scanners import qualify_node
     from tests.test_local_publishers import SigningKey, request, stage
 
@@ -139,7 +140,11 @@ async def test_shared_signal_uses_both_pins_and_three_independent_approvals(tmp_
 @pytest.mark.anyio
 @pytest.mark.parametrize("language", ["python", "typescript"])
 async def test_cross_author_alert_replay_and_strategy_seal_the_same_releases(tmp_path, monkeypatch, language):
-    from tests.test_extension_consumers import _real_alert, _repeat_backtest, _replay_product
+    from tests.test_extension_consumers import (
+        _real_alert,
+        _repeat_backtest,
+        _replay_product,
+    )
 
     store = independent(tmp_path / "store", _Vault())
     install_sample(store, tmp_path, "release-desk", data=True)
@@ -170,6 +175,7 @@ async def test_cross_author_alert_replay_and_strategy_seal_the_same_releases(tmp
 async def test_requesting_history_does_not_enable_an_alert(tmp_path):
     from app.plugins.lifecycle import build_package
     from scripts.plugin_signing import SigningKey
+
     from tests.test_local_publishers import request, stage
 
     store = independent(tmp_path / "store", _Vault())

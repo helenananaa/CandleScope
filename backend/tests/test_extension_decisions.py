@@ -4,12 +4,12 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-
 from app.plugins.capabilities.series.contract import ExtensionError
 from app.plugins.lifecycle import build_package
 from app.plugins.lifecycle.remembered import scope
 from app.plugins.lifecycle.runtime import UnifiedRuntime
 from scripts.plugin_signing import SigningKey
+
 from tests.test_extension_history import review
 from tests.test_extension_services import decision
 from tests.test_local_publishers import _Vault, independent, request, stage

@@ -4,7 +4,13 @@ import sys
 
 from candlescope_plugin_sdk.platform_v2 import canonical_sha256
 from candlescope_plugin_sdk.unified.composition import LOCK_SCHEMA
-from candlescope_plugin_sdk.unified.manifest import CONTRIBUTION_KINDS, INDICATOR, SCANNER, SERIES_EXPORT, SERIES_PROVIDER
+from candlescope_plugin_sdk.unified.manifest import (
+    CONTRIBUTION_KINDS,
+    INDICATOR,
+    SCANNER,
+    SERIES_EXPORT,
+    SERIES_PROVIDER,
+)
 from candlescope_plugin_sdk.unified.rolling import OPERATIONS
 
 from app.plugins.security.sandbox import restricted_runtime_profile

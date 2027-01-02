@@ -15,16 +15,16 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from app.data_sources import credentials
+from app.plugins.capabilities.gateway.network import PinnedHttpResponse
+from app.plugins.lifecycle import build_package
+from app.plugins.lifecycle.api import create_unified_router
+from app.plugins.security.management import LocalManagementGuard
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from app.data_sources import credentials
-from app.plugins.capabilities.gateway.network import PinnedHttpResponse
-from app.plugins.lifecycle.api import create_unified_router
-from app.plugins.lifecycle import build_package
-from app.plugins.security.management import LocalManagementGuard
-from tests.test_plugin_provider_credentials import KEY, _key_store, _Transport
 from tests.plugin_signing_testkit import sign_fixture
+from tests.test_plugin_provider_credentials import KEY, _key_store, _Transport
 from tests.test_unified_providers import EXAMPLES, SDK, approve, owner
 
 
@@ -77,6 +77,7 @@ async def test_browser_signed_studies(tmp_path, record_property):
 @pytest.mark.parametrize("project", ["public-releases", "layered-releases", "shared-releases", "rolling-channel"])
 async def test_browser_release_history(tmp_path, monkeypatch, record_property, project):
     import hashlib
+
     from tests.test_extension_consumers import training_service
     from tests.test_unified_providers import provider_package
 
@@ -125,10 +126,11 @@ async def test_browser_release_history(tmp_path, monkeypatch, record_property, p
 @pytest.mark.anyio
 async def test_browser_public_presentations(tmp_path, monkeypatch, record_property):
     import hashlib
+
+    from tests import test_replay_v2_training_phase3 as training_fixture
     from tests.test_extension_consumers import training_service
     from tests.test_extension_presentations import calendar
     from tests.test_unified_providers import provider_package
-    from tests import test_replay_v2_training_phase3 as training_fixture
 
     async with owner(tmp_path) as runtime:
         approve(runtime.store, calendar(tmp_path))
@@ -412,6 +414,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
 @pytest.mark.anyio
 async def test_browser_package_sets(tmp_path, record_property):
     from app.plugins.lifecycle.runtime import UnifiedRuntime
+
     from tests.test_local_publishers import SigningKey, _Vault, independent, signed
 
     key = SigningKey.generate()

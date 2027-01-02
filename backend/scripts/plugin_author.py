@@ -72,9 +72,9 @@ def register_commands(commands):
 
 
 def _candidate(path):
+    from app.plugins.lifecycle.preflight import validate_data
     from candlescope_plugin_sdk.platform_v2 import canonical_sha256
     from candlescope_plugin_sdk.unified.composition import Candidate
-    from app.plugins.lifecycle.preflight import validate_data
 
     if path.is_dir():
         # Exercise the real bundle reader, including file and entry checks.
@@ -103,13 +103,16 @@ def run_command(args):
             target.write(data)
         return {"scenario": args.name}
     if args.command == "check":
+        from candlescope_plugin_sdk.platform_v2 import JsonLimits, loads_strict
+        from candlescope_plugin_sdk.unified.composition import (
+            lock_rows,
+            make_lock,
+            resolve,
+        )
         from candlescope_plugin_sdk.unified.diagnostics import (
             compare_manifests,
             diagnose,
         )
-
-        from candlescope_plugin_sdk.platform_v2 import JsonLimits, loads_strict
-        from candlescope_plugin_sdk.unified.composition import make_lock, resolve
 
         if len(args.projects) + len(args.pool) > 256:
             raise ValueError("Too many projects")
@@ -117,8 +120,7 @@ def run_command(args):
         if args.locked:
             with args.locked.open("rb") as stream:
                 locked = loads_strict(stream.read(131073), limits=JsonLimits(max_message_bytes=131072))
-                if not isinstance(locked, dict):
-                    raise ValueError("Invalid plugin set")
+                lock_rows(locked)
         roots = [_candidate(path) for path in args.projects]
         selected = roots
         if args.pool or args.locked:
@@ -208,10 +210,11 @@ def run_command(args):
 
 def doctor(projects):
     from types import SimpleNamespace
-    from candlescope_plugin_sdk.unified.diagnostics import diagnose
+
     from app.plugins.lifecycle import PackageStore
     from app.plugins.lifecycle.runtime import UnifiedRuntime
     from app.plugins.lifecycle.support import support
+    from candlescope_plugin_sdk.unified.diagnostics import diagnose
 
     if len(projects) > 256:
         raise ValueError("Too many projects")

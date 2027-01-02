@@ -5,6 +5,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any
 
 from app.core.async_cleanup import finish_cleanup
@@ -369,7 +370,7 @@ class AlertRuntimeEngine:
             raise ExtensionError("NO_COVERAGE")
         bars = [b for b in result.bars if b.is_closed and b.time_ms <= event.bar.time_ms]
         if not bars or bars[-1].time_ms != event.bar.time_ms or any(
-                a.time_ms >= b.time_ms for a, b in zip(bars, bars[1:])):
+                a.time_ms >= b.time_ms for a, b in pairwise(bars)):
             raise ExtensionError("NO_COVERAGE")
         # A delayed event must not pick up a subsequent amendment or a forming bar.
         if any(getattr(bars[-1], field) != getattr(event.bar, field)

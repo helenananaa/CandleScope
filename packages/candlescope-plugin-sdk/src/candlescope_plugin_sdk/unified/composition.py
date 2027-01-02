@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .compatibility import accepts_version
 from .diagnostics import diagnose
 from .manifest import METHOD_USE, SERIES_IMPORT, Manifest, identifier, version
 from .planning import MAX_PLAN_PLUGINS, PlanError, activation_order
@@ -52,6 +53,17 @@ def make_lock(candidates):
     return lock
 
 
+def _eligible(candidate, requirements, pins):
+    pid = candidate.manifest.id
+    if pins is not None and (pid not in pins or candidate.pin() != pins[pid]):
+        return False
+    for _, ver, upper in requirements:
+        spec = {"version": ver, **({"beforeVersion": upper} if upper else {})}
+        if not accepts_version(spec, candidate.manifest.version):
+            return False
+    return True
+
+
 def resolve(roots, pool=(), *, services=False, locked=None):
     """Find an exact graph. Optional service ranges are the only floating edges."""
     if not roots or len(roots) + len(pool) > MAX_PLAN_PLUGINS:
@@ -94,19 +106,8 @@ def resolve(roots, pool=(), *, services=False, locked=None):
         missing = None
         choices = []
         for pid, requirements in sorted(needed.items()):
-            def eligible(c):
-                from .compatibility import accepts_version
-
-                if pins is not None and (pid not in pins or c.pin() != pins[pid]):
-                    return False
-                for _, ver, upper in requirements:
-                    spec = {"version": ver, **({"beforeVersion": upper} if upper else {})}
-                    if not accepts_version(spec, c.manifest.version):
-                        return False
-                return True
-
             matches = [selected[pid]] if pid in selected else [v for (name, _), v in candidates.items() if name == pid]
-            viable = [c for c in matches if eligible(c)]
+            viable = [c for c in matches if _eligible(c, requirements, pins)]
             if not viable:
                 want = ", ".join(f"{name} needs {pid}@{v}" + (f"..<{end}" if end else "")
                                  for name, v, end in requirements)

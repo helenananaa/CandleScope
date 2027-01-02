@@ -6,12 +6,12 @@ import time
 
 import httpx
 import pytest
-
 from app.plugins.host.errors import PlatformHostRemoteError
 from app.plugins.lifecycle import diagnostics as diag
 from app.plugins.lifecycle.api import create_unified_router
 from app.plugins.security.management import LocalManagementGuard
-from tests.test_extension_scanners import TS, PY, active, descriptor, direct, windows
+
+from tests.test_extension_scanners import PY, TS, active, descriptor, direct, windows
 from tests.test_local_publishers import BASE
 
 
@@ -31,9 +31,8 @@ def test_counters_and_resource_markers_have_no_untrusted_messages(tmp_path):
         assert calls.snapshot()["inFlight"] == 1
     for error in (TimeoutError("secret"), asyncio.CancelledError(),
                   PlatformHostRemoteError(code="untrusted", message="sensitive", details={"url": "hidden"})):
-        with pytest.raises(type(error)):
-            with calls.observe():
-                raise error
+        with pytest.raises(type(error)), calls.observe():
+            raise error
     summary = calls.snapshot()
     assert summary["lastFailure"] == "REMOTE_ERROR" and summary["failed"] == 2
     assert summary["timeouts"] == summary["cancelled"] == summary["completed"] == 1
