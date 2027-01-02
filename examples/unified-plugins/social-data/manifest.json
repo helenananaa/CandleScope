@@ -1,0 +1,132 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.social-data",
+  "name": "Social activity",
+  "version": "1.0.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "entries": [
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "source.py"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "network.connect/1",
+      "scope": {
+        "schemes": [
+          "https"
+        ],
+        "domains": [
+          "signals.example.com"
+        ],
+        "ports": [
+          443
+        ],
+        "methods": [
+          "GET"
+        ],
+        "maxRequestBytes": 0,
+        "maxResponseBytes": 131072,
+        "maxRedirects": 0,
+        "maxConcurrent": 2,
+        "ratePerMinute": 60
+      }
+    },
+    {
+      "id": "secrets.use/1",
+      "scope": {
+        "credentials": [
+          {
+            "id": "apiKey",
+            "domain": "signals.example.com"
+          }
+        ]
+      }
+    }
+  ],
+  "contributions": [
+    {
+      "id": "social",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Social activity",
+        "fields": [
+          {
+            "id": "mentions",
+            "unit": "posts"
+          },
+          {
+            "id": "sentiment",
+            "unit": "index"
+          }
+        ],
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          }
+        ],
+        "timing": "published",
+        "cacheTtlSeconds": 3600,
+        "credentials": [
+          {
+            "id": "apiKey",
+            "label": "API key",
+            "domains": [
+              "signals.example.com"
+            ],
+            "inject": {
+              "header": "authorization",
+              "scheme": "Bearer"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "mentions",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Daily mentions",
+        "plot": "histogram",
+        "color": "#3b82f6",
+        "input": {
+          "type": "series",
+          "source": "social",
+          "field": "mentions",
+          "maxAgeMs": 172800000
+        }
+      }
+    },
+    {
+      "id": "sentiment",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Daily sentiment",
+        "plot": "line",
+        "color": "#f59e0b",
+        "input": {
+          "type": "series",
+          "source": "social",
+          "field": "sentiment",
+          "maxAgeMs": 172800000
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "schema": "candlescope.plugin-lab/1",
+  "nowMs": 1704103200000,
+  "steps": [
+    {
+      "op": "read",
+      "id": "social",
+      "input": {
+        "market": {
+          "exchange": "binance",
+          "marketType": "spot",
+          "symbol": "BTCUSDT"
+        }
+      },
+      "error": "CREDENTIAL_MISSING"
+    }
+  ]
+}

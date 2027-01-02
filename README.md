@@ -160,8 +160,9 @@ file access.
 | Twelve Data (plugin) | US stocks, ETFs, forex and commodities |
 | Your provider (plugin template) | Private feeds or any other market |
 
-Plugins can also add indicators, strategies and runtimes. See the
-[plugin author guide (Chinese)](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md).
+Plugins can also add indicators, strategies and runtimes. Start with the
+[SDK and examples](packages/candlescope-plugin-sdk/README.md). The local preview supports
+[multi-plugin testing and version locks](packages/candlescope-plugin-sdk/docs/composition.md).
 
 ## Ecosystem
 
@@ -275,7 +276,7 @@ npm run dev
 | Market data and storage | [Data Engine guide](backend/app/data_engine/README.md) |
 | Offline data | [Local offline mode](docs/local-offline-mode.md) |
 | Desktop on macOS | [macOS packaging guide](docs/MACOS_DESKTOP.md) |
-| Plugins | [Plugin author guide](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) (Chinese) |
+| Plugins | [Author tools](docs/PLUGIN_AUTHOR_TOOLS_zh.md) · [GitHub project integration](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) (Chinese) |
 | Backtesting | [Python strategy guide](docs/BACKTEST_PYTHON_LOCAL_BETA_GUIDE_zh.md) (Chinese) |
 | Replay | [Replay training contract](docs/KLINE_REPLAY_TRAINING_PRODUCT_CONTRACT_zh.md) (Chinese) |
 | Alerts | [Alert delivery](docs/ALERTS_DELIVERY_zh.md) (Chinese) |

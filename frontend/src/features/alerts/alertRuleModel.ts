@@ -133,9 +133,14 @@ const INDICATOR_LABEL_PARAM_ORDER: Record<string, string[]> = {
   BOLL: ["period", "mult"],
 };
 
+export function isExtensionAlertField(value: unknown): boolean {
+  return typeof value === "string" && /^ext:[a-f0-9]{64}$/.test(value);
+}
+
 export function isAlertIndicatorField(value: unknown): value is string {
   return typeof value === "string"
-    && (Object.hasOwn(ALERT_INDICATOR_ALIASES, value) || value.startsWith(ALERT_INDICATOR_FIELD_PREFIX));
+    && (Object.hasOwn(ALERT_INDICATOR_ALIASES, value) || value.startsWith(ALERT_INDICATOR_FIELD_PREFIX)
+        || isExtensionAlertField(value));
 }
 
 export function parseAlertIndicatorField(value: unknown): AlertIndicatorField | null {
@@ -180,8 +185,11 @@ export function alertIndicatorFieldLabel(field: AlertIndicatorField): string {
   return field.output === field.name.toLowerCase() ? base : `${base} ${field.output}`;
 }
 
-export function labelForSource(value: unknown): string {
+export type AlertSourceLabels = ReadonlyMap<string, string>;
+
+export function labelForSource(value: unknown, labels?: AlertSourceLabels): string {
   const key = typeof value === "string" ? value : "";
+  if (isExtensionAlertField(key)) return labels?.get(key) ?? t("settings.category.plugins") + " · " + key.slice(4, 16);
   const messageKey = SOURCE_LABEL_KEYS[key];
   if (messageKey) return t(messageKey);
   if (SOURCE_FIXED_LABELS[key]) return SOURCE_FIXED_LABELS[key]!;
@@ -500,13 +508,13 @@ export function createDraftFromRule(rule: AlertRule): AlertDraft {
   };
 }
 
-export function describeAlertRule(rule: AlertRule | null | undefined): string {
+export function describeAlertRule(rule: AlertRule | null | undefined, labels?: AlertSourceLabels): string {
   const target = rule?.target;
   const interval = target?.interval || "--";
-  return `${interval} ${describeExpression(rule?.expression)}`;
+  return `${interval} ${describeExpression(rule?.expression, labels)}`;
 }
 
-export function describeExpression(expression: AlertExpression | unknown): string {
+export function describeExpression(expression: AlertExpression | unknown, labels?: AlertSourceLabels): string {
   let parsed: AlertExpression;
   try {
     parsed = parseAlertExpression(expression);
@@ -515,15 +523,15 @@ export function describeExpression(expression: AlertExpression | unknown): strin
   }
   if ("op" in parsed) {
     if (parsed.op === "NOT") {
-      return t("alert.notExpr", { expr: describeExpression(parsed.children[0]) });
+      return t("alert.notExpr", { expr: describeExpression(parsed.children[0], labels) });
     }
     const glue = parsed.op === "AND" ? t("alert.andGlue") : t("alert.orGlue");
-    const text = parsed.children.map(describeExpression).filter(Boolean).join(glue);
+    const text = parsed.children.map(child => describeExpression(child, labels)).filter(Boolean).join(glue);
     return parsed.children.length > 1 ? `(${text})` : text || t("alert.emptyGroup");
   }
-  const left = labelForSource(parsed.left);
+  const left = labelForSource(parsed.left, labels);
   const comparator = labelForComparator(parsed.comparator);
-  const right = describeRight(parsed.right);
+  const right = describeRight(parsed.right, labels);
   return `${left} ${comparator} ${right}`;
 }
 
@@ -714,9 +722,9 @@ function resolveMaxTriggers(draft: AlertDraft): number | null {
   return 1;
 }
 
-export function describeAlertDraftExpression(expression: AlertExpressionDraft): string {
+export function describeAlertDraftExpression(expression: AlertExpressionDraft, labels?: AlertSourceLabels): string {
   try {
-    return describeExpression(buildExpressionPayload(expression));
+    return describeExpression(buildExpressionPayload(expression), labels);
   } catch {
     return t("alert.noCondition");
   }
@@ -854,9 +862,9 @@ function cloneExpressionDraftNode(node: AlertExpressionDraft): AlertExpressionDr
   });
 }
 
-function describeRight(right: AlertRight): string {
+function describeRight(right: AlertRight, labels?: AlertSourceLabels): string {
   if (right.type === "range") return t("alert.rangeTo", { min: String(right.min ?? "?"), max: String(right.max ?? "?") });
   if (right.type === "percent") return `${right.value ?? "?"}%`;
   if (right.type === "number") return String(right.value ?? "?");
-  return `${labelForRightType(right.type)}:${labelForSource(right.value)}`;
+  return `${labelForRightType(right.type)}:${labelForSource(right.value, labels)}`;
 }

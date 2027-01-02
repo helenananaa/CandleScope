@@ -1,14 +1,35 @@
 # CandleScope Plugin SDK
 
+[创建、预览、测试和本地送审](docs/author-workflow.md) · [自定义公式](docs/computation.md) · [隔离工作台](docs/isolated-views.md)
+
 [English](README.md)
 
-统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器；
-`candlescope_plugin_sdk.unified` 仍只提供不执行代码的元数据与依赖契约。
-使用方法和本批限制见 [运行指南](../../backend/app/plugins/lifecycle/README_zh.md)。
-以下旧 API 的消费者由 #351 迁移，构建前接管与原生恢复由 #350 交付。
+[独立作者工具、兼容范围与多图层数值输出](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md)提供从空目录开始的安装、双包与多包联调、升级演练、签名和平台支持矩阵。
 
-`candlescope-plugin-sdk` 是社区开发 CandleScope sidecar 插件时使用的零运行时依赖
-Python 契约。现在公开两个互相隔离的命名空间：
+用[公式与多来源对齐 SDK](docs/computation.md)编写递推指标，或使用[窗口指标](docs/window-indicators.md)处理收盘 K 线和已公布数据。参阅[跨包字段授权](docs/services.md)和[组合安装、恢复与运行诊断](../../docs/PLUGIN_COMPOSITION_zh.md)。
+
+**多资产扫描和历史对比**　使用 [Python 和 TypeScript 脚手架](docs/scanners.md)实现相同的字段契约，参阅[示例、时点规则与支持矩阵](../../docs/PLUGIN_SCANNERS_zh.md)。
+
+**练习账户卡和交易模板**　参阅[纯数据包契约](docs/practice.md)和 [P8 试用步骤](../../docs/PLUGIN_PRACTICE_zh.md)。账户由宿主选择并展示，成交需逐笔确认，只有独立演练账本可写。
+
+**事件与面板**　参阅[图表菜单、经济日历与市场热力图](../../docs/PLUGIN_PRESENTATIONS_zh.md)和[SDK 字段规范](docs/presentations.md)。
+
+**跨插件共享**　参阅[成对声明、权限与降级规则](docs/services.md)和[独立发布者、市场签名及撤销演示](../../docs/PLUGIN_SERVICES_MARKET_zh.md)。
+
+**实时图表扩展**　参阅[数值序列与指标接入说明](../../docs/PLUGIN_LIVE_STUDIES_zh.md)和
+[完整字段与 Python 示例](docs/live-studies.md)。请搭配本分支的宿主与 SDK 使用，
+可用范围以接入说明为准。[公共扩展平台总设计](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md)还包含未交付能力。
+
+通过[独立发布者预览](../../docs/PLUGIN_LOCAL_PUBLISHERS_zh.md)可用脚手架生成源码，在独立配置中核验、升级与撤销签名包。
+统一插件宿主现已接入共同存储、生命周期、管理界面和多入口执行器。
+`candlescope_plugin_sdk.unified.study` 提供受限序列与指标入口，清单和依赖检查不执行插件代码。
+使用方法和本批限制见 [运行指南](../../backend/app/plugins/lifecycle/README_zh.md)。
+[受限 TypeScript 适配器](typescript/series.mts)使用 `candlescope.unified-entry/1`。
+[ADR-PLUGIN-002](../../docs/adr/ADR-PLUGIN-002-v2-language-sdks.md) 退役的旧 SDK 保持退役。
+
+## 历史协议参考
+
+下文保留早期 Python 命名空间的协议记录。新开发的公共扩展使用上面的统一入口。
 
 - 顶层继续冻结 `candlescope.script-runtime/1`，服务脚本/指标 runtime；
 - `candlescope_plugin_sdk.platform_v2` 新增通用 manifest、贡献点、权限、生命周期、

@@ -35,6 +35,7 @@ const SUMMARY_KEYS: Record<ServerErrorKind, MessageKey> = {
  */
 const CODE_KEYS: Readonly<Partial<Record<string, MessageKey>>> = {
   HISTORY_ORIGIN_UNAVAILABLE: "serverError.code.historyOriginUnavailable",
+  PLUGIN_MARKETPLACE_INDEX_CHAIN_INVALID: "unified.market.order",
   SUBSCRIBE_FAILED: "serverError.code.subscribeFailed",
   // The web version (browser/host) answers desktop-only routes and its library downloads with these.
   DESKTOP_REQUIRED: "serverError.code.desktopRequired",

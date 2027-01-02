@@ -22,6 +22,7 @@ from app.plugins.security.sandbox import (
     sandbox_profile_name,
 )
 
+from . import restricted_node, restricted_python
 from .script_bundle import SCRIPT_BUNDLES
 from .store import LifecycleError
 
@@ -226,6 +227,9 @@ class SidecarEntry:
     def __init__(
         self, context, instance_id, executables, capabilities=None, contribution_calls=1
     ):
+        from .diagnostics import Calls
+
+        self.calls = Calls()
         self.context, self.instance_id = context, instance_id
         # EntryCapabilities of a version 2 entry with contributions, else None.
         self.capabilities = capabilities
@@ -233,7 +237,13 @@ class SidecarEntry:
         self.hook_deadline: float | None = None
         entry, root = context.entry, context.root
         path = root / entry.path
-        if entry.runtime == "native-executable":
+        self.node_copy = None
+        self.python_copy = None
+        isolated_node = context.trust == "restricted" and entry.runtime == "node-module"
+        if isolated_node:
+            # Grant RX only on a private copy, never on a system Node install.
+            executable, arguments = None, restricted_node.arguments(root, path)
+        elif entry.runtime == "native-executable":
             path.chmod(0o700)
             executable, arguments = path, ()
         else:
@@ -263,11 +273,24 @@ class SidecarEntry:
         if context.trust == "restricted":
             scratch = tempfile.TemporaryDirectory(prefix="candlescope-sandbox-")
             try:
-                policy = restricted_policy(context, executable, Path(scratch.name))
+                launch = Path(scratch.name)
+                if isolated_node:
+                    binary = launch / "bin"
+                    binary.mkdir()
+                    self.node_copy = executable = binary / "node.exe"
+                    launch = launch / "control"
+                elif entry.runtime == "python-module" and sys.platform == "win32":
+                    restricted_python.verify_host(executable)
+                    self.python_copy = executable = launch / "bin" / "python.exe"
+                    launch = launch / "control"
+                policy = restricted_policy(context, executable, launch)
             except BaseException:
                 scratch.cleanup()
                 raise
-            context.track(scratch.cleanup)
+            if isolated_node or self.python_copy:
+                context.track(lambda: restricted_node.cleanup(scratch))
+            else:
+                context.track(scratch.cleanup)
         script = SCRIPT_BUNDLES.get(context.id)
         max_processes = 1
         if (
@@ -319,7 +342,15 @@ class SidecarEntry:
             ),
         )
 
+        # The transport also reserves slots for in-flight cancellations.
+        # Those extra frames are never additional capacity for an author.
+        self.call_capacity = contribution_calls if capabilities is not None else self.transport.max_in_flight
+
     async def start(self):
+        if self.node_copy:
+            await restricted_node.provision(self.node_copy)
+        if self.python_copy:
+            await restricted_python.provision(self.python_copy)
         identity = {
             **self.context.identity.to_wire(),
             "entryId": self.context.entry_id,
@@ -351,9 +382,13 @@ class SidecarEntry:
             # A version 2 entry with contributions speaks only their protocol.
             raise LifecycleError("this entry serves contributions only")
 
+    async def _call(self, *args, **kwargs):
+        with self.calls.observe():
+            return await self.transport.request(*args, **kwargs)
+
     async def invoke(self, payload):
         self._legacy_frames()
-        return await self.transport.request(
+        return await self._call(
             "invoke",
             {"input": payload},
             generation=self.context.identity.generation,
@@ -369,9 +404,10 @@ class SidecarEntry:
         """
         if self.capabilities is None:
             raise LifecycleError("entry has no contributions")
-        with self.capabilities.invocation(contribution_id, closing=closing) as context:
+        action = payload.get("operation") == "service.call" and payload.get("mode") == "command"
+        with self.capabilities.invocation(contribution_id, closing=closing, user_action=action) as context:
             request = asyncio.ensure_future(
-                self.transport.request(
+                self._call(
                     "invoke",
                     {
                         "contributionId": contribution_id,
@@ -393,7 +429,7 @@ class SidecarEntry:
 
     async def compute_chart(self, payload):
         self._legacy_frames()
-        return await self.transport.request(
+        return await self._call(
             "chart.compute",
             payload,
             generation=self.context.identity.generation,
@@ -441,6 +477,11 @@ class SidecarEntry:
                 generation=shutdown_generation,
                 timeout=budget(),
             )
+            if (self.node_copy or self.python_copy) and transport.process and budget() > 0:
+                # Let the launcher reap the child before removing its runtime.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(min(0.5, budget())):
+                        await transport.process.wait()
 
     async def stop(self):
         self.context.disposed = True
@@ -466,17 +507,15 @@ def restricted_policy(context, executable, launch_directory):
             "restricted sidecar requires a qualified isolated runtime; unavailable"
         )
     if context.entry.runtime == "python-module":
-        extras = (
-            (Path(sys.base_prefix), Path(sys.prefix))
-            if sys.prefix != sys.base_prefix
-            else (Path(sys.base_prefix),)
-        )
-    elif context.entry.runtime == "native-executable":
-        extras = ()
+        if launch_directory.name != "control" or executable != launch_directory.parent / "bin" / "python.exe":
+            raise LifecycleError("unverified isolated Python runtime")
+        extras = (executable.parent,)
+    elif context.entry.runtime == "node-module":
+        # Only accept the specific sibling directory created by SidecarEntry.
+        if launch_directory.name != "control" or executable != launch_directory.parent / "bin" / "node.exe":
+            raise LifecycleError(restricted_node.UNAVAILABLE)
+        extras = (executable.parent,)
     else:
-        runtime = Path(executable).resolve().parent
-        if context.entry.runtime == "java-jar":
-            runtime = runtime.parent
         extras = ()
     return SandboxPolicy(
         profile_name=sandbox_profile_name(

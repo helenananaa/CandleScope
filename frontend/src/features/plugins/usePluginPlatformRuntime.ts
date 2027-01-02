@@ -120,6 +120,7 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
   const catalogRefreshSequenceRef = useRef(0);
   const commandRefreshSequenceRef = useRef(0);
   const marketplaceRefreshSequenceRef = useRef(0);
+  const hasMarket = useRef(false);
   const openManager = useCallback(() => setManagerOpen(true), []);
   const closeManager = useCallback(() => setManagerOpen(false), []);
 
@@ -128,10 +129,18 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
     try {
       const nextCatalog = await fetchPluginCatalog(signal);
       if (signal?.aborted || sequence !== catalogRefreshSequenceRef.current) return;
+      hasMarket.current = nextCatalog.platform.enabled;
+      if (!hasMarket.current) {
+        marketplaceRefreshSequenceRef.current++;
+        setMarketplaceCatalog(null);
+      }
       setCatalog(nextCatalog);
       setErrorCause(null);
     } catch (caught) {
       if (isAbortError(caught, signal) || sequence !== catalogRefreshSequenceRef.current) return;
+      hasMarket.current = false;
+      marketplaceRefreshSequenceRef.current++;
+      setMarketplaceCatalog(null);
       setCatalog(null);
       setErrorCause(caught);
       throw caught;
@@ -143,6 +152,7 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
   const refreshMarketplaceCatalogState = useCallback(async (
     signal?: AbortSignal,
   ): Promise<void> => {
+    if (!hasMarket.current) return;
     const sequence = ++marketplaceRefreshSequenceRef.current;
     try {
       const nextMarketplaceCatalog = await fetchPluginMarketplaceCatalog(signal);
@@ -178,9 +188,9 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
   }, [managementAvailable]);
 
   const refresh = useCallback(async (): Promise<void> => {
-    const tasks = [refreshCatalogState(), refreshUnifiedCommands()];
-    if (managerOpen) tasks.push(refreshMarketplaceCatalogState());
-    await awaitRefreshTasks(tasks);
+    await awaitRefreshTasks([refreshCatalogState().then(async () => {
+      if (managerOpen) await refreshMarketplaceCatalogState();
+    }), refreshUnifiedCommands()]);
   }, [managerOpen, refreshCatalogState, refreshMarketplaceCatalogState, refreshUnifiedCommands]);
 
   useEffect(() => {
@@ -225,11 +235,11 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
   });
 
   useEffect(() => {
-    if (!managerOpen || !pageVisible) return undefined;
+    if (!managerOpen || !pageVisible || !catalog?.platform.enabled) return undefined;
     const controller = new AbortController();
     void refreshMarketplaceCatalogState(controller.signal).catch(() => undefined);
     return () => controller.abort();
-  }, [managerOpen, pageVisible, refreshMarketplaceCatalogState]);
+  }, [managerOpen, pageVisible, catalog?.platform.enabled, refreshMarketplaceCatalogState]);
 
   const registries = useMemo(() => buildPluginRegistries(unifiedCommands), [unifiedCommands]);
   const error = errorCause === null ? null : errorMessage(errorCause);
@@ -241,16 +251,16 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
    * completed operation into a failed one.
    */
   const withRefresh = useCallback(async (
-    operation: () => Promise<void>,
+    operation: () => Promise<void | PluginNoticeMessage>,
     success: PluginNoticeMessage,
   ) => {
     try {
-      await operation();
+      const notice = await operation();
+      setNoticeState(notice ?? success);
     } catch (caught) {
       setNoticeState({ kind: "error", cause: caught });
       throw caught;
     }
-    setNoticeState(success);
     await refresh().catch(() => undefined);
   }, [refresh]);
 
@@ -284,7 +294,8 @@ export function usePluginPlatformRuntime(identity: PluginMarketIdentity): Plugin
       loadDetail: fetchPluginManagementDetail,
       loadMarketplaceStatus: fetchPluginMarketplaceStatus,
       refreshMarketplace: (marketplaceId) => withRefresh(
-        () => refreshPluginMarketplace(marketplaceId),
+        async () => (await refreshPluginMarketplace(marketplaceId))
+          ? { kind: "message", key: "unified.update.verifying" } : undefined,
         { kind: "message", key: "plugin.notice.marketplaceRefreshed" },
       ),
       prepareMarketplaceRelease: (pluginId, version) => withRefresh(

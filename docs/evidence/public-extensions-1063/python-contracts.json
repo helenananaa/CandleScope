@@ -1,0 +1,30 @@
+[
+  {
+    "system": "Windows",
+    "python": "3.11.18",
+    "arch": "AMD64",
+    "contract": "same",
+    "windowDigest": "71b9b90d3155bdceee9c572e74c25f80942b1540460d31c54a41078d70d6e02b"
+  },
+  {
+    "system": "Windows",
+    "python": "3.12.16",
+    "arch": "AMD64",
+    "contract": "same",
+    "windowDigest": "71b9b90d3155bdceee9c572e74c25f80942b1540460d31c54a41078d70d6e02b"
+  },
+  {
+    "system": "Windows",
+    "python": "3.13.18",
+    "arch": "AMD64",
+    "contract": "same",
+    "windowDigest": "71b9b90d3155bdceee9c572e74c25f80942b1540460d31c54a41078d70d6e02b"
+  },
+  {
+    "system": "Windows",
+    "python": "3.14.11",
+    "arch": "AMD64",
+    "contract": "same",
+    "windowDigest": "71b9b90d3155bdceee9c572e74c25f80942b1540460d31c54a41078d70d6e02b"
+  }
+]

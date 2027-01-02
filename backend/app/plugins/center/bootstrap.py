@@ -9,6 +9,7 @@ Registry and trust-UX switches belonged to running v2 packages and are ignored.
 from __future__ import annotations
 
 from app.core.config import runtime_environment
+from app.core.version import APP_VERSION
 
 import logging
 import os
@@ -189,6 +190,8 @@ def build_plugin_center_from_environment(
             default=False,
         ),
         marketplace_roots=marketplace_roots_from_environment(env),
+        marketplace_switchable=PLUGIN_PLATFORM_V2_MARKETPLACE_ENV not in env,
+        marketplace_host_version=APP_VERSION,
         notices=notices,
     )
 

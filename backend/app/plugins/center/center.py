@@ -66,6 +66,8 @@ class PluginCenter(DisabledCorePluginPlatform):
         root: Path | str,
         host_version: str,
         marketplace_enabled: bool = False,
+        marketplace_switchable: bool = True,
+        marketplace_host_version: str | None = None,
         marketplace_roots: Iterable[MarketplaceRoot] = (),
         notices: Iterable[dict[str, Any]] = (),
         marketplace_fetcher: Any | None = None,
@@ -78,9 +80,12 @@ class PluginCenter(DisabledCorePluginPlatform):
         self.marketplace = PluginMarketplaceService(
             root=self.root,
             predecessor=self.predecessor,
-            host_version=host_version,
+            # The legacy reader retains its own compatibility version. Unified
+            # release minimum versions are measured against the running app.
+            host_version=marketplace_host_version or host_version,
             roots=tuple(marketplace_roots),
             enabled=marketplace_enabled,
+            switchable=marketplace_switchable,
             fetcher=marketplace_fetcher,
             now_provider=marketplace_now_provider,
         )
@@ -105,8 +110,10 @@ class PluginCenter(DisabledCorePluginPlatform):
             await asyncio.to_thread(self.marketplace.enforce_trust_policy)
             await self._refresh()
             self._started = True
+            self.marketplace.auto.start(self)
 
     async def stop(self) -> None:
+        await self.marketplace.auto.stop()
         async with self._lock:
             self._started = False
 

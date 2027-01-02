@@ -30,6 +30,7 @@ from candlescope_plugin_sdk.platform_v2 import (
     HostCallRequest,
     RequestContext,
 )
+from candlescope_plugin_sdk.unified.manifest import DECLARATIVE_KINDS
 
 from app.plugins.capabilities.gateway.adapters import (
     NETWORK_CALLS_PER_MINUTE,
@@ -37,6 +38,7 @@ from app.plugins.capabilities.gateway.adapters import (
 )
 from app.plugins.capabilities.gateway.credentials import ProviderCredentialInjector
 from app.plugins.capabilities.gateway.network import HostHttpGateway
+from app.plugins.capabilities.gateway.market_socket import MarketGateway
 from app.plugins.host.errors import PlatformHostRequestError
 from app.plugins.security.audit import AuditLog
 from app.plugins.security.capabilities import (
@@ -107,10 +109,14 @@ class UnifiedCapabilities:
                 self.network, max_calls_per_activation=CALLS_PER_PERIOD
             )
         )
+        self.market = MarketGateway(resolver=network_resolver, clock=clock, audit=audit_log)
+        for policy in self.market.policies(CALLS_PER_PERIOD):
+            self.broker.register(policy)
         self.authority.add_revocation_listener(self._revoked)
 
     def _revoked(self, leases, reason) -> None:
         self.network.revoke_leases(leases, reason)
+        self.market.revoke(leases)
 
     def is_effective_binding(
         self,
@@ -136,18 +142,22 @@ class UnifiedCapabilities:
             if item in HOST_PERMISSIONS
         }
         contributions = tuple(
-            item.id for item in manifest.contributions if item.entry_id == entry_id
+            item.id for item in manifest.contributions
+            if item.entry_id == entry_id and item.kind not in DECLARATIVE_KINDS
         )
         # Version 2 entries with contributions get request contexts even when
         # they hold no handle; version 1 entries keep their protocol unchanged.
         if manifest.host_api_version < 2 or not contributions:
             return None
+        if requests.get("network.wss", {}).get("contribution") not in contributions:
+            requests.pop("network.wss", None)
         return EntryCapabilities(
             self, manifest.id, identity, entry_id, instance_id, requests, contributions
         )
 
     def close(self) -> None:
         self.authority.remove_revocation_listener(self._revoked)
+        self.market.close()
         self.network.close()
 
 
@@ -174,6 +184,7 @@ class EntryCapabilities:
         self.renewal: asyncio.TimerHandle | None = None
         # Set when the package's providers start to drain.
         self.ending = False
+        self.require_current_on_close = False
 
     def mint(self) -> list[dict[str, Any]]:
         """Handles for the activate request; they name only this entry's contributions."""
@@ -251,6 +262,7 @@ class EntryCapabilities:
         end now, with their host calls, before they reach the network, and give
         back the provider slots stream closes need."""
         self.ending = True
+        self.owner.market.end(self.instance_id)
         current = asyncio.current_task()
         tasks = [
             task
@@ -264,7 +276,7 @@ class EntryCapabilities:
             await asyncio.wait(tasks)
 
     @contextmanager
-    def invocation(self, contribution_id: str, *, closing: bool = False):
+    def invocation(self, contribution_id: str, *, closing: bool = False, user_action: bool = False):
         """A request context that host calls must carry while it lasts.
 
         ``closing`` marks a stream.close: once the activation is no longer the
@@ -273,14 +285,22 @@ class EntryCapabilities:
         """
         context = RequestContext(
             contribution_id=contribution_id,
-            user_action=False,
+            user_action=user_action,
             generation=self.identity.generation,
             trace_id=f"unified:{uuid4().hex}",
         )
         self.contexts[context] = closing
+
+        async def active():
+            snapshot = await asyncio.to_thread(self.owner.snapshot)
+            return context in self.contexts and not self.ending and self._active(snapshot)
+
+        if "network.wss" in self.requests:
+            self.owner.market.begin(context, active)
         try:
             yield context
         finally:
+            self.owner.market.finish(context)
             self.contexts.pop(context, None)
             self.invoking.pop(context, None)
             task = self.in_flight.pop(context, None)
@@ -312,7 +332,9 @@ class EntryCapabilities:
                     "CAPABILITY_HANDLE_INVALID",
                     "host calls are accepted only during a contribution invocation",
                 )
-            if not self.contexts[context] and (self.ending or not self._active(snapshot)):
+            if (not self.contexts[context] or self.require_current_on_close) and (
+                self.ending or not self._active(snapshot)
+            ):
                 raise PlatformHostRequestError(
                     "CAPABILITY_HANDLE_INVALID",
                     "the activation changed; only closing streams may use its handles",

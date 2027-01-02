@@ -70,7 +70,7 @@ test("revoked frontend commands reject an already pending result",async()=>{
 test("unified management renders package import without starting code",()=>{
   const html=renderToStaticMarkup(<UnifiedPluginManager/>);
   assert.ok(html.includes(t("unified.title")));
-  assert.match(html,/accept="\.cspkg"/);
+  assert.match(html,/accept="\.cspkg,\.json"/);
   assert.match(html,/disabled/);
 });
 
@@ -79,4 +79,13 @@ test("window results need an owner acknowledgement even when locally current",as
   owned.context.commands.register("probe",()=>"result");
   await assert.rejects(async()=>{await owned.context.commands.execute("example.checked.probe");},/owner revoked/);
   await owned.dispose();
+});
+
+test("enabled filter includes a ready data-only plugin and excludes revoked approvals", async () => {
+  const { enabled } = await import("../localPublisherModel.js");
+  const desired = { enabled: true, packageSha256: "sha256:" + "a".repeat(64), history: [] };
+  assert.equal(enabled(desired), true);
+  assert.equal(enabled({ ...desired, enabled: false }), false);
+  assert.equal(enabled({ ...desired, localPublisher: { status: "revoked", publisherId: "test.author",
+    publisherKeyId: "hybrid1:" + "b".repeat(64), expiresAtMs: 0 } }), false);
 });

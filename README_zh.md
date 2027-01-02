@@ -142,7 +142,7 @@
 | Twelve Data（插件） | 美股、ETF、外汇与大宗商品 |
 | 自定义数据提供商（插件模板） | 私有行情或任何其他市场 |
 
-插件还可以提供指标、策略与运行时。见[插件开发指南](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md)。
+插件还可以提供指标、策略与运行时。开发新插件可从[作者工具与示例](docs/PLUGIN_AUTHOR_TOOLS_zh.md)开始。安装多个独立作者的包时，参阅[组合安装、授权与恢复](docs/PLUGIN_COMPOSITION_zh.md)。
 
 ## 生态
 
@@ -246,7 +246,7 @@ npm run dev
 | 行情数据与存储 | [Data Engine 指南](backend/app/data_engine/README.md) |
 | 离线数据 | [本地离线模式](docs/local-offline-mode.md) |
 | macOS 桌面版 | [macOS 打包指南](docs/MACOS_DESKTOP.md) |
-| 插件 | [插件开发指南](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) |
+| 插件 | [开发与联调](docs/PLUGIN_AUTHOR_TOOLS_zh.md) · [GitHub 项目接入](docs/PLUGIN_PLATFORM_GITHUB_INTEGRATION_GUIDE_zh.md) |
 | 回测 | [Python 策略指南](docs/BACKTEST_PYTHON_LOCAL_BETA_GUIDE_zh.md) |
 | 回放 | [回放训练产品约定](docs/KLINE_REPLAY_TRAINING_PRODUCT_CONTRACT_zh.md) |
 | 警报 | [警报送达](docs/ALERTS_DELIVERY_zh.md) |

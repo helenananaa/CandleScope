@@ -75,6 +75,13 @@ The two batch contracts are intentionally separate:
   field. Response count and identities must match exactly; an item-level engine
   error is isolated in that item's payload.
 
+### Unified plugin indicators
+
+The live chart explicitly opts into [public indicator contributions](../../../../packages/candlescope-plugin-sdk/docs/live-studies.md).
+The picker resolves stable references against the current activation. Chart studies own
+their plots, keeping plugin definitions out of script execution, alert and replay transports.
+Field projections share a source snapshot. Window calculations coalesce in-flight updates.
+
 ### Frontend JavaScript
 
 `frontend-js` is a first-party browser language, shown as JavaScript (Frontend)

@@ -67,3 +67,26 @@ test("the builtin RSI template is saved with its parameters, warms up by its len
   assert.deepEqual(calls.at(-1), ["inspect", "zip"]);
   await assert.rejects(new StrategyDataManager({} as StrategyDataApi).pythonStudioApi().createPythonBundle("zip"), /unavailable/i);
 });
+
+test("release expressions use the pinned host revision and the exact inclusive BAR window", async () => {
+  const calls: Array<[string, unknown]> = [];
+  const backend = api(calls);
+  const revision = "builtin-release-expression-v1";
+  backend.capabilities = async () => ({ flags: {}, fidelity_modes: ["BAR_APPROX"], strategies: [{
+    revision_id: revision, provider_kind: "MODEL", output_modes: ["TARGET_POSITION"],
+  } as StrategyRevisionRecord] });
+  const manager = new StrategyDataManager(backend);
+  const snapshotId = "sha256:" + "f".repeat(64);
+  await manager.startReleaseExpression({ source, settings: DEFAULT_STRATEGY_RUN_SETTINGS,
+    snapshotId, expression: "signal - 55" });
+  assert.deepEqual(calls.map(([name]) => name), ["preview", "validate", "run"]);
+  for (const [, payload] of calls) {
+    assert.equal((payload as Record<string, unknown>).end_time_ms, source.endTimeMs - 1);
+  }
+  const run = calls.at(-1)![1] as Record<string, unknown>;
+  assert.equal(run.strategy_revision_id, revision);
+  assert.equal(run.fidelity_mode, "BAR_APPROX");
+  assert.equal(run.exchange, "local");
+  assert.deepEqual(run.parameters, { extension_snapshot: snapshotId, expression: "signal - 55",
+    threshold: 0, long_target: 1, short_target: 0 });
+});

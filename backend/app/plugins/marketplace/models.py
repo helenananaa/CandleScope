@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -232,6 +233,7 @@ class MarketplaceRoot:
     key_id: str
     public_key: bytes
     enabled: bool
+    offline_only: bool = False
 
     @property
     def source_origin(self) -> str:
@@ -243,6 +245,7 @@ class MarketplaceRoot:
             "indexUrl": self.index_url,
             "keyId": self.key_id,
             "enabled": self.enabled,
+            **({"offlineOnly": True} if self.offline_only else {}),
         }
 
 
@@ -274,7 +277,7 @@ def load_marketplace_roots_bytes(data: bytes) -> tuple[MarketplaceRoot, ...]:
         item = _mapping(raw, label)
         _only_keys(
             item,
-            {"marketplaceId", "indexUrl", "keyId", "publicKey", "enabled"},
+            {"marketplaceId", "indexUrl", "keyId", "publicKey", "enabled"} | ({"offlineOnly"} & item.keys()),
             label,
         )
         marketplace_id = _identifier(item["marketplaceId"], f"{label}.marketplaceId")
@@ -291,10 +294,10 @@ def load_marketplace_roots_bytes(data: bytes) -> tuple[MarketplaceRoot, ...]:
                 "PLUGIN_MARKETPLACE_KEY_MISMATCH",
                 f"{label} public key does not match keyId",
             )
-        if not isinstance(item["enabled"], bool):
+        if not isinstance(item["enabled"], bool) or type(item.get("offlineOnly", False)) is not bool:
             raise MarketplaceError(
                 "PLUGIN_MARKETPLACE_ROOTS_INVALID",
-                f"{label}.enabled must be a boolean",
+                f"{label}.enabled and offlineOnly must be booleans",
             )
         values.append(
             MarketplaceRoot(
@@ -303,6 +306,7 @@ def load_marketplace_roots_bytes(data: bytes) -> tuple[MarketplaceRoot, ...]:
                 expected_key_id,
                 public_key,
                 item["enabled"],
+                offline_only=item.get("offlineOnly", False),
             )
         )
     identifiers = [item.marketplace_id for item in values]
@@ -467,9 +471,26 @@ class VerifiedMarketplaceIndex:
     canonical_bytes: bytes
     schema_version: str = INDEX_SCHEMA_VERSION
     host_revocations: frozenset[str] = frozenset()
+    _versions: Mapping = field(init=False, repr=False, compare=False)
+    _publishers: Mapping = field(init=False, repr=False, compare=False)
+    _withdrawals: Mapping = field(init=False, repr=False, compare=False)
 
-    def release_by_identity(self) -> dict[tuple[str, str], ReleaseRecord]:
-        return {item.identity: item for item in self.releases}
+    def __post_init__(self):
+        # One immutable lookup per verified snapshot. Live reads still check
+        # the current index, expiry, host and effective times on every call.
+        versions = {item.identity: item for item in self.releases}
+        publishers = {item.publisher_id: item for item in self.publishers}
+        withdrawals = {}
+        for item in self.revocations:
+            subject = item.scope, item.subject
+            if subject not in withdrawals or item.effective_datetime < withdrawals[subject]:
+                withdrawals[subject] = item.effective_datetime
+        object.__setattr__(self, "_versions", MappingProxyType(versions))
+        object.__setattr__(self, "_publishers", MappingProxyType(publishers))
+        object.__setattr__(self, "_withdrawals", MappingProxyType(withdrawals))
+
+    def release_by_identity(self) -> Mapping[tuple[str, str], ReleaseRecord]:
+        return self._versions
 
     def release_by_digest(self) -> dict[str, ReleaseRecord]:
         return {
@@ -478,8 +499,8 @@ class VerifiedMarketplaceIndex:
             for artifact in item.artifacts
         }
 
-    def publisher_by_id(self) -> dict[str, PublisherRecord]:
-        return {item.publisher_id: item for item in self.publishers}
+    def publisher_by_id(self) -> Mapping[str, PublisherRecord]:
+        return self._publishers
 
     def is_revoked(
         self,
@@ -503,9 +524,8 @@ class VerifiedMarketplaceIndex:
                 if host_runtime is not None:
                     subjects.add(("runtime-registry", host_runtime.registry_sha256))
         return any(
-            item.effective_datetime <= current
-            and (item.scope, item.subject) in subjects
-            for item in self.revocations
+            (at := self._withdrawals.get(subject)) is not None and at <= current
+            for subject in subjects
         )
 
 

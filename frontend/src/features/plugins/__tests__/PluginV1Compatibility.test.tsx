@@ -174,9 +174,21 @@ test("retired script records do not appear in the product directory", () => {
   const manager = renderToStaticMarkup(<PluginSettingsPanel runtime={value} />);
   assert.doesNotMatch(manager, /data-v1-runtime/);
   assert.doesNotMatch(manager, /candlescope\.script-runtime\/1/);
-  assert.match(manager, /启用插件平台后/);
+  assert.match(manager, /签名插件市场 · /);
+  assert.doesNotMatch(manager, /data-market-startup|兼容层导入快照/);
   assert.doesNotMatch(manager, /data-plugin-install-input/);
   assert.doesNotMatch(manager, /<iframe/);
+});
+
+test("an unavailable marketplace explains the cause without showing controls or retired imports", () => {
+  for (const reason of ["marketplace-source", "startup"] as const) {
+    const value = runtime(false);
+    value.view.catalog!.platform.startupIssue = reason;
+    const markup = renderToStaticMarkup(<PluginSettingsPanel runtime={value} initialSection="discover" />);
+    assert.ok(markup.includes('data-market-startup="' + reason + '"'));
+    assert.match(markup, reason === "marketplace-source" ? /来源校验失败/ : /插件中心启动失败/);
+    assert.doesNotMatch(markup, /404|兼容层导入快照|data-marketplace-access|data-v1-runtime|data-plugin-install-input/);
+  }
 });
 
 test("advanced settings retain runtime suppliers and retire compatibility mutations", () => {
@@ -214,7 +226,7 @@ test("the install action opens unified package review with a legacy trust profil
   };
   const manager = renderToStaticMarkup(<PluginSettingsPanel runtime={value} initialSection="install" />);
   assert.match(manager, /<section class="extension-manager"/);
-  assert.match(manager, /accept="\.cspkg"/);
+  assert.match(manager, /accept="\.cspkg,\.json" multiple=""/);
   assert.doesNotMatch(manager, /data-plugin-trust-flow|data-plugin-install-input/);
 });
 

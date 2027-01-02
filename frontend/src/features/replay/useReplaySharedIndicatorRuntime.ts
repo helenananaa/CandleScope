@@ -452,6 +452,7 @@ export function useReplaySharedIndicatorRuntime(
   cellPersistence?: ActiveIndicatorPersistence,
   appearance: Partial<ChartSettings> = {},
   marketControl?: MarketStudyControl,
+  runRevealed = false,
 ): ReplaySharedIndicatorRuntime {
   const locale = useLocale();
   const seriesStore = viewer.seriesStore;
@@ -525,6 +526,11 @@ export function useReplaySharedIndicatorRuntime(
   const canonicalScopeKey = `${sourceScopeKey}|${canonical.sourceKey}`;
   const outputBarTimes = useMemo(() => indicatorBars.map(bar => bar.time), [indicatorBars]);
   const providedBars = useProvidedBarsIndicatorRuntime({
+    replayClock: config?.blind_mode && !runRevealed ? "hidden"
+      : selectedTrack && runtime.store.sessionId && runtime.store.dataEpoch && indicatorCursorMs !== null ? {
+      runId: selectedTrack.run_id, sessionId: runtime.store.sessionId, trackId: selectedTrack.track_id,
+      dataEpoch: runtime.store.dataEpoch, cursorMs: indicatorCursorMs, sourceSequence: indicatorSourceSequence,
+    } : null,
     chart: chartIndicatorSelection(replaySyntheticSource({
       market: { exchange, marketType, symbol, interval }, seriesKey: seriesStore.seriesKey,
       sessionId: runtime.store.sessionId, trackId: selectedTrackId, dataEpoch: runtime.store.dataEpoch,

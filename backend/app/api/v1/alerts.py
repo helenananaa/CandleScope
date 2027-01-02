@@ -1,9 +1,6 @@
 """Alert rule and history API."""
 from __future__ import annotations
 
-from app.core.config import getenv as app_getenv
-from app.core.executors import run_storage
-
 import asyncio
 import json
 import time
@@ -21,6 +18,9 @@ from app.alerts.models import (
     AlertTriggerPayload,
     dump_model,
 )
+from app.alerts.validation import extension_fields
+from app.core.config import getenv as app_getenv
+from app.core.executors import run_storage
 
 router = APIRouter(prefix="/alerts", tags=["alerts"])
 _facade = AlertFacade()
@@ -64,12 +64,32 @@ async def list_alert_rules(request: Request) -> list[dict]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+async def _save_rule(request: Request, data: dict, *, existing=None):
+    # Only a newly selected extension field needs a current activation.
+    # Keep ordinary alerts and edits to unavailable saved rules independent.
+    async def save():
+        return await run_storage(_get_facade(request).save_rule, data,
+                                 allow_pine_alert=bool(existing and _reads_pine_alert(existing)))
+
+    owner = getattr(request.app.state, "unified_plugin_runtime", None)
+    if owner is None or "expression" not in data:
+        return await save()
+    try:
+        added = set(extension_fields(data["expression"])) - set(extension_fields((existing or {}).get("expression")))
+    except (TypeError, RecursionError) as exc:
+        raise ValueError("Invalid alert expression") from exc
+    if not added:
+        return await save()
+    async with owner.pin_alert_fields(added):
+        return await save()
+
+
 @router.post("/rules")
 async def create_alert_rule(request: Request, payload: AlertRulePayload) -> dict:
     try:
         data = dump_model(payload)
         data.pop("id", None)
-        rule = await run_storage(_get_facade(request).save_rule, data, allow_pine_alert=False)
+        rule = await _save_rule(request, data)
         await _sync_runtime_rule(request, rule)
         return rule
     except ValueError as exc:
@@ -101,8 +121,7 @@ async def update_alert_rule(request: Request, rule_id: str, payload: AlertRulePa
         data = payload.model_dump(exclude_unset=True)
         data["id"] = rule_id
         # Only a rule that already reads a Pine alert may keep one: no producer owns a new one.
-        rule = await run_storage(_get_facade(request).save_rule, data,
-                                 allow_pine_alert=_reads_pine_alert(existing))
+        rule = await _save_rule(request, data, existing=existing)
         await _sync_runtime_rule(request, rule)
         return rule
     except ValueError as exc:

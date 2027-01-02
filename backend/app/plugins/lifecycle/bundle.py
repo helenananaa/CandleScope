@@ -7,6 +7,7 @@ import os
 import stat
 import struct
 import tempfile
+import time
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -20,7 +21,9 @@ from candlescope_plugin_sdk.platform_v2 import (
     loads_strict,
 )
 from candlescope_plugin_sdk.unified import Manifest, ManifestError
-from candlescope_plugin_sdk.unified.manifest import MAX_MANIFEST_BYTES, identifier, package_path
+from candlescope_plugin_sdk.unified.history import HISTORY_MAX_BYTES, validate_history
+from candlescope_plugin_sdk.unified.manifest import EVENT_SOURCE, MAX_MANIFEST_BYTES, identifier, package_path
+from candlescope_plugin_sdk.unified.presentation import validate_events
 
 from .. import signatures
 
@@ -51,6 +54,7 @@ class VerifiedPackage:
     files: dict = field(repr=False)
     publisher_id: str | None = None
     signer_id: str | None = None
+    signer_key: bytes | None = field(default=None, repr=False)
 
     @property
     def content_sha256(self) -> str | None:
@@ -305,7 +309,26 @@ def verify_package(path: Path | str) -> VerifiedPackage:
                                 source.read(MAX_APPEARANCE_BYTES + 1),
                                 manifest.trust,
                             )
-            return VerifiedPackage(manifest, sha256, size, declared, publisher_id, signer_id)
+                for item in manifest.contributions:
+                    config = item.configuration
+                    if item.kind == EVENT_SOURCE or (item.kind == "series-provider/1" and "historyEntry" in config):
+                        entry_id = item.entry_id if item.kind == EVENT_SOURCE else config["historyEntry"]
+                        entry = next(e for e in manifest.entries if e.id == entry_id)
+                        with archive.open(files[entry.path]) as source:
+                            history = loads_strict(
+                                source.read(HISTORY_MAX_BYTES + 1),
+                                limits=JsonLimits(max_message_bytes=HISTORY_MAX_BYTES),
+                            )
+                        if item.kind == EVENT_SOURCE:
+                            # Reject impossible evidence before an upgrade can replace a valid archive.
+                            validate_events(history, item.id, config, now_ms=time.time_ns() // 1_000_000)
+                        else:
+                            validate_history(history, item.id, config)
+            signer_key = (
+                signatures.decode(envelope["signature"]["publicKey"], signatures.PUBLIC_BYTES)
+                if signer_id else None
+            )
+            return VerifiedPackage(manifest, sha256, size, declared, publisher_id, signer_id, signer_key)
     except PackageError:
         raise
     except signatures.SignatureError as exc:
@@ -327,7 +350,8 @@ def verify_package(path: Path | str) -> VerifiedPackage:
 
 
 def build_package(
-    source: Path | str, destination: Path | str, *, signer: BundleSigner | None = None
+    source: Path | str, destination: Path | str, *, signer: BundleSigner | None = None,
+    python_sdk: Path | None = None,
 ) -> VerifiedPackage:
     """Build candidate bytes outside the source tree, without executing.
 
@@ -343,20 +367,35 @@ def build_package(
         raise PackageError("package output must be outside its source directory")
     if destination.exists() or is_link(destination):
         raise PackageError("package output already exists")
+    roots = [(source, "")]
+    if python_sdk is not None:
+        if is_link(python_sdk) or not (python_sdk / "__init__.py").is_file():
+            raise PackageError("Python SDK source is unavailable")
+        if destination.resolve().is_relative_to(python_sdk.resolve()):
+            raise PackageError("package output must be outside its SDK directory")
+        roots.append((python_sdk, "candlescope_plugin_sdk/"))
     files = []
-    for scanned, path in enumerate(source.rglob("*"), 1):
-        if scanned > MAX_FILES * 2:
-            raise PackageError("source tree exceeds its path budget")
-        if is_link(path):
-            raise PackageError("package source must not contain symlinks")
-        if path.is_dir():
-            continue
-        name = package_path(path.relative_to(source).as_posix())
-        if name == "bundle.json" or not path.is_file():
-            raise PackageError("source contains a generated envelope or non-file asset")
-        files.append((name, path))
-        if len(files) >= MAX_FILES:
-            raise PackageError("too many source files")
+    for directory, prefix in roots:
+        for scanned, path in enumerate(directory.rglob("*"), 1):
+            if scanned > MAX_FILES * 2:
+                raise PackageError("source tree exceeds its path budget")
+            if is_link(path):
+                raise PackageError("package source must not contain symlinks")
+            relative = path.relative_to(directory)
+            if python_sdk is not None and not prefix and relative.parts[0].casefold() in (
+                "candlescope_plugin_sdk", "candlescope_plugin_sdk.py",
+            ):
+                raise PackageError("package already supplies candlescope_plugin_sdk")
+            if path.is_dir():
+                continue
+            if prefix and ("__pycache__" in relative.parts or path.suffix not in {".py", ".json"}):
+                continue
+            name = package_path(prefix + relative.as_posix())
+            if name == "bundle.json" or not path.is_file():
+                raise PackageError("source contains a generated envelope or non-file asset")
+            files.append((name, path))
+            if len(files) >= MAX_FILES:
+                raise PackageError("too many source files")
     files.sort(key=lambda item: item[0])
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(

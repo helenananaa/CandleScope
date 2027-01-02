@@ -11,11 +11,14 @@ import { projectStudy } from "./studyProjection.js";
 import type { StudyBar } from "./studyCalculation.js";
 import type { StudyBatch, StudyResult, StudyTask } from "./studyWorker.js";
 import { useStudyMarket, type MarketReader } from "./useStudyMarket.js";
+import { useExtensionStudies } from "./useExtensionStudies.js";
 import type { IndicatorLayoutPort } from "./indicatorLibrary.js";
 import { contractStudyDormancy, type StudyMarketSupport } from "./marketStudySettings.js";
 
 type View = IndicatorRuntime["view"];
 export interface StudyContext {
+  liveExtensions?: boolean;
+  replayClock?: import("./replayExtensionStudies.js").ReplayStudyClock | "hidden" | null | undefined;
   marketSupport?: StudyMarketSupport | undefined;
   market?: MarketReader;
   getRange?: (() => unknown) | undefined;
@@ -66,6 +69,7 @@ export function studyBars(rows: readonly KlineBar[], through?: number | null): S
     const close = Number(bar.close);
     if (!Number.isFinite(close)) continue;
     const volume = bar.volume ?? NaN;
+    const incomplete = bar.open == null || bar.high == null || bar.low == null || bar.volume == null || bar.is_closed == null;
     const delta =
       bar.order_flow?.volume_delta_base ?? (bar.taker_buy_base == null ? NaN : 2 * bar.taker_buy_base - volume);
     result.push({
@@ -76,6 +80,8 @@ export function studyBars(rows: readonly KlineBar[], through?: number | null): S
       close,
       volume,
       closed: bar.is_closed !== false,
+      ...(incomplete ? { missingFields: ["open", "high", "low", "volume", "closed"].filter(
+        k => (k === "closed" ? bar.is_closed : bar[k]) == null) } : {}),
       ...(Number.isFinite(delta) ? { delta } : {}),
       ...(typeof bar.sourceTime === "number" ? { sourceTime: bar.sourceTime } : {}),
     });
@@ -169,9 +175,11 @@ function useStudyBatch(scope: string, batch: StudyBatch | null) {
 
 export function useChartStudies(base: View, definitions: IndicatorDefinition[], context: StudyContext) {
   const { bars, scope, interval, source, revision, visibleThroughSeconds, provided } = context;
-  const zh = useLocale().startsWith("zh");
+  const locale = useLocale();
+  const zh = locale.startsWith("zh");
   const [indicatorLayout] = useState<IndicatorLayoutPort>(() => ({ current: null }));
   const items = useMemo(() => definitions.filter((item) => studySpec(item)), [definitions]);
+  const plugins = useMemo(() => definitions.filter(item => item.kind === "plugin"), [definitions]);
   const [cache] = useState(
     () =>
       new WeakMap<
@@ -188,7 +196,8 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
     () => items.filter((item) => !studyDormancy[item.engineName!]),
     [items, studyDormancy],
   );
-  const enabled = availableItems.some((item) => item.visible !== false);
+  const enabled = availableItems.some((item) => item.visible !== false)
+    || ((context.liveExtensions === true || !!context.replayClock) && plugins.some(item => item.visible !== false));
   const signature = JSON.stringify(
     items.flatMap((item) => {
       const spec = studySpec(item)!;
@@ -244,8 +253,9 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
     return () => clearTimeout(timer);
   }, [waitingForFirstResult, scope]);
   const { results: markets, ensure } = useStudyMarket(context, availableItems, rows, zh);
+  const extensions = useExtensionStudies(plugins, rows, context, locale);
   const view = useMemo(() => {
-    if (!items.length) return { ...base, indicatorLayout, studyDormancy };
+    if (!items.length && !plugins.length) return { ...base, indicatorLayout, studyDormancy };
     const pending = result?.input !== batch;
     const safe =
       result &&
@@ -292,13 +302,14 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
       if (response) cache.set(item, { result: response, rows: timestamps, zh, value });
       return value;
     });
-    const extras = projected.map((row) => row.indicator);
+    const extras = [...projected.map((row) => row.indicator), ...extensions.projected];
     const byId = new Map([...base.activeIndicators, ...extras].map((item) => [item.id, item]));
     const combined = definitions.map((item) => byId.get(item.id) ?? item);
     const extra = buildIndicatorPaneData(extras);
     for (const pane of extra.subPanes) {
       const owner = byId.get(pane.owner?.id ?? "");
       if (owner?.error) pane.statusText = owner.error;
+      else if (owner?.kind === "plugin") pane.statusText = extensions.statuses.get(owner.id) ?? null;
       else if (owner && studySpec(owner)?.category === "contract-data" && !markets.has(owner.engineName!)) {
         pane.statusText = zh ? "正在加载合约数据…" : "Loading derivative data…";
       }
@@ -314,8 +325,8 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
       activeIndicators: combined,
       mainOverlayLines: [...base.mainOverlayLines, ...extra.mainOverlayLines],
       subPanes: panes,
-      markers: [...base.markers, ...projected.flatMap((p) => p.markers)],
-      fills: [...base.fills, ...projected.flatMap((p) => p.fills)],
+      markers: [...base.markers, ...projected.flatMap((p) => p.markers), ...extensions.markers],
+      fills: [...base.fills, ...projected.flatMap((p) => p.fills), ...extensions.fills],
       bgcolors: [...base.bgcolors, ...projected.flatMap((p) => p.bgcolors)],
       studyOverlays: extras.filter(
         (item) => item.visible !== false && !item.error && studySpec(item)?.display === "overlay",
@@ -323,6 +334,8 @@ export function useChartStudies(base: View, definitions: IndicatorDefinition[], 
     };
   }, [
     items,
+    plugins,
+    extensions,
     definitions,
     base,
     batch,

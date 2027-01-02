@@ -39,6 +39,8 @@ export interface ScriptRuntimeCatalog {
 }
 
 export interface IndicatorDefinition {
+  /** Durable contribution identity. Resolve the signed instance again on each activation. */
+  extension?: { pluginId: string; id: string; contract: "indicator/1" };
   /** Runtime-only capability status. Never persist this as user visibility. */
   dormantReason?: string;
   runtimeNotice?: "pine.host.recovered" | "pine.host.resetNotice" | "pine.host.runtimeResetNotice" | "pine.host.alertFailed" | null;

@@ -1,3 +1,4 @@
+import { retryActions } from "./extensionRetry.js";
 /**
  * IndicatorPanel — slide-out panel for browsing, adding, and managing indicators.
  *
@@ -73,6 +74,7 @@ function categoryGroupKey(category: string | null | undefined, fallback: string)
 }
 
 const CATEGORY_MESSAGE_KEYS: Record<string, MessageKey> = {
+  plugins: "settings.category.plugins",
   trend: "indicator.category.trend",
   momentum: "indicator.category.momentum",
   oscillator: "indicator.category.oscillator",
@@ -519,7 +521,7 @@ export default function IndicatorPanel({
 
   const handleEditIndicator = useCallback((indicator: IndicatorDefinition) => {
     // The editor would offer another language for the old source.
-    if (isRetiredScriptIndicator(indicator)) return;
+    if (isRetiredScriptIndicator(indicator) || indicator.kind === "plugin") return;
     setEditorSession((session) => session + 1);
     setEditingIndicator({ ...indicator });
     setTab("editor");
@@ -852,7 +854,7 @@ export default function IndicatorPanel({
                             const addDisabled = !active && !support.supported;
                             const builtin = isBuiltinIndicator(preset);
                             const meta = [
-                              paneText(indicatorDisplayPanes(preset, builtin)),
+                              paneText(indicatorDisplayPanes(preset, builtin || preset.kind === "plugin")),
                               ...(("defaultEnabled" in preset && preset.defaultEnabled) ? [t("indicator.default")] : []),
                             ].filter(Boolean).join(" · ");
                             return (
@@ -862,7 +864,7 @@ export default function IndicatorPanel({
                                     <strong>{indicatorDisplayName(preset)}</strong>
                                     {count>0&&<Badge>×{count}</Badge>}
                                     {dormant && <Badge title={dormant}>{t("indicator.status.dormant")}</Badge>}
-                                    {!builtin && <Badge tone="accent">{t("indicator.customBadge")}</Badge>}
+                                    {!builtin && <Badge tone="accent">{t(preset.kind === "plugin" ? "settings.category.plugins" : "indicator.customBadge")}</Badge>}
                                     {retired && <Badge tone="warning">{t("indicator.retiredBadge")}</Badge>}
                                     {!retired && !support.supported && <Badge>{t("indicator.replayUnavailable")}</Badge>}
                                   </span>
@@ -876,7 +878,7 @@ export default function IndicatorPanel({
                                 </div>
                                 <div className="indicator-row-actions">
                                   {favorite(preset.id)}
-                                  {allowCustomIndicators && !builtin && (
+                                  {allowCustomIndicators && !builtin && preset.kind !== "plugin" && (
                                     <IconButton
                                       size="sm"
                                       label={t("indicator.deleteCustom")}
@@ -981,7 +983,7 @@ export default function IndicatorPanel({
                                 {ind.dormantReason && <Badge title={ind.dormantReason}>{t("indicator.status.dormant")}</Badge>}
                                 {!ind.dormantReason && ind.visible===false && <Badge>{t("drawing.objects.hidden")}</Badge>}
                                 {builtin&&describeInstance(ind)&&<span className="indicator-row-tag">{describeInstance(ind)}</span>}
-                                {!builtin && <Badge tone="accent">{t("indicator.customBadge")}</Badge>}
+                                {!builtin && <Badge tone="accent">{t(ind.kind === "plugin" ? "settings.category.plugins" : "indicator.customBadge")}</Badge>}
                                 {retired && <Badge tone="warning">{t("indicator.retiredBadge")}</Badge>}
                                 <span className="indicator-row-tag">{paneText(indicatorDisplayPanes(ind, builtin))}</span>
                               </span>
@@ -989,7 +991,7 @@ export default function IndicatorPanel({
                                 <span className="indicator-error-badge" title={ind.error} role="img" aria-label={ind.error}><Icon name="warning" size={14} /></span>
                               )}
                               <div className="indicator-row-actions">
-                                {!studySpec(ind)&&<IconButton
+                                {!studySpec(ind) && ind.kind !== "plugin" && <IconButton
                                   size="sm"
                                   label={retired ? t("indicator.pyneRetired") : builtin ? t("indicator.viewReference") : t("indicator.editCode")}
                                   icon={<Icon name={builtin ? "book" : "pencil"} size={14} />}
@@ -1041,7 +1043,10 @@ export default function IndicatorPanel({
 
                             {activeControls?.(ind)}
                             {retired && <InlineAlert tone="warning">{t("indicator.pyneRetired")}</InlineAlert>}
-                            {ind.error && !retired && <InlineAlert tone="danger">{ind.error}</InlineAlert>}
+                            {ind.error && !retired && <InlineAlert tone="danger" action={retryActions.has(ind)
+                              ? <Button size="sm" data-extension-retry={ind.id} onClick={retryActions.get(ind)}>{t("shell.retry")}</Button> : null}>
+                              {ind.error}
+                            </InlineAlert>}
                             {ind.runtimeNotice && <InlineAlert>{t(ind.runtimeNotice)}</InlineAlert>}
 
                             {ind.lines && ind.lines.length > 0 && (

@@ -71,6 +71,9 @@ interface NativeDesktopBridge extends Partial<AiControlBridge>, Partial<UpdateBr
   readonly apiBase: string;
   readonly pineChartTransport?: "calculation" | "snapshot";
   getPluginManagementSession?(): { apiBase: string; sessionToken: string; csrfToken: string } | null;
+  openPublisherPreview?(): Promise<boolean>;
+  readonly publisherPreview?: boolean;
+  confirmPractice?(reference: { reviewId: string; digest: string; locale: string }): Promise<unknown>;
   getExtensionDiagnostics?(): Promise<import("../features/extensions/contracts.js").ExtensionDiagnostics>;
   saveStrategyReport?(kind: "NATIVE" | "CANDLESCOPE" | "REPLAY", id: string): Promise<
     { status: "saved"; filename: string } | { status: "cancelled" | "busy" | "missing" | "failed" }

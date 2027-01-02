@@ -1,3 +1,5 @@
+import type { MarketBlock, PackageOverview } from "./publicProtocol.js";
+import type { ChangeImpact } from "./changeImpact.js";
 import type { ExternalMarkerSource } from "../../chart-adapter/externalMarkerSource.js";
 import type { PluginChartLayerSource } from "./pluginChartLayerSource.js";
 
@@ -604,6 +606,7 @@ export interface PluginCatalog {
     registryRevision: number;
     /** Startup notices for retired features, such as Paper and the Live Broker. */
     notices?: PluginPlatformNotice[];
+    startupIssue?: "marketplace-source" | "startup";
   };
   plugins: PluginCatalogPlugin[];
   compatibility: PluginV1CompatibilityCatalog;
@@ -739,7 +742,9 @@ export interface PluginMarketplaceRollbackReview {
 export interface PluginMarketplaceApproval {
   packageSha256: string;
   permissions: string[];
+  scopes?: Record<string, Record<string, JsonValue>>;
   previousGeneration: number | null;
+  contributions?: { id: string; kind: string; entryId: string }[];
   legacy?: {
     legacyActivationId: string;
     legacyBundleSha256: string;
@@ -769,6 +774,7 @@ export interface PluginMarketplaceCandidate {
   compatibility: {
     hostVersion: string;
     verified: true;
+    overview?: PackageOverview;
     marketplaceSchema?: "candlescope.marketplace-index/1" | "candlescope.marketplace-index/2";
     platform?: { os: string; arch: string; artifactId: string };
     runtimeKinds?: PluginMarketplaceRuntimeBinding["runtimeKind"][];
@@ -830,6 +836,8 @@ export interface PluginMarketplaceCatalog {
   };
   marketplaces: Array<{
     marketplaceId: string;
+    offlineOnly?: boolean;
+    historyRemaining?: number;
     indexUrl: string;
     keyId: string;
     enabled: boolean;
@@ -846,6 +854,7 @@ export interface PluginMarketplaceCatalog {
   }>;
   plugins: Array<{
     pluginId: string;
+    marketplaceId?: string;
     publisher: {
       publisherId: string;
       displayName: string;
@@ -858,14 +867,31 @@ export interface PluginMarketplaceCatalog {
     releaseCount: number;
     installedVersion: string | null;
     installable: boolean;
+    blockedBy?: MarketBlock;
     legacyRollback?: PluginMarketplaceRollbackReview;
   }>;
+}
+
+export interface PluginUpdatePolicy {
+  impact?: ChangeImpact;
+  pluginId: string;
+  installedVersion: string;
+  marketplaceId: string;
+  publisherId: string;
+  publisherKeyId: string;
+  reviewId: string;
+  enabled: boolean;
+  available: boolean;
+  outcome: "idle" | "updated" | "current" | "pending" | "verifying" | "review" | "vault" | "offline" | "failed" | "rolled-back";
+  checkedAt: string | null;
 }
 
 export interface PluginMarketplaceStatus {
   schemaVersion: "candlescope.marketplace-status/1" | "candlescope.marketplace-status/2";
   enabled: boolean;
-  automaticUpdates: false;
+  accessId?: string;
+  automaticUpdates: boolean;
+  updatePolicies?: PluginUpdatePolicy[];
   rootCount: number;
   validCacheCount: number;
   cacheErrors: Record<string, string>;

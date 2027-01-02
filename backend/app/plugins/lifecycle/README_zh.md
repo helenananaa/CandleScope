@@ -1,5 +1,9 @@
 # 统一插件宿主
 
+公共扩展的事件档案和多面板使用同一包的激活、审批及撤销记录。参阅 [P5 接入与验证](../../../../docs/PLUGIN_PRESENTATIONS_zh.md)。
+
+[P6 服务与签名市场](../../../../docs/PLUGIN_SERVICES_MARKET_zh.md)沿用同一注册表。强制依赖和匹配的可选服务引用一起检查循环。共享仅存在于两个当前实例之间，读取前后都要核对安装、市场和凭据。撤销时仅取消相应读者。
+
 共同 owner 保存唯一的包期望配置，执行器消费同一份验证后的计划。
 默认存储位于既有平台 root 的 `unified/`；可用
 `CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT` 改平台 root。live/offline 均接入。
@@ -9,7 +13,8 @@
 
 ## 构建与使用
 
-安装和运行要求 Ed25519 与 ML-DSA-65 双签名，离线发布者还须由宿主按插件 ID 和信任级别授权。
+安装和运行要求 Ed25519 与 ML-DSA-65 双签名。默认配置要求宿主按插件 ID 和信任级别授权。
+[独立发布者预览](../../../../docs/PLUGIN_LOCAL_PUBLISHERS_zh.md)允许在隔离配置中按受限包审批，使用同一注册表、事务日志与执行器。
 参阅[签名工具、密钥轮换和迁移步骤](../../../../docs/plugin-signing_zh.md)。下方命令构建和检查
 候选包。要生成可安装包，使用文档中的签名和公钥登记流程。
 
@@ -52,19 +57,33 @@ JSONL 帧沿用 JSON-RPC id/generation；`activate` 参数含 protocol、identit
 instanceId）、storage，响应须精确回显 `{protocol, identity}`；`invoke` 参数另含 input。
 stdout 只输出协议，日志写 stderr。示例 `workbench/worker.py` 可直接参考。
 
-Python 模块与 Node 模块、Java JAR、native executable、wasmtime 的启动接线均存在；
-本批只本地验证 Python worker，Node 实测的是桌面 ESM 执行器。其余运行时依赖宿主可用程序，
-没有随包供应新运行时，也没有声称完成所有平台资格。restricted sidecar 复用既有强制隔离
-profile，目前仅其支持的平台可准入；不支持时拒绝，绝不回退 full-trust。
-统一 restricted capability 授权尚未接通，非空声明拒绝。
+Python 模块与 Node 模块、Java JAR、native executable、wasmtime 的启动接线均存在。
+受限 sidecar 必须通过对应平台的隔离检查，失败时拒绝启动。[P7 的 TypeScript 序列入口](../../../../docs/adr/ADR-PLUGIN-004-restricted-typescript.md)
+使用单独核验的 Windows x64 Node 副本、AppContainer 和零权限配置，与桌面 ESM 权限分开。
+解释器来源、版本和清理见 [restricted_node.py](restricted_node.py)。其他执行资格见[支持矩阵](../../../../docs/PLUGIN_SCANNERS_zh.md)。
+受限本地包只接受已接通的宿主能力。市场包沿用单独的审核范围。
 
 ## 能力与 provider（hostApiVersion 2）
+
+除交易所品种和行情外，统一宿主支持 [`series-provider/1` 和 `indicator/1`](../../../../docs/PLUGIN_LIVE_STUDIES_zh.md)。
+前者在受控网关下获取外部数值，后者把字段投影为实时副图或使用明确授权的收盘价窗口。
+只有计算入口能接收该窗口，`indicator.input/1` 不生成可转借的网络或密钥句柄。
+已公布的外部数值可以用于本地收盘警报。回放和离线策略另需核对公开发布档案，见 [P4 时间与权限契约](../../../../docs/PLUGIN_RELEASE_HISTORY_zh.md)。
+`scanner/1` 由宿主消费同入口的字段投影。实时可用本包序列或已批准的导入，历史仅用本包 P4 快照。
 
 `capabilities.py`：版本 2 sidecar 入口的能力句柄（`network.connect`、`secrets.use`），
 只在它的贡献调用期间、只在铸造它的激活仍运行时有效，运行期间续期；HTTPS 和 key
 注入用 `capabilities/gateway`。`providers.py`：按 `capabilities/provider/contract.py` 校验 provider
 贡献，交给 `PluginProviderRuntime`；`_stop_package` 先排空 provider（其他调用的
 `host.call` 被取消，`stream.close` 仍可用旧句柄），再停入口。详见 `docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md` §1。
+
+## 练习账户和逐笔演练
+
+[P8](../../../../docs/PLUGIN_PRACTICE_zh.md) 复用本机发布者的安装、停用与撤销。账户卡和交易模板只登记在纯数据入口。
+宿主在 [PracticeDesk](../capabilities/practice/desk.py) 中复核可用实例与短期授权，按区段读取。普通练习账户始终只读。
+桌面主进程另行确认后，[演练账本](../../trading_accounts/rehearsal.py) 才能在一笔事务内写入原生成交和审计。
+停止入口不依赖插件元数据。停用会清除对应的临时授权，重启时待确认提案失效，保留已提交回执。
+不得从通用命令、`host.call`、交易所行情 provider、扫描或脚本运行时导出确认接口。
 
 ## 统一命令
 

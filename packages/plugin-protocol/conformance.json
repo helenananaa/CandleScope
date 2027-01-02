@@ -1,0 +1,225 @@
+[
+  [
+    "Window",
+    true,
+    {
+      "version": 1,
+      "length": 256,
+      "operation": "mean"
+    }
+  ],
+  [
+    "Window",
+    false,
+    {
+      "version": 1,
+      "length": 0,
+      "operation": "mean"
+    }
+  ],
+  [
+    "Window",
+    false,
+    {
+      "version": 1,
+      "length": 2,
+      "operation": "mean",
+      "new": true
+    }
+  ],
+  [
+    "Capabilities",
+    true,
+    {
+      "indicators": "1",
+      "charts": "1"
+    }
+  ],
+  [
+    "Capabilities",
+    false,
+    {
+      "!invalid": "1"
+    }
+  ],
+  [
+    "Capabilities",
+    false,
+    {
+      "charts": "01"
+    }
+  ],
+  [
+    "Manifest",
+    true,
+    {
+      "schema": "candlescope.unified-plugin/1",
+      "id": "example.simple",
+      "name": "Demo",
+      "version": "1.0.0",
+      "hostApiVersion": 2,
+      "trust": "restricted",
+      "requires": {
+        "data": "1"
+      },
+      "entries": [
+        {
+          "id": "catalog",
+          "kind": "data",
+          "path": "catalog.json"
+        }
+      ]
+    }
+  ],
+  [
+    "Manifest",
+    false,
+    {
+      "schema": "candlescope.unified-plugin/1",
+      "entries": []
+    }
+  ],
+  [
+    "Program",
+    true,
+    {
+      "version": 2,
+      "length": 32,
+      "warmup": 1,
+      "steps": [
+        {
+          "op": "sample"
+        }
+      ]
+    }
+  ],
+  [
+    "Program",
+    false,
+    {
+      "version": 2,
+      "length": 3,
+      "warmup": 1,
+      "steps": [
+        {
+          "op": "exec"
+        }
+      ]
+    }
+  ],
+  [
+    "Surface",
+    true,
+    {
+      "entryId": "chart",
+      "height": 210
+    }
+  ],
+  [
+    "Surface",
+    false,
+    {
+      "entryId": "canvas",
+      "height": 544
+    }
+  ],
+  [
+    "SurfaceMessage",
+    false,
+    {
+      "type": "command",
+      "challenge": "x",
+      "sequence": 1
+    }
+  ],
+  [
+    "PackageOverview",
+    true,
+    {
+      "pluginId": "demo.smooth",
+      "version": "0.1.0",
+      "name": "Demo",
+      "packageSha256": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "requires": {
+        "programs": "1"
+      },
+      "optional": {},
+      "dependencies": {},
+      "features": [
+        {
+          "id": "v",
+          "kind": "indicator/1",
+          "title": "Demo"
+        }
+      ],
+      "services": []
+    }
+  ],
+  [
+    "PackageOverview",
+    false,
+    {
+      "pluginId": "demo.smooth",
+      "version": "0.1.0",
+      "name": "Demo",
+      "packageSha256": "wrong",
+      "requires": {
+        "programs": "1"
+      },
+      "optional": {},
+      "dependencies": {},
+      "features": [
+        {
+          "id": "v",
+          "kind": "indicator/1",
+          "title": "Demo"
+        }
+      ],
+      "services": []
+    }
+  ],
+  [
+    "PackageOverview",
+    false,
+    {
+      "pluginId": "demo.smooth",
+      "version": "0.1.0",
+      "name": "Demo",
+      "packageSha256": "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+      "requires": {
+        "programs": "1"
+      },
+      "optional": {},
+      "dependencies": {},
+      "features": [
+        {
+          "id": "v",
+          "kind": "indicator/1",
+          "title": "Demo"
+        }
+      ],
+      "services": [],
+      "enabled": true
+    }
+  ],
+  [
+    "MarketKind",
+    true,
+    "workspace/1"
+  ],
+  [
+    "MarketKind",
+    false,
+    "practice-account/1"
+  ],
+  [
+    "MarketBlock",
+    true,
+    "owner"
+  ],
+  [
+    "MarketBlock",
+    false,
+    "invalid"
+  ]
+]

@@ -1,0 +1,347 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "hostApiVersion": 2,
+  "version": "0.1.0",
+  "trust": "restricted",
+  "permissions": [],
+  "id": "example.research-board",
+  "name": "Research board",
+  "entries": [
+    {
+      "id": "desk",
+      "kind": "data",
+      "path": "desk.json"
+    },
+    {
+      "id": "ranking",
+      "kind": "sandbox-view",
+      "path": "ranking.html"
+    },
+    {
+      "id": "spark",
+      "kind": "sandbox-view",
+      "path": "spark.html"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "use-summary",
+      "kind": "service-use/1",
+      "entryId": "desk",
+      "configuration": {
+        "title": "Market strength",
+        "mode": "query",
+        "protocol": {
+          "min": 2,
+          "max": 2
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "unit": "Asset"
+          },
+          {
+            "id": "score",
+            "type": "integer",
+            "unit": "pts"
+          },
+          {
+            "id": "anchor",
+            "type": "integer",
+            "unit": "pts"
+          }
+        ],
+        "maxRows": 1,
+        "provider": "example.research-source",
+        "version": "0.1.0",
+        "service": "summary"
+      }
+    },
+    {
+      "id": "use-pulse",
+      "kind": "service-use/1",
+      "entryId": "desk",
+      "configuration": {
+        "title": "Rolling samples",
+        "mode": "subscription",
+        "protocol": {
+          "min": 2,
+          "max": 2
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "index",
+            "type": "integer",
+            "unit": "n"
+          },
+          {
+            "id": "score",
+            "type": "integer",
+            "unit": "pts"
+          }
+        ],
+        "maxRows": 16,
+        "intervalMs": 1500,
+        "provider": "example.research-source",
+        "version": "0.1.0",
+        "service": "pulse"
+      }
+    },
+    {
+      "id": "use-compare",
+      "kind": "service-use/1",
+      "entryId": "desk",
+      "configuration": {
+        "title": "Peer comparison",
+        "mode": "query",
+        "protocol": {
+          "min": 2,
+          "max": 2
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "unit": "Asset"
+          },
+          {
+            "id": "score",
+            "type": "integer",
+            "unit": "pts"
+          },
+          {
+            "id": "sample",
+            "type": "integer",
+            "unit": "n"
+          }
+        ],
+        "maxRows": 3,
+        "provider": "example.research-source",
+        "version": "0.1.0",
+        "service": "compare"
+      }
+    },
+    {
+      "id": "use-anchor",
+      "kind": "service-use/1",
+      "entryId": "desk",
+      "configuration": {
+        "title": "Save reference",
+        "mode": "command",
+        "protocol": {
+          "min": 2,
+          "max": 2
+        },
+        "inputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ]
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ]
+          }
+        ],
+        "outputs": [
+          {
+            "id": "asset",
+            "type": "text",
+            "unit": "Asset"
+          },
+          {
+            "id": "anchor",
+            "type": "integer",
+            "unit": "pts"
+          }
+        ],
+        "maxRows": 1,
+        "provider": "example.research-source",
+        "version": "0.1.0",
+        "service": "anchor"
+      }
+    },
+    {
+      "id": "dashboard",
+      "kind": "workspace/1",
+      "entryId": "desk",
+      "configuration": {
+        "title": "Cross-market lab · simulated",
+        "controls": [
+          {
+            "id": "asset",
+            "type": "text",
+            "choices": [
+              "BTC",
+              "ETH",
+              "SOL"
+            ],
+            "title": "Asset",
+            "default": "BTC"
+          },
+          {
+            "id": "days",
+            "type": "integer",
+            "choices": [
+              7,
+              14,
+              30
+            ],
+            "title": "Window (days)",
+            "default": 7
+          }
+        ],
+        "widgets": [
+          {
+            "id": "summary",
+            "title": "Market strength",
+            "method": "use-summary",
+            "view": "metrics",
+            "columns": [
+              "asset",
+              "score",
+              "anchor"
+            ]
+          },
+          {
+            "id": "anchor",
+            "title": "Save reference",
+            "method": "use-anchor",
+            "view": "button",
+            "columns": [
+              "asset",
+              "anchor"
+            ]
+          },
+          {
+            "id": "compare",
+            "title": "Strength ranking",
+            "method": "use-compare",
+            "view": "surface",
+            "columns": [
+              "asset",
+              "score"
+            ],
+            "surface": {
+              "entryId": "ranking",
+              "height": 246,
+              "focusColumn": "asset",
+              "markets": [
+                {
+                  "key": "BTC",
+                  "exchange": "binance",
+                  "marketType": "spot",
+                  "symbol": "BTCUSDT"
+                },
+                {
+                  "key": "ETH",
+                  "exchange": "binance",
+                  "marketType": "spot",
+                  "symbol": "ETHUSDT"
+                },
+                {
+                  "key": "SOL",
+                  "exchange": "binance",
+                  "marketType": "spot",
+                  "symbol": "SOLUSDT"
+                }
+              ]
+            }
+          },
+          {
+            "id": "pulse",
+            "title": "Score history",
+            "method": "use-pulse",
+            "view": "surface",
+            "columns": [
+              "index",
+              "score"
+            ],
+            "surface": {
+              "entryId": "spark",
+              "height": 208
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "requires": {
+    "services": "1",
+    "workspace": "2",
+    "isolated-views": "1",
+    "charts": "1",
+    "notifications": "1",
+    "tasks": "1"
+  }
+}

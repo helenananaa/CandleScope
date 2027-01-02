@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Score history</title>
+<style>
+  :root{color-scheme:light dark;font:13px/1.4 system-ui,sans-serif}
+  body{padding:14px;margin:0;background:light-dark(#fafbfd,#111c2b);color:light-dark(#253346,#e9eff7)}
+  header{display:flex;justify-content:space-between;align-items:baseline}
+  small{letter-spacing:.1em;font-weight:700}output{font-size:21px;font-variant-numeric:tabular-nums}
+  canvas{display:block;width:100%;height:116px;cursor:crosshair}
+  input{width:100%;accent-color:#2eac94}
+</style>
+<header><small>SIMULATED · PTS</small><output></output></header>
+<canvas role="img" aria-label="Rolling strength score"></canvas>
+<input type="range" aria-label="Choose sample" min="0" max="15">
+<script src="bridge.js"></script>
+<script>
+  const plot = document.querySelector("canvas"), point = document.querySelector("input");
+  const label = document.querySelector("output");
+  const ctx = plot.getContext("2d");
+  let render = () => {};
+  new ResizeObserver(() => render()).observe(plot);
+  CandleView.subscribe((rows, view) => {
+    if (!rows.length) return;
+    point.max = rows.length-1;
+    point.value = point.max;
+    render = () => {
+      const w = plot.clientWidth, h = plot.clientHeight, step = (w-16)/Math.max(1,rows.length-1);
+      const dpr = Math.min(2, devicePixelRatio);
+      plot.width = w*dpr; plot.height = h*dpr;
+      ctx.scale(dpr,dpr);
+      const scores = rows.map(row => row.score);
+      const low = Math.min(...scores)-2, high = Math.max(...scores)+2;
+      const x = i => 8+i*step, y = i => 8+(h-16)*(high-scores[i])/(high-low);
+      const i = Number(point.value);
+      ctx.beginPath(); ctx.moveTo(x(i),0); ctx.lineTo(x(i),h); ctx.strokeStyle="#849fba88"; ctx.stroke();
+      ctx.beginPath(); scores.forEach((_,k) => ctx.lineTo(x(k),y(k)));
+      ctx.strokeStyle="#28af98"; ctx.lineWidth=2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(x(i),y(i),4,0,Math.PI*2); ctx.fillStyle="#28af98"; ctx.fill();
+      label.textContent = "#" + rows[i].index + "   ·   " + rows[i].score;
+    };
+    point.oninput = render;
+    point.onchange = () => view.select(Number(point.value));
+    plot.onclick = e => {
+      point.value = Math.round((e.offsetX-8)/Math.max(1,plot.clientWidth-16)*(rows.length-1));
+      render(); point.onchange();
+    };
+    render();
+    view.notice(Number(point.value));
+  });
+</script></html>

@@ -53,6 +53,7 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
   const selected = visible.find((item) => item.id === selectedId) ?? visible[0] ?? null;
   const detailState = usePluginDetail(runtime, selected?.id ?? null);
   const platformEnabled = runtime.view.catalog?.platform.enabled === true;
+  const cause = runtime.view.catalog?.platform.startupIssue;
   const loadMarket = runtime.actions.loadMarketplaceStatus;
   const management = runtime.view.managementAvailable;
   useEffect(() => {
@@ -66,6 +67,28 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
     });
     return () => { marketRequest.current += 1; };
   }, [section, platformEnabled, management, loadMarket]);
+  useEffect(() => {
+    if (!management || section !== "discover" || marketplaceBusy || !marketplaceStatus?.enabled
+      || !marketplaceStatus.automaticUpdates) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        if (document.hidden) return;
+        const current = await loadMarket();
+        if (!disposed && JSON.stringify(current) !== JSON.stringify(marketplaceStatus)) {
+          setMarketplaceStatus(current);
+          await runtime.actions.refresh();
+        }
+      } catch (error) {
+        if (!disposed) setMarketplaceError(error instanceof Error ? describeError(error, error.message) : String(error));
+      } finally {
+        if (!disposed) timer = setTimeout(() => void poll(), 15000);
+      }
+    };
+    timer = setTimeout(() => void poll(), 2000);
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [management, section, marketplaceBusy, marketplaceStatus, loadMarket, runtime.actions]);
   const navigate = (next: PluginCenterSection) => { if (installBusy) return; setSection(next); setQuery(""); };
   const runMarketplace = async (key: string, operation: () => Promise<void>) => {
     if (marketplaceBusy) return;
@@ -105,7 +128,10 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
       </div>
     </div>
     {!management && <InlineAlert>{t("pc.readonly")}</InlineAlert>}
-    {!platformEnabled && runtime.view.catalog && <InlineAlert>{t("plugin.enableToSave")}</InlineAlert>}
+    {!platformEnabled && runtime.view.catalog && (cause
+      ? <InlineAlert tone="warning"><span data-market-startup={cause}>{t(cause === "marketplace-source"
+        ? "unified.discover.invalidSource" : "unified.discover.failed")}</span></InlineAlert>
+      : <InlineAlert>{t("plugin.marketplace")} · {t("common.off")}</InlineAlert>)}
     {runtime.view.error && <InlineAlert tone="danger">{runtime.view.error}</InlineAlert>}
     {runtime.view.notice && <InlineAlert action={<Button size="sm" variant="ghost" onClick={runtime.actions.clearNotice}>{t("export.closeBtn")}</Button>}>{runtime.view.notice}</InlineAlert>}
     {(section === "installed" || section === "discover") && <div className="pc-tools">
@@ -113,7 +139,8 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
       {section === "installed" && <Select aria-label={t("pc.filter")} value={filter} onChange={(event) => { setFilter(event.target.value as PluginFilter); setMobileDetail(false); }}>{(["all", "active", "disabled", "attention"] as const).map((value) => <option key={value} value={value}>{t(value === "all" ? "trade.all" : `pc.${value}`)}</option>)}</Select>}
     </div>}
     {sectionBody(<>
-      {section === "installed" && <UnifiedPluginManager onCountChange={setUnifiedCount} query={query} filter={filter} />}
+      {section === "installed" && <UnifiedPluginManager onCountChange={setUnifiedCount} query={query} filter={filter}
+        marketplace={runtime.view.marketplaceCatalog} onDiscover={() => navigate("discover")} />}
       {runtime.view.loading && !runtime.view.catalog && <p role="status">{t("plugin.loadingDetail")}</p>}
       {section === "installed" && runtime.view.catalog && <>
         <div className={`pc-library ${mobileDetail ? "pc-show-detail" : ""} ${visible.length ? "" : "pc-library-empty"}`}>
@@ -130,7 +157,7 @@ export function PluginSettingsPanel({ runtime, initialSection = "installed", onB
       </>}
       {section === "discover" && <>
         {marketplaceError && <InlineAlert tone="danger" action={<Button size="sm" onClick={() => void runMarketplace("refresh-status", () => runtime.actions.refresh())}>{t("shell.retry")}</Button>}>{marketplaceError}</InlineAlert>}
-        {platformEnabled ? <MarketplacePanel runtime={runtime} status={management ? marketplaceStatus : null} busy={marketplaceBusy} run={runMarketplace} query={query} /> : <p>{t("plugin.enableToSave")}</p>}
+        {platformEnabled && <MarketplacePanel runtime={runtime} status={management ? marketplaceStatus : null} busy={marketplaceBusy} run={runMarketplace} query={query} />}
       </>}
       {section === "extensions" && <ExtensionManager />}
       {section === "advanced" && <PluginAdvanced runtime={runtime} />}

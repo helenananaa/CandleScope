@@ -1,0 +1,280 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.adaptive-study",
+  "name": "Adaptive averages",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "data",
+      "kind": "data",
+      "path": "data.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "smooth",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "EMA 12 · last 96 bars",
+        "color": "#0d9488",
+        "plot": "line",
+        "input": {
+          "type": "candles",
+          "field": "close",
+          "window": {
+            "version": 2,
+            "length": 96,
+            "warmup": 12,
+            "steps": [
+              {
+                "op": "sample"
+              },
+              {
+                "op": "prior",
+                "args": [
+                  5,
+                  0
+                ]
+              },
+              {
+                "op": "subtract",
+                "args": [
+                  0,
+                  1
+                ]
+              },
+              {
+                "op": "constant",
+                "value": 0.15384615384615385
+              },
+              {
+                "op": "multiply",
+                "args": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "op": "add",
+                "args": [
+                  1,
+                  4
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "momentum",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Momentum · EMA 12 minus EMA 26",
+        "color": "#f59e0b",
+        "plot": "histogram",
+        "input": {
+          "type": "candles",
+          "field": "close",
+          "window": {
+            "version": 2,
+            "length": 128,
+            "warmup": 26,
+            "steps": [
+              {
+                "op": "sample"
+              },
+              {
+                "op": "prior",
+                "args": [
+                  5,
+                  0
+                ]
+              },
+              {
+                "op": "subtract",
+                "args": [
+                  0,
+                  1
+                ]
+              },
+              {
+                "op": "constant",
+                "value": 0.15384615384615385
+              },
+              {
+                "op": "multiply",
+                "args": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "op": "add",
+                "args": [
+                  1,
+                  4
+                ]
+              },
+              {
+                "op": "prior",
+                "args": [
+                  10,
+                  0
+                ]
+              },
+              {
+                "op": "subtract",
+                "args": [
+                  0,
+                  6
+                ]
+              },
+              {
+                "op": "constant",
+                "value": 0.07407407407407407
+              },
+              {
+                "op": "multiply",
+                "args": [
+                  7,
+                  8
+                ]
+              },
+              {
+                "op": "add",
+                "args": [
+                  6,
+                  9
+                ]
+              },
+              {
+                "op": "subtract",
+                "args": [
+                  5,
+                  10
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "adaptive",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Asymmetric smoothing · HLC3",
+        "color": "#6366f1",
+        "plot": "line",
+        "input": {
+          "type": "candles",
+          "field": "close",
+          "window": {
+            "version": 2,
+            "length": 96,
+            "warmup": 3,
+            "steps": [
+              {
+                "op": "sample"
+              },
+              {
+                "op": "field",
+                "field": "high"
+              },
+              {
+                "op": "field",
+                "field": "low"
+              },
+              {
+                "op": "add",
+                "args": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "op": "add",
+                "args": [
+                  3,
+                  0
+                ]
+              },
+              {
+                "op": "constant",
+                "value": 3
+              },
+              {
+                "op": "divide",
+                "args": [
+                  4,
+                  5
+                ]
+              },
+              {
+                "op": "prior",
+                "args": [
+                  14,
+                  6
+                ]
+              },
+              {
+                "op": "less",
+                "args": [
+                  7,
+                  6
+                ]
+              },
+              {
+                "op": "constant",
+                "value": 0.35
+              },
+              {
+                "op": "constant",
+                "value": 0.08
+              },
+              {
+                "op": "select",
+                "args": [
+                  8,
+                  9,
+                  10
+                ]
+              },
+              {
+                "op": "subtract",
+                "args": [
+                  6,
+                  7
+                ]
+              },
+              {
+                "op": "multiply",
+                "args": [
+                  11,
+                  12
+                ]
+              },
+              {
+                "op": "add",
+                "args": [
+                  7,
+                  13
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "requires": {
+    "programs": "1"
+  }
+}

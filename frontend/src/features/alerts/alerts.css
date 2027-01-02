@@ -82,6 +82,12 @@
 .alert-field-wide {
   grid-column: 1 / -1;
 }
+.alert-condition .ui-select:has(option[value^="ext:"]:checked) {
+  min-height: var(--control-height-sm);
+  height: auto;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+}
 .alert-channels {
   display: grid;
   gap: 10px;

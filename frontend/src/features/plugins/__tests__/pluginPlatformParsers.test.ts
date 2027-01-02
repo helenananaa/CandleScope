@@ -1,3 +1,4 @@
+import { currentCandidate, discovery } from "../marketDiscovery.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -784,6 +785,10 @@ test("marketplace catalog and status preserve only verified distribution metadat
   };
   assert.equal(parsePluginMarketplaceCatalog(marketplaceCatalog).plugins[0]?.latest.version, "1.1.0");
 
+  const progress = (historyRemaining: number) => ({ ...marketplaceCatalog,
+    marketplaces: [{ ...marketplaceCatalog.marketplaces[0], historyRemaining }] });
+  assert.equal(parsePluginMarketplaceCatalog(progress(73)).marketplaces[0]?.historyRemaining, 73);
+  assert.throws(() => parsePluginMarketplaceCatalog(progress(0)), /invalid/);
   const validSemver = structuredClone(marketplaceCatalog);
   validSemver.plugins[0]!.latest.version = "1.1.0-1alpha+build.01";
   assert.equal(
@@ -857,6 +862,80 @@ test("marketplace catalog and status preserve only verified distribution metadat
     },
   };
   const unifiedStatus = { ...status, candidates: [unifiedCandidate] };
+  const info = {
+    pluginId: candidate.pluginId, packageSha256: candidate.bundleSha256, version: candidate.version, name: "Trend board",
+    services: [{ provider: "studio.candles", version: "1.0.0", beforeVersion: "2.0.0" }], dependencies: {},
+    features: [{ id: "trend", kind: "indicator/1", title: "Slope histogram" }], requires: { programs: "1" }, optional: {},
+  };
+  const prepared = (overview: unknown) => ({ ...unifiedStatus, candidates: [{ ...unifiedCandidate,
+    phase: candidate.phase, observation: candidate.observation, compatibility: {
+      ...unifiedCandidate.compatibility, overview, marketplaceSchema: "candlescope.marketplace-index/1",
+      platform: { os: "windows", arch: "x64", artifactId: "legacy" },
+      runtimeKinds: [], runtimeRegistry: [], sandboxAvailable: true, cacheReuse: false, rolloutStage: "stable",
+    } }] });
+  const found = parsePluginMarketplaceStatus(prepared(info)).candidates[0]!;
+  const plugin = { ...parsePluginMarketplaceCatalog(unifiedCatalog).plugins[0]!, marketplaceId: found.marketplaceId };
+  assert.equal(currentCandidate(plugin, found), found);
+  const matches = discovery([plugin], [found], "HISTOGRAM programs candles");
+  assert.equal(matches.counts.updates, 1);
+  assert.equal(matches.counts.attention, 0);
+  assert.equal(discovery([plugin], [], "HISTOGRAM").rows.length, 0);
+  for (const patch of [{ bundleSha256: "sha256:" + "3".repeat(64) }, { publisherId: "another" },
+    { version: "1.2.0" }, { marketplaceId: "different" }]) {
+    const stale = discovery([plugin], [{ ...found, ...patch }], "").rows[0]!;
+    assert.ok(stale.stale && !stale.candidate && stale.filters.attention);
+  }
+  for (const patch of [{ version: "0.1.0" }, { pluginId: "other" }, { packageSha256: "sha256:" + "4".repeat(64) },
+    { features: [...info.features, ...info.features] }, { approved: true }])
+    assert.throws(() => parsePluginMarketplaceStatus(prepared({ ...info, ...patch })), /invalid/);
+  const revoked = { ...plugin, latest: { ...plugin.latest, revoked: true }, installable: false };
+  assert.equal(currentCandidate(revoked, found), null);
+  const quarantine = { ...found, phase: "quarantined" as const };
+  assert.equal(currentCandidate(revoked, quarantine), quarantine);
+  assert.equal(currentCandidate(revoked, { ...quarantine, version: "0.9.0" }), null);
+  assert.equal(discovery([revoked], [quarantine], "").counts.attention, 1);
+  assert.equal(discovery([revoked], [quarantine], "").counts.available, 0);
+  const disabled = { ...unifiedCatalog, plugins: [{ ...unifiedCatalog.plugins[0], installable: false, blockedBy: "owner" }] };
+  assert.equal(parsePluginMarketplaceCatalog(disabled).plugins[0]?.blockedBy, "owner");
+  assert.throws(() => parsePluginMarketplaceCatalog({ ...disabled,
+    plugins: [{ ...disabled.plugins[0], installable: true }] }), /invalid/);
+  const updatePolicy = { pluginId: "acme.scanner", marketplaceId: "sample.market", publisherId: "studio",
+    publisherKeyId: "hybrid1:" + "3".repeat(64), reviewId: "sha256:" + "4".repeat(64),
+    installedVersion: "1.2.0", available: true, enabled: true, checkedAt: "2026-07-23T02:01:00Z", outcome: "current" };
+  const automatic = { ...unifiedStatus, automaticUpdates: true, updatePolicies: [updatePolicy] };
+  assert.deepEqual(parsePluginMarketplaceStatus(automatic).updatePolicies, [updatePolicy]);
+  for (const invalid of [{ automaticUpdates: false }, { updatePolicies: [updatePolicy, updatePolicy] },
+    { updatePolicies: [{ ...updatePolicy, publisherKeyId: "invalid" }] }, { updatePolicies: undefined }])
+    assert.throws(() => parsePluginMarketplaceStatus({ ...automatic, ...invalid }), /invalid/);
+  const scope = { data: "live-bars", fields: ["close"], maxBars: 400 };
+  const access = "indicator.input/1";
+  const scoped = { ...unifiedStatus, candidates: [{ ...unifiedCandidate,
+    permissionDiff: { ...unifiedCandidate.permissionDiff, permissions: [{
+      ...candidate.permissionDiff.permissions[0]!, permissionId: access, requestedScope: scope,
+    }] }, unifiedApproval: { ...unifiedCandidate.unifiedApproval, permissions: [access],
+      scopes: { [access]: scope }, contributions: [{ id: "close", entryId: "math", kind: "indicator/1" }] },
+  }] };
+  assert.deepEqual(parsePluginMarketplaceStatus(scoped).candidates[0]?.unifiedApproval?.scopes, { [access]: scope });
+  scoped.candidates[0]!.unifiedApproval.scopes[access] = { ...scope, maxBars: 401 };
+  assert.throws(() => parsePluginMarketplaceStatus(scoped), /invalid/);
+  const offline = structuredClone(unifiedCatalog);
+  Object.assign(offline.marketplaces[0]!, { offlineOnly: true });
+  Object.assign(offline.plugins[0]!, { marketplaceId: "candlescope.community" });
+  assert.equal(parsePluginMarketplaceCatalog(offline).marketplaces[0]?.offlineOnly, true);
+  Object.assign(offline.plugins[0]!, { marketplaceId: "other.authority" });
+  assert.throws(() => parsePluginMarketplaceCatalog(offline), /invalid/);
+  const declaration = { id: "field", entryId: "inputs", kind: "series-import/1" };
+  const shared = { ...unifiedStatus, accessId: "f".repeat(32), candidates: [{
+    ...unifiedCandidate,
+    permissionDiff: { ...unifiedCandidate.permissionDiff, permissions: [], authorizationIdentityChanged: true },
+    unifiedApproval: { ...unifiedCandidate.unifiedApproval, permissions: [], contributions: [declaration] },
+  }] };
+  assert.deepEqual(parsePluginMarketplaceStatus(shared).candidates[0]?.unifiedApproval?.contributions, [declaration]);
+  assert.throws(() => parsePluginMarketplaceStatus({ ...shared, accessId: "stale" }), /invalid/);
+  shared.candidates[0]!.unifiedApproval.contributions.push(declaration);
+  assert.throws(() => parsePluginMarketplaceStatus(shared), /invalid/);
+  shared.candidates[0]!.unifiedApproval.contributions = [{ ...declaration, kind: "unknown/1" }];
+  assert.throws(() => parsePluginMarketplaceStatus(shared), /invalid/);
   assert.deepEqual(parsePluginMarketplaceStatus(unifiedStatus).candidates[0]?.unifiedApproval, unifiedCandidate.unifiedApproval);
   unifiedCandidate.unifiedApproval.permissions = [];
   assert.throws(() => parsePluginMarketplaceStatus(unifiedStatus), /invalid/);
@@ -1061,4 +1140,14 @@ test("catalog platform notices are optional, exact and keep the folders they nam
   const notList = structuredClone(withNotice);
   notList.platform.notices = notice;
   assert.throws(() => parsePluginCatalog(notList), /notices/);
+});
+
+test("a disabled center only reports the known sanitized startup category", () => {
+  const src = catalog();
+  const platform = { enabled: false, started: false, status: "disabled", registryRevision: 0 };
+  for (const startupIssue of ["marketplace-source", "startup"]) {
+    assert.equal(parsePluginCatalog({ ...src, platform: { ...platform, startupIssue } }).platform.startupIssue, startupIssue);
+    assert.throws(() => parsePluginCatalog({ ...src, platform: { ...src.platform, enabled: true, startupIssue } }), /invalid/);
+  }
+  assert.throws(() => parsePluginCatalog({ ...src, platform: { ...platform, startupIssue: "raw log" } }), /invalid/);
 });

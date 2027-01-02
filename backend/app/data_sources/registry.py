@@ -12,6 +12,8 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from candlescope_plugin_sdk.unified.manifest import SERIES_PROVIDER
+
 _PRINTABLE = re.compile(r"^[\x21-\x7e]+$")
 
 
@@ -89,6 +91,12 @@ def plugin_source_id(plugin_id: str, exchange: str) -> str:
     return f"{plugin_id}:{exchange}"
 
 
+def series_source_id(plugin_id: str, contribution_id: str, isolation_id: str | None = None) -> str:
+    # Exchange ids cannot contain a dot, even across a package upgrade.
+    prefix = f"local.{isolation_id}." if isolation_id else ""
+    return plugin_source_id(plugin_id, f"{prefix}series.{contribution_id}")
+
+
 def is_plugin_source_id(source_id: str) -> bool:
     return ":" in source_id
 
@@ -104,12 +112,15 @@ def provider_sources(plugin_id: str, contributions: Iterable[Any]) -> tuple[Data
     sources = []
     for item in values:
         config = item.configuration
-        if item.kind != "market-data-provider/2" or not config.get("credentials"):
+        if item.kind not in ("market-data-provider/2", SERIES_PROVIDER) or not config.get("credentials"):
             continue
-        exchange = config["exchange"]
+        series = item.kind == SERIES_PROVIDER
+        namespace = getattr(item, "isolation_id", None)
+        exchange = f"series.{item.id}" if series else config["exchange"]
+        source_id = plugin_source_id(plugin_id, f"local.{namespace}.{exchange}" if namespace else exchange)
         sources.append(DataSource(
-            id=plugin_source_id(plugin_id, exchange),
-            name=names.get(exchange, exchange),
+            id=source_id,
+            name=config["title"] if series else names.get(exchange, exchange),
             fields=tuple(
                 CredentialField(
                     id=credential["id"],

@@ -1,0 +1,342 @@
+{
+  "issue": 1064,
+  "source": "bfe269e85095aa209373b608c3a8cdf094420bfb",
+  "schema": "candlescope.public-api/1",
+  "frozenFloorCanonicalSha256": "71a5422c5c0ccf12f5d36e3fa7b4d4f7430cab14de361c1b9b65b4a66619593d",
+  "negotiated": {
+    "data": [
+      "1"
+    ],
+    "indicators": [
+      "1"
+    ],
+    "charts": [
+      "1"
+    ],
+    "workspace": [
+      "1",
+      "2"
+    ],
+    "commands": [
+      "1"
+    ],
+    "events": [
+      "1"
+    ],
+    "storage": [
+      "1"
+    ],
+    "services": [
+      "1"
+    ],
+    "history": [
+      "1"
+    ],
+    "alerts": [
+      "1"
+    ],
+    "scanners": [
+      "1"
+    ],
+    "sets": [
+      "1"
+    ],
+    "programs": [
+      "1"
+    ],
+    "isolated-views": [
+      "1"
+    ],
+    "tasks": [
+      "1"
+    ],
+    "notifications": [
+      "1"
+    ]
+  },
+  "generator": {
+    "outputs": 7,
+    "digest": "aea821e77a2578bbe36346d7654b2559143e09802160d33d92ad0d9cce8e7a18",
+    "checked": true
+  },
+  "shapeCases": 20,
+  "bindings": [
+    "Python",
+    "TypeScript",
+    "Rust"
+  ],
+  "rustTests": 4,
+  "sdkWindows": {
+    "tests": 550,
+    "skipped": 0,
+    "errors": 0,
+    "failures": 0,
+    "passed": 550
+  },
+  "sdkWSL": {
+    "tests": 550,
+    "skipped": 0,
+    "errors": 0,
+    "failures": 0,
+    "passed": 550
+  },
+  "portable": [
+    {
+      "runtime": "Windows",
+      "system": "Windows",
+      "arch": "AMD64",
+      "python": "3.11.18",
+      "implementation": "CPython",
+      "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+      "calculationDigest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65"
+    },
+    {
+      "runtime": "Windows",
+      "system": "Windows",
+      "arch": "AMD64",
+      "python": "3.12.16",
+      "implementation": "CPython",
+      "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+      "calculationDigest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65"
+    },
+    {
+      "runtime": "Windows",
+      "system": "Windows",
+      "arch": "AMD64",
+      "python": "3.13.18",
+      "implementation": "CPython",
+      "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+      "calculationDigest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65"
+    },
+    {
+      "runtime": "Windows",
+      "system": "Windows",
+      "arch": "AMD64",
+      "python": "3.14.10",
+      "implementation": "CPython",
+      "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+      "calculationDigest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65"
+    },
+    {
+      "runtime": "embedded",
+      "system": "Windows",
+      "arch": "AMD64",
+      "python": "3.12.16",
+      "implementation": "CPython",
+      "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+      "calculationDigest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65"
+    },
+    {
+      "runtime": "WSL Ubuntu",
+      "system": "Linux",
+      "arch": "x86_64",
+      "python": "3.12.13",
+      "implementation": "CPython",
+      "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+      "calculationDigest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65"
+    }
+  ],
+  "activatedInPortableCheck": false,
+  "declarations": 30,
+  "negativeInputs": 12,
+  "wheels": [
+    {
+      "file": "candlescope_plugin_sdk-0.2.1+extensions.1064-py3-none-any.whl",
+      "size": 151738,
+      "sha256": "6e9d952d31f6607cef98a3625235435e4efb9a35488ff71fc25bd83e00776cc4"
+    },
+    {
+      "file": "candlescope_plugin_tools-0.2.1+extensions.1064-py3-none-any.whl",
+      "size": 2073300,
+      "sha256": "6d6d691bf28446502ce134e1ebb795647a170b8acc309930085f5b4ff8454490"
+    }
+  ],
+  "reproducedBuilds": 2,
+  "installedCli": [
+    "CPython 3.11 Windows x64",
+    "CPython 3.12 Windows x64",
+    "CPython 3.13 Windows x64",
+    "CPython 3.14 Windows x64",
+    "CPython 3.12 Ubuntu on WSL"
+  ],
+  "identicalGeneratedFiles": {
+    "board.lock.json": "b6279cdd22112b2480e2b78a6b7eac93d90f99d5247dae3baea6588b1e381ecc",
+    "reference.html": "8888ab316a2f9c89fb0b373e191f4c37306a232ee0f4bd8823663c19f15f874b",
+    "study.html": "6bab135314893dc93b124e5619921fa7c8a1489f1468ff8aef61de00337f76dd"
+  },
+  "cleanInstall": {
+    "python": "3.12.16",
+    "pipCheck": true,
+    "lockVerified": true,
+    "studies": [
+      {
+        "firstOpenMs": 1704067200000,
+        "gaps": 23,
+        "id": "smooth",
+        "input": "sha256:c714566cb6dc02e5d4a8da57bb0671cffd457c8eddeff72ea1c700ec4471e5ed",
+        "output": "sha256:b106460dcd52204466d048154ba254ad0cc2bd6d6694241349b66cd047aa91c1",
+        "restores": 3,
+        "steps": 128
+      },
+      {
+        "firstOpenMs": 1704067200000,
+        "gaps": 42,
+        "id": "momentum",
+        "input": "sha256:850eda0ceec81d0181b72c28e19cfc09e31ec2e78e10f13320ef00bc622f3294",
+        "output": "sha256:8c9c9510bdbfdf610fb2fe0d743e591a4abaf911ed730f9cc4333a03150bf910",
+        "restores": 3,
+        "steps": 159
+      },
+      {
+        "firstOpenMs": 1704067200000,
+        "gaps": 5,
+        "id": "adaptive",
+        "input": "sha256:1ca5696a7ff9dd6fb9742c570d8a828af8d3b800d52b0fe519997393f5b1cf1c",
+        "output": "sha256:10440d581dce47ccf21282ffbcbec98cc39d249f79a5c538dbfd3a56019f76cf",
+        "restores": 3,
+        "steps": 128
+      }
+    ],
+    "lab": {
+      "activationOrder": [
+        "local.source",
+        "local.board"
+      ],
+      "activeGrants": 0,
+      "calls": [
+        {
+          "consumer": "local.board",
+          "elapsedMs": 32,
+          "link": "use-summary",
+          "mode": "query",
+          "protocol": 2,
+          "provider": "local.source",
+          "result": "sha256:01ccafbdc8a15089b99d3cffb17af71a82e4265bfc1ad1fe9f2675aa54a10dad",
+          "rows": 1,
+          "service": "summary"
+        },
+        {
+          "consumer": "local.board",
+          "elapsedMs": 15,
+          "link": "use-pulse",
+          "mode": "subscription",
+          "protocol": 2,
+          "provider": "local.source",
+          "result": "sha256:ec0b2ef33a80e489d43129e6fe366a834319db15b8ee35267fad2862f64085fb",
+          "rows": 16,
+          "service": "pulse"
+        },
+        {
+          "consumer": "local.board",
+          "elapsedMs": 32,
+          "link": "use-compare",
+          "mode": "query",
+          "protocol": 2,
+          "provider": "local.source",
+          "result": "sha256:4c217de6c84cf32bd30e101e521517e6ff02cf3cd6caec246ecf9fcb22349833",
+          "rows": 3,
+          "service": "compare"
+        },
+        {
+          "consumer": "local.board",
+          "elapsedMs": 31,
+          "link": "use-anchor",
+          "mode": "command",
+          "protocol": 2,
+          "provider": "local.source",
+          "result": "sha256:202e75f2f9c1483ffcd8eed5a603aa94bc958cb8281c07f71f5a00faa988be04",
+          "rows": 1,
+          "service": "anchor"
+        }
+      ],
+      "elapsedMs": 7078,
+      "generation": 1,
+      "lastPassing": "sha256:73567d53f89fb99c4e11c217bca86f2586469a0983a4f31389684f45f226dc9b",
+      "profile": "graph",
+      "projects": [
+        {
+          "digest": "sha256:44c9209d5fa024df2c6edf2c48ebc5b99751b3f8e8228e518a470483450565b5",
+          "id": "local.source",
+          "runtimes": [
+            "python-module"
+          ],
+          "version": "0.1.0"
+        },
+        {
+          "digest": "sha256:b0955bffabed334bdb427eaeb84abfa913499706c0f81b3978bb7c5e07c298e5",
+          "id": "local.board",
+          "runtimes": [
+            "data",
+            "sandbox-view"
+          ],
+          "version": "0.1.0"
+        }
+      ],
+      "remainingReceipts": 0,
+      "replay": false,
+      "running": 0,
+      "status": "passed"
+    },
+    "publish": {
+      "localOnly": true,
+      "submitted": false,
+      "approved": false,
+      "trustGranted": false
+    }
+  },
+  "reference": {
+    "contract": "candlescope.public-api/1",
+    "matches": 147,
+    "guides": 9
+  },
+  "browserOffline": [
+    {
+      "file": "reference",
+      "palette": "light",
+      "width": 1280,
+      "scroll": 1280,
+      "height": 26414,
+      "x": "Plugin API reference"
+    },
+    {
+      "file": "study",
+      "palette": "light",
+      "width": 1280,
+      "scroll": 1280,
+      "height": 1381,
+      "x": "Preview passed"
+    },
+    {
+      "file": "graph",
+      "palette": "light",
+      "width": 1280,
+      "scroll": 1280,
+      "height": 918,
+      "x": "Graph verified"
+    },
+    {
+      "file": "reference",
+      "palette": "dark",
+      "width": 390,
+      "scroll": 390,
+      "height": 52005,
+      "x": "Plugin API reference"
+    },
+    {
+      "file": "study",
+      "palette": "dark",
+      "width": 390,
+      "scroll": 390,
+      "height": 1110,
+      "x": "Preview passed"
+    },
+    {
+      "file": "graph",
+      "palette": "dark",
+      "width": 390,
+      "scroll": 390,
+      "height": 1592,
+      "x": "Graph verified"
+    }
+  ]
+}

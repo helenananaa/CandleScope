@@ -130,11 +130,11 @@ export function reconcilePersistedIndicatorDefinitions(
   const next = prepared.map(item => {
     const previous = byId.get(item.id);
     if (!previous || JSON.stringify(withoutParams(previous)) !== JSON.stringify(withoutParams(item))) {
-      if(!studySpec(item))requireCompute = true;
+      if (!independentStudy(item)) requireCompute = true;
       return item;
     }
     if (JSON.stringify(previous.params) === JSON.stringify(item.params)) return previous;
-    if (!studySpec(item)&&!sameCalculationParams(previous, item)) requireCompute = true;
+    if (!independentStudy(item) && !sameCalculationParams(previous, item)) requireCompute = true;
     // Match a direct edit. Cache hydration will separate the previous series
     // from the new calculation before displaying a result for this parameter.
     const updated = { ...previous };
@@ -353,7 +353,7 @@ export function useActiveIndicatorStore({
       const id = duplicate ? prepared.id + "-" + crypto.randomUUID() : prepared.id;
       return [...prev, { ...prepared, id, ...(duplicate ? {bindingId:"indicator:"+id} : {}), visible: true, lines: [] }];
     });
-    if(!studySpec(prepared))onRequireCompute?.();
+    if (!independentStudy(prepared)) onRequireCompute?.();
   }, [onRequireCompute, prepareIndicator, setActiveIndicators]);
 
   const removeIndicator = useCallback((indicatorId: string) => {
@@ -374,7 +374,7 @@ export function useActiveIndicatorStore({
     const previous = ownedIndicatorsRef.current.find(item => item.id === indicatorId);
     if (!previous || JSON.stringify(previous.params) === JSON.stringify(newParams)) return;
     const updated = { ...previous, params: newParams };
-    if (!studySpec(previous) && !sameCalculationParams(previous, updated)) onRequireCompute?.();
+    if (!independentStudy(previous) && !sameCalculationParams(previous, updated)) onRequireCompute?.();
     setActiveIndicators(prev => prev.map(item => item === previous ? updated : item));
   }, [onRequireCompute, setActiveIndicators]);
 
@@ -421,6 +421,10 @@ export function useActiveIndicatorStore({
   };
 }
 
+function independentStudy(item: IndicatorDefinition) {
+  return item.kind === "plugin" || !!studySpec(item);
+}
+
 function calculationDefinitions(definitions: IndicatorDefinition[]) {
-  return definitions.some(item=>studySpec(item)) ? definitions.filter(item=>!studySpec(item)) : definitions;
+  return definitions.some(independentStudy) ? definitions.filter(item => !independentStudy(item)) : definitions;
 }

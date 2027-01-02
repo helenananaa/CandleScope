@@ -1,0 +1,676 @@
+{
+  "schema": "candlescope.extension-preview.compatibility/1",
+  "dateUTC": "2027-01-02",
+  "applicationSource": "e45121110aab7f8cc8589a591153168321d48d6f",
+  "testSource": "a8ff2d62d663ab5cc34924cac85c2a74f6417bc6",
+  "baseline": "7cd5479c9b3431975cc6a3c70f74b1528c995605",
+  "baselineZip": {
+    "file": "CandleScope-1058-Windows-x64-preview-r2.zip",
+    "sha256": "415d3f88f00fae1ba240d733b45afba2ae1afa72b0521754c9ee3252a4db884e"
+  },
+  "build": "1.2.0 local x64 preview with the existing embedded Windows interpreter, fresh SDK, rebuilt Pine 0.4.0 and Python indicator packages, and an ephemeral preview publisher. No release deployment.",
+  "sourceCheck": {
+    "ruff": {
+      "files": 51,
+      "originalWholeFileReports": 88,
+      "candidateWholeFileReports": 87,
+      "reportsOnChangedLines": 0
+    },
+    "trackedFilesCheckedAgainstBuildInput": 4266,
+    "backend/app": {
+      "checkedPyFiles": 1069,
+      "omittedFiles": 0
+    },
+    "packages/candlescope-plugin-sdk/src": {
+      "checkedPyFiles": 51,
+      "omittedFiles": 0
+    },
+    "trust": {
+      "marketKeys": 1,
+      "sameOfficialMarketKeys": true,
+      "sameOfficialMarketplaceRoots": true,
+      "sameOfficialReleasePolicy": true,
+      "extraLocalPreviewPublicKeyOnlyFor": [
+        "candlescope.pine-compat",
+        "candlescope.python-indicator"
+      ]
+    }
+  },
+  "windowsAuthenticodeSigned": false,
+  "checksOnDeliveredApp": 70,
+  "separateOfflineMarketChecks": 9,
+  "repeatPerformanceChecks": 12,
+  "crossBuildReport": "windows-x64.json",
+  "crossBuildRepeat": "windows-x64-repeat.json",
+  "repeatVerification": {
+    "schema": "candlescope.public-plugins.evidence/1",
+    "contracts": [
+      "Windows AMD64 CPython 3.12.16",
+      "Linux x86_64 CPython 3.12.13"
+    ],
+    "sdkSha256": "afd36839080c330c02fb9c8fbd26ab3ae0fca801c787f6419f3742ce04b1d51f",
+    "manifestsSha256": "4ce03330a764da6eef560c4f3dee5981fed05706908e5db59d259ca2af395fc9",
+    "verifiedDesktop": {
+      "system": "Windows",
+      "arch": "x64",
+      "distribution": "unpacked",
+      "crossBuild": true,
+      "hostSha256": "c8b7039d169ec0b4e6ffeb9170283df0681948bffc05a3b27d02fafa7919e778",
+      "application": "9955047bfa1b3f12c1af4e685d0717162d189853e70f311b6f3b4d69680447b5",
+      "samples": 120,
+      "p95Ms": 118,
+      "disableMs": 873
+    }
+  },
+  "zip": {
+    "file": "CandleScope-1063-Windows-x64-preview.zip",
+    "bytes": 456925641,
+    "sha256": "f3681f5bd2b57e638c1497eec66115ce1d71e7be3687a10fdb7b72d263f36fb5",
+    "files": 18365,
+    "extractedFiles": 18365,
+    "verified": true
+  },
+  "relocation": {
+    "result": "passed",
+    "launches": 2,
+    "packaged": true,
+    "bundledInterpreter": true,
+    "reuse": true,
+    "pageChecksEach": [
+      "index.html",
+      "replay.html",
+      "strategy.html"
+    ],
+    "bundledPlugins": {
+      "candlescope.pine-compat": {
+        "sha256": "sha256:f3c15e3cee337d198c0406aec75816df850b98b99c5769f6f6ca0ca0c662c3ec",
+        "generation": 1
+      },
+      "candlescope.python-indicator": {
+        "sha256": "sha256:930c95c3c5ec49ddf4d861f0ffc5cc638a7e1471b2e1707a3bc3a2abf52fdeb0",
+        "generation": 2
+      }
+    }
+  },
+  "nsis": {
+    "os": "Windows x64",
+    "type": "nsis",
+    "distribution": "local validation only",
+    "installerExecuted": false,
+    "installerBytes": 369000988,
+    "installerSha256": "f439a449f507db7a3e866e6bbbca3816d3abd897ba2ceacc4d51d4b525760127",
+    "payloadBytes": 368382415,
+    "payloadSha256": "a7c789ee23b370d3921da4ce94aaa2dc889456925afadb050df499947ce633b7",
+    "offset": 202194,
+    "verified": "7-Zip test and extraction",
+    "commonFiles": 18365,
+    "differingFiles": [],
+    "extraFiles": [
+      "resources/elevate.exe"
+    ]
+  },
+  "authorTools": {
+    "bundle": {
+      "file": "CandleScope-1063-author-tools.zip",
+      "sha256": "f8a465cfa67f539a86d6a4df5f927439f616baebd8244ba4c4363d78d8b0e8fe",
+      "bytes": 2026070,
+      "files": 30,
+      "extractedFiles": 30,
+      "verified": true
+    },
+    "wheels": [
+      {
+        "file": "candlescope_plugin_sdk-0.2.1+extensions.1063-py3-none-any.whl",
+        "size": 138549,
+        "sha256": "b851b51c9be6877116d54835b4d1b11896dd8d4a0cfc145377edce1a3b2ddc47"
+      },
+      {
+        "file": "candlescope_plugin_tools-0.2.1+extensions.1063-py3-none-any.whl",
+        "size": 1945521,
+        "sha256": "de40823f31c32d4250c2fa42aaee32159c9e5c9f31a70cb7406da1b3602779a4"
+      }
+    ],
+    "independentRebuildMatched": true,
+    "guideCommands": 14,
+    "exercise": {
+      "activationOrder": [
+        "demo.feed",
+        "demo.board",
+        "demo.metrics",
+        "demo.desk"
+      ],
+      "activeGrants": 0,
+      "calls": [
+        {
+          "consumer": "demo.board",
+          "elapsedMs": 31,
+          "link": "feed",
+          "mode": "live",
+          "protocol": null,
+          "provider": "demo.feed",
+          "result": "sha256:d8aa2535e7543529eb531bb1d3f114cbcd5a601dfc9621823866d9a284c52c5e",
+          "rows": 7,
+          "service": "public-index"
+        },
+        {
+          "consumer": "demo.desk",
+          "elapsedMs": 31,
+          "link": "use-summary",
+          "mode": "query",
+          "protocol": 2,
+          "provider": "demo.metrics",
+          "result": "sha256:4b4471c79fc0e03b43cc03dff8a0416d17c1b405b843ae58895287336012e074",
+          "rows": 1,
+          "service": "summary"
+        },
+        {
+          "consumer": "demo.desk",
+          "elapsedMs": 16,
+          "link": "use-pulse",
+          "mode": "subscription",
+          "protocol": 2,
+          "provider": "demo.metrics",
+          "result": "sha256:7e2177456dc5acb097d426ba28e644dba1dbf10d079fce5da4dcde7ddcb7a0b9",
+          "rows": 16,
+          "service": "pulse"
+        },
+        {
+          "consumer": "demo.desk",
+          "elapsedMs": 16,
+          "link": "use-compare",
+          "mode": "query",
+          "protocol": 2,
+          "provider": "demo.metrics",
+          "result": "sha256:93ad7a1369c5c507a415c7a050301bc0f689f1e7a993ec5c049803eb2842aec3",
+          "rows": 3,
+          "service": "compare"
+        },
+        {
+          "consumer": "demo.desk",
+          "elapsedMs": 0,
+          "link": "use-anchor",
+          "mode": "command",
+          "protocol": 2,
+          "provider": "demo.metrics",
+          "service": "anchor",
+          "skipped": "EXPLICIT_COMMAND_REQUIRED"
+        }
+      ],
+      "elapsedMs": 12734,
+      "projects": [
+        {
+          "digest": "sha256:a88303304634f693f902d2255f980d9da602358ad6313a80c8e13fbc61e5c926",
+          "id": "demo.feed",
+          "runtimes": [
+            "data",
+            "node-module"
+          ],
+          "version": "0.1.0"
+        },
+        {
+          "digest": "sha256:522f5c43ed02c236dc3567a59456ded77237fd00d734d490191f4fe06bb3e283",
+          "id": "demo.board",
+          "runtimes": [
+            "data"
+          ],
+          "version": "0.1.0"
+        },
+        {
+          "digest": "sha256:dcefc1248f613779d332e8a34cf64570694ddc08dea541e4e81d413362f6fe50",
+          "id": "demo.metrics",
+          "runtimes": [
+            "python-module"
+          ],
+          "version": "0.1.0"
+        },
+        {
+          "digest": "sha256:c50c104fb399fc84e1ed7c5d3b17c9686cf8652b5bf15fe51706eda162fb5a85",
+          "id": "demo.desk",
+          "runtimes": [
+            "data"
+          ],
+          "version": "0.1.0"
+        }
+      ],
+      "remainingReceipts": 0,
+      "running": 0,
+      "status": "passed"
+    },
+    "alternatePythonSource": "passed",
+    "fourSources": {
+      "schema": "candlescope.plugin-set/1",
+      "artifacts": [
+        {
+          "pluginId": "demo.feed",
+          "version": "0.1.0",
+          "kind": "source",
+          "sha256": "sha256:a88303304634f693f902d2255f980d9da602358ad6313a80c8e13fbc61e5c926"
+        },
+        {
+          "pluginId": "demo.board",
+          "version": "0.1.0",
+          "kind": "source",
+          "sha256": "sha256:522f5c43ed02c236dc3567a59456ded77237fd00d734d490191f4fe06bb3e283"
+        },
+        {
+          "pluginId": "demo.metrics",
+          "version": "0.1.0",
+          "kind": "source",
+          "sha256": "sha256:345363f7dc35730bb729d1ed8b63eb88c2b3d2b8c2ea497fd74dd91a88b0ab9d"
+        },
+        {
+          "pluginId": "demo.desk",
+          "version": "0.1.0",
+          "kind": "source",
+          "sha256": "sha256:c50c104fb399fc84e1ed7c5d3b17c9686cf8652b5bf15fe51706eda162fb5a85"
+        }
+      ]
+    }
+  },
+  "scenarios": {
+    "consentAndComposition": {
+      "platform": "win32",
+      "packages": [
+        {
+          "pluginId": "test.releases",
+          "publisher": "author.shared-releases-ts",
+          "fingerprint": "hybrid1:5acf40030987bd3cdd667a6e93d5fb627fe17323bb9a18d4029c3e27372aedd3",
+          "packageSha256": "sha256:fada7a8f7a0ee6f829b055a81af27611dd680a9c44411d15a9fc5d6a9d35fc72",
+          "contentSha256": "sha256:27ab523031f753f0b524c3225661c21b413f76a1284b7b350629a8b82232e002",
+          "version": "0.1.0"
+        },
+        {
+          "pluginId": "test.desk",
+          "publisher": "author.release-desk",
+          "fingerprint": "hybrid1:c89f72de10eeff32494680036644d9bd04d3906df8a91e41b4b8c6eb97d57e63",
+          "packageSha256": "sha256:1ab5afb9b3d1ea0af55b6242b2319d92bb045d051fb3dcd6296fc35cd1e95bd7",
+          "contentSha256": "sha256:55449a5fde05873332abf326b6242989fa2d3e7a17e775964f70fe8e80c08d78",
+          "version": "0.1.0"
+        },
+        {
+          "pluginId": "test.channel",
+          "publisher": "author.rolling-channel",
+          "fingerprint": "hybrid1:6c325d7976d580a559913fb8e77c9136494fc94c5b134940bb6be1c77851f410",
+          "packageSha256": "sha256:5b3c970a94eb0e6790cafc2d9e2c830a109d77f51c6aa13685ec3a4ef1e38f9e",
+          "contentSha256": "sha256:818d4b5e3cd167c9a746a533cf665d90475750177b18af3bbb778e80827aab34",
+          "version": "0.1.0"
+        }
+      ],
+      "checks": [
+        "build and verify a three-author pilot with a typed provider and two data packages",
+        "confirm every bound fingerprint and observe the set in one activation",
+        "retain explicit sharing and archive evidence without retaining tickets",
+        "restart with fresh instances and sample only the live isolated job",
+        "revoke both remembered decisions and uninstall without residual read proofs",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store",
+      "resources": {
+        "cpuMs": 125,
+        "peakMemoryBytes": 37261312,
+        "diskBytes": 0,
+        "sampledAtMs": 1798859747696
+      },
+      "calls": {
+        "inFlight": 0,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "timeouts": 0,
+        "lastMs": 4.289,
+        "maxMs": 4.289,
+        "lastFailure": null,
+        "lastFailureMs": null,
+        "uptimeMs": 9640,
+        "pending": 0,
+        "hostCalls": 0,
+        "hostCallsPending": 0,
+        "lateResponses": 0,
+        "limit": 4
+      },
+      "contract": "sha256:dc0573e89ff7bbe07969f2151741d0833cd52b5ba18554bad505c4b4a67978aa",
+      "savedReads": 2
+    },
+    "localPublisher": {
+      "platform": "win32",
+      "packages": [
+        {
+          "version": "0.1.0",
+          "packageSha256": "sha256:3a42486984231127414666b83a40b60863fcbc39ee42b8bf332fac4785286ee6",
+          "contentSha256": "sha256:3b49958a1b34ab6be931f9f67c6cd0f9b71b34e9c0e1971a3db7768744b9cb78"
+        },
+        {
+          "version": "0.1.1",
+          "packageSha256": "sha256:c9b5fd276d8f44869608c63824bcd316e8f8357097745f6491057c9686d6d34a",
+          "contentSha256": "sha256:adabea5b3ae1fd4f5059b8aa75f55d17b365b23c6a7d5877f369129a98f420b2"
+        },
+        {
+          "version": "0.1.2",
+          "packageSha256": "sha256:96cdc6a5d9d454d5aff58fb785419fc1c551e924dfbca91dbf39d8f8d7bcb8d6",
+          "contentSha256": "sha256:638f774591982e33d02b703e87a51f311b14ca8f7f0ede27c23fa61a4b62aaa4"
+        },
+        {
+          "version": "0.2.0",
+          "packageSha256": "sha256:c4610b66b79367a2f1980c9ea61b4a5a208c75a16254796c812e8a173432efd1",
+          "contentSha256": "sha256:49421d90e758d6af570bbf2dddbfd7f0a919321baf3c3250bb2e4e4d4852d2f5"
+        },
+        {
+          "version": "1.0.0",
+          "packageSha256": "sha256:5a9aab4e125161095d7741aa71fec4ed3e3c9eef930df08a4924439d0c3c9572",
+          "contentSha256": "sha256:843bfdcf09523c533d362a041be6963156dcc80f051c0453675d2f1a43b08179"
+        }
+      ],
+      "checks": [
+        "independent author and empty profile",
+        "the normal desktop refuses this publisher",
+        "reject tampering in preview",
+        "desktop review rejects a wrong fingerprint",
+        "explicit approval starts a restricted sidecar",
+        "code-only update preserves access limits",
+        "a signed candidate that exits on startup restores the working version",
+        "release the unreferenced candidate only after the user confirms",
+        "review and roll back via the retained package",
+        "wider window requires reapproval",
+        "key rotation requires an independent fingerprint",
+        "restart with the OS receipt",
+        "revoke and restart without execution",
+        "independent recovery and removal",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store"
+    },
+    "historicalEvidence": {
+      "platform": "win32",
+      "packages": [
+        {
+          "version": "0.1.0",
+          "packageSha256": "sha256:1ae47352678c03c018b9a7e664f4dcb78607f93cdd7f43ae99746cd3aad40c30",
+          "contentSha256": "sha256:1dac5037776b896ce9caf610ae39535de877b9f773964c9e607eba6098e9b096",
+          "archive": "cc985f888d1f146e77a4a6674dc7d7e8ccb34c534a0ca95e86b121230a786017"
+        }
+      ],
+      "checks": [
+        "independent release author",
+        "verify installation and historical evidence separately",
+        "preview both assets without a live vendor",
+        "edit a bar-close alert, switch to an unmapped symbol and recover the draft",
+        "import the sample via the desktop research library",
+        "run the approved indicator over the imported bars from the research page",
+        "restart retains publisher approval but expires the archive review",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store",
+      "decisions": [
+        [
+          1735880400000,
+          null,
+          null
+        ],
+        [
+          1735894800000,
+          60,
+          "1"
+        ],
+        [
+          1736499600000,
+          54,
+          "0"
+        ]
+      ],
+      "hashes": {
+        "decision": "sha256:37f32f99bd747813376ac33ff85eac215363ecf9b1c81c87eff15b438e14b94f",
+        "fill": "ffed9a8f7ec7d00395f897ccfed4e07506abb2cf625a38ad11171b3672475933",
+        "ledger": "b5ded03c9aab3e3d3f4a009eb27c72507d32a94711bff8da9ef6bae18f5668a3",
+        "report": "sha256:7dd90edd1eef6f4ace407b5dfd6d0f1ff789cd677b2fb872970ae627b7f0bbce"
+      },
+      "fills": 2
+    },
+    "views": {
+      "platform": "win32",
+      "packages": [
+        {
+          "name": "Economic calendar · sample",
+          "pluginId": "example.economic-calendar",
+          "version": "0.1.0",
+          "publisher": "demo.calendar",
+          "fingerprint": "hybrid1:48aa5d14a0743e3539eece242254c48415d1dbe878dddd649ff113aae647d3d3",
+          "packageSha256": "sha256:60c457a18c6f5354ae6ea216e1823ba68f9914e50ba4e7569978c00235f14564",
+          "contentSha256": "sha256:4d18273dbf14ee222caf4d77c7e3348acb9491b698811f739290c049461e1844",
+          "archive": "00aa2912b957f773b9805eb40978aa1eaa30446e760b1ca4a923c63e5d933d94"
+        },
+        {
+          "name": "Market heatmap · sample",
+          "pluginId": "example.market-heatmap",
+          "version": "0.1.0",
+          "publisher": "demo.markets",
+          "fingerprint": "hybrid1:7466ba6bc7b4e52e116781b94c39ac55df8c1800cd4489d13f5ff06d1883991e",
+          "packageSha256": "sha256:47a63d83dd8a3c27eb0b08b2240de2d6cc97b4ad64c3017f04aac32a22f81806",
+          "contentSha256": "sha256:095134b3bd26b753fd6c882cab55c86e2de1a13c1aa820d32c1630db9a7a5ca3"
+        }
+      ],
+      "checks": [
+        "two independent authors, a data-only event archive and one restricted series entry",
+        "install both signed packages and independently review only the calendar archive",
+        "compose the event list, drawings and heatmap on one live chart",
+        "close one panel and preserve the other, reuse the event read",
+        "restore view preferences without restoring archive trust or background network work",
+        "import the sample via the desktop research library",
+        "annotate the imported UTC hourly chart and clear the drawings independently",
+        "remove both authors and confirm the chart menu disappears",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store",
+      "firstMapMs": 1012,
+      "firstTraffic": {
+        "cells": 12,
+        "archive": 1
+      },
+      "drawn": 5,
+      "markerMoved": false,
+      "afterClear": 0
+    },
+    "scans": {
+      "platform": "win32",
+      "packages": [
+        {
+          "name": "Activity scan · Python",
+          "pluginId": "example.activity-scan",
+          "version": "0.1.0",
+          "publisher": "demo.python",
+          "fingerprint": "hybrid1:3195df0610c66d7b98382b5481c43b092a78e04ac46ad609936da3ee0a7f0aa5",
+          "archive": "8cfd53d18f19b3a45c2757a4e442ead40fc7431097e7ed7c38bea1107afa5d1e",
+          "packageSha256": "sha256:2a005ef674ca3759f7ffd27f123b98714c191b9116430019f8a0b5f1a22e8602",
+          "contentSha256": "sha256:c7987b5d099fb5385a17ada4efc39c4fc2d3ad9e06cedf5b8cb64b6d57f673c1"
+        },
+        {
+          "name": "Activity scan · TypeScript",
+          "pluginId": "example.activity-scan-ts",
+          "version": "0.1.0",
+          "publisher": "demo.typescript",
+          "fingerprint": "hybrid1:a63dd826f4d8afb93af02f0b94100a9d238065d0cd35de9cb575f49208d7900e",
+          "archive": "8cfd53d18f19b3a45c2757a4e442ead40fc7431097e7ed7c38bea1107afa5d1e",
+          "packageSha256": "sha256:ee1657b3a8405147e63a8b45a5db32278072791545109a412b76a03433f5bb38",
+          "contentSha256": "sha256:a7fcea2eab9a1896bd2cf340631541731cad21f89e5a755966c76e8f5f1f1276"
+        }
+      ],
+      "checks": [
+        "scaffold and sign two scanner packages with identical release evidence",
+        "install independent Python and TypeScript scanners without automatic reads",
+        "rank six assets, keep zero distinct from missing and filter without another request",
+        "compare the same as-of releases and corrections with separate approvals",
+        "open the strategy research entry, repeat a pinned result and revoke it",
+        "restart with no automatic scans, no result restored and no archive approval",
+        "uninstall both independent scanners and remove the visible actions",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store",
+      "firstLiveMs": 514,
+      "firstResearchMs": 172,
+      "researchReceipt": "sha256:01f7ef0c6842109692b5afd7d8d1e13d8c4b6d8918ec2b650c57b7d29653ab0f",
+      "traffic": {
+        "live": 3,
+        "research": 6,
+        "single": 0
+      }
+    },
+    "practiceOnly": {
+      "platform": "win32",
+      "packages": [
+        {
+          "name": "Practice balance",
+          "pluginId": "example.practice-balance",
+          "version": "0.1.0",
+          "publisher": "demo.reader",
+          "fingerprint": "hybrid1:b7e4e68dfe4dbc3b3ae0c693ca9d8bfc1cadd01843ad8a26cd1cc041385d38bd",
+          "packageSha256": "sha256:4a3f037f6fa4a42e3641bff9949f1b874cc5f62db3f26cc3a1e08225e4b585d4",
+          "contentSha256": "sha256:d8c419a9a698679754c8475d880551348cea0f03aad682f237eea6e9dd7b3b56"
+        },
+        {
+          "name": "Spot rehearsal",
+          "pluginId": "example.practice-ticket",
+          "version": "0.1.0",
+          "publisher": "demo.exercise",
+          "fingerprint": "hybrid1:3cdf2bdfc9cd63421b1b83d38ea2db7b22ea1631a6af7b94fab5ea7adc87a3b5",
+          "packageSha256": "sha256:da9fe181dade8636bcd3215769bb9f433a82cd00cd01f900cd525b162608e529",
+          "contentSha256": "sha256:ea083ea675c4b3a454866dd65b50c8c8b16db67cfc59ffe9fc86f59ffd2d5974"
+        }
+      ],
+      "checks": [
+        "scaffold two independent data-only authors",
+        "ordinary publisher preview blocks activation without exercise opt-in",
+        "approve both authors separately without initiating account reads or orders",
+        "grant a restricted viewer only funds and independently revoke it",
+        "show only eligible native practice accounts and keep the trading template read-only there",
+        "reject an oversized request and preview a 300 USDT order without a fill",
+        "cancel the actual Windows prompt and observe the original balance",
+        "explicitly accept a new Windows prompt and record exactly one native fill",
+        "global pause retires an unconfirmed proposal",
+        "restart paused, inspect the committed ledger only after a new read decision",
+        "uninstall both signed packages and retain an independent host receipt",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store",
+      "firstViewMs": 576,
+      "firstPreviewMs": 347,
+      "confirmations": [
+        "cancel",
+        "accept"
+      ],
+      "traffic": {
+        "reads": 7,
+        "previews": 4
+      }
+    },
+    "offlineMarket": {
+      "platform": "win32",
+      "packages": [
+        {
+          "version": "0.1.0",
+          "packageSha256": "sha256:f8c54176a58e64742adb82f8c5d4b5569c97f9c07100c29fd579d6de4bb0af81",
+          "contentSha256": "sha256:5f354699436013d52f7206b768aee80fb137db30ab484634a1acaad1f7ced917"
+        }
+      ],
+      "checks": [
+        "check four signed indexes and the two distinct market publishers",
+        "enable the market separately, keep a local plugin running and reject an index gap",
+        "install the consumer first, show an unavailable dependency and leave unrelated code active",
+        "read only the approved field through the native preview and six-asset heatmap",
+        "stop an active link and pause the marketplace without stopping the local author",
+        "restart paused, revalidate the offline cache and replace the consumer only after review",
+        "withdraw a signed provider, reject rollback and require matching replacement versions",
+        "remove the active source first and retire both market packages and the local control",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "phase": "no test approval remains in the system credential store",
+      "indexes": [
+        {
+          "marketplaceId": "demo.public",
+          "sequence": 1,
+          "indexSha256": "sha256:574d95ae0067c089812a355c5db48d053feb6b5071889bcdf8b958355a5738b0",
+          "releases": 2,
+          "revocations": 0,
+          "expiresAt": "2027-04-01T02:59:07Z"
+        },
+        {
+          "marketplaceId": "demo.public",
+          "sequence": 2,
+          "indexSha256": "sha256:31c4173cdc008106276a97d9ad1e1c058c6af2d5fe0345fd16adb3950b8c1f10",
+          "releases": 3,
+          "revocations": 0,
+          "expiresAt": "2027-04-01T02:59:10Z"
+        },
+        {
+          "marketplaceId": "demo.public",
+          "sequence": 3,
+          "indexSha256": "sha256:519facbd403909c153e110f22d70db58247a940355e7612797b540a88d131c6e",
+          "releases": 3,
+          "revocations": 1,
+          "expiresAt": "2027-04-01T02:59:11Z"
+        },
+        {
+          "marketplaceId": "demo.public",
+          "sequence": 4,
+          "indexSha256": "sha256:55456ec9d6ec5425ffe30e9f1bd33abd2e72a7028d0baab5739b3f88d1c7d04d",
+          "releases": 5,
+          "revocations": 1,
+          "expiresAt": "2027-04-01T02:59:15Z"
+        }
+      ],
+      "market": {
+        "id": "demo.public",
+        "keyId": "hybrid1:f1401d4cab8df99bae041f770a85c886f96acffc008e56b5082b6dfa8c1a36d8"
+      },
+      "marketReleases": [
+        {
+          "pluginId": "example.funding-rates",
+          "version": "0.1.0",
+          "publisherId": "studio.funding-rates",
+          "packageSha256": "sha256:bf68f37543ec9e7c1e21526cd5d6ecd6a33c1eb264926778ff4234e847e66dca"
+        },
+        {
+          "pluginId": "example.funding-board",
+          "version": "0.1.0",
+          "publisherId": "studio.funding-board",
+          "packageSha256": "sha256:ab26e4f80174cb83ebb4ca977642e42a80cb29248979040e267652f9f2e0e24c"
+        },
+        {
+          "pluginId": "example.funding-board",
+          "version": "0.1.1",
+          "publisherId": "studio.funding-board",
+          "packageSha256": "sha256:79a3999f4283c04275ae4a09eafb79074e68a493407c4bd44a7293f36d51b821"
+        },
+        {
+          "pluginId": "example.funding-rates",
+          "version": "0.1.1",
+          "publisherId": "studio.funding-rates",
+          "packageSha256": "sha256:3c86b38fa60dd14314c530b7e729c91b71537a643dddf871a38702e656266bf9"
+        },
+        {
+          "pluginId": "example.funding-board",
+          "version": "0.1.2",
+          "publisherId": "studio.funding-board",
+          "packageSha256": "sha256:e388f036715f79d616d5201a2b27354e0e668fd1796f395f5a07907215679e67"
+        }
+      ],
+      "firstMapMs": 869,
+      "cancelPreserved": true,
+      "traffic": {
+        "cells": 6,
+        "reads": 8,
+        "remote": 0
+      }
+    }
+  },
+  "boundaries": [
+    "The Windows preview is unsigned. Both tested desktop builds identify as 1.2.0.",
+    "The offline market used an additional public test root in an isolated copy only. No live publisher or account was used.",
+    "No installer was executed. macOS, a Linux desktop sandbox, a long soak and real vendor feeds have not been qualified here."
+  ]
+}

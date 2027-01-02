@@ -1,18 +1,44 @@
 # CandleScope Plugin SDK
 
+[Create, preview, test and submit a release locally](docs/author-workflow.md) · [Formula builder](docs/computation.md) · [Isolated workspaces](docs/isolated-views.md)
+
 [简体中文](README_zh.md)
+
+[Standalone author tools, optional service ranges and layered numeric outputs](docs/composition.md) are available in the public extensions preview. See the [support matrix and walkthrough](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md).
+
+Use [window indicators](docs/window-indicators.md) for reproducible OHLCV and published data. The [field sharing contract](docs/services.md) covers live access, alerts, and historical projections. The [desktop guide](../../docs/PLUGIN_COMPOSITION_zh.md) covers consent, recovery, and diagnostics.
+
+**Scan published indicators** · [Build the same live screen and historical comparison in Python and TypeScript](docs/scanners.md). See the [qualified environments](../../docs/PLUGIN_SCANNERS_zh.md) before packaging.
+
+**Practice account cards** · [Declare a read-only view or an optional spot rehearsal ticket](docs/practice.md). The preview host owns account selection, display and each simulated fill. No account callbacks or exchange credentials.
+
+**Chart extensions** · [Add a public event calendar, host-drawn markers, menus and multi-asset heatmaps](docs/presentations.md).
+
+**Shared live fields** · [Declare an export and a pinned request](docs/services.md). The user reviews a link between two installed packages. See the [signed market walkthrough](../../docs/PLUGIN_SERVICES_MARKET_zh.md) for publishing and withdrawal.
+
+**Live chart extensions** · [Build a scalar series provider or a native indicator](docs/live-studies.md)
+
+**Historical decisions** · [Declare release times, corrections and independently verifiable evidence](docs/release-history.md)
+with the unified SDK, including a keyed HTTP example and an offline moving average.
+Use the matching host and SDK from this branch. The guide distinguishes runtime support
+from the [long-term architecture](../../docs/adr/ADR-PLUGIN-003-public-extension-platform.md).
+
+An independent author can [scaffold and sign a restricted plugin](docs/live-studies.md)
+for the isolated publisher preview. The desktop host keeps its default trust policy.
 
 The [unified plugin implementation](../../docs/UNIFIED_PLUGIN_IMPLEMENTATION_zh.md)
 is in progress under #349/#350/#351. The dependency-free
 `candlescope_plugin_sdk.unified` namespace provides metadata validation and
 dependency preflight. The unified host now consumes these contracts through its
-common store, lifecycle, management UI and entry executors; see the
-[host guide](../../backend/app/plugins/lifecycle/README_zh.md). The older APIs
-described below remain for consumers pending migration and retirement in #351.
-Native product qualification and pre-construction takeover remain separate gates.
+common store, lifecycle, management UI and entry executors. See the
+[host guide](../../backend/app/plugins/lifecycle/README_zh.md). The new
+[TypeScript series adapter](typescript/series.mts) speaks `candlescope.unified-entry/1`.
+The [retired SDKs](../../docs/adr/ADR-PLUGIN-002-v2-language-sdks.md) remain retired.
 
-`candlescope-plugin-sdk` is the dependency-free Python contract for building
-CandleScope sidecar plugins. It now exposes two isolated public namespaces:
+## Earlier protocol references
+
+The following sections document the earlier Python namespaces. New public
+extensions use the unified entry points above.
 
 - the frozen top-level `candlescope.script-runtime/1` API for script/indicator
   runtimes;

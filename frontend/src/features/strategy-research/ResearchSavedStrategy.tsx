@@ -15,12 +15,13 @@ import { parseResearchObjectJson } from "../backtest/research/backtestResearchAd
 import type { LocalDatasetManifest } from "../local-data/localDataTypes.js";
 import type { StrategyDataManager } from "../market-data/manager/strategyDataManager.js";
 import { importedResearchRunSource } from "./importedDatasetSource.js";
+import { ResearchReleaseInput } from "./ResearchReleaseInput.js";
 
 const PythonStudioPanel = lazy(() => import("../backtest/PythonStudioPanel.js"));
 
 type SavedManager = Pick<StrategyDataManager, "pythonStudioApi" | "savedPythonRevision" | "previewImportedBars" | "createBuiltinRsiRevision"
-  | "startSavedRevision">;
-type SavedKind = "bundle" | "builtin";
+  | "startSavedRevision" | "startReleaseExpression">;
+type SavedKind = "bundle" | "builtin" | "release";
 
 function errorText(reason: unknown): string {
   return reason instanceof Error ? describeError(reason, reason.message) : String(reason);
@@ -113,11 +114,12 @@ export function ResearchSavedStrategy({ manager, dataset, interval, settings, ru
   const outputMode = revision && revision.output_modes.includes(outputModes[kind] ?? "") ? outputModes[kind]! : revision?.output_modes[0] ?? "";
   const ready = !!revision && !!parameters && !!source && (!python || (gate?.revisionId === revision.revision_id && gate.canCreateRun));
   return <section className="research-external-provider" data-testid="strategy-research-saved-strategy">
-    <p className="research-panel-copy">{t("researchSaved.help")}</p>
+    {kind !== "release" && <p className="research-panel-copy">{t("researchSaved.help")}</p>}
     <Field label={t("researchSaved.kind")}>
-      <Select size="sm" value={kind} disabled={busy} onChange={(event) => { setKind(event.target.value === "builtin" ? "builtin" : "bundle"); setError(null); }}>
+      <Select size="sm" value={kind} disabled={busy} onChange={(event) => { setKind(event.target.value as SavedKind); setError(null); }}>
         <option value="bundle">{t("researchSaved.bundle")}</option>
         <option value="builtin">{t("researchSaved.builtin")}</option>
+        <option value="release">{t("unified.history.strategy")}</option>
       </Select>
     </Field>
     {python ? <Suspense fallback={<p className="research-empty">{t("research.strategy.pythonLoading")}</p>}>
@@ -126,7 +128,15 @@ export function ResearchSavedStrategy({ manager, dataset, interval, settings, ru
           startTimeMs={source.startTimeMs} endTimeMs={source.endTimeMs} schemaParameters={plainParameters(parameters ?? {})}
           selectedRevisionId={bundleRevisionId ?? ""} restored={restored} onLoading={setBusy} onNotice={setNotice} onError={setError}
           onRevisionReady={(next) => accept("bundle", next)} onGateChange={onGateChange} />}
-    </Suspense> : <div className="research-button-row">
+    </Suspense> : kind === "release" ? <ResearchReleaseInput key={dataset.dataset_id}
+      symbol={dataset.symbol} busy={busy || runBusy} source={source} onRun={(snapshotId, expression) => {
+        if (!source) return;
+        setBusy(true);
+        setError(null);
+        void manager.startReleaseExpression({ source, settings, snapshotId, expression })
+          .then(run => onRunCreated(run.run_id), (reason: unknown) => setError(errorText(reason)))
+          .finally(() => setBusy(false));
+      }} /> : <div className="research-button-row">
       <Button size="sm" disabled={busy} onClick={() => {
         setBusy(true);
         setError(null);

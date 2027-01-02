@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 import zipfile
 from contextlib import contextmanager
@@ -26,10 +27,14 @@ from candlescope_plugin_sdk.unified import (
 )
 from candlescope_plugin_sdk.unified.manifest import (
     MAX_MANIFEST_BYTES,
+    PRACTICE_KINDS,
     identifier,
     version,
 )
+from candlescope_plugin_sdk.unified.planning import activation_edges
 
+from app.plugins.security.errors import PlatformSecurityError
+from app.plugins.transitions import suspended
 from app.plugins.security.storage import (
     _fsync_directory,
     atomic_write_json,
@@ -38,12 +43,13 @@ from app.plugins.security.storage import (
 
 from ..signatures import SignatureError
 from ..trust import PluginTrust
-from . import grants
+from . import grants, market_access
 from .appearance import APPEARANCE_KINDS, appearance_kind
 from .bundle import CHUNK, MAX_PACKAGE_BYTES, VerifiedPackage, verify_package
 from .paths import is_link
+from .local_publishers import LocalPublishers, check_owner, validate_record as validate_local_record
 
-CHART_PERMISSION = "chart.compute/1"
+CHART_PERMISSION = market_access.CHART
 # ADR-PLUGIN-001 P3: hostApiVersion 2 packages run their provider contributions
 # and host capabilities. A later API version is staged for review only, so no
 # registry or recovery journal names one that this build would have to parse.
@@ -99,7 +105,8 @@ class PackageStore:
     Development exceptions are restricted and require a fresh explicit approval.
     """
 
-    def __init__(self, root: Path | str, *, trust: PluginTrust | None = None):
+    def __init__(self, root: Path | str, *, trust: PluginTrust | None = None,
+                 local_publishers: LocalPublishers | None = None):
         configured = Path(root).absolute()
         self.root = configured.parent.resolve() / configured.name
         self.packages = self.root / "packages"
@@ -107,7 +114,18 @@ class PackageStore:
         self.journal = self.root / "transaction.json"
         self.lock = self.root / "owner.lock"
         self.development = os.environ.get("CANDLESCOPE_PLUGIN_DEVELOPMENT") == "1"
+        from .archives import ArchiveReviews
+
+        from .remembered import ReadDecisions
+
+        self.archives = ArchiveReviews()
+        self.read_decisions = ReadDecisions(self) if local_publishers is not None else None
         self._trust = trust
+        self.local_publishers = local_publishers
+        self._cleanup = self.root / "retired-publisher-receipts.json"
+        self._retry_after = 0.0
+        if local_publishers is not None and local_publishers.root.absolute() != self.root:
+            raise LifecycleError("publisher receipts belong to a different profile")
 
     @property
     def trust(self) -> PluginTrust:
@@ -116,9 +134,21 @@ class PackageStore:
         return self._trust
 
     def _admit(self, package: VerifiedPackage, *, record=None, marketplace=None) -> None:
+        if error := package.manifest.missing_capabilities():
+            raise LifecycleError(error)
         if record is not None:
             marketplace = record.get("marketplace")
         try:
+            if record is not None and "localPublisher" in record:
+                if self.local_publishers is None:
+                    raise SignatureError("LOCAL_PREVIEW_DISABLED")
+                self.trust.check_local_candidate(package)
+                self.local_publishers.verify(package, record)
+                return
+            # Practice cards must pass the independent publisher review. No
+            # bundled signer, development install or marketplace grant substitutes.
+            if any(item.kind in PRACTICE_KINDS for item in package.manifest.contributions):
+                raise LifecycleError("PRACTICE_DISABLED")
             self.trust.admit(
                 package,
                 marketplace=marketplace,
@@ -126,6 +156,23 @@ class PackageStore:
             )
         except SignatureError as exc:
             raise LifecycleError(str(exc)) from exc
+
+    def _local_candidate(self, package: VerifiedPackage) -> bool:
+        """Only the preview management UI may stage an independent candidate."""
+        if (self.local_publishers is None or not package.signer_id
+                or package.signer_id in self.trust.publishers):
+            return False
+        try:
+            self.trust.check_local_candidate(package)
+        except SignatureError as exc:
+            raise LifecycleError(str(exc)) from exc
+        return True
+
+    def local_statuses(self, snapshot: dict) -> dict[str, str]:
+        return {
+            pid: self.local_publishers.status(pid, record) if self.local_publishers else "disabled"
+            for pid, record in snapshot["plugins"].items() if "localPublisher" in record
+        }
 
     def _check_path(self, path: Path) -> None:
         try:
@@ -151,6 +198,7 @@ class PackageStore:
         with security_lock(self.lock):
             for path in (self.packages, self.registry, self.journal):
                 self._check_path(path)
+            self._drain_receipts()
             self._recover()
             yield self._state()
 
@@ -183,6 +231,8 @@ class PackageStore:
                 "plugins",
                 "appearance",
                 "marketplaceTrial",
+                "localTrial",
+                "setTrial",
                 "marketplacePackages",
                 "marketplaceMigrations",
             }
@@ -276,6 +326,27 @@ class PackageStore:
                 self._validate_record(trial["previous"], record["generation"] - 1)
                 if "marketplace" not in trial["previous"]:
                     raise LifecycleError("marketplace rollback has no approval")
+        local = state.get("localTrial")
+        if local is not None:
+            if (trial is not None or not isinstance(local, dict)
+                    or set(local) != {"pluginId", "previous", "appearance"}):
+                raise LifecycleError("invalid local observation")
+            pid = identifier(local["pluginId"], "localTrial.pluginId")
+            current = state["plugins"].get(pid, {})
+            prior = local["previous"]
+            if (not current.get("enabled") or "localPublisher" not in current
+                    or not isinstance(prior, dict) or not prior.get("enabled")
+                    or "localPublisher" not in prior
+                    or not isinstance(local["appearance"], list)
+                    or not all(kind in APPEARANCE_KINDS for kind in local["appearance"])):
+                raise LifecycleError("invalid local observation owner")
+            self._validate_record(prior, current["generation"] - 1)
+            if prior["localPublisher"]["publisherId"] != current["localPublisher"]["publisherId"]:
+                raise LifecycleError("local observation owner changed")
+        if "setTrial" in state:
+            from .package_sets import validate_trial
+
+            validate_trial(self, state)
         if state["revision"] != state["generation"]:
             raise LifecycleError("registry revision and generation allocator diverged")
         return state
@@ -293,7 +364,7 @@ class PackageStore:
         if (
             not isinstance(record, dict)
             or not fields <= record.keys()
-            or record.keys() - fields - {"marketplace", "development"}
+            or record.keys() - fields - {"marketplace", "development", "localPublisher"}
             or ("development" in record and (
                 record["development"] is not True or record["trust"] != "restricted" or "marketplace" in record
             ))
@@ -310,18 +381,22 @@ class PackageStore:
         ):
             raise LifecycleError("invalid unified activation record")
         version(record["version"], "registry.version")
+        if "localPublisher" in record:
+            try:
+                validate_local_record(record)
+            except SignatureError as exc:
+                raise LifecycleError(str(exc)) from exc
         if "marketplace" in record:
             grant = record["marketplace"]
             if (
                 record["trust"] != "restricted"
                 or not isinstance(grant, dict)
-                or set(grant)
-                != {"marketplaceId", "publisherId", "publisherKeyId", "permissions"}
+                or not {"marketplaceId", "publisherId", "publisherKeyId", "permissions"} <= set(grant)
                 or any(
                     not isinstance(grant[key], str) or not 0 < len(grant[key]) <= 128
                     for key in ("marketplaceId", "publisherId", "publisherKeyId")
                 )
-                or grant["permissions"] not in ([], [CHART_PERMISSION])
+                or not market_access.valid_owner(grant)
             ):
                 raise LifecycleError("invalid marketplace approval")
 
@@ -381,14 +456,20 @@ class PackageStore:
                 failed[plugin_id] = exc
                 continue
             manifest = package.manifest
+            # A local activation must not silently satisfy an existing
+            # dependency of another publisher or channel. Cross-package
+            # series use optional, explicitly reviewed service pins instead.
+            if any("localPublisher" in state["plugins"].get(dep, {})
+                   for dep, _ in manifest.dependencies):
+                failed[plugin_id] = LifecycleError("LOCAL_DEPENDENCY_NOT_ALLOWED")
+                continue
             if (
                 manifest.id != plugin_id
                 or manifest.version != record["version"]
                 or manifest.trust != record["trust"]
                 or (
                     "marketplace" in record
-                    and list(manifest.permissions)
-                    != record["marketplace"]["permissions"]
+                    and not market_access.bound(manifest, record["marketplace"])
                 )
             ):
                 failed[plugin_id] = LifecycleError(
@@ -469,6 +550,12 @@ class PackageStore:
             if after.get("marketplaceTrial") is None:
                 # Ending the trial commits either side of it.
                 live = live | rollback
+        if before.get("setTrial") is not None:
+            from .package_sets import restore_records
+
+            previous = copy.deepcopy(before)
+            restore_records(previous)
+            live = live | self._problems(previous, cache)
         checks = [(after, live)]
         if after.get("marketplaceTrial") is not None:
             checks.append((_rolled_back(after), rollback))
@@ -476,6 +563,72 @@ class PackageStore:
             for problem, error in self._problems(state, cache).items():
                 if problem not in known:
                     raise error
+
+    def _drain_receipts(self) -> None:
+        authority = self.local_publishers
+        if authority is None or time.monotonic() < self._retry_after:
+            return
+        try:
+            self._check_path(self._cleanup)
+            if not self._cleanup.exists():
+                return
+            authority.load_pending(self._read(self._cleanup))
+            before = len(authority.pending)
+            for receipt_id in list(authority.pending)[:32]:
+                authority.forget(receipt_id)
+            if not authority.pending:
+                self._cleanup.unlink()
+            elif len(authority.pending) != before:
+                atomic_write_json(self._cleanup, authority.pending)
+            else:
+                self._retry_after = time.monotonic() + 30
+        except (OSError, ValueError, PlatformSecurityError):
+            # A damaged preview cannot stop official packages from starting.
+            authority.cleanup_unavailable = True
+            self._retry_after = time.monotonic() + 30
+            logger.warning("Local publisher receipt cleanup is unavailable")
+
+    def _retire_superseded(self, old: dict, current: dict) -> None:
+        if self.local_publishers is None:
+            return
+        authority = self.local_publishers
+        self.read_decisions.prune(current)
+
+        def records(state):
+            yield from state["plugins"].items()
+            yield from suspended(state)
+
+        retained = {(pid, record["localPublisher"]["receiptId"])
+                    for pid, record in records(current)
+                    if "localPublisher" in record and not record["localPublisher"]["revoked"]}
+        for pid, record in records(old):
+            grant = record.get("localPublisher")
+            if grant and not grant["revoked"] and (pid, grant["receiptId"]) not in retained:
+                authority.retire(pid, record)
+                authority.forget(grant["receiptId"])
+                if grant["receiptId"] in authority.pending:
+                    # Persist before the transaction journal is removed. A
+                    # locked vault cannot delay revocation or resurrect a grant.
+                    self._check_path(self._cleanup)
+                    if authority.cleanup_unavailable:
+                        raise LifecycleError("LOCAL_APPROVAL_UNAVAILABLE")
+                    atomic_write_json(self._cleanup, authority.pending)
+                    self._retry_after = time.monotonic() + 30
+
+    def _recovery_plan(self, state: dict) -> dict:
+        # Time and vault availability can change between the registry commit
+        # and a restart. Check the recoverable plan with unavailable local
+        # activations excluded. Never edit the recorded state or grant access.
+        unavailable = {pid for pid, status in self.local_statuses(state).items() if status != "active"}
+        if not unavailable:
+            return state
+        plan = copy.deepcopy(state)
+        for pid in unavailable:
+            plan["plugins"][pid]["enabled"] = False
+        for kind, selected in plan.get("appearance", {}).items():
+            if selected in unavailable:
+                plan["appearance"][kind] = None
+        return plan
 
     def _recover(self) -> None:
         if not self.journal.exists():
@@ -493,15 +646,27 @@ class PackageStore:
             self._validate(intent["before"]),
             self._validate(intent["after"]),
         )
-        if after["revision"] != before["revision"] + 1:
+        step = 1
+        if after.get("setTrial"):
+            from .package_sets import verify_transition
+
+            step = verify_transition(before, after)
+        if after["revision"] != before["revision"] + step:
             raise LifecycleError("invalid lifecycle transaction revision")
         current = self._state()
         if current == after:
-            self._preflight(after, before)
+            # A set interrupted during observation is always rolled back by
+            # recover_local before startup. Missing target bytes must not
+            # prevent us restoring a verified, still usable previous selection.
+            if "setTrial" not in after:
+                self._preflight(self._recovery_plan(after), self._recovery_plan(before))
+            self._retire_superseded(before, after)
         elif current != before:
             raise LifecycleError(
                 "recovery journal does not match current registry; manual recovery required"
             )
+        else:
+            self._retire_superseded(after, before)
         # Atomic registry replacement is the commit point. Before it, abort;
         # after it, preserve the committed desired state. Never replay imports.
         self.journal.unlink()
@@ -520,11 +685,14 @@ class PackageStore:
             {"schema": TRANSACTION_SCHEMA, "before": before, "after": after},
         )
         atomic_write_json(self.registry, after)
+        self._retire_superseded(before, after)
         self.journal.unlink()
         _fsync_directory(self.root)
 
     @staticmethod
-    def _next(state: dict, expected_revision: int) -> dict:
+    def _next(state: dict, expected_revision: int, *, settling=False) -> dict:
+        if (state.get("localTrial") or state.get("setTrial")) and not settling:
+            raise RevisionConflict("a local activation is under observation")
         if (
             not _safe_integer(expected_revision)
             or expected_revision != state["revision"]
@@ -551,6 +719,7 @@ class PackageStore:
     def stage_restoring(
         self, source: Path | str, *, marketplace_digest: str | None = None,
         marketplace_publisher: dict[str, str] | None = None,
+        for_review: bool = False,
     ) -> tuple[VerifiedPackage, bool]:
         """stage(), and whether it wrote back the copy of an installed package.
 
@@ -564,10 +733,14 @@ class PackageStore:
         # with the signer in the bundle before recording any reservation.
         if (marketplace_publisher is None) != (marketplace_digest is None):
             raise LifecycleError("a marketplace reservation needs its signed release and publisher")
-        self._admit(verified, marketplace=marketplace_publisher)
+        local = for_review and marketplace_publisher is None and self._local_candidate(verified)
+        if not local:
+            self._admit(verified, marketplace=marketplace_publisher)
         if verified.manifest.host_api_version not in ACTIVATED_API_VERSIONS:
             return verified, False
         with self._locked() as before:
+            if local:
+                check_owner(verified, before)
             self.packages.mkdir(exist_ok=True)
             destination = self._archive(verified.sha256)
             staged = None
@@ -690,24 +863,68 @@ class PackageStore:
         with self._locked() as state:
             return self._review(self._package(digest), state)
 
-    def review_package(self, package: VerifiedPackage) -> dict:
+    def archive_action(self, body, *, pending=None):
+        with self._locked() as state:
+            if not body:
+                return self.archives.preview(self, state, pending)
+            if (set(body) == {"history", "revision"} and isinstance(body["history"], str)
+                    and _safe_integer(body["revision"])):
+                return self.archives.history(self, state, body["history"], body["revision"])
+            if set(body) == {"release"} and isinstance(body["release"], str):
+                self.archives.release(body["release"])
+                return {}
+            if (set(body) == {"token", "digest"} and isinstance(body["token"], str)
+                    and _sha256(body["digest"])):
+                return self.archives.remove(self, state, body["token"], body["digest"], pending)
+            if (set(body) == {"token", "digests"} and isinstance(body["token"], str)
+                    and isinstance(body["digests"], list) and 1 <= len(body["digests"]) <= 256
+                    and all(_sha256(value) for value in body["digests"])):
+                return self.archives.remove_selection(self, state, body["token"], body["digests"], pending)
+            raise LifecycleError("Invalid archive request")
+
+    def review_package(self, package: VerifiedPackage, *, reserve=False) -> dict:
         """The review of verified package bytes, kept in the store or not."""
         with self._locked() as state:
-            return self._review(package, state)
+            review = self._review(package, state)
+            if reserve and package.manifest.host_api_version in ACTIVATED_API_VERSIONS:
+                review["lease"] = self.archives.reserve(package.sha256)
+            return review
 
     def _review(self, package: VerifiedPackage, state: dict) -> dict:
         capabilities = grants.review(package.manifest)
         review = package.review()
+        if package.manifest.requires or package.manifest.optional:
+            review["compatibility"] = package.manifest.compatibility()
         try:
+            if error := package.manifest.missing_capabilities():
+                raise LifecycleError(error)
             if package.sha256 in state.get("marketplacePackages", []):
                 raise LifecycleError("marketplace-owned plugins require marketplace approval")
-            self._admit(package)
-        except LifecycleError as exc:
+            if self._local_candidate(package):
+                local = self.local_publishers.review(package, state)
+                review["localReview"] = local
+                if local["requiresFingerprint"]:
+                    # Never offer a copy button or prefill with a value learned
+                    # from the archive. The installer supplies the independent ID.
+                    review.pop("publisherKeyId", None)
+                if local["scopeChanged"]:
+                    prior = state["plugins"][package.manifest.id]
+                    previous = self._verified(prior["packageSha256"], {})
+                    if not isinstance(previous, Exception):
+                        local["previousManifest"] = previous.manifest.to_wire()
+            else:
+                self._admit(package)
+                if "localPublisher" in state["plugins"].get(package.manifest.id, {}):
+                    raise LifecycleError("LOCAL_OWNER_CONFLICT")
+                review["publisherVerified"] = package.signer_id is not None
+                if package.signer_id is None:
+                    review["development"] = True
+            if package.manifest.host_api_version in ACTIVATED_API_VERSIONS:
+                from .preflight import validate_data
+
+                validate_data(self._archive(package.sha256), package)
+        except (ValueError, zipfile.BadZipFile, OSError) as exc:
             review["activationBlocked"] = str(exc)
-        else:
-            review["publisherVerified"] = package.signer_id is not None
-            if package.signer_id is None:
-                review["development"] = True
         return {
             **review,
             **({"capabilities": capabilities} if capabilities is not None else {}),
@@ -717,6 +934,16 @@ class PackageStore:
     def snapshot(self) -> dict:
         with self._locked() as state:
             return {**copy.deepcopy(state), "executorsAttached": False}
+
+    @contextmanager
+    def locked_snapshot(self):
+        """Fence a local exercise transaction against concurrent disable or revocation.
+
+        The lifecycle owner holds its runtime lock first. Callers may only take
+        the isolated exercise ledger lock next, never reenter this store.
+        """
+        with self._locked() as state:
+            yield copy.deepcopy(state)
 
     def execution_plan(
         self,
@@ -746,13 +973,17 @@ class PackageStore:
                 {plugin_id: str(error) for plugin_id, error in failed.items()},
             )
 
-    def materialize(self, digest: str) -> tuple[Path, dict[str, str]]:
+    def materialize(self, digest: str, *, expected_local=None) -> tuple[Path, dict[str, str]]:
         """Create a private, complete execution tree from verified bytes, never extractall."""
         with self._locked() as state:
             verified = self._package(digest)
             record = state["plugins"].get(verified.manifest.id)
             if record is None or record["packageSha256"] != digest:
                 record = {}
+            if expected_local is not None and record.get("localPublisher") != expected_local:
+                raise RevisionConflict("LOCAL_REVIEW_CHANGED")
+            if "localPublisher" in record and not record["enabled"]:
+                raise LifecycleError("LOCAL_APPROVAL_INACTIVE")
             self._admit(verified, record=record)
             runs = self.root / "runs"
             self._check_path(runs)
@@ -799,10 +1030,14 @@ class PackageStore:
                 raise
 
     def private_directory(
-        self, plugin_id: str, *, migration_generation: int | None = None
+        self, plugin_id: str, *, migration_generation: int | None = None, isolation_id: str | None = None
     ) -> Path:
         identifier(plugin_id, "pluginId")
         path = self.root / "private" / plugin_id
+        if isolation_id is not None:
+            if migration_generation is not None or not re.fullmatch("[0-9a-f]{32}", isolation_id):
+                raise LifecycleError("invalid local storage identity")
+            path = self.root / "local-private" / isolation_id
         if migration_generation is not None:
             if not _safe_integer(migration_generation, minimum=1):
                 raise LifecycleError("invalid private storage generation")
@@ -914,38 +1149,83 @@ class PackageStore:
         ]
 
     def activate(
-        self, digest: str, *, expected_revision: int, acknowledgement: str
+        self, digest: str, *, expected_revision: int, acknowledgement: str,
+        local_decision: str | None = None, fingerprint: str | None = None,
+        observe_local: bool = False, preflight_data: bool = False,
     ) -> dict:
         with self._locked() as before:
             after = self._next(before, expected_revision)
-            package = self._package(digest)
-            manifest = package.manifest
-            if acknowledgement != grants.acknowledgement(manifest, digest):
-                raise LifecycleError(
-                    "explicit approval must match reviewed package bytes, trust and capabilities"
-                )
-            if (
-                digest in before.get("marketplacePackages", [])
-                or "marketplace" in before["plugins"].get(manifest.id, {})
-                or manifest.id in before.get("marketplaceMigrations", {})
-            ):
-                raise LifecycleError(
-                    "marketplace-owned plugins require marketplace approval"
-                )
-            self._admit(package)
-            prior = before["plugins"].get(manifest.id)
-            if package.signer_id is None and prior and not prior.get("development"):
-                raise LifecycleError("development packages cannot replace installed plugins")
-            self._set_active(after, manifest, digest)
-            if package.signer_id is None:
-                after["plugins"][manifest.id]["development"] = True
-            self._commit(before, after, target=manifest.id)
+            manifest = self._activate_into(
+                before, after, digest, acknowledgement=acknowledgement,
+                local_decision=local_decision, fingerprint=fingerprint,
+                preflight_data=preflight_data, observe_local=observe_local,
+            )
+            try:
+                self._commit(before, after, target=manifest.id)
+            except BaseException:
+                # The journal chooses which side survives if a write was interrupted.
+                if local_decision is not None and not self.journal.exists() and self._state() == before:
+                    self._retire_superseded(after, before)
+                raise
             return copy.deepcopy(after)
+
+    def _activate_into(self, before, after, digest, *, acknowledgement, local_decision,
+                       fingerprint, preflight_data=True, observe_local=False):
+        """Mutate a private candidate state only. The caller owns commit and receipt cleanup."""
+        package = self._package(digest)
+        manifest = package.manifest
+        if acknowledgement != grants.acknowledgement(manifest, digest):
+            raise LifecycleError(
+                "explicit approval must match reviewed package bytes, trust and capabilities"
+            )
+        if (
+            digest in before.get("marketplacePackages", [])
+            or "marketplace" in before["plugins"].get(manifest.id, {})
+            or manifest.id in before.get("marketplaceMigrations", {})
+        ):
+            raise LifecycleError(
+                "marketplace-owned plugins require marketplace approval"
+            )
+        prior = before["plugins"].get(manifest.id)
+        if local_decision is not None:
+            if not self._local_candidate(package):
+                raise LifecycleError("LOCAL_PREVIEW_DISABLED")
+        else:
+            self._admit(package)
+            if fingerprint is not None or (prior and "localPublisher" in prior):
+                raise LifecycleError("LOCAL_OWNER_CONFLICT")
+        if package.signer_id is None and prior and not prior.get("development"):
+            raise LifecycleError("development packages cannot replace installed plugins")
+        if preflight_data or local_decision is not None:
+            from .preflight import validate_data
+
+            validate_data(self._archive(digest), package)
+        if (observe_local and local_decision is not None and prior and prior["enabled"]
+                and prior["packageSha256"] != digest
+                and self.local_publishers.status(manifest.id, prior) == "active"):
+            after["localTrial"] = {
+                "pluginId": manifest.id, "previous": prior,
+                "appearance": [k for k, pid in before.get("appearance", {}).items() if pid == manifest.id],
+            }
+        self._set_active(after, manifest, digest)
+        if package.signer_id is None:
+            after["plugins"][manifest.id]["development"] = True
+        if local_decision is not None:
+            try:
+                self.local_publishers.issue(
+                    package, before, after["plugins"][manifest.id],
+                    decision=local_decision, fingerprint=fingerprint,
+                )
+            except SignatureError as exc:
+                raise LifecycleError(str(exc)) from exc
+        return manifest
 
     @staticmethod
     def _set_active(
         after: dict, manifest: Manifest, digest: str, *, marketplace=None
     ) -> None:
+        if error := manifest.missing_capabilities():
+            raise LifecycleError(error)
         if manifest.host_api_version not in ACTIVATED_API_VERSIONS:
             raise LifecycleError(
                 f"this version cannot run hostApiVersion {manifest.host_api_version} "
@@ -978,6 +1258,37 @@ class PackageStore:
                     )
                 after["appearance"][kind] = None
 
+    def finish_local(self, pid, generation, *, healthy):
+        with self._locked() as before:
+            trial = before.get("localTrial")
+            if (not trial or trial["pluginId"] != pid
+                    or before["plugins"][pid]["generation"] != generation):
+                raise RevisionConflict("local observation changed")
+            after = self._next(before, before["revision"], settling=True)
+            previous = after.pop("localTrial")["previous"]
+            if not healthy:
+                # Resume the exact suspended approval, never extend or regrant it.
+                # All execution instances are fresh after reconcile.
+                after["plugins"][pid] = previous
+                try:
+                    self._admit(self._package(previous["packageSha256"]), record=previous)
+                except (OSError, ValueError):
+                    previous["enabled"] = False
+                for kind in trial["appearance"]:
+                    after["appearance"][kind] = pid if previous["enabled"] else None
+            self._commit(before, after)
+            return after
+
+    def recover_local(self):
+        state = self.snapshot()
+        if state.get("setTrial"):
+            from .package_sets import finish
+
+            finish(self, state["revision"], healthy=False)
+        if trial := state.get("localTrial"):
+            pid = trial["pluginId"]
+            self.finish_local(pid, state["plugins"][pid]["generation"], healthy=False)
+
     def begin_marketplace(
         self,
         digest: str,
@@ -1000,6 +1311,8 @@ class PackageStore:
             previous = before["plugins"].get(manifest.id)
             if previous_generation != (previous and previous["generation"]):
                 raise RevisionConflict("marketplace activation changed since review")
+            if not market_access.valid_owner(grant) or not market_access.bound(manifest, grant):
+                raise LifecycleError("marketplace scopes changed since review")
             if previous is not None and any(
                 previous.get("marketplace", {}).get(key) != grant[key]
                 for key in MARKETPLACE_OWNER_FIELDS
@@ -1170,14 +1483,36 @@ class PackageStore:
     def uninstall(self, plugin_id: str, *, expected_revision: int) -> dict:
         return self._remove(plugin_id, expected_revision, uninstall=True)
 
+    def revoke_local(self, plugin_id: str, *, expected_revision: int) -> dict:
+        return self._remove(plugin_id, expected_revision, uninstall=False, revoke=True)
+
     def _remove(
-        self, plugin_id: str, expected_revision: int, *, uninstall: bool
+        self, plugin_id: str, expected_revision: int, *, uninstall: bool, revoke: bool = False
     ) -> dict:
         identifier(plugin_id, "pluginId")
         with self._locked() as before:
-            after = self._next(before, expected_revision)
+            local = (before.get("localTrial") or {}).get("pluginId") == plugin_id
+            member = plugin_id in before.get("setTrial", {}).get("previous", {})
+            after = self._next(before, expected_revision, settling=local or member)
+            if local:
+                del after["localTrial"]
+            if member:
+                from .package_sets import restore_records
+
+                restore_records(after)
+                if plugin_id not in after["plugins"]:
+                    self._commit(before, after)
+                    return copy.deepcopy(after)
             if plugin_id not in after["plugins"]:
                 raise LifecycleError("plugin is not installed")
+            if uninstall and "localPublisher" in after["plugins"][plugin_id] and self.local_publishers is None:
+                # The matching profile owns the off-disk approval and must retire it.
+                raise LifecycleError("LOCAL_PREVIEW_DISABLED")
+            if revoke:
+                grant = after["plugins"][plugin_id].get("localPublisher")
+                if grant is None or self.local_publishers is None:
+                    raise LifecycleError("LOCAL_APPROVAL_INVALID")
+                grant["revoked"] = True
             if (after.get("marketplaceTrial") or {}).get("pluginId") == plugin_id:
                 if plugin_id in after.get("marketplaceMigrations", {}):
                     raise RevisionConflict("marketplace migration is under observation")
@@ -1232,7 +1567,7 @@ def _plan_failures(
 
     def visit(plugin_id: str) -> None:
         stack.append(plugin_id)
-        for dep_id, _ in live[plugin_id].dependencies:
+        for dep_id in activation_edges(live[plugin_id], live):
             if dep_id in stack:
                 for member in stack[stack.index(dep_id) :]:
                     more.setdefault(
@@ -1290,7 +1625,7 @@ def _dependency_order(live: dict[str, Manifest]) -> list[Manifest]:
     def visit(plugin_id: str) -> None:
         if plugin_id not in seen:
             seen.add(plugin_id)
-            for dep_id, _ in live[plugin_id].dependencies:
+            for dep_id in activation_edges(live[plugin_id], live):
                 visit(dep_id)
             order.append(live[plugin_id])
 

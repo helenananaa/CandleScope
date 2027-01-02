@@ -1,0 +1,49 @@
+def valid_wire(name: str, value: Any) -> bool:
+    """Check decoded structures. Scope, package identity and permissions require host review."""
+    if name == "object":
+        return isinstance(value, dict)
+    if name == "string":
+        return isinstance(value, str)
+    if name == "number":
+        return type(value) in (int, float) and abs(value) <= 2**53 - 1 and math.isfinite(value)
+    if name == "boolean":
+        return type(value) is bool
+    if name in ENUMS:
+        return type(value) is type(ENUMS[name][0]) and value in ENUMS[name]
+    if name in RECORDS:
+        fields = RECORDS[name]
+        if not isinstance(value, dict) or value.keys() - fields.keys():
+            return False
+        if name == "Manifest" and value.get("hostApiVersion") == 1 and any(k in value for k in API2_ONLY):
+            return False
+        return all((k not in value and v.startswith("?")) or
+                   (k in value and valid_wire(v.lstrip("?"), value[k])) for k, v in fields.items())
+    kind = TYPES.get(name, {})
+    if "pattern" in kind:
+        return isinstance(value, str) and re.fullmatch(kind["pattern"], value) is not None
+    if "range" in kind:
+        lo, hi = kind["range"]
+        return type(value) is int and lo <= value <= hi
+    if "list" in kind:
+        item, lo, hi = kind["list"]
+        return isinstance(value, list) and lo <= len(value) <= hi and all(valid_wire(item, x) for x in value)
+    if "map" in kind:
+        key, val, hi = kind["map"]
+        return isinstance(value, dict) and len(value) <= hi and all(
+            valid_wire(key, k) and valid_wire(val, v) for k, v in value.items()
+        )
+    return any(valid_wire(k, value) for k in kind.get("either", ()))
+
+
+def negotiate(required, optional, available=CAPABILITIES):
+    if not valid_wire("Capabilities", required) or not valid_wire("Capabilities", optional) or required.keys() & optional.keys():
+        raise ValueError("invalid or overlapping capability requirements")
+    enabled, missing, omitted = {}, {}, {}
+    for k, v in sorted({**required, **optional}.items()):
+        if v in available.get(k, ()):
+            enabled[k] = v
+        elif k in required:
+            missing[k] = v
+        else:
+            omitted[k] = v
+    return {"enabled": enabled, "missing": missing, "unavailable": omitted}

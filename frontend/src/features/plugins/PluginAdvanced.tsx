@@ -8,7 +8,8 @@ export default function PluginAdvanced({ runtime }: { runtime: PluginPlatformRun
   return <div className="pc-advanced">
     <section className="plugin-settings-card">
       <h3>{t("plugin.marketplace")}</h3>
-      <p>{t("plugin.market.policyHint")}</p>
+      <p>{t(runtime.view.marketplaceCatalog?.marketplaces.some(m => !m.offlineOnly)
+        ? "unified.update.notice" : "plugin.market.policyHint")}</p>
       {runtime.view.marketplaceCatalog?.marketplaces.length ? runtime.view.marketplaceCatalog.marketplaces.map((source) => <article key={source.marketplaceId}>
         <strong>{source.marketplaceId}</strong><p>{source.indexUrl}</p><p>{source.keyId}</p>
         <p>{source.cache.status === "valid" ? t("plugin.market.cacheVerified", { sequence: source.cache.sequence, expires: source.cache.expiresAt }) : t("plugin.market.cacheUnavailable", { reason: source.cache.reason ?? t("plugin.market.noVerifiedIndex") })}</p>

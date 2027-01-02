@@ -1,0 +1,95 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.economic-calendar",
+  "name": "Economic calendar · sample",
+  "version": "1.0.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "calendar",
+      "kind": "data",
+      "path": "events.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "releases",
+      "kind": "event-source/1",
+      "entryId": "calendar",
+      "configuration": {
+        "title": "January economic releases",
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "global"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "global"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "global"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "global"
+          }
+        ]
+      }
+    },
+    {
+      "id": "schedule",
+      "kind": "panel/1",
+      "entryId": "calendar",
+      "configuration": {
+        "title": "Economic calendar",
+        "view": "events",
+        "source": "releases"
+      }
+    },
+    {
+      "id": "flags",
+      "kind": "chart-layer/1",
+      "entryId": "calendar",
+      "configuration": {
+        "title": "Release flags",
+        "source": "releases",
+        "shape": "square",
+        "position": "aboveBar",
+        "color": "#F0B45A",
+        "text": "title"
+      }
+    },
+    {
+      "id": "show-schedule",
+      "kind": "menu-item/1",
+      "entryId": "calendar",
+      "configuration": {
+        "slot": "chart.extensions",
+        "title": "Economic calendar",
+        "target": "schedule"
+      }
+    },
+    {
+      "id": "show-flags",
+      "kind": "menu-item/1",
+      "entryId": "calendar",
+      "configuration": {
+        "slot": "chart.extensions",
+        "title": "Release flags",
+        "target": "flags"
+      }
+    }
+  ]
+}

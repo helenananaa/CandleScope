@@ -1,0 +1,106 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.funding-rates",
+  "name": "Funding data · sample",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "path": "source.py",
+      "runtime": "python-module"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "settlements",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Synthetic 8h settlements",
+        "timing": "published",
+        "fields": [
+          {
+            "id": "rate",
+            "unit": "%"
+          },
+          {
+            "id": "contracts",
+            "unit": "lots"
+          }
+        ],
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "BTC"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ETH"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "SOLUSDT",
+            "asset": "SOL"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ADAUSDT",
+            "asset": "ADA"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "DOTUSDT",
+            "asset": "DOT"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BNBUSDT",
+            "asset": "BNB"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "XRPUSDT",
+            "asset": "XRP"
+          }
+        ],
+        "cacheTtlSeconds": 60
+      }
+    },
+    {
+      "id": "public-rate",
+      "kind": "series-export/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "8h funding rates",
+        "source": "settlements",
+        "field": "rate",
+        "assets": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "ADA",
+          "DOT",
+          "BNB"
+        ],
+        "consumers": [
+          "example.funding-board"
+        ],
+        "license": "redistributable",
+        "mode": "live"
+      }
+    }
+  ]
+}

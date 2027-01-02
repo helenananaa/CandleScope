@@ -1,3 +1,5 @@
+import { enums as publicEnums, isPackageOverview, validWire } from "./publicProtocol.js";
+import { readImpact } from "./changeImpact.js";
 import type {
   JsonValue,
   PluginCatalog,
@@ -1614,7 +1616,9 @@ export function parsePluginCatalog(value: unknown): PluginCatalog {
   exact(data, ["schemaVersion", "platform", "plugins", "compatibility"], ["runtimeRegistry", "trustUx"], "catalog");
   if (data.schemaVersion !== "candlescope.plugin-catalog/2") fail("catalog.schemaVersion");
   const platform = record(data.platform, "catalog.platform");
-  exact(platform, ["enabled", "started", "status", "registryRevision"], ["notices"], "catalog.platform");
+  exact(platform, ["enabled", "started", "status", "registryRevision"], ["notices", "startupIssue"], "catalog.platform");
+  if ("startupIssue" in platform && (platform.enabled !== false || platform.started !== false || platform.status !== "disabled"))
+    fail("catalog.platform.startupIssue");
   const contributionIds = new Set<string>();
   const plugins = array(data.plugins, "catalog.plugins", 256).map((item, index) => catalogPlugin(item, `catalog.plugins[${index}]`, contributionIds));
   if (new Set(plugins.map((item) => item.id)).size !== plugins.length) fail("catalog.plugins");
@@ -1625,6 +1629,8 @@ export function parsePluginCatalog(value: unknown): PluginCatalog {
       started: boolean(platform.started, "catalog.platform.started"),
       status: oneOf(platform.status, new Set(["disabled", "ok", "degraded"] as const), "catalog.platform.status"),
       registryRevision: integer(platform.registryRevision, "catalog.platform.registryRevision"),
+      ...("startupIssue" in platform ? { startupIssue: oneOf(platform.startupIssue,
+        new Set(["marketplace-source", "startup"] as const), "catalog.platform.startupIssue") } : {}),
       ...(platform.notices === undefined ? {} : { notices: platformNotices(platform.notices, "catalog.platform.notices") }),
     },
     plugins,
@@ -2232,25 +2238,62 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
         "rolloutStage",
       ]
       : ["hostVersion", "verified"],
-    [],
+    compatibilityV2 ? ["overview"] : [],
     `${path}.compatibility`,
   );
+  const overview = compatibility.overview;
+  if (overview !== undefined && (!isPackageOverview(overview)
+      || overview.pluginId !== pluginId || overview.packageSha256 !== bundleSha256 || overview.version !== data.version
+      || !overview.name.trim() || overview.name.length > 256
+      || overview.features.some(f => f.title !== undefined && f.title.length > 160)
+      || new Set(overview.features.map(f => f.id)).size !== overview.features.length
+      || overview.services.some(s => s.version.length > 64 || (s.beforeVersion?.length ?? 0) > 64)
+      || Object.values(overview.dependencies).some(v => v.length > 64))) fail(`${path}.compatibility.overview`);
   const migration = record(data.migration, `${path}.migration`);
   exact(migration, ["required", "supported", "policy"], [], `${path}.migration`);
   const observation = record(data.observation, `${path}.observation`);
   exact(observation, ["status", "observedAt", "detail"], [], `${path}.observation`);
   const approval = data.unifiedApproval === undefined ? null : record(data.unifiedApproval, `${path}.unifiedApproval`);
   const unifiedApproval = approval === null ? undefined : (() => {
-    exact(approval, ["packageSha256", "permissions", "previousGeneration"], ["legacy"], `${path}.unifiedApproval`);
+    exact(approval, ["packageSha256", "permissions", "previousGeneration"], ["legacy", "contributions", "scopes"], `${path}.unifiedApproval`);
     const packageSha256 = digest(approval.packageSha256, `${path}.unifiedApproval.packageSha256`);
     const permissions = exactAcknowledgements(approval.permissions, `${path}.unifiedApproval.permissions`);
-    if (packageSha256 !== bundleSha256 || permissions.some((permission) => permission !== "chart.compute/1")) {
+    const scoped = approval.scopes !== undefined;
+    const allowed = ["indicator.input/1", "network.connect/1", "network.wss/1", "secrets.use/1"];
+    if (packageSha256 !== bundleSha256 || (scoped
+      ? (!permissions.length || !approval.contributions || approval.legacy || permissions.some(k => !allowed.includes(k)))
+      : permissions.some((permission) => permission !== "chart.compute/1"))) {
       fail(`${path}.unifiedApproval`);
     }
     const required = permissionDiff.permissions.filter((permission) => permission.kind === "required");
     if (required.map((permission) => permission.permissionId).join("\0") !== permissions.join("\0")) {
       fail(`${path}.unifiedApproval.permissions`);
     }
+    const contributionPath = `${path}.unifiedApproval.contributions`;
+    const scopes: Record<string, Record<string, JsonValue>> = {};
+    if (scoped) {
+      const keys = record(approval.scopes, `${path}.unifiedApproval.scopes`);
+      exact(keys, permissions, [], `${path}.unifiedApproval.scopes`);
+      for (const item of required) {
+        const value = marketplaceScope(keys[item.permissionId], `${path}.unifiedApproval.scopes`);
+        if (!value || !Object.keys(value).length || JSON.stringify(item.requestedScope) !== JSON.stringify(value))
+          fail(`${path}.unifiedApproval.scopes`);
+        scopes[item.permissionId] = value;
+      }
+    }
+    const contributions = approval.contributions === undefined ? null
+      : array(approval.contributions, contributionPath, 16).map(raw => {
+        const c = record(raw, contributionPath);
+        exact(c, ["id", "entryId", "kind"], [], contributionPath);
+        const id = string(c.id, contributionPath, 128);
+        const entryId = string(c.entryId, contributionPath, 128);
+        const kind = string(c.kind, contributionPath, 64);
+        if (![id, entryId].every(v => /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(v))
+          || !validWire("MarketKind", kind)) fail(contributionPath);
+        return { id, entryId, kind };
+      });
+    if (contributions && (!contributions.length || (permissions.length && !scoped)
+      || new Set(contributions.map(c => c.id)).size !== contributions.length)) fail(contributionPath);
     const legacy = approval.legacy === undefined ? null : record(approval.legacy, `${path}.unifiedApproval.legacy`);
     if (legacy) {
       exact(legacy, ["legacyActivationId", "legacyBundleSha256", "legacyGrantSha256"], [], `${path}.unifiedApproval.legacy`);
@@ -2262,6 +2305,8 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
     return {
       packageSha256,
       permissions,
+      ...(scoped ? { scopes } : {}),
+      ...(contributions ? { contributions } : {}),
       ...(legacy ? {
         legacy: {
           legacyActivationId: string(legacy.legacyActivationId, `${path}.unifiedApproval.legacy.legacyActivationId`, 43),
@@ -2295,6 +2340,7 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
     fromVersion: data.fromVersion === null ? null : marketplaceVersion(data.fromVersion, `${path}.fromVersion`),
     permissionDiff,
     compatibility: {
+      ...(overview !== undefined && isPackageOverview(overview) ? { overview } : {}),
       hostVersion: string(compatibility.hostVersion, `${path}.compatibility.hostVersion`, 64),
       verified: compatibility.verified === true ? true : fail(`${path}.compatibility.verified`),
       ...(compatibilityV2 ? (() => {
@@ -2404,7 +2450,12 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
   const marketplaces = array(data.marketplaces, "marketplaceCatalog.marketplaces", 32).map((raw, index) => {
     const path = `marketplaceCatalog.marketplaces[${index}]`;
     const item = record(raw, path);
-    exact(item, ["marketplaceId", "indexUrl", "keyId", "enabled", "cache"], [], path);
+    exact(item, ["marketplaceId", "indexUrl", "keyId", "enabled", "cache"], ["offlineOnly", "historyRemaining"], path);
+    const transport = {
+      ...(item.offlineOnly === undefined ? {} : { offlineOnly: boolean(item.offlineOnly, `${path}.offlineOnly`) }),
+      ...(item.historyRemaining === undefined ? {}
+        : { historyRemaining: integer(item.historyRemaining, `${path}.historyRemaining`, 1) }),
+    };
     const marketplaceId = string(item.marketplaceId, `${path}.marketplaceId`, 128);
     if (!MARKETPLACE_LOCAL_ID.test(marketplaceId)) fail(`${path}.marketplaceId`);
     const cache = record(item.cache, `${path}.cache`);
@@ -2413,6 +2464,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       exact(cache, ["status", "sequence", "expiresAt"], [], `${path}.cache`);
       return {
         marketplaceId,
+        ...transport,
         indexUrl: httpsUrl(item.indexUrl, `${path}.indexUrl`),
         keyId: keyId(item.keyId, `${path}.keyId`),
         enabled: boolean(item.enabled, `${path}.enabled`),
@@ -2426,6 +2478,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
     exact(cache, ["status", "reason"], [], `${path}.cache`);
     return {
       marketplaceId,
+      ...transport,
       indexUrl: httpsUrl(item.indexUrl, `${path}.indexUrl`),
       keyId: keyId(item.keyId, `${path}.keyId`),
       enabled: boolean(item.enabled, `${path}.enabled`),
@@ -2446,11 +2499,13 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       multiRuntime
         ? ["pluginId", "publisher", "latest", "assurances", "releaseCount", "installedVersion", "installable"]
         : ["pluginId", "publisher", "latest", "releaseCount", "installedVersion", "installable"],
-      ["legacyRollback"],
+      ["legacyRollback", "marketplaceId", "blockedBy"],
       path,
     );
     const pluginId = string(item.pluginId, `${path}.pluginId`, 128);
     if (!PLUGIN_ID.test(pluginId)) fail(`${path}.pluginId`);
+    const source = item.marketplaceId === undefined ? null : marketplaces.find(m => m.marketplaceId === item.marketplaceId);
+    if (item.marketplaceId !== undefined && !source) fail(`${path}.marketplaceId`);
     const publisher = record(item.publisher, `${path}.publisher`);
     exact(
       publisher,
@@ -2532,6 +2587,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
     if (rollback) exact(rollback, ["version", "migrationGeneration", "registryRevision"], [], `${path}.legacyRollback`);
     return {
       pluginId,
+      ...(source ? { marketplaceId: source.marketplaceId } : {}),
       publisher: {
         publisherId,
         displayName: string(publisher.displayName, `${path}.publisher.displayName`, 128),
@@ -2544,6 +2600,9 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       releaseCount: integer(item.releaseCount, `${path}.releaseCount`, 1, 20_000),
       installedVersion: item.installedVersion === null ? null : marketplaceVersion(item.installedVersion, `${path}.installedVersion`),
       installable,
+      ...(item.blockedBy === undefined ? {} : {
+        blockedBy: installable ? fail(`${path}.blockedBy`) : oneOf(item.blockedBy, new Set(publicEnums.MarketBlock), `${path}.blockedBy`),
+      }),
       ...(rollback ? {
         legacyRollback: {
           version: marketplaceVersion(rollback.version, `${path}.legacyRollback.version`),
@@ -2592,7 +2651,31 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
     "cacheErrors",
     "candidates",
     "updates",
-  ], [], "marketplaceStatus");
+  ], ["accessId", "updatePolicies"], "marketplaceStatus");
+  const updatePolicies = data.updatePolicies === undefined ? []
+    : array(data.updatePolicies, "marketplaceStatus.updatePolicies", 2048).map((item, i) => {
+      const path = `marketplaceStatus.updatePolicies[${i}]`;
+      const row = record(item, path);
+      exact(row, ["pluginId", "installedVersion", "marketplaceId", "publisherId", "publisherKeyId", "reviewId",
+        "enabled", "available", "outcome", "checkedAt"], ["impact"], path);
+      const pluginId = string(row.pluginId, path, 128);
+      const publisherId = string(row.publisherId, path, 128);
+      const marketplaceId = string(row.marketplaceId, path, 128);
+      if (!PLUGIN_ID.test(pluginId) || !MARKETPLACE_LOCAL_ID.test(marketplaceId) || !MARKETPLACE_LOCAL_ID.test(publisherId)) fail(path);
+      return {
+        ...(row.impact === undefined ? {} : { impact: readImpact(row.impact) }),
+        pluginId, marketplaceId, publisherId, publisherKeyId: keyId(row.publisherKeyId, path),
+        reviewId: digest(row.reviewId, path), installedVersion: marketplaceVersion(row.installedVersion, path),
+        enabled: boolean(row.enabled, path), available: boolean(row.available, path),
+        outcome: oneOf(row.outcome, new Set(["idle", "updated", "current", "pending", "verifying", "review", "vault",
+          "offline", "failed", "rolled-back"] as const), path),
+        checkedAt: row.checkedAt === null ? null : utcTimestamp(row.checkedAt, path),
+      };
+    });
+  if (new Set(updatePolicies.map(p => p.pluginId)).size !== updatePolicies.length
+    || data.automaticUpdates !== updatePolicies.some(p => p.enabled)) fail("marketplaceStatus.automaticUpdates");
+  const accessId = data.accessId === undefined ? null : string(data.accessId, "marketplaceStatus.accessId", 32);
+  if (accessId !== null && !/^[a-f0-9]{32}$/.test(accessId)) fail("marketplaceStatus.accessId");
   const cacheErrorsRaw = record(data.cacheErrors, "marketplaceStatus.cacheErrors");
   if (Object.keys(cacheErrorsRaw).length > 32) fail("marketplaceStatus.cacheErrors");
   const cacheErrors = Object.fromEntries(Object.entries(cacheErrorsRaw).map(([marketplaceId, error]) => {
@@ -2692,7 +2775,9 @@ export function parsePluginMarketplaceStatus(value: unknown): PluginMarketplaceS
   return {
     schemaVersion,
     enabled: boolean(data.enabled, "marketplaceStatus.enabled"),
-    automaticUpdates: data.automaticUpdates === false ? false : fail("marketplaceStatus.automaticUpdates"),
+    ...(accessId ? { accessId } : {}),
+    automaticUpdates: boolean(data.automaticUpdates, "marketplaceStatus.automaticUpdates"),
+    ...(updatePolicies.length ? { updatePolicies } : {}),
     rootCount: integer(data.rootCount, "marketplaceStatus.rootCount", 0, 32),
     validCacheCount: integer(data.validCacheCount, "marketplaceStatus.validCacheCount", 0, 32),
     cacheErrors,

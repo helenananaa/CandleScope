@@ -15,6 +15,7 @@ from typing import Any
 from app.alerts.models import DELIVERABLE_ACTION_TYPES, VALID_ACTION_TYPES, VALID_TRIGGER_ON
 from app.alerts.validation import (
     alert_target_series_identity,
+    extension_fields,
     normalize_after_trigger,
     validate_alert_expression,
     validate_alert_target_series,
@@ -525,6 +526,12 @@ class AlertStore:
         if not isinstance(item.get("expression"), dict) or not item["expression"]:
             raise ValueError("Alert expression must be a non-empty object")
         validate_alert_expression(item["expression"], allow_pine_alert=allow_pine_alert)
+        if extension_fields(item["expression"]):
+            if item["triggerOn"] != "bar_close":
+                raise ValueError("Extension fields require bar_close")
+            if any(a.get("enabled", True) and a.get("type") not in DELIVERABLE_ACTION_TYPES
+                   for a in item.get("actions", [])):
+                raise ValueError("Extension fields require local alert delivery")
         validate_alert_target_series(target, item["expression"])
         normalize_after_trigger(item.get("afterTrigger"))
         max_triggers = item.get("maxTriggers")

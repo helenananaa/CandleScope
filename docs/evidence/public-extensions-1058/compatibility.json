@@ -1,0 +1,199 @@
+{
+  "schema": "candlescope.public-plugins.compatibility/1",
+  "dateUTC": "2027-01-01",
+  "applicationSource": "6d0ed8d1e0964855b497ac8c2bd9ada5a2c7d3c3",
+  "baseline": "1afd74afa",
+  "build": "Windows x64 1.2.0, Electron 43.3.0, Python 3.12.16",
+  "sourceFilesCompared": 84,
+  "sourceCheck": "Tracked changes in desktop, backend app, author scripts, SDK, examples and package inputs compared byte-for-byte with the isolated build snapshot.",
+  "windowsSigned": false,
+  "checksPassedIncludingCrossBuild": 73,
+  "crossBuildReport": "windows-x64.json",
+  "zip": {
+    "entries": 20135,
+    "integrity": "passed",
+    "restarts": 1,
+    "launches": [
+      {
+        "health": "passed",
+        "plugins": [
+          "candlescope.pine-compat",
+          "candlescope.python-indicator"
+        ],
+        "pages": [
+          "index.html",
+          "replay.html",
+          "strategy.html"
+        ]
+      },
+      {
+        "health": "passed",
+        "plugins": [
+          "candlescope.pine-compat",
+          "candlescope.python-indicator"
+        ],
+        "pages": [
+          "index.html",
+          "replay.html",
+          "strategy.html"
+        ]
+      }
+    ]
+  },
+  "nsis": {
+    "installed": false,
+    "executed": false,
+    "embeddedPayloadFiles": 18334,
+    "payloadIntegrity": "passed",
+    "wrapperNote": "7-Zip identifies an NSIS trailer after the embedded archive. Extracted the payload by offset and length and checked it separately.",
+    "matchedZip": [
+      "CandleScope.exe",
+      "resources/app.asar",
+      "resources/backend/app/official-plugin-trust.json"
+    ]
+  },
+  "offlineMarket": {
+    "isolatedTestCopy": true,
+    "extraKeyOnlyInTestCopy": true,
+    "releaseBuildUnchanged": true,
+    "cancelKeptVersionAndGrant": true,
+    "traffic": {
+      "cells": 6,
+      "reads": 8,
+      "remote": 0
+    },
+    "indexSequences": [
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "scenarios": [
+    {
+      "scenario": "local-publisher",
+      "result": "passed",
+      "checks": [
+        "independent author and empty profile",
+        "the normal desktop refuses this publisher",
+        "reject tampering in preview",
+        "desktop review rejects a wrong fingerprint",
+        "explicit approval starts a restricted sidecar",
+        "code-only update preserves access limits",
+        "a signed candidate that exits on startup restores the working version",
+        "release the unreferenced candidate only after the user confirms",
+        "review and roll back via the retained package",
+        "wider window requires reapproval",
+        "key rotation requires an independent fingerprint",
+        "restart with the OS receipt",
+        "revoke and restart without execution",
+        "independent recovery and removal",
+        "no test approval remains in the system credential store"
+      ]
+    },
+    {
+      "scenario": "release-history",
+      "result": "passed",
+      "checks": [
+        "independent release author",
+        "verify installation and historical evidence separately",
+        "preview both assets without a live vendor",
+        "edit a bar-close alert, switch to an unmapped symbol and recover the draft",
+        "import the sample via the desktop research library",
+        "run the approved indicator over the imported bars from the research page",
+        "restart retains publisher approval but expires the archive review",
+        "no test approval remains in the system credential store"
+      ]
+    },
+    {
+      "scenario": "presentations",
+      "result": "passed",
+      "checks": [
+        "two independent authors, a data-only event archive and one restricted series entry",
+        "install both signed packages and independently review only the calendar archive",
+        "compose the event list, drawings and heatmap on one live chart",
+        "close one panel and preserve the other, reuse the event read",
+        "restore view preferences without restoring archive trust or background network work",
+        "import the sample via the desktop research library",
+        "annotate the imported UTC hourly chart and clear the drawings independently",
+        "remove both authors and confirm the chart menu disappears",
+        "no test approval remains in the system credential store"
+      ]
+    },
+    {
+      "scenario": "offline-services",
+      "result": "passed",
+      "checks": [
+        "check four signed indexes and the two distinct market publishers",
+        "enable the market separately, keep a local plugin running and reject an index gap",
+        "install the consumer first, show an unavailable dependency and leave unrelated code active",
+        "read only the approved field through the native preview and six-asset heatmap",
+        "stop an active link and pause the marketplace without stopping the local author",
+        "restart paused, revalidate the offline cache and replace the consumer only after review",
+        "withdraw a signed provider, reject rollback and require matching replacement versions",
+        "remove the active source first and retire both market packages and the local control",
+        "no test approval remains in the system credential store"
+      ]
+    },
+    {
+      "scenario": "scanners",
+      "result": "passed",
+      "checks": [
+        "scaffold and sign two scanner packages with identical release evidence",
+        "install independent Python and TypeScript scanners without automatic reads",
+        "rank six assets, keep zero distinct from missing and filter without another request",
+        "compare the same as-of releases and corrections with separate approvals",
+        "open the strategy research entry, repeat a pinned result and revoke it",
+        "restart with no automatic scans, no result restored and no archive approval",
+        "uninstall both independent scanners and remove the visible actions",
+        "no test approval remains in the system credential store"
+      ]
+    },
+    {
+      "scenario": "practice-only",
+      "result": "passed",
+      "checks": [
+        "scaffold two independent data-only authors",
+        "ordinary publisher preview blocks activation without exercise opt-in",
+        "approve both authors separately without initiating account reads or orders",
+        "grant a restricted viewer only funds and independently revoke it",
+        "show only eligible native practice accounts and keep the trading template read-only there",
+        "reject an oversized request and preview a 300 USDT order without a fill",
+        "cancel the actual Windows prompt and observe the original balance",
+        "explicitly accept a new Windows prompt and record exactly one native fill",
+        "global pause retires an unconfirmed proposal",
+        "restart paused, inspect the committed ledger only after a new read decision",
+        "uninstall both signed packages and retain an independent host receipt",
+        "no test approval remains in the system credential store"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "CandleScope-1058-Windows-x64-preview-r2.zip",
+      "size": 445601547,
+      "sha256": "415d3f88f00fae1ba240d733b45afba2ae1afa72b0521754c9ee3252a4db884e"
+    },
+    {
+      "name": "CandleScope-1058-author-tools.zip",
+      "size": 1983084,
+      "sha256": "4d14180f6217d39c13d4c5216c24d4d80622b49ff8dc5dcc02442254ba6f61ef"
+    },
+    {
+      "name": "candlescope_plugin_sdk-0.2.1+extensions.1058-py3-none-any.whl",
+      "size": 134510,
+      "sha256": "a74072215978d548064c428ba64e77b00aa99c5c5765d37ccd7f47e6ae12a2b9"
+    },
+    {
+      "name": "candlescope_plugin_tools-0.2.1+extensions.1058-py3-none-any.whl",
+      "size": 1913349,
+      "sha256": "f0853b7520d8f49d003da7444daa013439362256d652ab57bc409b9bb4ce4e13"
+    }
+  ],
+  "boundaries": [
+    "Independent authors use preview profiles only.",
+    "The production marketplace stays disabled.",
+    "Practice data was synthetic. No funds or live accounts were used.",
+    "No macOS desktop run, installed upgrade or long-duration qualification."
+  ]
+}

@@ -110,9 +110,12 @@ def _prepare_provider(payload, *, stored=False):
             _invalid("A supported builtin identity is required")
         # Registry also contains Pine. It must never be relabeled as a builtin.
         from .strategy.builtin import build_builtin_provider
+        registry = build_default_strategy_registry()
+        if registry.fixed_input(identity) is not None:
+            _invalid("This input requires a fixed historical backtest")
         probe = build_builtin_provider(identity)
         try:
-            descriptor = build_default_strategy_registry().require(identity)
+            descriptor = registry.require(identity)
             if source and not descriptor.accepts_source:
                 _invalid("This builtin does not accept editor source")
             if mode not in probe.describe().output_modes:

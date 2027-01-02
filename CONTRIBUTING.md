@@ -14,6 +14,15 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome.
 - Pyne is retired and is not coming back. See [AGENTS.md](AGENTS.md) for the
   development policy.
 
+## Plugin contributions
+
+Read the [public extension architecture](docs/adr/ADR-PLUGIN-003-public-extension-platform.md)
+before changing plugin interfaces or distribution. Section 1 describes the
+baseline and section 9 lists review questions. Check the
+[host guide](backend/app/plugins/lifecycle/README_zh.md) and
+[signing policy](docs/plugin-signing_zh.md) for current installation rules.
+Describe where users will find the feature and how you tested that path.
+
 ## Development setup
 
 Follow [Quick start → From source](README.md#from-source) to run the backend and

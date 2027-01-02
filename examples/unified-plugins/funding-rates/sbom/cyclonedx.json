@@ -1,0 +1,29 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "example.funding-rates",
+      "version": "0.1.0",
+      "licenses": [
+        {
+          "expression": "GPL-3.0-only"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "candlescope-plugin-sdk",
+      "version": "0.2.1",
+      "licenses": [
+        {
+          "expression": "GPL-3.0-only"
+        }
+      ]
+    }
+  ]
+}

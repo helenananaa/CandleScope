@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocale } from "../../i18n/useLocale.js";
 import { studyPresets, studySpec } from "./studyCatalog.js";
+import { numericProjections, useExtensionCatalog } from "../plugins/extensionCatalog.js";
+import { extensionPreset } from "./extensionIndicators.js";
 import {
   deleteCustomIndicator as deleteCustomIndicatorRequest,
   fetchCustomIndicators,
@@ -250,7 +252,7 @@ export function useIndicatorCatalogRuntime({
   }, [isOpen, staticCatalog]);
 
   const resolvePresetForChart = useCallback(async (preset: CatalogIndicator) => {
-    if(studySpec(preset))return {...preset,params:{...preset.params},visible:true};
+    if (preset.kind === "plugin" || studySpec(preset)) return { ...preset, params: { ...preset.params }, visible: true };
     if (staticCatalog) {
       return await staticCatalog.resolvePresetForChart(preset);
     }
@@ -312,9 +314,19 @@ export function useIndicatorCatalogRuntime({
   const resolvedPresets = staticCatalog?.presets ?? cached?.presets ?? presets;
   const resolvedCustomIndicators = staticCatalog ? [] : cached?.customIndicators || customIndicators;
   const locale=useLocale();
-  const expanded=useMemo(()=>[...resolvedPresets,...studyPresets(locale.startsWith("zh")).filter(
-    study=>!resolvedPresets.some(record=>record.engineName===study.engineName)
-  )],[resolvedPresets,locale]);
+  const extensions = useExtensionCatalog(isOpen && !staticCatalog);
+  const expanded = useMemo(() => {
+    const projections = numericProjections(extensions.items);
+    const presets = extensions.items.flatMap(entry => {
+      if (entry.kind !== "indicator/1") return [];
+      const item = extensionPreset(entry);
+      if (projections.has(entry.pluginId + ":" + entry.id)) item.name += " · " + entry.id;
+      return [item];
+    });
+    return [...resolvedPresets, ...studyPresets(locale.startsWith("zh")).filter(
+      study => !resolvedPresets.some(record => record.engineName === study.engineName)
+    ), ...presets];
+  }, [resolvedPresets, locale, extensions.items]);
 
   return {
     customIndicators: resolvedCustomIndicators,

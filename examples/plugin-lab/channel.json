@@ -1,0 +1,82 @@
+{
+  "schema": "candlescope.plugin-lab/1",
+  "nowMs": 1704103200000,
+  "steps": [
+    {
+      "op": "read",
+      "id": "channel",
+      "input": {
+        "params": {
+          "period": 2
+        },
+        "bars": [
+          {
+            "high": 101,
+            "low": 99,
+            "close": 101,
+            "volume": 1,
+            "closed": false
+          },
+          {
+            "high": 102,
+            "low": 99,
+            "close": 102,
+            "volume": 2,
+            "closed": false
+          },
+          {
+            "high": 103,
+            "low": 99,
+            "close": 103,
+            "volume": 3,
+            "closed": true
+          }
+        ]
+      },
+      "expect": {
+        "/outputs/value/1": null,
+        "/outputs/value/2": 100.5,
+        "/outputs/breakout/2": 103
+      }
+    },
+    {
+      "op": "read",
+      "id": "channel",
+      "input": {
+        "params": {
+          "period": 1
+        },
+        "bars": [
+          {
+            "high": 2,
+            "low": 0,
+            "close": 2,
+            "volume": 1,
+            "closed": true
+          }
+        ]
+      },
+      "error": "INVALID_PARAMETERS"
+    },
+    {
+      "op": "read",
+      "id": "channel",
+      "input": {
+        "params": {
+          "period": 2
+        },
+        "bars": [
+          {
+            "open": 0,
+            "high": 2,
+            "low": 0,
+            "close": 2,
+            "volume": 1,
+            "closed": true
+          }
+        ]
+      },
+      "error": "INVALID_INPUT"
+    }
+  ]
+}

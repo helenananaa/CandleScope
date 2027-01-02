@@ -1,0 +1,146 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.market-heatmap",
+  "name": "Market heatmap · sample",
+  "version": "1.0.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "path": "source.py",
+      "runtime": "python-module"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "daily",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Synthetic 24h change",
+        "fields": [
+          {
+            "id": "change",
+            "unit": "%"
+          }
+        ],
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "BTC"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ETH"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "SOLUSDT",
+            "asset": "SOL"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BNBUSDT",
+            "asset": "BNB"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "XRPUSDT",
+            "asset": "XRP"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ADAUSDT",
+            "asset": "ADA"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "LINKUSDT",
+            "asset": "LINK"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "AVAXUSDT",
+            "asset": "AVAX"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "DOTUSDT",
+            "asset": "DOT"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "LTCUSDT",
+            "asset": "LTC"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ATOMUSDT",
+            "asset": "ATOM"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "UNIUSDT",
+            "asset": "UNI"
+          }
+        ],
+        "timing": "published",
+        "cacheTtlSeconds": 30
+      }
+    },
+    {
+      "id": "map",
+      "kind": "panel/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "24h change · demo",
+        "view": "heatmap",
+        "source": "daily",
+        "field": "change",
+        "maxAgeMs": 120000,
+        "scale": 3,
+        "assets": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "BNB",
+          "XRP",
+          "ADA",
+          "LINK",
+          "AVAX",
+          "DOT",
+          "LTC",
+          "ATOM",
+          "UNI"
+        ]
+      }
+    },
+    {
+      "id": "show-map",
+      "kind": "menu-item/1",
+      "entryId": "source",
+      "configuration": {
+        "slot": "chart.extensions",
+        "title": "Market heatmap",
+        "target": "map"
+      }
+    }
+  ]
+}

@@ -54,12 +54,25 @@ def policy():
         sorted(BUILTINS)
         + [f"example.{name}" for name in examples]
         + [
+            "example.layered-releases",
+            "example.shared-releases",
+            "example.release-desk",
+            "example.rolling-channel", "example.adaptive-study",
             "candlescope.aho-corasick",
             "candlescope.hello-command",
             "candlescope.keyed-fx-provider",
             "candlescope.mock-fx-provider",
             "candlescope.paper",
             "candlescope.terminal-workbench",
+            "example.social-data",
+            "example.public-releases",
+            "example.economic-calendar",
+            "example.market-heatmap",
+            "example.funding-rates",
+            "example.funding-board",
+            "example.close-average",
+            "example.range-channel",
+            "example.paged-activity",
             "local.completed-adapter",
         ]
     )

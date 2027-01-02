@@ -8,8 +8,9 @@ import { Arch } from "builder-util";
 import checkDesktopRuntime from "./check-desktop-runtime.cjs";
 
 function fixture(t, platform = "darwin", arch = "arm64") {
-  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "candlescope-package-check-"));
-  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), "candlescope-package-check-"));
+  t.after(() => fs.rmSync(repository, { recursive: true, force: true }));
+  const projectDir = path.join(repository, "frontend");
   const root = path.join(projectDir, ".desktop-runtime", "runtime");
   const controlRoot = path.join(projectDir, ".desktop-runtime", "control");
   fs.mkdirSync(controlRoot, { recursive: true });
@@ -19,6 +20,13 @@ function fixture(t, platform = "darwin", arch = "arm64") {
     schema: "candlescope.control-bundle/1",
     sha256: createHash("sha256").update(controlBytes).digest("hex"),
   }));
+  const installed = path.join(root, "site-packages", "candlescope_plugin_sdk");
+  const source = path.join(repository, "packages", "candlescope-plugin-sdk", "src", "candlescope_plugin_sdk");
+  for (const dir of [source, installed]) {
+    fs.mkdirSync(path.join(dir, "unified"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "unified", "manifest.py"), dir === source ? "v = 1\r\n" : "v = 1\n");
+    fs.writeFileSync(path.join(dir, "schema.json"), "{}");
+  }
   const pluginsRoot = path.join(root, "plugins");
   fs.mkdirSync(pluginsRoot, { recursive: true });
   fs.writeFileSync(path.join(root, "manifest.json"), JSON.stringify({ platform, arch }));
@@ -41,7 +49,7 @@ function fixture(t, platform = "darwin", arch = "arm64") {
   writePine(pine);
   return {
     context: { packager: { projectDir }, electronPlatformName: platform, arch: Arch[arch] },
-    pine, python, pluginsRoot, writePython, writePine, controlRoot,
+    pine, python, pluginsRoot, writePython, writePine, controlRoot, source, installed,
   };
 }
 
@@ -82,4 +90,19 @@ test("packaging still rejects a Python runtime for another architecture or platf
   const { context } = fixture(t);
   await assert.rejects(checkDesktopRuntime({ ...context, arch: Arch.x64 }), /does not match/);
   await assert.rejects(checkDesktopRuntime({ ...context, electronPlatformName: "win32" }), /does not match/);
+});
+
+test("packaging rejects stale, missing and extra SDK modules in prepared runtimes", async t => {
+  const { context, installed, source } = fixture(t, "win32", "x64");
+  await checkDesktopRuntime(context);
+  const missing = path.join(source, "unified", "diagnostics.py");
+  fs.writeFileSync(missing, "v = 2");
+  await assert.rejects(checkDesktopRuntime(context), /Prepared plugin SDK/);
+  fs.copyFileSync(missing, path.join(installed, "unified", "diagnostics.py"));
+  fs.writeFileSync(path.join(installed, "schema.json"), "{ }");
+  await assert.rejects(checkDesktopRuntime(context), /Prepared plugin SDK/);
+  fs.writeFileSync(path.join(installed, "schema.json"), "{}");
+  await checkDesktopRuntime(context);
+  fs.writeFileSync(path.join(installed, "unified", "unpublished.py"), "");
+  await assert.rejects(checkDesktopRuntime(context), /Prepared plugin SDK/);
 });

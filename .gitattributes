@@ -10,6 +10,12 @@ backend/app/plugin_runtime_registry_v3/official-runtime-registry*.json text eol=
 backend/tests/fixtures/plugin_runtime/pyne_transport_v1.json text eol=lf
 packages/candlescope-plugin-sdk/tests/fixtures/hello_transcript_v1.json text eol=lf
 
+# P4 reviewers verify the exact archive bytes in the signed demonstration.
+examples/unified-plugins/public-releases/releases.json text eol=lf
+examples/unified-plugins/economic-calendar/events.json text eol=lf
+examples/unified-plugins/activity-scan/releases.json text eol=lf
+examples/Release-demo-BTCUSDT-1h.csv text eol=lf
+
 # Plugin Platform multi-runtime gates sign and hash these checked-in sources,
 # registry documents, fixtures, and reference-adapter receipts byte-for-byte.
 # Pin their reviewed line endings so core.autocrlf cannot invalidate evidence.

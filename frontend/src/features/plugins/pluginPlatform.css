@@ -94,8 +94,18 @@
 }
 .plugin-marketplace-roots article > div,
 .plugin-marketplace-title > div { display: grid; gap: 3px; }
+.plugin-marketplace-roots article { flex-wrap: wrap; }
+.plugin-marketplace-roots article > div { min-width: 0; flex: 1 1 300px; }
+.plugin-marketplace-title > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.plugin-marketplace-title > span { max-width: 44%; text-align: end; overflow-wrap: anywhere; }
+.plugin-marketplace-panel .ui-file-drop-compact { flex: none; max-width: 100%; }
+.plugin-marketplace-panel .plugin-action-row { align-items: center; margin-block: 4px; }
+.plugin-marketplace-panel .plugin-action-row:empty { display: none; }
+.plugin-marketplace-panel .extension-detail { overflow-wrap: anywhere; }
 .plugin-marketplace-list > article { display: grid; gap: 7px; }
 .plugin-marketplace-candidate {
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 8px;
   border-left: 3px solid var(--accent-blue);
   background: color-mix(in srgb, var(--accent-blue) 8%, transparent);

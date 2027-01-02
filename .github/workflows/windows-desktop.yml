@@ -22,6 +22,7 @@ on:
       - "backend/requirements*.txt"
       - "backend/ccxt-fork.lock.json"
       - "backend/scripts/install_ccxt_fork.py"
+      - "backend/scripts/qualify_extension_windows.py"
       - "packages/candlescope-control/**"
   workflow_dispatch:
   # The desktop release workflow builds its Windows installer with this same job.
@@ -104,6 +105,8 @@ jobs:
           wheels=(../backend/.cache/ccxt-fork/*/ccxt-*.whl)
           test "${#wheels[@]}" -eq 1
           CANDLESCOPE_CCXT_WHEEL="${wheels[0]}" npm run desktop:runtime:prepare
+      - name: Compare chart, alert, BAR and release window outputs
+        run: .desktop-runtime/runtime/python/python.exe -I -B -S ../backend/scripts/qualify_extension_windows.py
       - name: Sign first-party plugins for a release tag
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
@@ -150,6 +153,32 @@ jobs:
           --expect-updater
           --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core"
           --out ../output/windows-package-smoke
+      - name: Exercise independent publisher approvals in a clean installed profile
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 15
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/site-packages"
+          node scripts/desktop-publisher-smoke.mjs \
+            --executable "$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe" \
+            --python "$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/python/python.exe" \
+            --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
+            --out "$RUNNER_TEMP/publisher-smoke"
+          cp "$RUNNER_TEMP/publisher-smoke/report.json" ../output/windows-publisher-smoke.json
+      - name: Exercise public workspaces, safe mode and resource cleanup in the installed app
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 15
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/site-packages"
+          node scripts/desktop-publisher-smoke.mjs --installed-extensions \
+            --executable "$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe" \
+            --python "$GITHUB_WORKSPACE/frontend/.desktop-runtime/runtime/python/python.exe" \
+            --playwright-module "$RUNNER_TEMP/desktop-smoke/node_modules/playwright-core" \
+            --out "$RUNNER_TEMP/installed-extensions"
+          cp "$RUNNER_TEMP/installed-extensions/report.json" ../output/windows-public-extensions.json
+          .desktop-runtime/runtime/python/python.exe -I -B -S ../backend/scripts/qualify_public_plugins.py > "$RUNNER_TEMP/plugin-contracts.json"
+          binary="$RUNNER_TEMP/CandleScope Relocated/CandleScope.exe"
+          node scripts/desktop-extension-evidence.mjs ../output/windows-public-extensions.json \
+            "$binary" "$binary" "$RUNNER_TEMP/plugin-contracts.json" > ../output/windows-plugin-evidence.json
       - name: Uninstall silently and keep user data
         shell: pwsh
         run: |
@@ -203,6 +232,9 @@ jobs:
           name: Windows-evidence-x64-${{ github.run_attempt }}
           path: |
             output/windows-package-smoke/**
+            output/windows-publisher-smoke.json
+            output/windows-public-extensions.json
+            output/windows-plugin-evidence.json
             output/windows-zip-smoke/**
             output/windows-bundled-regression.xml
             frontend/desktop-dist/builder-debug.yml

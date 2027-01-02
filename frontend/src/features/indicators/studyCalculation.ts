@@ -18,6 +18,8 @@ import { studyOptions, type StudySpec } from "./studyCatalog.js";
 
 export interface StudyBar {
   time: number;
+  /** Built-in studies may synthesize a price from close. Never export that as a measured price. */
+  missingFields?: readonly string[];
   sourceTime?: number;
   open: number;
   high: number;

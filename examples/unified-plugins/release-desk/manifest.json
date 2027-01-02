@@ -1,0 +1,138 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.release-desk",
+  "name": "Release desk",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "data",
+      "kind": "data",
+      "path": "data.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "feed",
+      "kind": "series-import/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Imported activity",
+        "mode": "live",
+        "provider": "example.shared-releases",
+        "version": "0.1.0",
+        "beforeVersion": "0.2.0",
+        "service": "public-index",
+        "field": "activity",
+        "unit": "index",
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          }
+        ],
+        "additionalModes": [
+          "alert",
+          "history"
+        ]
+      }
+    },
+    {
+      "id": "activity",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Shared activity",
+        "plot": "line",
+        "color": "#0d9488",
+        "input": {
+          "type": "series",
+          "source": "feed",
+          "field": "activity",
+          "maxAgeMs": 2592000000
+        }
+      }
+    },
+    {
+      "id": "leaders",
+      "kind": "scanner/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Shared index leaders",
+        "indicator": "activity",
+        "assets": [
+          "bitcoin",
+          "ethereum"
+        ],
+        "operator": "gte",
+        "threshold": 55,
+        "modes": [
+          "live",
+          "research"
+        ]
+      }
+    },
+    {
+      "id": "mean-two",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Mean · two latest releases",
+        "plot": "line",
+        "color": "#0d9488",
+        "input": {
+          "type": "series",
+          "source": "feed",
+          "field": "activity",
+          "maxAgeMs": 2592000000,
+          "window": {
+            "version": 1,
+            "operation": "mean",
+            "length": 2
+          }
+        }
+      }
+    },
+    {
+      "id": "smooth",
+      "kind": "scanner/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Two-release trend",
+        "indicator": "mean-two",
+        "assets": [
+          "bitcoin",
+          "ethereum"
+        ],
+        "operator": "gte",
+        "threshold": 55,
+        "modes": [
+          "live",
+          "research"
+        ]
+      }
+    }
+  ]
+}

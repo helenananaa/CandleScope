@@ -1,4 +1,4 @@
-"""Build-pinned plugin trust. Packages and user data cannot add trusted keys."""
+"""Build-pinned plugin trust. Local approvals cannot change these authorities."""
 
 from __future__ import annotations
 
@@ -114,6 +114,8 @@ class PluginTrust:
                     _require(pid not in BUILTINS or publisher == OFFICIAL_PUBLISHER)
                     _require(self.owners.setdefault(pid, publisher) == publisher)
                 self.publishers[kid] = (publisher, allowed, record["fullTrust"])
+        self._ed_keys = frozenset(ed_keys)
+        self._ml_keys = frozenset(ml_keys)
 
     def check_version(self, plugin_id: str, release: str) -> None:
         floor = self.minimum_versions.get(plugin_id)
@@ -122,13 +124,7 @@ class PluginTrust:
                 f"{UPDATE_REQUIRED}: plugin version is below the host minimum"
             )
 
-    def admit(
-        self,
-        package: VerifiedPackage,
-        *,
-        marketplace: dict | None = None,
-        development: bool = False,
-    ) -> None:
+    def _check_limits(self, package: VerifiedPackage) -> None:
         m, kid = package.manifest, package.signer_id
         if (
             kid in self.revoked_keys
@@ -140,6 +136,30 @@ class PluginTrust:
         ):
             raise SignatureError(f"{UPDATE_REQUIRED}: revoked package or publisher key")
         self.check_version(m.id, m.version)
+
+    def check_local_candidate(self, package: VerifiedPackage) -> None:
+        """Upper bound for the independent preview. This grants no permission."""
+        self._check_limits(package)
+        m, raw, publisher = package.manifest, package.signer_key, package.publisher_id
+        if (not raw or not publisher or not package.signer_id
+                or signatures.key_id(raw) != package.signer_id):
+            raise SignatureError(f"{UPDATE_REQUIRED}: a dual-signed plugin package is required")
+        if (m.trust != "restricted" or m.id in BUILTINS or m.id in self.owners
+                or publisher in self.owners.values()
+                or any(value == "candlescope" or value.startswith("candlescope.")
+                       for value in (publisher, m.id))
+                or raw[:32] in self._ed_keys or raw[32:] in self._ml_keys):
+            raise SignatureError("LOCAL_PUBLISHER_RESERVED")
+
+    def admit(
+        self,
+        package: VerifiedPackage,
+        *,
+        marketplace: dict | None = None,
+        development: bool = False,
+    ) -> None:
+        self._check_limits(package)
+        m, kid = package.manifest, package.signer_id
         if kid is None:
             if (
                 development

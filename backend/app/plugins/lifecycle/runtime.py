@@ -9,6 +9,7 @@ import os
 import secrets
 import time
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from candlescope_plugin_sdk.platform_v2 import canonical_dumps, normalize_json
@@ -17,13 +18,15 @@ from candlescope_plugin_sdk.unified.chart import (
     validate_chart_frame,
     validate_chart_result,
 )
+from candlescope_plugin_sdk.unified.manifest import PRACTICE_KINDS
 
 from app.plugins.host.errors import PlatformHostRemoteError
 from app.plugins.security.sandbox import restricted_runtime_profile
 from app.plugins.security.storage import security_lock
 
-from .appearance import APPEARANCE_KINDS, appearance_kind, parse_appearance
-from .host_capabilities import HOST_PERMISSIONS
+from . import restricted_node
+from . import store as store_module
+from .appearance import APPEARANCE_KINDS
 from .composition import StartupComposition
 from .executors import (
     BackendEntry,
@@ -32,9 +35,9 @@ from .executors import (
     bounded,
     default_executables,
 )
+from .host_capabilities import HOST_PERMISSIONS
 from .paths import is_link
 from .script_bundle import PINE_ENTRY, PINE_ID, SCRIPT_BUNDLES
-from . import store as store_module
 from .store import CHART_PERMISSION, LifecycleError, PackageStore
 
 
@@ -63,13 +66,20 @@ class UnifiedRuntime:
         safe_mode=False,
         executables=None,
         execution_timeout=10,
+        practice_key=None,
+        series_clock=None,
     ):
         if not 0 < execution_timeout <= 10:
             raise ValueError(
                 "execution timeout must be positive and at most 10 seconds"
             )
         self.execution_timeout = execution_timeout
+        self.series_clock = series_clock
         self.app, self.store, self.safe_mode = app, store, bool(safe_mode)
+        self.practice = None
+        if practice_key and not safe_mode and getattr(store, "local_publishers", None):
+            from app.plugins.capabilities.practice.desk import PracticeDesk
+            self.practice = PracticeDesk(self, practice_key)
         self.executables = default_executables() if executables is None else executables
         self.instance = uuid.uuid4().hex
         self.packages = {}
@@ -82,6 +92,7 @@ class UnifiedRuntime:
         self.dirty_backend = set()
         self.quarantined = set()
         self.attempted = {}
+        self.waiting_dependencies = set()
         self.sessions = {}
         self.expired = {}
         self.tickets = {}
@@ -100,7 +111,9 @@ class UnifiedRuntime:
         self.script_host_disabled = False
         self.bundled_pine = False
         self.marketplace_policy = None
+        self.retire_update_receipts = None
         self.marketplace_blocked = frozenset()
+        self.local_statuses: dict[str, str] = {}
         # ADR-PLUGIN-001 P3: capability calls and providers of version 2
         # packages, built on first use: they import the HTTPS gateway and the
         # market data stack, which version 1 packages never need.
@@ -134,7 +147,9 @@ class UnifiedRuntime:
         """The exchange ids a package declares must be free or its own already:
         registration refuses others only after an upgrade stopped the working
         version."""
-        if not contributions:
+        exchanges = {item.configuration["exchange"] for item in contributions
+                     if item.kind == "symbol-provider/2"}
+        if not exchanges:
             return
         from app.exchanges.registry import bootstrap_default_adapters
 
@@ -148,7 +163,7 @@ class UnifiedRuntime:
                 owned.add(provider.id)
         taken = sorted(
             exchange
-            for exchange in {item.configuration["exchange"] for item in contributions}
+            for exchange in exchanges
             if exchange not in owned and registry.has(exchange)
         )
         if taken:
@@ -163,6 +178,8 @@ class UnifiedRuntime:
         capabilities = self.capabilities.entry(manifest, identity, entry_id, instance)
         if capabilities is None:
             return None, 1
+        if self.packages.get(manifest.id, {}).get("isolationId"):
+            capabilities.require_current_on_close = True
         from .providers import entry_calls, provider_contributions
 
         return capabilities, entry_calls(provider_contributions(manifest), entry_id)
@@ -224,7 +241,8 @@ class UnifiedRuntime:
         return bool(
             record
             and record["enabled"]
-            and self._marketplace_allowed(run.identity.plugin_id, record)
+            and self._marketplace_allowed(run.identity.plugin_id, record, snapshot)
+            and self._local_allowed(run.identity.plugin_id, record)
             and (
                 permission is None
                 or "marketplace" not in record
@@ -235,29 +253,62 @@ class UnifiedRuntime:
             and run.identity.plugin_id not in self.errors
         )
 
-    def _marketplace_allowed(self, plugin_id, record):
-        return "marketplace" not in record or (
-            self.marketplace_policy is not None
-            and self.marketplace_policy(plugin_id, record)
+    def _local_allowed(self, plugin_id, record):
+        # An old instance cannot spend the new approval. The owner also polls
+        # the OS receipt independently of changes in the registry revision.
+        grant = record.get("localPublisher")
+        if grant != self.packages.get(plugin_id, {}).get("localPublisher"):
+            return False
+        return not grant or (
+            self.local_statuses.get(plugin_id) == "active"
+            and self.store.local_publishers is not None
+            and self.store.local_publishers.in_time(grant)
         )
 
-    def validate_marketplace(self, manifest):
+    def _marketplace_allowed(self, plugin_id, record, snapshot):
+        return "marketplace" not in record or (
+            self.marketplace_policy is not None
+            and self.marketplace_policy(plugin_id, record, snapshot=snapshot)
+        )
+
+    @staticmethod
+    def validate_marketplace_scope(manifest):
+        from candlescope_plugin_sdk.unified.public_api import ENUMS
+
         if manifest.trust != "restricted" or any(
             entry.kind not in {"data", "sidecar"} for entry in manifest.entries
         ):
             raise LifecycleError(
                 "marketplace observation requires restricted data or sidecar entries"
             )
-        if (manifest.permissions and (
+        if any(entry.runtime == "node-module" for entry in manifest.entries):
+            raise LifecycleError(restricted_node.SCOPE)
+        if manifest.contributions:
+            from .market_access import SCOPED
+
+            allowed = ENUMS["MarketKind"]
+            if (manifest.commands or set(manifest.permissions) - SCOPED
+                    or any(not manifest.permission_scope(k) for k in manifest.permissions)
+                    or any(item.kind not in allowed for item in manifest.contributions)):
+                raise LifecycleError("marketplace extensions require restricted, explicitly scoped contributions")
+        elif (manifest.permissions and (
             manifest.permissions != (CHART_PERMISSION,)
             or not any(entry.kind == "sidecar" for entry in manifest.entries)
-        )) or manifest.permission_scopes or manifest.contributions:
+        )) or manifest.permission_scopes:
             raise LifecycleError(
                 "marketplace package requests an unsupported capability"
             )
+
+    def validate_marketplace(self, manifest):
+        self.validate_marketplace_scope(manifest)
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):
+        if error := manifest.missing_capabilities():
+            raise LifecycleError(error)
+        if any(c.kind in PRACTICE_KINDS for c in manifest.contributions):
+            if self.practice is None or self.safe_mode or marketplace:
+                raise LifecycleError("PRACTICE_DISABLED")
         if manifest.host_api_version not in store_module.ACTIVATED_API_VERSIONS:
             raise LifecycleError(
                 f"this version cannot run hostApiVersion "
@@ -265,9 +316,15 @@ class UnifiedRuntime:
             )
         host_grants = set()
         if manifest.host_api_version >= 2:
+            from candlescope_plugin_sdk.unified.series import CLOSE_PERMISSION
+
             # ADR-PLUGIN-001 P3: provider contributions and the capabilities
             # they spend through the host (network, keys).
             host_grants = set(manifest.permissions) & set(HOST_PERMISSIONS)
+            # This scope authorizes only input to the bounded indicator call.
+            # It is never minted as a general-purpose host.call handle.
+            if CLOSE_PERMISSION in manifest.permissions:
+                host_grants.add(CLOSE_PERMISSION)
             unsupported = set(manifest.permissions) - host_grants - {CHART_PERMISSION}
             if unsupported:
                 raise LifecycleError(
@@ -304,14 +361,30 @@ class UnifiedRuntime:
                     raise LifecycleError(
                         "restricted sidecar requires a qualified isolated runtime; unavailable"
                     )
+                if manifest.trust == "restricted" and entry.runtime == "node-module":
+                    restricted_node.validate_scope(manifest)
+                    if restricted_node.host_executable() is None:
+                        raise LifecycleError(restricted_node.UNAVAILABLE)
+                    continue
                 if entry.runtime != "native-executable" and not self.executables.get(
                     entry.runtime
                 ):
                     raise LifecycleError(f"runtime unavailable: {entry.runtime}")
 
+    @asynccontextmanager
+    async def pin_alert_fields(self, fields):
+        """Serialize saving new signal references with the final update decision."""
+        async with self.lock:
+            if self._providers is None:
+                raise LifecycleError("ACTIVATION_CHANGED")
+            await self.providers.extensions.validate_alert_pins(fields)
+            yield
+
     def validate_activation(self, manifest):
         # The store refuses a commit whose plan would exceed the entry budget.
         self.validate(manifest)
+        if manifest.trust == "restricted" and any(e.runtime == "node-module" for e in manifest.entries):
+            restricted_node.verify_executable()
 
     def publish(self, run, value):
         result = {
@@ -365,6 +438,8 @@ class UnifiedRuntime:
         self.changed = True
 
     async def _stop_package(self, plugin_id, *, shutdown=False):
+        if self.practice:
+            self.practice.forget(plugin_id)
         # Providers drain first: pending stream.close calls still reach the old
         # activation and its handles (ADR-PLUGIN-001 P3).
         if self._providers is not None:
@@ -435,8 +510,12 @@ class UnifiedRuntime:
                 for runtime_id, spec in SCRIPT_BUNDLES.items()
             }
             snapshot = await asyncio.to_thread(self.store.snapshot)
+            self.local_statuses = (
+                await asyncio.to_thread(self.store.local_statuses, snapshot)
+                if any("localPublisher" in rec for rec in snapshot["plugins"].values()) else {}
+            )
             for run in self.running.values():
-                if run.entry.kind == "sidecar" and not self._current(run):
+                if run.entry.kind == "sidecar" and not self._current(run, snapshot=snapshot):
                     self.errors[run.identity.plugin_id] = (
                         "sidecar exited or lost its activation"
                     )
@@ -445,7 +524,8 @@ class UnifiedRuntime:
                 plugin_id
                 for plugin_id, record in snapshot["plugins"].items()
                 if record["enabled"]
-                and not self._marketplace_allowed(plugin_id, record)
+                and (not self._marketplace_allowed(plugin_id, record, snapshot)
+                     or self.local_statuses.get(plugin_id, "active") != "active")
             )
             if (
                 start_only is None
@@ -492,6 +572,7 @@ class UnifiedRuntime:
                     desired.pop(runtime_id, None)
             for key in set(self.attempted) - desired.keys():
                 self.attempted.pop(key, None)
+                self.waiting_dependencies.discard(key)
                 if key not in self.dirty_backend and key not in self.quarantined:
                     self.errors.pop(key, None)
             changed = {
@@ -533,13 +614,17 @@ class UnifiedRuntime:
                 if (
                     self.attempted.get(plugin_id) == identity
                     and plugin_id in self.errors
+                    and plugin_id not in self.waiting_dependencies
                 ):
                     continue
+                self.waiting_dependencies.discard(plugin_id)
                 self.attempted[plugin_id] = identity
                 self.errors.pop(plugin_id, None)
                 try:
                     record = snapshot["plugins"][plugin_id]
-                    if not self._marketplace_allowed(plugin_id, record):
+                    if any(c.kind in PRACTICE_KINDS for c in manifest.contributions) and "localPublisher" not in record:
+                        raise LifecycleError("PRACTICE_DISABLED")
+                    if not self._marketplace_allowed(plugin_id, record, snapshot):
                         raise LifecycleError(
                             "signed marketplace release is unavailable"
                         )
@@ -558,6 +643,7 @@ class UnifiedRuntime:
                             "previous cleanup incomplete; restart required"
                         )
                     if any(dep in self.errors for dep, _ in manifest.dependencies):
+                        self.waiting_dependencies.add(plugin_id)
                         raise LifecycleError("dependency failed or requires restart")
                     if plugin_id in self.dirty_backend and any(
                         e.kind == "backend" for e in manifest.entries
@@ -576,35 +662,21 @@ class UnifiedRuntime:
                             plugin_id
                         )
                         package = await self._materialize(
-                            manifest, identity, migration=migration
+                            manifest, identity, migration=migration, local=record.get("localPublisher"),
+                            marketplace=record.get("marketplace"),
                         )
                     root = package["root"]
                     for entry in manifest.entries:
                         if entry.kind not in {"backend", "sidecar", "data"}:
                             continue
                         if entry.kind == "data":
-                            from candlescope_plugin_sdk.platform_v2 import (
-                                JsonLimits,
-                                loads_strict,
-                            )
+                            from .preflight import LIMIT, parse_data
 
                             with (root / entry.path).open("rb") as content:
-                                raw = content.read(256 * 1024 + 1)
-                            if (
-                                hashlib.sha256(raw).hexdigest()
-                                != package["files"][entry.path]
-                            ):
-                                raise LifecycleError(
-                                    "data entry changed after verified extraction"
+                                package["data"][entry.id] = parse_data(
+                                    manifest, entry, content.read(LIMIT + 1), package["files"][entry.path]
                                 )
-                            kind = appearance_kind(entry)
-                            package["data"][entry.id] = (
-                                parse_appearance(kind, raw, manifest.trust)
-                                if kind
-                                else loads_strict(
-                                    raw, limits=JsonLimits(max_message_bytes=256 * 1024)
-                                )
-                            )
+                            package["dataInstances"][entry.id] = uuid.uuid4().hex
                             continue
                         run = self.running.get((plugin_id, entry.id))
                         if run is None:
@@ -636,20 +708,25 @@ class UnifiedRuntime:
                     if current is not previous_scripts[runtime_id]:
                         await indicators.refresh_runtime(runtime_id)
 
-    async def _materialize(self, manifest, identity, *, migration=None):
+    async def _materialize(self, manifest, identity, *, migration=None, local=None, marketplace=None):
         root, files = await asyncio.to_thread(
-            self.store.materialize, identity.package_sha256
+            self.store.materialize, identity.package_sha256, **({"expected_local": local} if local else {})
         )
+        namespace = (local or marketplace or {}).get("isolationId")
         package = {
             "manifest": manifest,
             "identity": identity,
             "root": root,
             "files": files,
+            "localPublisher": local,
+            "isolationId": namespace,
             "storage": self.store.private_directory(
                 manifest.id,
                 migration_generation=migration["generation"] if migration else None,
+                isolation_id=namespace,
             ),
             "data": {},
+            "dataInstances": {},
             "coreReady": False,
             "pendingOutputs": collections.deque(maxlen=32),
         }
@@ -706,7 +783,10 @@ class UnifiedRuntime:
         """Load only declared trusted startup hooks before the app builds services."""
         first = self.owner_lock is None
         self._lock_owner()
+        await asyncio.to_thread(self.store.recover_local)
         await asyncio.to_thread(self.store.recover_marketplace)
+        if first and self.retire_update_receipts:
+            await asyncio.to_thread(self.retire_update_receipts)
         if recovery_target is not None:
             self.safe_mode = True
             disabled = await asyncio.to_thread(
@@ -796,7 +876,8 @@ class UnifiedRuntime:
             await self.reconcile()
             async with self.lock:
                 package = self.packages.get(plugin_id)
-                record = self.store.snapshot()["plugins"].get(plugin_id)
+                snapshot = await asyncio.to_thread(self.store.snapshot)
+                record = snapshot["plugins"].get(plugin_id)
                 if (
                     package is None
                     or not package["coreReady"]
@@ -805,7 +886,7 @@ class UnifiedRuntime:
                     or not record
                     or not record["enabled"]
                     or record["generation"] != generation
-                    or not self._marketplace_allowed(plugin_id, record)
+                    or not self._marketplace_allowed(plugin_id, record, snapshot)
                     or plugin_id in self.errors
                 ):
                     raise LifecycleError(
@@ -817,7 +898,7 @@ class UnifiedRuntime:
                 for entry in package["manifest"].entries:
                     if entry.kind == "sidecar":
                         run = self.running.get((plugin_id, entry.id))
-                        if run is None or not self._current(run):
+                        if run is None or not self._current(run, snapshot=snapshot):
                             raise LifecycleError(
                                 f"sidecar failed observation: {entry.id}"
                             )
@@ -830,9 +911,15 @@ class UnifiedRuntime:
 
     async def start(self):
         self._lock_owner()
+        await asyncio.to_thread(self.store.recover_local)
         self.ready = True
         self.revision = -1
         await self.reconcile()
+        # Recreate previously reviewed read scopes before a headless alert tick.
+        # Discovery is inert and never starts a request, command or subscription.
+        if (self._providers is not None and self.providers.extensions.decisions
+                and self.providers.extensions.decisions.path.exists() and not self.safe_mode):
+            await self.providers.extensions.discovery()
 
         async def watch():
             while self.ready:
@@ -851,6 +938,8 @@ class UnifiedRuntime:
             self.watcher = None
         async with self.lock:
             self.ready = False
+            if self.practice:
+                await asyncio.to_thread(self.practice.close)
             # The contribution entries' hooks share one quit budget.
             from .executors import QUIT_BUDGET_SECONDS
 
@@ -1045,6 +1134,22 @@ class UnifiedRuntime:
             and time.monotonic() - session["seen"] <= 120
         )
 
+    def end_session(self, session_id, *, expired=False):
+        for key, session in list(self.sessions.items()):
+            if session["id"] != session_id:
+                continue
+            if expired:
+                # Keep diagnostic evidence, never live authority or an asset ticket.
+                for item in (*session["entries"].values(), *session["retired"].values()):
+                    self.expired[item["instanceId"]] = {
+                        k: item[k] for k in ("instanceId", "pluginId", "entry", "identity")
+                    }
+                while len(self.expired) > 256:
+                    del self.expired[next(iter(self.expired))]
+            del self.sessions[key]
+            self.tickets = {t: binding for t, binding in self.tickets.items() if binding[1] is not session}
+            return
+
     def _session(self, client_id, realm):
         if (
             not isinstance(realm, str)
@@ -1056,14 +1161,7 @@ class UnifiedRuntime:
         now = time.monotonic()
         for key, value in list(self.sessions.items()):
             if now - value["seen"] > 120:
-                for item in [*value["entries"].values(), *value["retired"].values()]:
-                    self.expired[item["instanceId"]] = {**item, "state": "unavailable"}
-                del self.sessions[key]
-                self.tickets = {
-                    ticket: binding
-                    for ticket, binding in self.tickets.items()
-                    if binding[1] is not value
-                }
+                self.end_session(value["id"], expired=True)
         key = (realm, client_id)
         if key not in self.sessions:
             if len(self.sessions) >= 32:
@@ -1075,10 +1173,6 @@ class UnifiedRuntime:
                 "seen": now,
             }
         session = self.sessions[key]
-        if len(self.expired) >= 256:
-            raise LifecycleError(
-                "unconfirmed execution budget exhausted; restart required"
-            )
         if len(session["retired"]) >= 256:
             raise LifecycleError(
                 "retired entry budget exhausted; restart this execution realm"
@@ -1095,6 +1189,7 @@ class UnifiedRuntime:
             time.monotonic() - session["seen"] <= 120
             and record
             and record["enabled"]
+            and self._local_allowed(value["pluginId"], record)
             and record["generation"] == value["identity"]["generation"]
             and record["packageSha256"] == value["identity"]["packageSha256"]
         )
@@ -1117,16 +1212,21 @@ class UnifiedRuntime:
             identity = package["identity"]
             if (
                 record["enabled"]
-                and self._marketplace_allowed(plugin_id, record)
+                and self._marketplace_allowed(plugin_id, record, snapshot)
+                and self._local_allowed(plugin_id, record)
                 and record["generation"] == identity.generation
                 and record["packageSha256"] == identity.package_sha256
             ):
                 result[kind] = package["data"].get(kind)
         return result
 
-    async def realm_plan(self, client_id, realm):
+    async def realm_plan(self, client_id, realm, *, references=None):
         await self.reconcile()
         session = self._session(client_id, realm)
+        if references is not None:
+            session["references"] = references
+        else:
+            session.pop("references", None)
         entries = []
         for plugin_id, package in self.packages.items():
             if plugin_id in self.errors:
@@ -1239,11 +1339,22 @@ class UnifiedRuntime:
         snapshot = self.store.snapshot()
         plugins = []
         for plugin_id, desired in snapshot["plugins"].items():
+            local = desired.get("localPublisher")
+            if local:
+                # No vault locator or storage identity is needed by a renderer.
+                desired = {**desired, "localPublisher": {
+                    "publisherId": local["publisherId"], "publisherKeyId": local["publisherKeyId"],
+                    "expiresAtMs": local["expiresAtMs"],
+                    "status": self.local_statuses.get(plugin_id, "disabled"),
+                }}
             try:
                 digest = desired["packageSha256"]
                 if digest not in self.metadata:
-                    self.metadata[digest] = self.store.installed_metadata(desired)
+                    self.metadata[digest] = self.store.installed_metadata(snapshot["plugins"][plugin_id])
                 manifest, blocked = self.metadata[digest]
+                if local:
+                    status = desired["localPublisher"]["status"]
+                    blocked = f"LOCAL_APPROVAL_{status.upper()}" if status != "active" else None
             except Exception as exc:  # noqa: BLE001 -- a corrupt package stays individually inspectable
                 plugins.append(
                     {
@@ -1330,7 +1441,8 @@ class UnifiedRuntime:
                         "identity": value["identity"],
                     }
                     for value in self.expired.values()
-                    if value["pluginId"] == plugin_id
+                    if not observed and value["pluginId"] == plugin_id
+                    and value["identity"]["generation"] == desired["generation"]
                     and value["entry"]["id"] == entry["id"]
                 ]
                 observed += [
@@ -1355,7 +1467,7 @@ class UnifiedRuntime:
                     "error": blocked or (
                         "signed marketplace release is unavailable or revoked"
                         if desired["enabled"]
-                        and not self._marketplace_allowed(plugin_id, desired)
+                        and not self._marketplace_allowed(plugin_id, desired, snapshot)
                         else self.errors.get(plugin_id)
                     ),
                 }
@@ -1388,10 +1500,13 @@ class UnifiedRuntime:
         return {
             "revision": snapshot["revision"],
             "hostInstance": self.instance,
+            "localPublisherPreview": getattr(self.store, "local_publishers", None) is not None,
+            **({"practicePreview": True} if self.practice and self.ready and not self.safe_mode else {}),
             "safeMode": self.safe_mode,
             "executorsAttached": self.ready,
             "plugins": plugins,
             "orphaned": orphaned,
+            "expiredInstances": len(self.expired),
             "appearance": snapshot.get("appearance", {}),
             "errors": dict(self.errors),
         }

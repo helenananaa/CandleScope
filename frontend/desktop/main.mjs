@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, net, screen, shell } from "electron";
 import { installation, installing, markHealthy, offerRecovery, reportLastUpdate, windowsSession } from "./update/windows.mjs";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,8 @@ import { saveStrategyReport } from "./strategy-report-export.mjs";
 import { downloadReplayPortfolio } from "./replay-portfolio-download.mjs";
 import { resolvePythonCommand } from "./python-runtime.mjs";
 import { resolvePineChartTransport } from "./runtime-config.mjs";
+import { configurePublisherPreview, canOpenPreview, openPreview } from "./publisher-preview.mjs";
+import { practiceDecision } from "./practice-confirmation.mjs";
 import { isTrustedAppUrl } from "./app-origin.mjs";
 import { startProfileAssetServer } from "./profile-origin.mjs";
 
@@ -35,6 +38,15 @@ const desktopDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(desktopDir, "../..");
 const runtimeRoot = app.isPackaged ? process.resourcesPath : repoRoot;
 const backendRoot = path.join(runtimeRoot, "backend");
+const publisherPreview = configurePublisherPreview(process.env, process.argv.includes("--publisher-preview")
+  ? path.join(app.getPath("appData"), "CandleScope Publisher Preview") : null);
+// Never inherit a decision credential or return it in the renderer bootstrap.
+delete process.env.CANDLESCOPE_DESKTOP_EXERCISE_KEY;
+const exerciseKey = publisherPreview && process.argv.includes("--practice-extensions")
+  && app.isPackaged && process.platform === "win32" && process.arch === "x64"
+  && !process.env.CANDLESCOPE_DESKTOP_URL && !process.env.CANDLESCOPE_PYTHON
+  && process.env.CANDLESCOPE_EXTENSIONS_SAFE_MODE !== "1"
+  ? randomBytes(32).toString("hex") : null;
 app.setName("CandleScope");
 // Keep this standalone replay distribution separate from development profiles
 // whose database schema may have been advanced by a different checkout.
@@ -164,6 +176,9 @@ function createSupervisor() {
           process.platform === "win32" ? "mihomo.exe" : "mihomo"),
         CANDLESCOPE_BUNDLED_UNIFIED_PYTHON: path.join(runtimeRoot, "python-runtime", "plugins", "unified-python.json"),
         CANDLESCOPE_BUNDLED_UNIFIED_PINE: path.join(runtimeRoot, "python-runtime", "plugins", "unified-pine.json"),
+        ...(process.platform === "win32" && existsSync(path.join(runtimeRoot, "plugin-node")) ? {
+          CANDLESCOPE_BUNDLED_PLUGIN_NODE: path.join(runtimeRoot, "plugin-node", "node.exe"),
+        } : {}),
         CANDLESCOPE_BUNDLED_INDICATOR_RUNTIME_ROUTES: path.join(runtimeRoot, "python-runtime", "plugins", "indicator-runtime-routes.json"),
       } : {}),
       CANDLESCOPE_PINE_CHART_TRANSPORT: pineChartTransport,
@@ -174,12 +189,14 @@ function createSupervisor() {
       CANDLESCOPE_PLUGIN_PLATFORM_V2_MANAGEMENT_ORIGINS: new URL(appUrl).origin,
       CANDLESCOPE_DESKTOP_PLUGIN_SESSION: managementSession.sessionToken,
       CANDLESCOPE_DESKTOP_PLUGIN_CSRF: managementSession.csrfToken,
+      ...(exerciseKey ? { CANDLESCOPE_DESKTOP_EXERCISE_KEY: exerciseKey } : {}),
       ...(disableUnifiedFlag ? {
         CANDLESCOPE_DISABLE_UNIFIED_PLUGIN: disableUnifiedFlag.slice("--disable-unified-plugin=".length),
       } : {}),
       PYTHONPATH: [
-        path.join(runtimeRoot, "python-runtime", "site-packages"),
+        // Resolve the SDK shipped with this host before any prepared runtime copy.
         path.join(runtimeRoot, "packages", "candlescope-plugin-sdk", "src"),
+        path.join(runtimeRoot, "python-runtime", "site-packages"),
         process.env.PYTHONPATH,
       ].filter(Boolean).join(path.delimiter),
     },
@@ -301,12 +318,25 @@ async function boot() {
       return updates.command(action, version);
     });
   }
+  const previewAvailable = sender => supervisor && windowIdForSender(sender) === "main-window"
+    && canOpenPreview({ packaged: app.isPackaged, env: process.env, preview: publisherPreview });
+  let lastPreview = -Infinity;
+  trustedIpc.handle(DESKTOP_IPC.openPublisherPreview, async (event, ...args) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    if (args.length || !owner?.isVisible() || !owner.isFocused() || !previewAvailable(event.sender)
+        || performance.now() - lastPreview < 3000) return false;
+    lastPreview = performance.now();
+    try {
+      return await openPreview(process.execPath, app.getPath("userData"), process.env);
+    } catch { return false; }
+  });
   trustedIpc.on(DESKTOP_IPC.backendEndpoint, (event) => {
     event.returnValue = {
       port: backendPort, windowId: windowIdForSender(event.sender), controlScopes: workflowScopes, pineChartTransport,
       backendStatus: currentBackendStatus(),
       installedUpdater: Boolean(updates) && windowIdForSender(event.sender) === "main-window",
       installedVersion: updateConfig?.current,
+      canOpenPublisherPreview: Boolean(previewAvailable(event.sender)), publisherPreview,
     };
   });
   trustedIpc.handle(DESKTOP_IPC.backendStatusGet, () => currentBackendStatus());
@@ -342,6 +372,21 @@ async function boot() {
       })) ?? [],
       errors: diagnostics?.errors ?? {},
     };
+  });
+  const practice = practiceDecision({
+    key: exerciseKey, management: managementSession,
+    endpoint: () => ({ port: backendPort, origin: new URL(appUrl).origin }),
+    show: (options, owner) => dialog.showMessageBox(owner, options),
+  });
+  trustedIpc.handle(DESKTOP_IPC.practiceDecision, (event, ref) => {
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const url = event.sender.getURL();
+    const frame = event.senderFrame;
+    const current = () => Boolean(supervisor && owner && !owner.isDestroyed() && owner.isVisible()
+      && !event.sender.isDestroyed() && event.sender.mainFrame === frame
+      && event.sender.getURL() === url && windowIdForSender(event.sender));
+    if (!current() || !owner.isFocused()) return { code: "PRACTICE_NATIVE_REQUIRED" };
+    return practice(ref, current, owner);
   });
   trustedIpc.on(DESKTOP_IPC.managementSession, (event) => {
     event.returnValue = supervisor ? {

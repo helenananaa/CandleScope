@@ -1,0 +1,118 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.activity-scan",
+  "name": "Activity leaders · sample",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "archive",
+      "kind": "data",
+      "path": "releases.json"
+    },
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "source.py"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "scores",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Synthetic activity scores",
+        "timing": "published",
+        "fields": [
+          {
+            "id": "score",
+            "unit": "pts"
+          }
+        ],
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "BTC"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ETH"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "SOLUSDT",
+            "asset": "SOL"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ADAUSDT",
+            "asset": "ADA"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "DOTUSDT",
+            "asset": "DOT"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BNBUSDT",
+            "asset": "BNB"
+          }
+        ],
+        "cacheTtlSeconds": 60,
+        "historyEntry": "archive"
+      }
+    },
+    {
+      "id": "activity",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity · index",
+        "plot": "histogram",
+        "color": "#339FA0",
+        "input": {
+          "type": "series",
+          "source": "scores",
+          "field": "score",
+          "maxAgeMs": 2592000000
+        }
+      }
+    },
+    {
+      "id": "leaders",
+      "kind": "scanner/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity leaders",
+        "indicator": "activity",
+        "assets": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "ADA",
+          "DOT",
+          "BNB"
+        ],
+        "operator": "gte",
+        "threshold": 50,
+        "modes": [
+          "live",
+          "research"
+        ]
+      }
+    }
+  ]
+}

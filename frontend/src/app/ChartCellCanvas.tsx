@@ -21,6 +21,7 @@ export interface ChartCellCanvasProps {
   source?: MarketChartSourceRuntime;
   tradeFlow: TradeFlowRuntime;
   strategyMarkerSource?: ExternalMarkerSource | null;
+  eventMarkerSource?: ExternalMarkerSource | null;
   /** Read-only fills of the selected trading account on this symbol. */
   accountMarkerSource?: ExternalMarkerSource | null;
   /** Average entry and working stop / target of the open position. */
@@ -38,6 +39,7 @@ function ChartCellCanvas({
   source,
   tradeFlow,
   strategyMarkerSource = null,
+  eventMarkerSource = null,
   accountMarkerSource = null,
   accountPriceLineSource = null,
   pluginChartLayerSource = null,
@@ -51,14 +53,6 @@ function ChartCellCanvas({
   const Boundary = errorBoundary;
   const advancedPanes = useAdvancedMarketPanes(chart.advancedMarketData);
   const tradeFlowPanes = useTradeFlowPanes(tradeFlow, chart.chartProps.seriesStore);
-  const markerSource = React.useMemo(
-    () => combineExternalMarkerSources([
-      tradeFlow.view.markerSource,
-      strategyMarkerSource,
-      accountMarkerSource,
-    ]),
-    [accountMarkerSource, strategyMarkerSource, tradeFlow.view.markerSource],
-  );
   const upstreamDrawingInteractionReadyChange =
     chart.chartProps.onDrawingInteractionReadyChange;
   const handleDrawingInteractionReadyChange = React.useCallback((ready: boolean) => {
@@ -86,9 +80,10 @@ function ChartCellCanvas({
     [advancedPanes, tradeFlowPanes],
   );
   const markerSources = React.useMemo(
-    () => [tradeFlow.view.markerSource, strategyMarkerSource, accountMarkerSource],
-    [accountMarkerSource, strategyMarkerSource, tradeFlow.view.markerSource],
+    () => [tradeFlow.view.markerSource, strategyMarkerSource, accountMarkerSource, eventMarkerSource],
+    [accountMarkerSource, strategyMarkerSource, tradeFlow.view.markerSource, eventMarkerSource],
   );
+  const markerSource = React.useMemo(() => combineExternalMarkerSources(markerSources), [markerSources]);
 
   if (chart.error) {
     return (

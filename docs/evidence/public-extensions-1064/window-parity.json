@@ -1,0 +1,48 @@
+{
+  "asOfTimes": 1186,
+  "candles": 530,
+  "checkpointRestores": 552,
+  "counts": {
+    "after": 36570,
+    "alerts": 1518,
+    "all": 36570,
+    "prefix": 18147,
+    "reverseTimeline": 80648,
+    "rewound": 10143,
+    "timeline": 80648
+  },
+  "digest": "7d024bf143befb2f57e310e08042cdbb16b6052bb5917ee9af22a6d2ba954b65",
+  "fields": [
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume"
+  ],
+  "lengths": [
+    1,
+    2,
+    3,
+    7,
+    20,
+    71,
+    250,
+    256
+  ],
+  "operations": [
+    "mean",
+    "sum",
+    "minimum",
+    "maximum",
+    "change",
+    "deviation",
+    "upperBand",
+    "lowerBand"
+  ],
+  "profiles": 69,
+  "programs": 5,
+  "publications": 506,
+  "result": "passed",
+  "seed": 1063,
+  "total": 264244
+}

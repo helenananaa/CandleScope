@@ -127,6 +127,7 @@ from .strategy.protocol import StrategyProviderSession
 from .strategy.host_planner import HostOrderPlanner
 from .strategy.registry import StrategyRevisionRegistry, build_default_strategy_registry
 from .strategy.builtin import build_builtin_provider
+from .strategy_inputs import StrategyInputs
 from .strategy.pine_adapter import PineStrategyProvider
 from .strategy.pine_engine import REVISION as PINE_ENGINE_REVISION, PineEngineProvider
 from .strategy.workspace import compile_revision
@@ -180,6 +181,7 @@ class BacktestService:
         self.repository = repository
         self.strategy_registry = strategy_registry or build_default_strategy_registry()
         self.enforce_registered_revisions = enforce_registered_revisions
+        self.inputs = StrategyInputs(self.strategy_registry)
         # Test-only seam. Production construction never supplies an injector.
         self._fault_injector = fault_injector
         self.external = ExternalProviderControl(settings, repository)
@@ -1265,6 +1267,7 @@ class BacktestService:
             if name in normalized_execution:
                 stored_payload[name] = normalized_execution[name]
         stored_payload["strategy_source"] = normalized_execution.get("strategy_source")
+        self.inputs.persist(stored_payload, normalized_execution, identity.parameters_json)
         if normalized_execution.get("strategy_execution_revision"):
             stored_payload["strategy_execution_revision"] = normalized_execution[
                 "strategy_execution_revision"
@@ -2849,6 +2852,7 @@ class BacktestService:
         warmup_events: int | None = None,
         snapshot_evidence: Mapping[str, object] | None = None,
         observation_market: Mapping[str, object] | None = None,
+        _fixed_input=None,
     ) -> dict[str, object]:
         """Run a queued BAR backtest through the reference kernel. No live I/O."""
         if not self.settings.bar_effective:
@@ -2859,6 +2863,10 @@ class BacktestService:
             raise BacktestError(
                 "FIDELITY_UNSUPPORTED", "execute_bar_run only supports BAR_APPROX"
             )
+        inputs = self.inputs.start(
+            record["strategy_revision_id"], json.loads(str(record["config_json"])),
+            worker=getattr(self, "_colocated_worker", False), supplied=_fixed_input,
+        )
         if not getattr(self, "_colocated_worker", False) and self._fault_injector is None and isinstance(events, tuple):
             from .colocated import provider_spec, execute
             spec = provider_spec(provider)
@@ -2866,6 +2874,7 @@ class BacktestService:
                 return execute(self, run_id, spec, events, {
                     "now_ms": now_ms, "warmup_events": warmup_events,
                     "snapshot_evidence": snapshot_evidence, "observation_market": observation_market,
+                    **({"_fixed_input": inputs.frozen} if inputs is not None else {}),
                 })
         if (not getattr(self, "_colocated_worker", False)
                 and json.loads(str(record["config_json"])).get("python_execution_protocol") == "MARKET_BATCH_V1"):
@@ -3014,6 +3023,7 @@ class BacktestService:
                 planner.restore(payload.get("planner") or {})
                 observed = int(payload["observed"])
                 resume_sequence = int(payload["sequence"])
+                self.inputs.resume(inputs, payload, observed)
                 if sparse_contract_clock and resume_sequence and not payload.get("sparseContractClock"):
                     # An older checkpoint indexes the dense combined timeline.
                     events = tuple(
@@ -3034,7 +3044,7 @@ class BacktestService:
                     session=session,
                     planner=planner,
                     event_bytes=event_bytes,
-                    sparse_contract_clock=sparse_contract_clock,
+                    sparse_contract_clock=sparse_contract_clock, fixed_input=inputs,
                 )
 
             input_modes = feature_names = None
@@ -3100,6 +3110,9 @@ class BacktestService:
                     return _host_plan(planner, kernel, wire, event)
                 bar = dict(event.payload)
                 self._assert_frame_inputs(provider, bar=bar, trade=None, _modes=input_modes)
+                features = self._observation_features(provider, bar=bar, trade=None, _names=feature_names)
+                if inputs is not None:
+                    features = inputs.augment(features, bar, event.event_time_ms)
                 wire = adapter.observe(
                     sequence=event.sequence,
                     event_time_ms=event.event_time_ms,
@@ -3107,7 +3120,7 @@ class BacktestService:
                     phase=phase,
                     market=dict(observation_market or {"venue": "local", "symbol": str(record["dataset_id"])}),
                     bar=bar,
-                    features=self._observation_features(provider, bar=bar, trade=None, _names=feature_names),
+                    features=features,
                     account_view=_pine_account_view(kernel) if config.get("pine_runtime_identity") else None,
                 )
                 return _host_plan(planner, kernel, wire, event)
@@ -3171,7 +3184,7 @@ class BacktestService:
                         session=session,
                         planner=planner,
                         event_bytes=event_bytes,
-                        sparse_contract_clock=sparse_contract_clock,
+                        sparse_contract_clock=sparse_contract_clock, fixed_input=inputs,
                     )
                 last_order_count = order_count
                 last_fill_count = fill_count
@@ -3235,7 +3248,7 @@ class BacktestService:
                 session=session,
                 planner=planner,
                 event_bytes=event_bytes,
-                sparse_contract_clock=sparse_contract_clock,
+                sparse_contract_clock=sparse_contract_clock, fixed_input=inputs,
             )
             self._maybe_inject_fault(
                 "before_report_seal", run_id=run_id, sequence=final_sequence
@@ -4721,7 +4734,8 @@ class BacktestService:
                 "BUDGET_EXCEEDED", "strategy_source exceeds 2000 characters"
             )
         persisted_revision = self.repository.get_strategy_revision(str(payload["strategy_revision_id"]))
-        if self.enforce_registered_revisions or (persisted_revision is not None and persisted_revision["base_revision_id"] == EXTERNAL_REVISION):
+        adapter = self.inputs.adapter(payload["strategy_revision_id"])
+        if adapter is not None or self.enforce_registered_revisions or (persisted_revision is not None and persisted_revision["base_revision_id"] == EXTERNAL_REVISION):
             try:
                 if persisted_revision is not None:
                     if persisted_revision["base_revision_id"] == EXTERNAL_REVISION:
@@ -4917,6 +4931,8 @@ class BacktestService:
             "exchange": str(payload.get("exchange") or "binance"),
             "market_type": str(payload.get("market_type") or "usdm"),
         }
+        if adapter is not None:
+            self.inputs.admit(adapter, payload, json.loads(parameters_json), execution_config)
         if book_data_hash is not None:
             execution_config['chart_book_data_hash']=book_data_hash
         if payload.get("checkpoint_policy") is not None or payload.get("checkpoint_interval") is not None:
@@ -5174,6 +5190,7 @@ class BacktestService:
         event_bytes: int,
         final: bool = False,
         sparse_contract_clock: bool = False,
+        fixed_input=None,
     ) -> None:
         policy = json.loads(str(record["config_json"])).get("checkpoint_policy", "INTERVAL")
         if policy == "NONE" or (policy == "FINAL_ONLY" and not final):
@@ -5204,6 +5221,8 @@ class BacktestService:
             ),
             "planner": planner.snapshot(),
         }
+        if fixed_input is not None:
+            fixed_input.checkpoint(payload)
         if sparse_contract_clock:
             payload["sparseContractClock"] = True
         extra = history.attach(payload, kernel.equity_curve) if history is not None else 0

@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import sys
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -10,7 +12,6 @@ from .base import ExchangeAdapter
 from .contracts import validate_exchange_capabilities
 from .models import serialize_exchange_capabilities
 from .plugin import BuiltinExchangePlugin, ExchangePlugin
-
 
 SUPPORTED_PLUGIN_API_MAJOR = 1
 SUPPORTED_CAPABILITY_SCHEMA_VERSION = 3
@@ -407,10 +408,22 @@ def _capability_summary(capabilities: object) -> dict[str, int]:
 
 
 _registry = ExchangeRegistry()
+_offline_registry: ContextVar[ExchangeRegistry | None] = ContextVar("offline_registry", default=None)
+
+
+@contextmanager
+def offline_exchange_registry():
+    """An explicit synthetic ingestion scope without vendor SDKs, keys or external loaders."""
+    token = _offline_registry.set(ExchangeRegistry())
+    try:
+        yield get_exchange_registry()
+    finally:
+        _offline_registry.reset(token)
 
 
 def get_exchange_registry() -> ExchangeRegistry:
-    return _registry
+    offline = _offline_registry.get()
+    return offline if offline is not None else _registry
 
 
 _bootstrap_lock = threading.Lock()
@@ -424,6 +437,9 @@ def read_capabilities(registry: Any, exchange: str) -> Any:
 
 def bootstrap_default_adapters() -> ExchangeRegistry:
     """Register built-in adapters once; safe to call from request worker threads."""
+    offline = _offline_registry.get()
+    if offline is not None:
+        return offline
     with _bootstrap_lock:
         return _bootstrap_default_adapters_unlocked()
 

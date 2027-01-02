@@ -1,0 +1,526 @@
+{
+  "issue": 1064,
+  "source": "bfe269e85095aa209373b608c3a8cdf094420bfb",
+  "zip": {
+    "filename": "CandleScope-1064-Windows-x64-preview.zip",
+    "sha256": "35ddfe1e7b9b0f9278e0632ab181ad71b177468ab2e2a5c1b823671497287fbb",
+    "size": 516282702,
+    "uncompressed": 1144588560,
+    "files": 18402,
+    "app": "31549e3762c17b4706d83d071343357b963ca2952f1bb18dd324abb50c1b36d4",
+    "node": "86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6",
+    "python": "79b4f7c55eb3ff8bb21279dc53406557ef9909f8cfb2618c867edc170dbc4d1d",
+    "launch": "154d76e50b8c6abcadb37d02c9f2b9c8982674083737a545326f5abbc0fbe6ee",
+    "verified": true
+  },
+  "policy": {
+    "windowsSignature": "NotSigned",
+    "revision": 1,
+    "sameMarketKeysAsCheckout": true,
+    "addedMarketKeys": 0,
+    "addedPreviewSigner": {
+      "keyId": "hybrid1:0a4952efe4ad58088aaeba3cfa7dc25ab544142d91bcd80028a60f1f121bcb52",
+      "publisherId": "candlescope.official",
+      "pluginIds": [
+        "candlescope.pine-compat",
+        "candlescope.python-indicator"
+      ],
+      "fullTrust": true
+    },
+    "productionChanged": false,
+    "rootOverrideInDistribution": false
+  },
+  "base": {
+    "issue": 1063,
+    "zipSha256": "f3681f5bd2b57e638c1497eec66115ce1d71e7be3687a10fdb7b72d263f36fb5",
+    "runtime": "The unchanged Windows Python base and its dependencies were reused. The SDK, two qualified built-ins and the verified Node runtime were staged for this preview."
+  },
+  "installed": false,
+  "installerExtracted": {
+    "name": "CandleScope-1.2.0-windows-x64-setup.exe",
+    "sha256": "959441c6d7765fd74c9bf88c08cece5edfd9ec405a292e8dba3d33aef56b7461",
+    "size": 392562427,
+    "files": 18403,
+    "extras": [
+      "resources/elevate.exe"
+    ],
+    "changed": [],
+    "equal": 18402,
+    "executed": false
+  },
+  "normalLaunches": [
+    {
+      "health": "passed",
+      "pages": [
+        {
+          "entry": "index.html",
+          "title": "行情看盘 · CandleScope"
+        },
+        {
+          "entry": "replay.html",
+          "title": "回放训练 · CandleScope"
+        },
+        {
+          "entry": "strategy.html",
+          "title": "策略研究 · CandleScope"
+        }
+      ],
+      "builtIn": {
+        "candlescope.pine-compat": {
+          "sha256": "sha256:88cf6674d6cf152f8e66bb2893770ed0f5ac08a96bb3eb9c866c063239b081bd",
+          "generation": 1
+        },
+        "candlescope.python-indicator": {
+          "sha256": "sha256:371f6df6b190aa06a00df4c0db324c7b8f81d01bd5b8e4959fe423178b5fe280",
+          "generation": 2
+        }
+      }
+    },
+    {
+      "health": "passed",
+      "pages": [
+        {
+          "entry": "index.html",
+          "title": "行情看盘 · CandleScope"
+        },
+        {
+          "entry": "replay.html",
+          "title": "回放训练 · CandleScope"
+        },
+        {
+          "entry": "strategy.html",
+          "title": "策略研究 · CandleScope"
+        }
+      ],
+      "builtIn": {
+        "candlescope.pine-compat": {
+          "sha256": "sha256:88cf6674d6cf152f8e66bb2893770ed0f5ac08a96bb3eb9c866c063239b081bd",
+          "generation": 1
+        },
+        "candlescope.python-indicator": {
+          "sha256": "sha256:371f6df6b190aa06a00df4c0db324c7b8f81d01bd5b8e4959fe423178b5fe280",
+          "generation": 2
+        }
+      }
+    }
+  ],
+  "firstRunChecks": 76,
+  "firstRun": {
+    "upgrade": {
+      "checks": [
+        "new profile opens its own preview from a confirmed user action",
+        "prepare a profile with a packaged SDK, receipt and pinned calendar",
+        "preserve signed code and preferences but retire session rights and old instances",
+        "independent packages, five-page initial read, dated backfill and incremental refresh",
+        "120 changing, fully checked 512-bar requests in the packaged runtime",
+        "stopping a worker rejects late calls and releases its process",
+        "a missing service degrades one workspace, each method requires a decision",
+        "real workspace queries and a single user command, renew and close the stream",
+        "safe mode has no live catalog, keeps disabled state and previously installed packages",
+        "restart restores healthy packages without replaying approvals, commands or subscriptions",
+        "remove test packages and exit without leftover workers",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "arch": "x64",
+      "distribution": "unpacked",
+      "crossBuild": true,
+      "traffic": {
+        "commands": 1,
+        "open": 1,
+        "next": 1,
+        "close": 1,
+        "query": 6
+      },
+      "childWindow": {
+        "earlierWindow": false,
+        "loadedMs": 14009,
+        "exitMs": 4413
+      },
+      "previousAverageMs": 30,
+      "averageMs": 36,
+      "paging": {
+        "firstMs": 120,
+        "initial": 5,
+        "backfill": 2,
+        "incremental": 1,
+        "observations": 29
+      },
+      "disableMs": 979,
+      "retired": 2,
+      "recoveredAverageMs": 29
+    },
+    "composition": {
+      "checks": [
+        "build and verify a three-author pilot with a typed provider and two data packages",
+        "confirm every bound fingerprint and observe the set in one activation",
+        "retain explicit sharing and archive evidence without retaining tickets",
+        "restart with fresh instances and sample only the live isolated job",
+        "revoke both remembered decisions and uninstall without residual read proofs",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "resources": {
+        "cpuMs": 78,
+        "peakMemoryBytes": 37990400,
+        "diskBytes": 0,
+        "sampledAtMs": 1798875474022
+      },
+      "calls": {
+        "inFlight": 0,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "timeouts": 0,
+        "lastMs": 1.56,
+        "maxMs": 1.56,
+        "lastFailure": null,
+        "lastFailureMs": null,
+        "uptimeMs": 8077,
+        "pending": 0,
+        "hostCalls": 0,
+        "hostCallsPending": 0,
+        "lateResponses": 0,
+        "limit": 4
+      },
+      "contract": "sha256:25eef5de300d6fc788a7175cc7f7791901d91fbec0bc960973156d99ae67dd3b",
+      "savedReads": 2
+    },
+    "scan": {
+      "checks": [
+        "scaffold and sign two scanner packages with identical release evidence",
+        "install independent Python and TypeScript scanners without automatic reads",
+        "rank six assets, keep zero distinct from missing and filter without another request",
+        "compare the same as-of releases and corrections with separate approvals",
+        "open the strategy research entry, repeat a pinned result and revoke it",
+        "restart with no automatic scans, no result restored and no archive approval",
+        "uninstall both independent scanners and remove the visible actions",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "firstLiveMs": 411,
+      "firstResearchMs": 84,
+      "researchReceipt": "sha256:091e4a706be077efe4471a2fde77e836db6259a1ebedaebd12b65bc8e738edc9",
+      "traffic": {
+        "live": 3,
+        "research": 6,
+        "single": 0
+      }
+    },
+    "views": {
+      "checks": [
+        "two independent authors, a data-only event archive and one restricted series entry",
+        "install both signed packages and independently review only the calendar archive",
+        "compose the event list, drawings and heatmap on one live chart",
+        "close one panel and preserve the other, reuse the event read",
+        "restore view preferences without restoring archive trust or background network work",
+        "import the sample via the desktop research library",
+        "annotate the imported UTC hourly chart and clear the drawings independently",
+        "remove both authors and confirm the chart menu disappears",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "firstMapMs": 399,
+      "firstTraffic": {
+        "cells": 12,
+        "archive": 1
+      },
+      "drawn": 5,
+      "markerMoved": false,
+      "afterClear": 0
+    },
+    "releaseHistory": {
+      "checks": [
+        "independent release author",
+        "verify installation and historical evidence separately",
+        "preview both assets without a live vendor",
+        "edit a bar-close alert, switch to an unmapped symbol and recover the draft",
+        "import the sample via the desktop research library",
+        "run the approved indicator over the imported bars from the research page",
+        "restart retains publisher approval but expires the archive review",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "decisions": [
+        [
+          1735880400000,
+          null,
+          null
+        ],
+        [
+          1735894800000,
+          60,
+          "1"
+        ],
+        [
+          1736499600000,
+          54,
+          "0"
+        ]
+      ],
+      "hashes": {
+        "decision": "sha256:37f32f99bd747813376ac33ff85eac215363ecf9b1c81c87eff15b438e14b94f",
+        "fill": "ffed9a8f7ec7d00395f897ccfed4e07506abb2cf625a38ad11171b3672475933",
+        "ledger": "b5ded03c9aab3e3d3f4a009eb27c72507d32a94711bff8da9ef6bae18f5668a3",
+        "report": "sha256:3703c122fa6cdde52d5caaf7a0b4da5c30ca620853607c4593a3f26c742c8c6e"
+      },
+      "fills": 2
+    },
+    "practice": {
+      "checks": [
+        "scaffold two independent data-only authors",
+        "ordinary publisher preview blocks activation without exercise opt-in",
+        "approve both authors separately without initiating account reads or orders",
+        "grant a restricted viewer only funds and independently revoke it",
+        "show only eligible native practice accounts and keep the trading template read-only there",
+        "reject an oversized request and preview a 300 USDT order without a fill",
+        "cancel the actual Windows prompt and observe the original balance",
+        "explicitly accept a new Windows prompt and record exactly one native fill",
+        "global pause retires an unconfirmed proposal",
+        "restart paused, inspect the committed ledger only after a new read decision",
+        "uninstall both signed packages and retain an independent host receipt",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "firstViewMs": 315,
+      "firstPreviewMs": 136,
+      "confirmations": [
+        "cancel",
+        "accept"
+      ],
+      "traffic": {
+        "reads": 7,
+        "previews": 4
+      }
+    },
+    "publisher": {
+      "checks": [
+        "independent author and empty profile",
+        "the normal desktop refuses this publisher",
+        "reject tampering in preview",
+        "desktop review rejects a wrong fingerprint",
+        "explicit approval starts a restricted sidecar",
+        "code-only update preserves access limits",
+        "a signed candidate that exits on startup restores the working version",
+        "release the unreferenced candidate only after the user confirms",
+        "review and roll back via the retained package",
+        "wider window requires reapproval",
+        "key rotation requires an independent fingerprint",
+        "restart with the OS receipt",
+        "revoke and restart without execution",
+        "independent recovery and removal",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed"
+    },
+    "research": {
+      "checks": [
+        "create an independent Python service and a signed research board",
+        "approve both packages and explicitly review the query and stream",
+        "start the ranking, filter and select a row by its original index",
+        "redraw the canvas after subscription renewal, then stop without an automatic restart",
+        "revoke each service and remove the publisher grants",
+        "no test approval remains in the system credential store"
+      ],
+      "result": "passed",
+      "canvasPixels": 4663
+    }
+  },
+  "windowClose": {
+    "runs": [
+      {
+        "earlierWindow": false,
+        "loadedMs": 14009,
+        "exitMs": 4413
+      },
+      {
+        "earlierWindow": false,
+        "loadedMs": 11554,
+        "exitMs": 2412
+      },
+      {
+        "earlierWindow": false,
+        "loadedMs": 11122,
+        "exitMs": 2215
+      },
+      {
+        "earlierWindow": false,
+        "loadedMs": 9870,
+        "exitMs": 4011
+      }
+    ],
+    "candidateTimeout": "An earlier run with the first native window timed out during shutdown. A second close on the owned preview worked. The driver now targets the titled workspace and still enforces 30 seconds. The original cause remains unconfirmed."
+  },
+  "repeatUpgrade": {
+    "system": "Windows",
+    "arch": "x64",
+    "distribution": "unpacked",
+    "crossBuild": true,
+    "hostSha256": "985ee11dab8ba673a332d9cfede8bf0465438a6f8e93b438ad83e1edab500dce",
+    "application": "31549e3762c17b4706d83d071343357b963ca2952f1bb18dd324abb50c1b36d4",
+    "samples": 120,
+    "p95Ms": 65,
+    "disableMs": 870
+  },
+  "isolatedMarket": {
+    "extraKeyInTestCopyOnly": true,
+    "checks": [
+      "check four signed indexes and the two distinct market publishers",
+      "enable the market separately, keep a local plugin running and reject an index gap",
+      "install the consumer first, show an unavailable dependency and leave unrelated code active",
+      "read only the approved field through the native preview and six-asset heatmap",
+      "stop an active link and pause the marketplace without stopping the local author",
+      "restart paused, revalidate the offline cache and replace the consumer only after review",
+      "withdraw a signed provider, reject rollback and require matching replacement versions",
+      "remove the active source first and retire both market packages and the local control",
+      "no test approval remains in the system credential store"
+    ],
+    "marketId": "research.offline",
+    "versions": [
+      {
+        "marketplaceId": "research.offline",
+        "sequence": 1,
+        "indexSha256": "sha256:69ca1df3c3fc5315147df944713066149c8c90196e5583a24481358d3c34a2f6",
+        "releases": 2,
+        "revocations": 0,
+        "expiresAt": "2027-02-01T07:01:45Z"
+      },
+      {
+        "marketplaceId": "research.offline",
+        "sequence": 2,
+        "indexSha256": "sha256:1a9bed3565f12cf4309f88d3a4840f1e5f61c7e0079e5f35be21a137b665227b",
+        "releases": 3,
+        "revocations": 0,
+        "expiresAt": "2027-02-01T07:01:47Z"
+      },
+      {
+        "marketplaceId": "research.offline",
+        "sequence": 3,
+        "indexSha256": "sha256:0ec34fd927dd5fbf2ef1e1f51074aa5f914583b05f059e1cc65242438d2fb07d",
+        "releases": 3,
+        "revocations": 1,
+        "expiresAt": "2027-02-01T07:01:48Z"
+      },
+      {
+        "marketplaceId": "research.offline",
+        "sequence": 4,
+        "indexSha256": "sha256:9770d18ab1033ff3aa427e9ce47c9b05099a4d1dce342b3fa2c3a0cf3d72e44f",
+        "releases": 5,
+        "revocations": 1,
+        "expiresAt": "2027-02-01T07:01:51Z"
+      }
+    ],
+    "candidates": [
+      {
+        "pluginId": "example.funding-rates",
+        "version": "0.1.0",
+        "publisherId": "studio.rates",
+        "packageSha256": "sha256:8346760f1b8e1d9290e0bf1c7b0460fba3ca3fabc6b19e1ae8d7889dbff5663f"
+      },
+      {
+        "pluginId": "example.funding-board",
+        "version": "0.1.0",
+        "publisherId": "studio.board",
+        "packageSha256": "sha256:afeb9bbb092e24ebbaa887f45fca1a0f9383bce4b0095dc5a978261dfd415767"
+      },
+      {
+        "pluginId": "example.funding-board",
+        "version": "0.1.1",
+        "publisherId": "studio.board",
+        "packageSha256": "sha256:60d224e5fcc5afbf4acabdbcffd0384a056d38bdcd8838f63d645f0f08750a24"
+      },
+      {
+        "pluginId": "example.funding-rates",
+        "version": "0.1.1",
+        "publisherId": "studio.rates",
+        "packageSha256": "sha256:50cf3e9eb0238621e5f97da9a2a8926ee9bd0d09dbda5ce7cb6a45ff3b02cf51"
+      },
+      {
+        "pluginId": "example.funding-board",
+        "version": "0.1.2",
+        "publisherId": "studio.board",
+        "packageSha256": "sha256:7fa2345f072ca2d425faf22f1b622613c1e538b2d17c3772216bf5002803a819"
+      }
+    ],
+    "traffic": {
+      "cells": 6,
+      "reads": 8,
+      "remote": 0
+    },
+    "cancelPreserved": true,
+    "result": "passed"
+  },
+  "sourceMismatchInUnchangedPackage": {
+    "platform": "win32",
+    "packages": [],
+    "checks": [
+      "show a safe source verification issue for a non-pinned market without querying a disabled center",
+      "no test approval remains in the system credential store"
+    ],
+    "result": "passed",
+    "phase": "no test approval remains in the system credential store",
+    "marketplaceCalls": 0
+  },
+  "authorTools": {
+    "filename": "CandleScope-1064-author-tools.zip",
+    "size": 2195789,
+    "sha256": "96a01e67f49f175e3437acfc6fa66de4cd9db5c635738b2d971b1b6622fa058a",
+    "files": 34
+  },
+  "demo": {
+    "filename": "CandleScope-1064-research-demo.zip",
+    "size": 144229,
+    "sha256": "15bb0cb76658f92f3abfef32c94c5d2f9a843b3ae25a03937401b37934adae92",
+    "files": 6
+  },
+  "userRehearsal": {
+    "runner": "One-off desktop check combining the signed set flow with the research panel assertions on the exact unpacked demo.",
+    "result": "passed",
+    "testedAfterExtraction": true,
+    "checks": [
+      "check the two signing identities and the fixed set from the unpacked demo",
+      "review both independently signed packages as a locked set in the desktop",
+      "start with no approvals from the set and explicitly grant all four services",
+      "start the ranking, filter and select a row by its original index",
+      "redraw the canvas after subscription renewal, then stop without an automatic restart",
+      "revoke each service and remove the publisher grants",
+      "no test approval remains in the system credential store"
+    ],
+    "canvasPixels": 4663,
+    "packageIdentities": [
+      {
+        "pluginId": "lab.signals",
+        "publisher": "demo.research-source",
+        "fingerprint": "hybrid1:db38f8a04ef998d38bce91929a95b63401df22dcb3ad273e372897c7b997faae",
+        "packageSha256": "sha256:be79430791b44594f580fa7a0776ae777269e24193043e8f16de129b8323ea1b",
+        "contentSha256": "sha256:7cecb6bf713878c4e26d34c0997f0dc1fd9240f94ccb3b89e81122702cc82b32",
+        "version": "0.1.0"
+      },
+      {
+        "pluginId": "lab.ranking",
+        "publisher": "demo.research-board",
+        "fingerprint": "hybrid1:a45fc37864d278d891f410a3785d75bd5dac56cad571b30f748c1cfe1b280305",
+        "packageSha256": "sha256:b52e66684d7c1205a6933ba3e70c2c30c3a58f8565230c495de8f317c460ca1c",
+        "contentSha256": "sha256:5fb2e8e6b35f62c19d47efabe9a613a72bd1c623594ec78ac9b959e4a94ac021",
+        "version": "0.1.0"
+      }
+    ],
+    "matchingFingerprints": 2,
+    "refusedMismatches": 2,
+    "lockSha256": "22ecb88a72aec6429b48b9a2ea11ca87c916d776fc286e0f57b646700a6954b1",
+    "wslReadOnly": {
+      "matchedFingerprintsAndDigests": 2,
+      "matchingArchiveLock": true,
+      "executedPlugins": false
+    }
+  },
+  "notQualified": [
+    "installed application upgrades",
+    "macOS desktop",
+    "Linux desktop isolation",
+    "production market and signatures",
+    "vendor integration",
+    "live orders",
+    "long-running service soak"
+  ]
+}

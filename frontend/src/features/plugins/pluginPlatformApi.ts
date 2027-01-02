@@ -185,14 +185,21 @@ async function managementRequest(
   });
   const payload = await responseJson(response);
   if (method !== "GET") invalidatePluginControlReads();
+  if (method !== "GET" && path.startsWith("/manage/marketplace/"))
+    globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
   return payload;
 }
 
 /** The separate full-trust package contract reuses the authenticated management session. */
-export async function unifiedManagementRequest(path: string, body?: unknown): Promise<unknown> {
-  return managementRequest(`/manage/unified${path}`, body === undefined ? {} : {
-    method: "POST", body, action: "unified-plugin-ui",
+export async function unifiedManagementRequest(path: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+  const result = await managementRequest(`/manage/unified${path}`, body === undefined ? {} : {
+    method: "POST", body, action: "unified-plugin-ui", ...(signal ? { signal } : {}),
   });
+  if (path === "/change" || (path === "/sets" && (body as {action?: string})?.action === "apply")
+    || path === "/extensions/history" || path === "/extensions/service") {
+    globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
+  }
+  return result;
 }
 
 export async function unifiedBackgroundRequest(path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
@@ -233,6 +240,7 @@ async function backgroundManagementRequest(
   const response = await fetch(`${session.apiBase}${path}`, {
     method,
     ...(signal ? { signal } : {}),
+    ...(path.endsWith("/end-session") ? { keepalive: true } : {}),
     headers: {
       "Content-Type": "application/json",
       "X-CandleScope-Plugin-Session": session.sessionToken,
@@ -318,14 +326,61 @@ export async function fetchPluginMarketplaceStatus(): Promise<PluginMarketplaceS
   return parsePluginMarketplaceStatus(await managementRequest("/manage/marketplace/status"));
 }
 
-export async function refreshPluginMarketplace(marketplaceId: string): Promise<void> {
-  if (!/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/.test(marketplaceId)) {
+export async function setMarketplaceSession(accessId: string, enabled: boolean) {
+  await managementRequest("/manage/marketplace/session", {
+    method: "POST", action: "marketplace-session", body: { accessId, enabled },
+  });
+}
+
+export async function setMarketplaceUpdates(pluginId: string, reviewId: string, enabled: boolean) {
+  await managementRequest(`/manage/marketplace/${encodeURIComponent(pluginId)}/updates`, {
+    method: "POST", action: "marketplace-updates", body: { enabled, reviewId },
+  });
+}
+
+export async function checkMarketplaceUpdates() {
+  await managementRequest("/manage/marketplace/updates/check", {
+    method: "POST", action: "marketplace-check", body: {},
+  });
+  globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
+}
+
+type OfflineImport = { marketplaceId: string } | { pluginId: string; version: string; sha256: string };
+
+/** Preserve canonical index bytes. The reviewed signed artifact digest must
+ * match both the upload and the current host-side release before staging. */
+export async function importMarketplaceFile(target: OfflineImport, file: Blob) {
+  const session = consumeManagementSession();
+  if (!session) throw new PluginPlatformApiError("A trusted desktop session is required", 403);
+  const index = "marketplaceId" in target;
+  const id = index ? target.marketplaceId : target.pluginId;
+  if (!/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(id) || (!index
+    && (!/^sha256:[0-9a-f]{64}$/.test(target.sha256) || !/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(target.version))))
+    throw new PluginPlatformApiError("Invalid marketplace target", 400);
+  const path = index ? id + "/index" : id + "/" + encodeURIComponent(target.version) + "/artifact";
+  const response = await fetch(session.apiBase + "/manage/marketplace/" + path, {
+    method: "POST", credentials: "omit", body: file,
+    headers: { "X-CandleScope-Plugin-Session": session.sessionToken, "X-CandleScope-CSRF": session.csrfToken,
+      "X-CandleScope-User-Action": actionId("marketplace-import"),
+      ...(index ? { "Content-Type": "application/json" }
+        : { "Content-Type": "application/octet-stream", "X-CandleScope-Bundle-SHA256": target.sha256 }) },
+  });
+  await responseJson(response);
+  invalidatePluginControlReads();
+  globalThis.dispatchEvent?.(new Event("candlescope:extensions-changed"));
+}
+
+export async function refreshPluginMarketplace(marketplaceId: string): Promise<boolean> {
+  if (!/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(marketplaceId)) {
     throw new PluginPlatformApiError("Marketplace identity is invalid", 400);
   }
-  await managementRequest(`/manage/marketplace/${encodeURIComponent(marketplaceId)}/refresh`, {
+  const result = await managementRequest(`/manage/marketplace/${encodeURIComponent(marketplaceId)}/refresh`, {
     method: "POST",
     action: "marketplace-refresh",
   });
+  const refresh = (result as { refresh?: { historyRemaining?: number } } | null)?.refresh;
+  return refresh?.historyRemaining !== undefined && Number.isSafeInteger(refresh.historyRemaining)
+    && refresh.historyRemaining > 0;
 }
 
 export async function preparePluginMarketplaceRelease(

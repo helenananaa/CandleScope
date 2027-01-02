@@ -1,0 +1,795 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Manifest",
+  "$defs": {
+    "ManifestSchema": {
+      "enum": [
+        "candlescope.unified-plugin/1"
+      ]
+    },
+    "SetSchema": {
+      "enum": [
+        "candlescope.plugin-set/1"
+      ]
+    },
+    "Trust": {
+      "enum": [
+        "restricted",
+        "full-trust"
+      ]
+    },
+    "EntryKind": {
+      "enum": [
+        "frontend",
+        "backend",
+        "desktop",
+        "sandbox-view",
+        "sidecar",
+        "data"
+      ]
+    },
+    "Runtime": {
+      "enum": [
+        "python-module",
+        "native-executable",
+        "java-jar",
+        "node-module",
+        "wasm-component"
+      ]
+    },
+    "ApiVersion": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "CandleField": {
+      "enum": [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+      ]
+    },
+    "Operation": {
+      "enum": [
+        "mean",
+        "sum",
+        "minimum",
+        "maximum",
+        "change",
+        "deviation",
+        "upperBand",
+        "lowerBand"
+      ]
+    },
+    "WindowVersion": {
+      "enum": [
+        1
+      ]
+    },
+    "PinKind": {
+      "enum": [
+        "source",
+        "archive"
+      ]
+    },
+    "MethodMode": {
+      "enum": [
+        "query",
+        "subscription",
+        "command"
+      ]
+    },
+    "ScalarType": {
+      "enum": [
+        "integer",
+        "text",
+        "boolean",
+        "number"
+      ]
+    },
+    "ProgramVersion": {
+      "enum": [
+        2
+      ]
+    },
+    "ViewProtocol": {
+      "enum": [
+        "candlescope.workspace-view/1"
+      ]
+    },
+    "ViewAction": {
+      "enum": [
+        "ready",
+        "select",
+        "height",
+        "notice"
+      ]
+    },
+    "MarketKind": {
+      "enum": [
+        "series-provider/1",
+        "series-export/1",
+        "series-import/1",
+        "service-method/1",
+        "service-use/1",
+        "workspace/1",
+        "indicator/1",
+        "scanner/1",
+        "event-source/1",
+        "panel/1",
+        "chart-layer/1",
+        "menu-item/1",
+        "symbol-provider/2",
+        "market-data-provider/2"
+      ]
+    },
+    "MarketBlock": {
+      "enum": [
+        "revoked",
+        "owner",
+        "current",
+        "isolation",
+        "platform",
+        "host",
+        "size",
+        "migration",
+        "blocked"
+      ]
+    },
+    "ContributionKind": {
+      "enum": [
+        "series-provider/1",
+        "series-export/1",
+        "series-import/1",
+        "service-method/1",
+        "service-use/1",
+        "workspace/1",
+        "indicator/1",
+        "scanner/1",
+        "practice-account/1",
+        "practice-ticket/1",
+        "event-source/1",
+        "panel/1",
+        "chart-layer/1",
+        "menu-item/1",
+        "symbol-provider/2",
+        "market-data-provider/2"
+      ]
+    },
+    "PublicError": {
+      "enum": [
+        "CAPABILITY_REQUIRED",
+        "CAPABILITY_OPTIONAL",
+        "INVALID_INPUT",
+        "NO_COVERAGE",
+        "SERVICE_UNAVAILABLE",
+        "SERVICE_SCOPE",
+        "SERVICE_VERSION",
+        "SET_ARCHIVE_CHANGED"
+      ]
+    },
+    "Opcode": {
+      "enum": [
+        "sample",
+        "field",
+        "constant",
+        "abs",
+        "negate",
+        "lag",
+        "sqrt",
+        "add",
+        "subtract",
+        "multiply",
+        "divide",
+        "minimum",
+        "maximum",
+        "greater",
+        "less",
+        "equal",
+        "prior",
+        "select"
+      ]
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^(?:[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?)$"
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^(?:sha256:[0-9a-f]{64})$"
+    },
+    "Capability": {
+      "type": "string",
+      "pattern": "^(?:[a-z][a-z0-9.-]{0,63})$"
+    },
+    "Major": {
+      "type": "string",
+      "pattern": "^(?:[1-9][0-9]{0,3})$"
+    },
+    "WindowLength": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+    },
+    "Capabilities": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/Capability"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/Major"
+      }
+    },
+    "Dependencies": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/Identifier"
+      },
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "Entries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/Entry"
+      }
+    },
+    "Contributions": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/Contribution"
+      }
+    },
+    "Commands": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/Command"
+      }
+    },
+    "Permissions": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/Permission"
+      }
+    },
+    "Targets": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "type": "string"
+      }
+    },
+    "Permission": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Scope"
+        }
+      ]
+    },
+    "Pins": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "items": {
+        "$ref": "#/$defs/Pin"
+      }
+    },
+    "ProgramLength": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4096
+    },
+    "EpochMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8640000000000000
+    },
+    "Index": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 31
+    },
+    "Arguments": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "$ref": "#/$defs/Index"
+      }
+    },
+    "Instructions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/Instruction"
+      }
+    },
+    "SurfaceHeight": {
+      "type": "integer",
+      "minimum": 120,
+      "maximum": 540
+    },
+    "SurfaceTargets": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 24,
+      "items": {
+        "$ref": "#/$defs/ChartTarget"
+      }
+    },
+    "RowIndex": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 63
+    },
+    "MessageSequence": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "OverviewFeatures": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/Feature"
+      }
+    },
+    "OverviewServices": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/ServiceRequirement"
+      }
+    },
+    "Window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "length"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/WindowVersion"
+        },
+        "operation": {
+          "$ref": "#/$defs/Operation"
+        },
+        "length": {
+          "$ref": "#/$defs/WindowLength"
+        }
+      }
+    },
+    "Entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "path"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "path": {
+          "type": "string"
+        },
+        "runtime": {
+          "$ref": "#/$defs/Runtime"
+        },
+        "startup": {
+          "$ref": "#/$defs/Targets"
+        }
+      }
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "entryId"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "title": {
+          "type": "string"
+        },
+        "entryId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "exampleInput": {
+          "type": "object"
+        }
+      }
+    },
+    "Scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "scope"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "object"
+        }
+      }
+    },
+    "Contribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "entryId",
+        "configuration"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContributionKind"
+        },
+        "entryId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "configuration": {
+          "type": "object"
+        }
+      }
+    },
+    "Manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "id",
+        "name",
+        "version",
+        "hostApiVersion",
+        "trust",
+        "entries"
+      ],
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/ManifestSchema"
+        },
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "hostApiVersion": {
+          "$ref": "#/$defs/ApiVersion"
+        },
+        "trust": {
+          "$ref": "#/$defs/Trust"
+        },
+        "entries": {
+          "$ref": "#/$defs/Entries"
+        },
+        "commands": {
+          "$ref": "#/$defs/Commands"
+        },
+        "contributions": {
+          "$ref": "#/$defs/Contributions"
+        },
+        "permissions": {
+          "$ref": "#/$defs/Permissions"
+        },
+        "dependencies": {
+          "$ref": "#/$defs/Dependencies"
+        },
+        "requires": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "optional": {
+          "$ref": "#/$defs/Capabilities"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "hostApiVersion": {
+                "const": 1
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "contributions": false,
+              "requires": false,
+              "optional": false
+            }
+          }
+        }
+      ]
+    },
+    "Pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pluginId",
+        "version",
+        "kind",
+        "sha256"
+      ],
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/PinKind"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Digest"
+        }
+      }
+    },
+    "SetLock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "artifacts"
+      ],
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/SetSchema"
+        },
+        "artifacts": {
+          "$ref": "#/$defs/Pins"
+        }
+      }
+    },
+    "Instruction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op"
+      ],
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/Opcode"
+        },
+        "field": {
+          "$ref": "#/$defs/CandleField"
+        },
+        "value": {
+          "type": "number"
+        },
+        "args": {
+          "$ref": "#/$defs/Arguments"
+        },
+        "period": {
+          "$ref": "#/$defs/ProgramLength"
+        }
+      }
+    },
+    "Program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "length",
+        "warmup",
+        "steps"
+      ],
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/ProgramVersion"
+        },
+        "length": {
+          "$ref": "#/$defs/ProgramLength"
+        },
+        "warmup": {
+          "$ref": "#/$defs/ProgramLength"
+        },
+        "steps": {
+          "$ref": "#/$defs/Instructions"
+        },
+        "anchorMs": {
+          "$ref": "#/$defs/EpochMs"
+        }
+      }
+    },
+    "ChartTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "exchange",
+        "marketType",
+        "symbol"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "exchange": {
+          "type": "string"
+        },
+        "marketType": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      }
+    },
+    "Surface": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entryId",
+        "height"
+      ],
+      "properties": {
+        "entryId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "height": {
+          "$ref": "#/$defs/SurfaceHeight"
+        },
+        "focusColumn": {
+          "type": "string"
+        },
+        "markets": {
+          "$ref": "#/$defs/SurfaceTargets"
+        }
+      }
+    },
+    "SurfaceMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "sequence",
+        "challenge"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ViewAction"
+        },
+        "sequence": {
+          "$ref": "#/$defs/MessageSequence"
+        },
+        "challenge": {
+          "type": "string"
+        },
+        "row": {
+          "$ref": "#/$defs/RowIndex"
+        },
+        "height": {
+          "$ref": "#/$defs/SurfaceHeight"
+        },
+        "revision": {
+          "$ref": "#/$defs/MessageSequence"
+        }
+      }
+    },
+    "Feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContributionKind"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ServiceRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "version"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "type": "string"
+        },
+        "beforeVersion": {
+          "type": "string"
+        }
+      }
+    },
+    "PackageOverview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pluginId",
+        "version",
+        "name",
+        "packageSha256",
+        "requires",
+        "optional",
+        "dependencies",
+        "services",
+        "features"
+      ],
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "packageSha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "requires": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "optional": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "dependencies": {
+          "$ref": "#/$defs/Dependencies"
+        },
+        "services": {
+          "$ref": "#/$defs/OverviewServices"
+        },
+        "features": {
+          "$ref": "#/$defs/OverviewFeatures"
+        }
+      }
+    }
+  }
+}

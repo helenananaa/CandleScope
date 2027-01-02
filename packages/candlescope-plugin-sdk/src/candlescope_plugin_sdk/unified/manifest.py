@@ -7,21 +7,41 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..platform_v2.json_codec import JsonLimits, canonical_dumps, loads_strict
+from . import public_api as api
 
-MANIFEST_SCHEMA = "candlescope.unified-plugin/1"
+MANIFEST_SCHEMA = api.ENUMS["ManifestSchema"][0]
 MAX_MANIFEST_BYTES = 256 * 1024
-MAX_ENTRIES = 32
-MAX_DEPENDENCIES = 32
-MAX_PERMISSIONS = 64
-MAX_COMMANDS = 16
-MAX_CONTRIBUTIONS = 16
+MAX_ENTRIES = api.TYPES["Entries"]["list"][-1]
+MAX_DEPENDENCIES = api.TYPES["Dependencies"]["map"][-1]
+MAX_PERMISSIONS = api.TYPES["Permissions"]["list"][-1]
+MAX_COMMANDS = api.TYPES["Commands"]["list"][-1]
+MAX_CONTRIBUTIONS = api.TYPES["Contributions"]["list"][-1]
 MAX_API_VERSION = 2
 # Version 1 manifests keep their exact meaning and wire shape. Version 2 adds
 # contributions and scoped capability permissions.
-SUPPORTED_API_VERSIONS = frozenset({1, 2})
+SUPPORTED_API_VERSIONS = frozenset(api.ENUMS["ApiVersion"])
 # Capabilities a contribution can offer the host. The host validates each
 # configuration against its own contract.
-CONTRIBUTION_KINDS = frozenset({"symbol-provider/2", "market-data-provider/2"})
+SERIES_PROVIDER = api.KINDS["SERIES_PROVIDER"]
+SERIES_EXPORT = api.KINDS["SERIES_EXPORT"]
+SERIES_IMPORT = api.KINDS["SERIES_IMPORT"]
+METHOD = api.KINDS["METHOD"]
+METHOD_USE = api.KINDS["METHOD_USE"]
+WORKSPACE = api.KINDS["WORKSPACE"]
+METHOD_KINDS = frozenset({METHOD, METHOD_USE, WORKSPACE})
+SERVICE_KINDS = frozenset({SERIES_EXPORT, SERIES_IMPORT}) | METHOD_KINDS
+INDICATOR = api.KINDS["INDICATOR"]
+SCANNER = api.KINDS["SCANNER"]
+PRACTICE_ACCOUNT = api.KINDS["PRACTICE_ACCOUNT"]
+PRACTICE_TICKET = api.KINDS["PRACTICE_TICKET"]
+PRACTICE_KINDS = frozenset({PRACTICE_ACCOUNT, PRACTICE_TICKET})
+EVENT_SOURCE = api.KINDS["EVENT_SOURCE"]
+PANEL = api.KINDS["PANEL"]
+CHART_LAYER = api.KINDS["CHART_LAYER"]
+MENU_ITEM = api.KINDS["MENU_ITEM"]
+PRESENTATION_KINDS = frozenset({EVENT_SOURCE, PANEL, CHART_LAYER, MENU_ITEM})
+DECLARATIVE_KINDS = PRESENTATION_KINDS | (SERVICE_KINDS - {METHOD}) | PRACTICE_KINDS | {SCANNER}
+CONTRIBUTION_KINDS = frozenset(api.KINDS.values())
 _COMMAND_EXAMPLE_LIMITS = JsonLimits(
     max_message_bytes=8192, max_depth=8, max_container_items=256
 )
@@ -33,7 +53,7 @@ _SCOPE_LIMITS = JsonLimits(
 )
 _PERMISSION = re.compile(r"[a-z][a-z0-9.-]*/[1-9][0-9]*")
 
-ID_PATTERN = r"[a-z0-9](?:[a-z0-9._-]{0,126}[a-z0-9])?"
+ID_PATTERN = api.TYPES["Identifier"]["pattern"]
 # Exact SemVer pins only. Ranges and dependency fetching belong to a future,
 # separately specified resolver; install must never guess a compatible version.
 VERSION_PATTERN = (
@@ -43,16 +63,8 @@ VERSION_PATTERN = (
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
 PATH_PATTERN = r"[A-Za-z0-9_./-]{1,180}"
-KINDS = frozenset({"frontend", "backend", "desktop", "sandbox-view", "sidecar", "data"})
-RUNTIMES = frozenset(
-    {
-        "python-module",
-        "native-executable",
-        "java-jar",
-        "node-module",
-        "wasm-component",
-    }
-)
+KINDS = frozenset(api.ENUMS["EntryKind"])
+RUNTIMES = frozenset(api.ENUMS["Runtime"])
 _HOST_KINDS = frozenset({"frontend", "backend", "desktop"})
 STARTUP_TARGETS = {
     "backend": frozenset({"data-engine", "replay", "alert-delivery", "indicator-range", "market-storage", "local-data"}),
@@ -63,6 +75,12 @@ _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", re.IGNOR
 
 class ManifestError(ValueError):
     """Metadata is unsupported; no import, migration or execution is permitted."""
+
+
+def _wire_object(value, record, label):
+    fields = api.RECORDS[record]
+    optional = {k for k, v in fields.items() if v.startswith("?")}
+    return _object(value, fields.keys() - optional, optional, label)
 
 
 def _object(value: Any, required: set[str], optional: set[str], label: str) -> dict:
@@ -155,7 +173,7 @@ class Entry:
 
     @classmethod
     def from_wire(cls, raw: Any) -> Entry:
-        data = _object(raw, {"id", "kind", "path"}, {"runtime", "startup"}, "entry")
+        data = _wire_object(raw, "Entry", "entry")
         if "runtime" in data and data["runtime"] is None:
             raise ManifestError("entry.runtime cannot be null")
         startup = data.get("startup", [])
@@ -192,7 +210,7 @@ class Command:
 
     @classmethod
     def from_wire(cls, raw: Any) -> Command:
-        data = _object(raw, {"id", "title", "entryId"}, {"exampleInput"}, "command")
+        data = _wire_object(raw, "Command", "command")
         example_json = None
         if "exampleInput" in data:
             if not isinstance(data["exampleInput"], dict):
@@ -223,7 +241,7 @@ def _bounded_object(value: Any, limits: JsonLimits, label: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Contribution:
-    """One capability a sidecar entry offers the host (hostApiVersion 2)."""
+    """One executable or host-rendered contribution (hostApiVersion 2)."""
 
     id: str
     kind: str
@@ -246,7 +264,7 @@ class Contribution:
 
     @classmethod
     def from_wire(cls, raw: Any) -> Contribution:
-        data = _object(raw, {"id", "kind", "entryId", "configuration"}, set(), "contribution")
+        data = _wire_object(raw, "Contribution", "contribution")
         return cls(
             data["id"],
             data["kind"],
@@ -277,6 +295,17 @@ class Manifest:
     # (permission id, canonical scope JSON) for scoped permissions (version 2).
     permission_scopes: tuple[tuple[str, str], ...] = ()
     contributions: tuple[Contribution, ...] = ()
+    requires: tuple[tuple[str, str], ...] = ()
+    optional: tuple[tuple[str, str], ...] = ()
+
+    def compatibility(self):
+        return api.negotiate(dict(self.requires), dict(self.optional))
+
+    def missing_capabilities(self) -> str | None:
+        missing = self.compatibility()["missing"]
+        if missing:
+            return "CAPABILITY_REQUIRED: " + ", ".join(f"{name}/{major}" for name, major in missing.items())
+        return None
 
     def __post_init__(self) -> None:
         identifier(self.id, "plugin.id")
@@ -289,6 +318,17 @@ class Manifest:
             or self.host_api_version not in SUPPORTED_API_VERSIONS
         ):
             raise ManifestError("unsupported hostApiVersion")
+        if self.host_api_version < 2 and (self.requires or self.optional):
+            raise ManifestError("capability negotiation requires hostApiVersion 2")
+        for attr in ("requires", "optional"):
+            pairs = getattr(self, attr)
+            if (not isinstance(pairs, tuple)
+                    or not all(isinstance(p, tuple) and len(p) == 2 and all(type(k) is str for k in p) for p in pairs)
+                    or len(dict(pairs)) != len(pairs) or not api.valid_wire("Capabilities", dict(pairs))):
+                raise ManifestError(f"invalid {attr} capability versions")
+            object.__setattr__(self, attr, tuple(sorted(pairs)))
+        if set(dict(self.requires)) & set(dict(self.optional)):
+            raise ManifestError("overlapping capability requirements")
         entries = tuple(self.entries)
         if not 1 <= len(entries) <= MAX_ENTRIES or any(not isinstance(e, Entry) for e in entries):
             raise ManifestError("entries must contain 1 to 32 validated entries")
@@ -347,8 +387,68 @@ class Manifest:
         if len({item.id for item in contributions}) != len(contributions):
             raise ManifestError("duplicate contribution id")
         sidecars = {entry.id for entry in entries if entry.kind == "sidecar"}
-        if any(item.entry_id not in sidecars for item in contributions):
+        if any(item.kind in PRACTICE_KINDS for item in contributions):
+            from .practice import validate_practice
+
+            if (self.trust != "restricted" or permissions or scopes or dependencies or commands
+                    or len(entries) != 1 or entries[0].kind != "data" or entries[0].id in {"theme", "layout"}):
+                raise ManifestError("practice packages require one isolated data entry and no privileges")
+            validate_practice(contributions, entries[0].id)
+        if "network.wss/1" in permissions:
+            from .wss import validate_wss
+            validate_wss(self.permission_scope("network.wss/1"), contributions, entries, self.trust)
+        services = tuple(item for item in contributions if item.kind not in PRESENTATION_KINDS | PRACTICE_KINDS
+                         and item.kind not in (SERIES_EXPORT, SCANNER, METHOD_USE, WORKSPACE))
+        imported = {item.id for item in services if item.kind == SERIES_IMPORT}
+        if "indicator.input/1" in permissions or any(
+            item.kind in (SERIES_PROVIDER, SERIES_IMPORT, INDICATOR) for item in contributions
+        ):
+            from .series import validate_extensions
+
+            validate_extensions(services, permissions, self.permission_scope, entries)
+            plans = [item.configuration["input"].get("window") for item in services if item.kind == INDICATOR]
+            graphs = [plan for plan in plans if isinstance(plan, dict) and plan["version"] == 2]
+            if graphs and dict(self.requires).get("programs") != "1":
+                raise ManifestError("programs must explicitly require the programs/1 capability")
+        projections = set()
+        if any(item.kind in METHOD_KINDS for item in contributions):
+            from .methods import validate_methods
+
+            versions = dict(self.requires)
+            validate_methods(self.id, entries, contributions, dict(dependencies), permissions, commands,
+                             surfaces=self.trust == "restricted" and versions.get("workspace") == "2"
+                             and versions.get("isolated-views") == "1")
+        if any(item.kind in SERVICE_KINDS for item in contributions):
+            from .services import validate_services
+
+            projections = validate_services(self.id, self.trust, entries, contributions, dict(dependencies))
+        candles = {item.id for item in contributions if item.kind == INDICATOR
+                   and item.configuration["input"]["type"] == "candles"}
+        if candles:
+            if (self.trust != "restricted" or permissions or scopes or commands
+                    or any(entry.kind != "data" or entry.id in {"theme", "layout"} for entry in entries)
+                    or any(item.entry_id not in {e.id for e in entries} for item in contributions)
+                    or len(candles) != len(contributions)):
+                raise ManifestError("candle indicators require only inert data and no privileges")
+            projections.update(candles)
+        if any(item.entry_id not in sidecars and item.id not in projections and item.id not in imported
+               for item in services):
             raise ManifestError("contribution must target a sidecar entry in the same package")
+        if any(item.kind in PRESENTATION_KINDS for item in contributions):
+            from .presentation import validate_presentations
+
+            validate_presentations(contributions, entries)
+            if not services and permissions:
+                raise ManifestError("declarative presentations cannot use host permissions")
+        if imported and permissions and not any(item.entry_id in sidecars for item in services):
+            raise ManifestError("service imports do not grant sidecar permissions")
+        from .outputs import expand_outputs
+
+        effective = expand_outputs(contributions)
+        if any(item.kind == SCANNER for item in contributions):
+            from .scanners import validate_scanners
+
+            validate_scanners(self.trust, effective)
         object.__setattr__(self, "entries", entries)
         object.__setattr__(self, "dependencies", tuple(sorted(dependencies)))
         object.__setattr__(self, "permissions", tuple(sorted(permissions)))
@@ -379,12 +479,7 @@ class Manifest:
                 raise ManifestError(
                     "unsupported plugin schema; update the plugin package explicitly"
                 )
-        data = _object(
-            raw,
-            {"schema", "id", "name", "version", "hostApiVersion", "trust", "entries"},
-            {"dependencies", "permissions", "commands", "contributions"},
-            "manifest",
-        )
+        data = _wire_object(raw, "Manifest", "manifest")
         entries, dependencies, permissions = (
             data["entries"],
             data.get("dependencies", {}),
@@ -405,10 +500,13 @@ class Manifest:
         contributions = data.get("contributions", [])
         if not isinstance(contributions, list) or len(contributions) > MAX_CONTRIBUTIONS:
             raise ManifestError("contributions must be a bounded array")
+        for field in ("requires", "optional"):
+            if field in data and (data["hostApiVersion"] != 2 or not api.valid_wire("Capabilities", data[field])):
+                raise ManifestError(f"invalid {field} capabilities for hostApiVersion")
         ids, scopes = [], []
         for permission in permissions:
             if isinstance(permission, dict):
-                item = _object(permission, {"id", "scope"}, set(), "permission")
+                item = _wire_object(permission, "Scope", "permission")
                 ids.append(item["id"])
                 scopes.append(
                     (item["id"], _bounded_object(item["scope"], _SCOPE_LIMITS, "permission.scope"))
@@ -422,6 +520,8 @@ class Manifest:
             trust=data["trust"],
             entries=tuple(Entry.from_wire(entry) for entry in entries),
             dependencies=tuple(dependencies.items()),
+            requires=tuple(data.get("requires", {}).items()),
+            optional=tuple(data.get("optional", {}).items()),
             permissions=tuple(ids),
             host_api_version=data["hostApiVersion"],
             commands=tuple(Command.from_wire(command) for command in commands),
@@ -455,6 +555,10 @@ class Manifest:
             "dependencies": dict(self.dependencies),
             "permissions": self.permissions_to_wire(),
         }
+        if self.requires:
+            manifest["requires"] = dict(self.requires)
+        if self.optional:
+            manifest["optional"] = dict(self.optional)
         if self.commands:
             manifest["commands"] = [command.to_wire() for command in self.commands]
         if self.contributions:

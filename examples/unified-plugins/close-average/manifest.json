@@ -1,0 +1,49 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.close-average",
+  "name": "Moving average",
+  "version": "1.0.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "entries": [
+    {
+      "id": "study",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "average.py"
+    }
+  ],
+  "permissions": [
+    {
+      "id": "indicator.input/1",
+      "scope": {
+        "data": "live-close"
+      }
+    }
+  ],
+  "contributions": [
+    {
+      "id": "average",
+      "kind": "indicator/1",
+      "entryId": "study",
+      "configuration": {
+        "title": "Close average",
+        "plot": "line",
+        "color": "#3182ce",
+        "input": {
+          "type": "close",
+          "window": 2048
+        },
+        "parameters": [
+          {
+            "key": "period",
+            "label": "Period",
+            "min": 1,
+            "max": 200,
+            "default": 20
+          }
+        ]
+      }
+    }
+  ]
+}

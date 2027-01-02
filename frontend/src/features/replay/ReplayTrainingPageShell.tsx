@@ -29,11 +29,13 @@ import DrawingToolbar from "../../components/DrawingToolbar.js";
 import IntervalSelector from "../../components/IntervalSelector.js";
 import SingleChartPanes from "../../components/SingleChartPanes.js";
 import IndicatorPanel from "../indicators/IndicatorPanel.js";
+import { useExtensionCatalog } from "../plugins/extensionCatalog.js";
+import { useChartPresentations } from "../plugins/useChartPresentations.js";
 import { useReplayTradeFlow } from "./useReplayTradeFlow.js";
 import type { IndicatorHLine, IndicatorMarker } from "../indicators/indicatorTypes.js";
 import type { IndicatorSubPane } from "../indicators/indicatorPaneProjection.js";
 import {
-  providedBarsIndicatorSupport,
+  replayIndicatorSupport,
 } from "../indicators/useProvidedBarsIndicatorRuntime.js";
 import { useCustomIntervals } from "../chart-session/customIntervalStore.js";
 import { useIntervalNoticeRuntime } from "../chart-session/intervalNoticeRuntime.js";
@@ -188,6 +190,7 @@ export default function ReplayTrainingPageShell({
   const [integrityOpen, setIntegrityOpen] = useState(false);
   const [trainingResultsOpen, setTrainingResultsOpen] = useState(false);
   const [indicatorPanelOpen, setIndicatorPanelOpen] = useState(false);
+  const extensionCatalog = useExtensionCatalog(indicatorPanelOpen);
   const [intervalViewportTransfer, setIntervalViewportTransfer] = useState<ReplayIntervalViewportTransfer | null>(null);
   const subscribeIntervalChange = cell?.subscribeIntervalChange;
   useEffect(() => subscribeIntervalChange?.((targetInterval) => {
@@ -321,6 +324,8 @@ export default function ReplayTrainingPageShell({
   const [reviewLoadedPrefixKey, setReviewLoadedPrefixKey] = useState<string | null>(null);
   const [reviewIndicatorBinding, setReviewIndicatorBinding] = useState<ReplayCanonicalBinding | null>(null);
   const reviewIndicators = useReplayReviewIndicators({ seriesStore: reviewSeriesStore,
+    runId: viewer.viewerState?.run_id ?? null,
+    hidden: !!runtime.store.sessionConfig?.blind_mode && !integrityRuntime.integrity?.revealed,
     sourceBinding: reviewIndicatorBinding, appearance: settings,
     requestedKey: reviewPrefixKey, loadedKey: reviewLoadedPrefixKey, cursorMs: reviewCursorVirtualTimeMs,
     definitions: indicators.view.activeIndicators,
@@ -1073,6 +1078,21 @@ export default function ReplayTrainingPageShell({
     else if (owner?.kind === "trade-flow") removeMarketStudy(owner.id);
   }, [removeIndicator, removeMarketStudy]);
   const isUp = Number(last?.close ?? 0) >= Number(last?.open ?? 0);
+  const origin = displayedSyntheticSource.syntheticOrigin;
+  const eventCutoff = review === null && !cell ? runtime.store.virtualTimeMs : noteCutoff;
+  const presentations = useChartPresentations({
+    scope: "replay:" + (cell ? cell.workspaceId + ":" + cell.cellId : "primary"),
+    enabled: active, mode: "replay", interval: displayedInterval, market: displayedMarket,
+    chartType: settings.chartType, series: chartAvailable ? displayedSeriesStore : null,
+    clock: config?.blind_mode && !integrityRuntime.integrity?.revealed ? "hidden"
+      : chartAvailable && viewerFirst && pluginRunId && eventCutoff !== null && origin?.kind === "REPLAY"
+        && displayedSyntheticSource.syntheticSeriesKey !== "synthetic-replay-prefix-unavailable"
+        && (review !== null || runtime.store.hasAuthoritativeSnapshot) ? {
+          runId: pluginRunId, sessionId: origin.session_id, trackId: origin.track_id, dataEpoch: origin.data_epoch,
+          cursorMs: Math.min(eventCutoff, origin.revealed_boundary_ms), sourceSequence: origin.source_sequence,
+          firstOpenMs: Number(viewerFirst.time) * 1000,
+        } : null,
+  });
   const chart = active && review === null && liveDrawingError !== null ? (
     <div className="chart-area" data-replay-state="drawing-error">
       <div className="error-overlay">
@@ -1110,6 +1130,7 @@ export default function ReplayTrainingPageShell({
       ref={chartSurfaceRef}
       seriesStore={displayedSeriesStore}
       backendSyntheticSource={displayedSyntheticSource}
+      externalMarkerSource={presentations.markerSource}
       sessionBased={hasScheduledMarketClosures(displayedMarket)}
       symbol={displayedSymbol}
       drawingKeyBase={drawingScopeBase}
@@ -1346,6 +1367,7 @@ export default function ReplayTrainingPageShell({
             </span></Button>
           )}
           panels={<>
+            {presentations.control}
             <PanelToggle
               className="indicator-toggle-btn"
               disabled={review !== null}
@@ -1406,11 +1428,12 @@ export default function ReplayTrainingPageShell({
           data-replay-chart-note-versions={JSON.stringify(notePoints.map(point => [point.id, point.revision]))}
           data-replay-chart-position-lines={review === null ? replayTradeHlines.length : 0} />
         {chart}
+        {presentations.panels}
       </> : (
         <MarketChartWorkspace
           toolbar={drawingToolbar}
           exportOverlay={null}
-          chart={chart}
+          chart={<>{chart}{presentations.panels}</>}
           rightRail={rightRail}
         />
       )}
@@ -1471,7 +1494,10 @@ export default function ReplayTrainingPageShell({
                 label: t("replay.indicators.revealedPrefix"),
                 description: t("replay.indicators.revealedPrefixHint"),
               }}
-              resolveIndicatorSupport={providedBarsIndicatorSupport}
+              resolveIndicatorSupport={item => replayIndicatorSupport(item, extensionCatalog.items,
+                activeSelectedTrack ? { exchange: activeSelectedTrack.exchange,
+                  marketType: activeSelectedTrack.market_type, symbol: activeSelectedTrack.symbol } : null,
+                integrityRuntime.integrity?.effective_time_disclosure_policy)}
             />
           </div>
         )}

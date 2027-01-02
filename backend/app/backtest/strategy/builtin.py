@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import ast
 import json
-from decimal import ROUND_HALF_EVEN, Decimal, getcontext
+import re
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation, getcontext
 from typing import Any
 
 from app.core.config import getenv
@@ -23,6 +24,7 @@ BUILTIN_SMA_REVISION = "builtin-sma-cross-v1"
 BUILTIN_RSI_REVISION = "builtin-rsi-reversion-v1"
 BUILTIN_RSI_WILDER_LONG_SHORT_REVISION = "builtin-rsi-wilder-long-short-v1"
 BUILTIN_EXPRESSION_REVISION = "builtin-expression-model-v1"
+BUILTIN_RELEASE_REVISION = "builtin-release-expression-v1"
 BUILTIN_ORDER_COMMAND_REVISION = "builtin-order-command-v1"
 
 _PURE_FUNCTIONS = {
@@ -711,6 +713,8 @@ class BuiltinRsiWilderLongShortProvider:
 class BuiltinExpressionModelProvider:
     """Restricted local score expression for indicator/model-driven signals."""
 
+    _feature_names = _FEATURE_NAMES
+
     def __init__(self) -> None:
         self._source = "close - open"
         self._threshold = Decimal("0")
@@ -747,7 +751,7 @@ class BuiltinExpressionModelProvider:
             threshold = Decimal(str(parameters.get("threshold", "0")))
             long_target = Decimal(str(parameters.get("long_target", "1")))
             short_target = Decimal(str(parameters.get("short_target", "-1")))
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, InvalidOperation) as exc:
             raise StrategyProviderError(
                 "PROVIDER_PROTOCOL_VIOLATION", "invalid expression model parameters"
             ) from exc
@@ -759,7 +763,7 @@ class BuiltinExpressionModelProvider:
         self._threshold = abs(threshold)
         self._long_target = long_target
         self._short_target = short_target
-        self._code = _compile_expression(source)
+        self._code = _compile_expression(source, self._feature_names)
         self._seen = []
         self._history = HistoryHash()
 
@@ -784,7 +788,7 @@ class BuiltinExpressionModelProvider:
             sequence=frame.sequence,
             kind="TARGET_POSITION",
             payload=payload,
-            state_hash=(self._history.digest(self._seen) if type(self) is BuiltinExpressionModelProvider
+            state_hash=(self._history.digest(self._seen) if type(self) in (BuiltinExpressionModelProvider, BuiltinReleaseModelProvider)
                         else canonical_hash(self._seen)),
             output_hash=canonical_hash({"sequence": frame.sequence, "payload": payload}),
         )
@@ -826,7 +830,7 @@ class BuiltinExpressionModelProvider:
                 "PROVIDER_PROTOCOL_VIOLATION", "prepared BAR input is required"
             )
         values: dict[str, float] = {}
-        for name in _FEATURE_NAMES:
+        for name in self._feature_names:
             raw = frame.features.get(name, frame.bar.get(name))
             if raw is not None:
                 values[name] = float(raw)
@@ -960,12 +964,96 @@ class BuiltinOrderCommandProvider:
         return canonical_hash(self.snapshot())
 
 
+class BuiltinReleaseModelProvider(BuiltinExpressionModelProvider):
+    """A deterministic BAR_CLOSE expression over OHLCV and a single host-projected scalar."""
+
+    _feature_names = _FEATURE_NAMES | {"signal"}
+    _pin = ""
+
+    def __init__(self):
+        super().__init__()
+        self._trace = []
+        self._truncated = False
+        self._decisions = 0
+
+    def prepare(self, context: dict[str, Any]) -> None:
+        params = context.get("parameters") or {}
+        pin = params.get("extension_snapshot")
+        if (not isinstance(pin, str) or not re.fullmatch("sha256:[0-9a-f]{64}", pin)
+                or set(params) - {"extension_snapshot", "expression", "threshold", "long_target", "short_target"}):
+            raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "pinned release expression required")
+        self._pin = pin
+        self._trace = []
+        self._truncated = False
+        self._decisions = 0
+        super().prepare({**context, "parameters": {"short_target": 0, **params}})
+
+    def identity(self):
+        return {**super().identity(), "revision": BUILTIN_RELEASE_REVISION, "extensionSnapshot": self._pin}
+
+    @staticmethod
+    def _has_signal(frame):
+        if "signal" not in frame.features:
+            raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "host signal missing")
+        return frame.features["signal"] is not None
+
+    def warmup(self, frame):
+        if self._has_signal(frame):
+            super().warmup(frame)
+
+    def step(self, frame):
+        # Missing, expired, withdrawn and unreleased are gaps. A real zero is scored.
+        output = super().step(frame) if self._has_signal(frame) else None
+        self._decisions += 1
+        value = frame.features["signal"]
+        target = output.payload["targetExposure"] if output else None
+        # Bounded audit of transitions, not another time series of every bar.
+        if not self._trace or (self._trace[-1]["signal"], self._trace[-1]["targetAfter"]) != (value, target):
+            if len(self._trace) < 512:
+                self._trace.append({
+                    "sequence": frame.sequence, "eventTimeMs": frame.event_time_ms,
+                    "barOpenMs": frame.bar["open_time_ms"], "signal": value, "targetAfter": target,
+                    "score": output.payload["score"] if output else None,
+                })
+            else:
+                self._truncated = True
+        return output
+
+    def report_metadata(self):
+        return {"extensionSnapshot": self._pin, "decisionCount": self._decisions,
+                "transitionsTruncated": self._truncated, "decisionDebugTrace": list(self._trace)}
+
+    def snapshot(self):
+        return {**super().snapshot(), "extension_snapshot": self._pin, "decisions": self._decisions,
+                "transitions": list(self._trace), "truncated": self._truncated}
+
+    def restore(self, payload):
+        if self._pin and payload.get("extension_snapshot") != self._pin:
+            raise StrategyProviderError("IDENTITY_MUTATION", "release snapshot changed")
+        if self._pin and (payload.get("source"), payload.get("threshold"),
+                          payload.get("long_target"), payload.get("short_target")) != (
+                              self._source, str(self._threshold), str(self._long_target), str(self._short_target)):
+            raise StrategyProviderError("IDENTITY_MUTATION", "release parameters changed")
+        if (not isinstance(payload.get("transitions"), list) or len(payload["transitions"]) > 512
+                or type(payload.get("decisions")) is not int or payload["decisions"] < len(payload["transitions"])
+                or type(payload.get("truncated")) is not bool):
+            raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "invalid projection checkpoint")
+        self.prepare({"source": payload["source"], "parameters": {
+            k: payload[k] for k in ("extension_snapshot", "threshold", "long_target", "short_target")
+        }})
+        self._seen = [int(value) for value in payload.get("seen") or []]
+        self._trace = list(payload["transitions"])
+        self._truncated = payload["truncated"]
+        self._decisions = payload["decisions"]
+
+
 def build_builtin_provider(strategy_revision_id: str) -> StrategyProvider:
     factories = {
         BUILTIN_SMA_REVISION: BuiltinSmaCrossProvider,
         BUILTIN_RSI_REVISION: BuiltinRsiReversionProvider,
         BUILTIN_RSI_WILDER_LONG_SHORT_REVISION: BuiltinRsiWilderLongShortProvider,
         BUILTIN_EXPRESSION_REVISION: BuiltinExpressionModelProvider,
+        BUILTIN_RELEASE_REVISION: BuiltinReleaseModelProvider,
         BUILTIN_ORDER_COMMAND_REVISION: BuiltinOrderCommandProvider,
     }
     try:
@@ -996,7 +1084,7 @@ def _wilder_rsi(avg_gain: Decimal, avg_loss: Decimal) -> Decimal:
     return Decimal("100") - Decimal("100") / (Decimal("1") + relative_strength)
 
 
-def _compile_expression(source: str) -> Any:
+def _compile_expression(source: str, features=_FEATURE_NAMES) -> Any:
     try:
         tree = ast.parse(source, mode="eval")
     except SyntaxError as exc:
@@ -1006,7 +1094,9 @@ def _compile_expression(source: str) -> Any:
     nodes = list(ast.walk(tree))
     if len(nodes) > 128:
         raise StrategyProviderError("BUDGET_EXCEEDED", "model expression is too complex")
-    allowed_names = set(_FEATURE_NAMES) | set(_PURE_FUNCTIONS)
+    if "signal" in features and not any(isinstance(n, ast.Name) and n.id == "signal" for n in nodes):
+        raise StrategyProviderError("PROVIDER_PROTOCOL_VIOLATION", "expression must use signal")
+    allowed_names = set(features) | set(_PURE_FUNCTIONS)
     for node in nodes:
         if not isinstance(node, _EXPRESSION_NODES):
             raise StrategyProviderError(

@@ -1,0 +1,82 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.public-releases",
+  "name": "Release history · UTC demo",
+  "version": "1.0.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "entries": [
+    {
+      "id": "archive",
+      "kind": "data",
+      "path": "releases.json"
+    },
+    {
+      "id": "source",
+      "kind": "sidecar",
+      "runtime": "python-module",
+      "path": "source.py"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "bulletins",
+      "kind": "series-provider/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Public releases · sample",
+        "fields": [
+          {
+            "id": "activity",
+            "unit": "index"
+          }
+        ],
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "bitcoin"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          },
+          {
+            "exchange": "local",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ethereum"
+          }
+        ],
+        "timing": "published",
+        "cacheTtlSeconds": 600,
+        "historyEntry": "archive"
+      }
+    },
+    {
+      "id": "activity",
+      "kind": "indicator/1",
+      "entryId": "source",
+      "configuration": {
+        "title": "Activity · as published",
+        "plot": "line",
+        "color": "#0d9488",
+        "input": {
+          "type": "series",
+          "source": "bulletins",
+          "field": "activity",
+          "maxAgeMs": 2592000000
+        }
+      }
+    }
+  ]
+}

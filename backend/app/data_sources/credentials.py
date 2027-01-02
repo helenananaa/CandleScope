@@ -85,6 +85,8 @@ class DataSourceCredentials:
         self._vault: Any = None
         self._index: dict = {"fields": {}, "retired": []}
         self._secrets: dict[str, str] = {}
+        self._credential_epoch = uuid.uuid4().hex
+        self._source_epochs: dict[str, str] = {}
         self._errors: dict[str, str] = {}
         self.vault_error: str | None = None
         self.index_error: str | None = None
@@ -220,6 +222,8 @@ class DataSourceCredentials:
                 except CredentialVaultError as exc:
                     self._errors[key] = exc.code
             self._secrets = secrets
+            self._credential_epoch = uuid.uuid4().hex
+            self._source_epochs = {}
             self.loaded = True
 
     def secret(self, source_id: str, field_id: str) -> str | None:
@@ -267,6 +271,7 @@ class DataSourceCredentials:
             retired = [*index["retired"], *([previous["record"]] if previous else [])]
             self._write_index({"fields": fields, "retired": retired})
             self._secrets = {**self._secrets, key: value}
+            self._source_epochs[source_id] = uuid.uuid4().hex
             self._errors.pop(key, None)
             try:
                 self._cleanup_retired(vault)
@@ -321,6 +326,7 @@ class DataSourceCredentials:
             secrets.pop(key, None)
             self._secrets = secrets
             self._errors.pop(key, None)
+            self._source_epochs[source_id] = uuid.uuid4().hex
             if retired:
                 try:
                     self._cleanup_retired(self._open_vault())
@@ -442,6 +448,12 @@ def activate(service: DataSourceCredentials | None) -> None:
     _ACTIVE = service
 
 
+def credential_epoch(source_id: str) -> str:
+    """Opaque in-memory revision for invalidating data read under old credentials."""
+    service = _ACTIVE
+    return service._source_epochs.get(source_id, service._credential_epoch) if service is not None else ""
+
+
 def saved_secret(source_id: str, field_id: str) -> str | None:
     """The key saved in the vault for this process, or None."""
     service = _ACTIVE
@@ -457,6 +469,7 @@ __all__ = [
     "DataSourceCredentialError",
     "DataSourceCredentials",
     "activate",
+    "credential_epoch",
     "masked_hint",
     "resolve_secret",
     "saved_secret",

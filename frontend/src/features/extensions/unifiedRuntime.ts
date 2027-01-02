@@ -2,10 +2,14 @@ import { UnifiedEntryLifecycle, type UnifiedAppearance, type UnifiedItem, type U
 import { pluginManagementAvailable, unifiedAssetBase, unifiedBackgroundRequest } from "../plugins/pluginPlatformApi.js";
 import { createExtensionContext, loadUnifiedFrontend } from "./runtime.js";
 import { applyExtensionTheme, extensionSafeMode, getExtensionState, publishExtensions } from "./state.js";
+import { VIEW_REFERENCES_CHANGED, viewReferences } from "../plugins/studyViewPreferences.js";
 import { pluginChartOwner, type PluginChartScope } from "../plugins/unifiedChartContext.js";
 
 const listeners = new Set<() => void>();
 let snapshot = { revision: 0, restartRequired: false, errors: {} as Record<string, string>, views: [] as UnifiedItem[] };
+// Remote failures are a snapshot, not a permanent renderer load failure.
+let remoteErrors: Record<string, string> = {};
+let syncError: string | null = null;
 const views = new Map<string, UnifiedItem>();
 const startupInstances = new Set<string>();
 const loading = new Set<string>();
@@ -18,7 +22,8 @@ function activationKey(item: UnifiedItem): string {
 export const getUnifiedState = () => snapshot;
 export const subscribeUnified = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 function changed() {
-  snapshot = { revision: snapshot.revision + 1, restartRequired: host.restartRequired, errors: { ...host.errors }, views: [...views.values()] };
+  snapshot = { revision: snapshot.revision + 1, restartRequired: host.restartRequired,
+    errors: { ...remoteErrors, ...host.errors, ...(syncError ? { runtime: syncError } : {}) }, views: [...views.values()] };
   for (const listener of listeners) listener();
 }
 
@@ -135,8 +140,11 @@ function applyAppearance(appearance: UnifiedAppearance | undefined, safeMode: bo
 function syncPlan(beforeRender: boolean): Promise<void> {
   if (!pluginManagementAvailable()) return Promise.resolve();
   refreshing ??= (async () => {
-    const plan = parseUnifiedPlan(await unifiedBackgroundRequest("/realm", { clientId: pluginChartOwner.id, realm: "frontend" }));
-    host.errors = { ...host.errors, ...plan.errors };
+    const plan = parseUnifiedPlan(await unifiedBackgroundRequest("/realm", {
+      clientId: pluginChartOwner.id, realm: "frontend", references: viewReferences(),
+    }));
+    remoteErrors = plan.errors ?? {};
+    syncError = null;
     currentPlan = plan;
     if (extensionSafeMode() || plan.safeMode) {
       applyAppearance(undefined, true);
@@ -165,7 +173,7 @@ function syncPlan(beforeRender: boolean): Promise<void> {
     }
     await host.reconcile({ ...plan, entries });
     applyAppearance(plan.appearance, false);
-  })().catch((error: unknown) => { host.errors.runtime = String(error); changed(); }).finally(() => { refreshing = null; });
+  })().catch((error: unknown) => { syncError = String(error); changed(); }).finally(() => { refreshing = null; });
   return refreshing;
 }
 export function startUnified(): void {
@@ -173,9 +181,29 @@ export function startUnified(): void {
   started = true;
   void refreshUnified();
   window.addEventListener("focus", () => { void refreshUnified(); });
+  window.addEventListener(VIEW_REFERENCES_CHANGED, () => { void refreshUnified(); });
+  window.addEventListener("pagehide", event => {
+    if (!event.persisted && currentPlan) {
+      void unifiedBackgroundRequest("/end-session", { sessionId: currentPlan.sessionId }).catch(() => undefined);
+    }
+  });
   window.setInterval(() => { void refreshUnified(); }, 5000);
 }
 export function reportUnifiedView(item: UnifiedItem, state: "running" | "ready"): void {
   if (!currentPlan || !host.current(item)) return;
   void unifiedBackgroundRequest("/report", { sessionId: currentPlan.sessionId, instanceId: item.instanceId, state }).catch(() => undefined);
+}
+
+
+/** Workspace documents run only when the user opens that specific widget. */
+export function workspaceDocument(item: UnifiedItem): boolean {
+  return item.entry.kind === "sandbox-view" && item.manifest.trust === "restricted"
+    && !!item.manifest.contributions?.some(row => row.kind === "workspace/1");
+}
+
+export async function checkUnifiedView(item: UnifiedItem, signal: AbortSignal) {
+  const plan = currentPlan;
+  if (!plan || !host.current(item) || plan.safeMode || signal.aborted) throw Error("ACTIVATION_CHANGED");
+  await unifiedBackgroundRequest("/check", { sessionId: plan.sessionId, instanceId: item.instanceId }, signal);
+  if (signal.aborted || !host.current(item) || currentPlan?.sessionId !== plan.sessionId) throw Error("ACTIVATION_CHANGED");
 }

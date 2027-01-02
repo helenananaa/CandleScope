@@ -1,0 +1,117 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.funding-board",
+  "name": "Funding board · sample",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [],
+  "entries": [
+    {
+      "id": "data",
+      "kind": "data",
+      "path": "data.json"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "rates",
+      "kind": "series-import/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Shared funding rates",
+        "mode": "live",
+        "provider": "example.funding-rates",
+        "version": "0.1.0",
+        "service": "public-rate",
+        "field": "rate",
+        "unit": "%",
+        "bindings": [
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BTCUSDT",
+            "asset": "BTC"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ETHUSDT",
+            "asset": "ETH"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "SOLUSDT",
+            "asset": "SOL"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "ADAUSDT",
+            "asset": "ADA"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "DOTUSDT",
+            "asset": "DOT"
+          },
+          {
+            "exchange": "binance",
+            "marketType": "spot",
+            "symbol": "BNBUSDT",
+            "asset": "BNB"
+          }
+        ]
+      }
+    },
+    {
+      "id": "histogram",
+      "kind": "indicator/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Funding rate · 8h",
+        "plot": "histogram",
+        "color": "#43B6B0",
+        "input": {
+          "type": "series",
+          "source": "rates",
+          "field": "rate",
+          "maxAgeMs": 28800000
+        }
+      }
+    },
+    {
+      "id": "board",
+      "kind": "panel/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Funding rates · 8h",
+        "source": "rates",
+        "view": "heatmap",
+        "field": "rate",
+        "assets": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "ADA",
+          "DOT",
+          "BNB"
+        ],
+        "scale": 0.05,
+        "maxAgeMs": 28800000
+      }
+    },
+    {
+      "id": "show",
+      "kind": "menu-item/1",
+      "entryId": "data",
+      "configuration": {
+        "title": "Funding board",
+        "target": "board",
+        "slot": "chart.extensions"
+      }
+    }
+  ]
+}

@@ -1,0 +1,121 @@
+{
+  "schema": "candlescope.unified-plugin/1",
+  "id": "example.live-feed",
+  "name": "Live market feed",
+  "version": "0.1.0",
+  "hostApiVersion": 2,
+  "trust": "restricted",
+  "permissions": [
+    {
+      "id": "network.wss/1",
+      "scope": {
+        "contribution": "market-data",
+        "domains": [
+          "feed.example.com"
+        ],
+        "ports": [
+          443
+        ],
+        "maxConnections": 3,
+        "maxMessageBytes": 8192,
+        "queueSize": 16,
+        "opensPerMinute": 30,
+        "sendsPerMinute": 120
+      }
+    }
+  ],
+  "entries": [
+    {
+      "id": "provider",
+      "kind": "sidecar",
+      "path": "provider.py",
+      "runtime": "python-module"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "symbols",
+      "kind": "symbol-provider/2",
+      "entryId": "provider",
+      "configuration": {
+        "exchange": "lab-feed",
+        "displayName": "Lab Feed",
+        "marketTypes": [
+          {
+            "id": "spot",
+            "productType": "spot",
+            "label": "Lab spot",
+            "calendarId": "crypto.24x7.utc",
+            "timezone": "UTC",
+            "assetClass": "crypto"
+          }
+        ],
+        "maxPageSize": 100,
+        "cacheTtlSeconds": 30
+      }
+    },
+    {
+      "id": "market-data",
+      "kind": "market-data-provider/2",
+      "entryId": "provider",
+      "configuration": {
+        "exchange": "lab-feed",
+        "dataPlane": "candlescope.stream/1",
+        "channels": [
+          {
+            "kind": "kline",
+            "marketTypes": [
+              "spot"
+            ],
+            "history": false,
+            "realtime": true,
+            "intervals": [
+              "1m"
+            ],
+            "delivery": "append",
+            "finality": "explicit",
+            "corrections": false,
+            "maxPageSize": 500,
+            "maxBatch": 32,
+            "pollIntervalMs": 50,
+            "ratePerMinute": 600,
+            "maxConcurrent": 2,
+            "barBasis": {
+              "schemaVersion": 1,
+              "intervals": {
+                "1m": "1m"
+              }
+            }
+          },
+          {
+            "kind": "full_depth",
+            "marketTypes": [
+              "spot"
+            ],
+            "history": false,
+            "realtime": true,
+            "intervals": [],
+            "delivery": "ordered_delta",
+            "finality": "explicit",
+            "corrections": false,
+            "snapshot": true,
+            "delta": true,
+            "sequence": "range",
+            "resync": "snapshot_replay",
+            "maxDepthLevels": 100,
+            "maxPageSize": 1,
+            "maxBatch": 32,
+            "pollIntervalMs": 50,
+            "ratePerMinute": 600,
+            "maxConcurrent": 2
+          }
+        ],
+        "sourceQuality": {
+          "quality": "synthetic",
+          "finality": "explicit",
+          "timestamp": "provider"
+        }
+      }
+    }
+  ]
+}
