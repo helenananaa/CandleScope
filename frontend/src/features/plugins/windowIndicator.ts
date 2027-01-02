@@ -1,17 +1,12 @@
-import { record } from "./extensionValidation.js";
+import { isWindow, type Window as WindowPlan, type CandleField } from "./publicProtocol.js";
 import type { StudyBar } from "../indicators/studyCalculation.js";
 import type { IndicatorValuePoint } from "../indicators/indicatorTypes.js";
 import type { Observation } from "./extensionCatalog.js";
 
-const operations = ["mean", "sum", "minimum", "maximum", "change", "deviation", "upperBand", "lowerBand"] as const;
-export type WindowPlan = { version: 1; operation: typeof operations[number]; length: number };
-export type CandleInput = { type: "candles"; field: "open" | "high" | "low" | "close" | "volume"; window: WindowPlan };
+export type { WindowPlan };
+export type CandleInput = { type: "candles"; field: CandleField; window: WindowPlan };
 
-export function validWindow(plan: unknown): plan is WindowPlan {
-  return record(plan) && Object.keys(plan).length === 3 && plan.version === 1 &&
-    operations.some(op => op === plan.operation) && typeof plan.length === "number" &&
-    Number.isInteger(plan.length) && plan.length > 0 && plan.length <= 256;
-}
+export const validWindow = isWindow;
 
 const numeric = (value: unknown): value is number => typeof value === "number" && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
 

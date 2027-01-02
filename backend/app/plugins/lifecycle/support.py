@@ -11,6 +11,7 @@ from candlescope_plugin_sdk.unified.manifest import (
     SERIES_EXPORT,
     SERIES_PROVIDER,
 )
+from candlescope_plugin_sdk.unified.public_api import API, CAPABILITIES, TYPES
 from candlescope_plugin_sdk.unified.rolling import OPERATIONS
 
 from app.plugins.security.sandbox import restricted_runtime_profile
@@ -23,9 +24,10 @@ from .store import ACTIVATED_API_VERSIONS, LifecycleError
 def contracts():
     value = {
         "schema": "candlescope.plugin-features/1", "hostApiVersions": sorted(ACTIVATED_API_VERSIONS),
-        "protocol": "candlescope.unified-entry/1",
+        "protocol": "candlescope.unified-entry/1", "publicApi": API,
+        "capabilities": {name: list(versions) for name, versions in CAPABILITIES.items()},
         "contributions": sorted(CONTRIBUTION_KINDS), "optionalServices": ["exact", "stable-range"],
-        "window": {"version": 1, "operations": list(OPERATIONS), "maxLength": 256},
+        "window": {"version": 1, "operations": list(OPERATIONS), "maxLength": TYPES["WindowLength"]["range"][1]},
         "sets": {"lock": LOCK_SCHEMA, "maxChanges": MAX_CHANGES},
         "node": {"version": restricted_node.NODE_VERSION, "sha256": restricted_node.NODE_SHA256,
                  "contributions": [SERIES_PROVIDER, INDICATOR, SCANNER, SERIES_EXPORT], "permissions": [],

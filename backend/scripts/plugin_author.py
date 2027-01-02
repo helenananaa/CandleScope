@@ -241,7 +241,7 @@ def doctor(projects):
             checks.append({
                 "pluginId": m.id, "version": m.version, "input": candidate.kind,
                 "scope": sorted(m.permissions), "runtimes": sorted({e.runtime or e.kind for e in m.entries}),
-                "blocked": reason, "marketplaceScope": market,
+                "blocked": reason, "marketplaceScope": market, "compatibility": m.compatibility(),
                 "contributions": sorted({item.kind for item in m.contributions}),
             })
     return {**result, "projects": checks, "links": graph["links"], "activationOrder": graph["activationOrder"],

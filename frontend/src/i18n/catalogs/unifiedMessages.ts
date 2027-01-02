@@ -1,5 +1,7 @@
 export const unifiedMessages = {
   "en": {
+    "unified.api.required": "Requires a newer host",
+    "unified.api.optional": "Optional features unavailable",
     "unified.diag.title": "Plugin diagnostics",
     "unified.diag.cpu": "CPU time",
     "unified.diag.memory": "Peak memory",
@@ -169,6 +171,8 @@ export const unifiedMessages = {
     "unified.provides": "Adds to CandleScope"
   },
   "zh-CN": {
+    "unified.api.required": "需要支持以下功能的应用版本",
+    "unified.api.optional": "以下可选功能不可用",
     "unified.diag.title": "插件运行诊断",
     "unified.diag.cpu": "累计 CPU 时间",
     "unified.diag.memory": "内存峰值",
@@ -338,6 +342,8 @@ export const unifiedMessages = {
     "unified.provides": "向 CandleScope 添加"
   },
   "ar": {
+    "unified.api.required": "يتطلب إصدارًا أحدث من التطبيق",
+    "unified.api.optional": "الميزات الاختيارية غير المتاحة",
     "unified.diag.title": "تشخيص الإضافات",
     "unified.diag.cpu": "وقت المعالج",
     "unified.diag.memory": "ذروة الذاكرة",
@@ -507,6 +513,8 @@ export const unifiedMessages = {
     "unified.provides": "يضيف إلى CandleScope"
   },
   "cs": {
+    "unified.api.required": "Vyžaduje novější aplikaci",
+    "unified.api.optional": "Nedostupné volitelné funkce",
     "unified.diag.title": "Diagnostika pluginů",
     "unified.diag.cpu": "Čas CPU",
     "unified.diag.memory": "Špička paměti",
@@ -676,6 +684,8 @@ export const unifiedMessages = {
     "unified.provides": "Přidává do CandleScope"
   },
   "de": {
+    "unified.api.required": "Neuere Hostversion erforderlich",
+    "unified.api.optional": "Nicht verfügbare Zusatzfunktionen",
     "unified.diag.title": "Plugin-Diagnose",
     "unified.diag.cpu": "CPU-Zeit",
     "unified.diag.memory": "Max. Speicher",
@@ -845,6 +855,8 @@ export const unifiedMessages = {
     "unified.provides": "Fügt CandleScope hinzu"
   },
   "es": {
+    "unified.api.required": "Se necesita una versión más reciente",
+    "unified.api.optional": "Funciones opcionales no disponibles",
     "unified.diag.title": "Diagnóstico de complementos",
     "unified.diag.cpu": "Tiempo de CPU",
     "unified.diag.memory": "Memoria máxima",
@@ -1014,6 +1026,8 @@ export const unifiedMessages = {
     "unified.provides": "Añade a CandleScope"
   },
   "fr": {
+    "unified.api.required": "Une version plus récente est requise",
+    "unified.api.optional": "Fonctions facultatives indisponibles",
     "unified.diag.title": "Diagnostic des plugins",
     "unified.diag.cpu": "Temps processeur",
     "unified.diag.memory": "Pic mémoire",
@@ -1183,6 +1197,8 @@ export const unifiedMessages = {
     "unified.provides": "Ajoute à CandleScope"
   },
   "he": {
+    "unified.api.required": "דרושה גרסה חדשה יותר",
+    "unified.api.optional": "תכונות רשות שאינן זמינות",
     "unified.diag.title": "אבחון תוספים",
     "unified.diag.cpu": "זמן מעבד",
     "unified.diag.memory": "שיא זיכרון",
@@ -1352,6 +1368,8 @@ export const unifiedMessages = {
     "unified.provides": "מוסיף ל-CandleScope"
   },
   "hi": {
+    "unified.api.required": "नया होस्ट आवश्यक है",
+    "unified.api.optional": "वैकल्पिक सुविधाएँ उपलब्ध नहीं हैं",
     "unified.diag.title": "प्लगइन निदान",
     "unified.diag.cpu": "CPU समय",
     "unified.diag.memory": "अधिकतम मेमोरी",
@@ -1521,6 +1539,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope में जोड़ता है"
   },
   "hu": {
+    "unified.api.required": "Újabb alkalmazás szükséges",
+    "unified.api.optional": "Nem elérhető választható funkciók",
     "unified.diag.title": "Bővítménydiagnosztika",
     "unified.diag.cpu": "CPU-idő",
     "unified.diag.memory": "Memóriacsúcs",
@@ -1690,6 +1710,8 @@ export const unifiedMessages = {
     "unified.provides": "Hozzáadja a CandleScope-hoz"
   },
   "id": {
+    "unified.api.required": "Perlu versi yang lebih baru",
+    "unified.api.optional": "Fitur opsional tidak tersedia",
     "unified.diag.title": "Diagnostik plugin",
     "unified.diag.cpu": "Waktu CPU",
     "unified.diag.memory": "Puncak memori",
@@ -1859,6 +1881,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambahkan ke CandleScope"
   },
   "it": {
+    "unified.api.required": "È richiesta una versione più recente",
+    "unified.api.optional": "Funzioni opzionali non disponibili",
     "unified.diag.title": "Diagnostica plugin",
     "unified.diag.cpu": "Tempo CPU",
     "unified.diag.memory": "Picco memoria",
@@ -2028,6 +2052,8 @@ export const unifiedMessages = {
     "unified.provides": "Aggiunge a CandleScope"
   },
   "ja": {
+    "unified.api.required": "対応する新しいバージョンが必要です",
+    "unified.api.optional": "利用できないオプション機能",
     "unified.diag.title": "プラグイン診断",
     "unified.diag.cpu": "累積 CPU 時間",
     "unified.diag.memory": "メモリ使用量のピーク",
@@ -2197,6 +2223,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope に追加するもの"
   },
   "ko": {
+    "unified.api.required": "새 버전이 필요합니다",
+    "unified.api.optional": "사용할 수 없는 선택 기능",
     "unified.diag.title": "플러그인 진단",
     "unified.diag.cpu": "CPU 시간",
     "unified.diag.memory": "최대 메모리",
@@ -2366,6 +2394,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope에 추가되는 항목"
   },
   "ms": {
+    "unified.api.required": "Versi lebih baharu diperlukan",
+    "unified.api.optional": "Ciri pilihan tidak tersedia",
     "unified.diag.title": "Diagnostik pemalam",
     "unified.diag.cpu": "Masa CPU",
     "unified.diag.memory": "Memori puncak",
@@ -2535,6 +2565,8 @@ export const unifiedMessages = {
     "unified.provides": "Menambah kepada CandleScope"
   },
   "nl": {
+    "unified.api.required": "Nieuwere versie vereist",
+    "unified.api.optional": "Niet-beschikbare extra functies",
     "unified.diag.title": "Plugindiagnose",
     "unified.diag.cpu": "CPU-tijd",
     "unified.diag.memory": "Piekgeheugen",
@@ -2704,6 +2736,8 @@ export const unifiedMessages = {
     "unified.provides": "Voegt toe aan CandleScope"
   },
   "pl": {
+    "unified.api.required": "Wymagana nowsza wersja",
+    "unified.api.optional": "Niedostępne funkcje opcjonalne",
     "unified.diag.title": "Diagnostyka wtyczek",
     "unified.diag.cpu": "Czas CPU",
     "unified.diag.memory": "Szczyt pamięci",
@@ -2873,6 +2907,8 @@ export const unifiedMessages = {
     "unified.provides": "Dodaje do CandleScope"
   },
   "pt-BR": {
+    "unified.api.required": "Requer uma versão mais recente",
+    "unified.api.optional": "Recursos opcionais indisponíveis",
     "unified.diag.title": "Diagnóstico de plugins",
     "unified.diag.cpu": "Tempo de CPU",
     "unified.diag.memory": "Pico de memória",
@@ -3042,6 +3078,8 @@ export const unifiedMessages = {
     "unified.provides": "Adiciona ao CandleScope"
   },
   "pt-PT": {
+    "unified.api.required": "Requer uma versão mais recente",
+    "unified.api.optional": "Funcionalidades opcionais indisponíveis",
     "unified.diag.title": "Diagnóstico de extensões",
     "unified.diag.cpu": "Tempo de CPU",
     "unified.diag.memory": "Pico de memória",
@@ -3211,6 +3249,8 @@ export const unifiedMessages = {
     "unified.provides": "Acrescenta ao CandleScope"
   },
   "ro": {
+    "unified.api.required": "Necesită o versiune mai nouă",
+    "unified.api.optional": "Funcții opționale indisponibile",
     "unified.diag.title": "Diagnostic extensii",
     "unified.diag.cpu": "Timp CPU",
     "unified.diag.memory": "Memorie maximă",
@@ -3380,6 +3420,8 @@ export const unifiedMessages = {
     "unified.provides": "Adaugă în CandleScope"
   },
   "ru": {
+    "unified.api.required": "Нужна новая версия приложения",
+    "unified.api.optional": "Недоступные дополнительные функции",
     "unified.diag.title": "Диагностика плагинов",
     "unified.diag.cpu": "Время ЦП",
     "unified.diag.memory": "Пик памяти",
@@ -3549,6 +3591,8 @@ export const unifiedMessages = {
     "unified.provides": "Добавляет в CandleScope"
   },
   "sv": {
+    "unified.api.required": "En nyare version krävs",
+    "unified.api.optional": "Valfria funktioner som saknas",
     "unified.diag.title": "Plugindiagnostik",
     "unified.diag.cpu": "CPU-tid",
     "unified.diag.memory": "Minnestopp",
@@ -3718,6 +3762,8 @@ export const unifiedMessages = {
     "unified.provides": "Lägger till i CandleScope"
   },
   "th": {
+    "unified.api.required": "ต้องใช้แอปรุ่นใหม่กว่า",
+    "unified.api.optional": "คุณสมบัติเสริมที่ไม่พร้อมใช้",
     "unified.diag.title": "การวินิจฉัยปลั๊กอิน",
     "unified.diag.cpu": "เวลา CPU",
     "unified.diag.memory": "หน่วยความจำสูงสุด",
@@ -3887,6 +3933,8 @@ export const unifiedMessages = {
     "unified.provides": "เพิ่มลงใน CandleScope"
   },
   "tr": {
+    "unified.api.required": "Daha yeni bir sürüm gerekli",
+    "unified.api.optional": "Kullanılamayan isteğe bağlı özellikler",
     "unified.diag.title": "Eklenti tanılaması",
     "unified.diag.cpu": "CPU süresi",
     "unified.diag.memory": "En yüksek bellek",
@@ -4056,6 +4104,8 @@ export const unifiedMessages = {
     "unified.provides": "CandleScope'a ekler"
   },
   "uk": {
+    "unified.api.required": "Потрібна новіша версія",
+    "unified.api.optional": "Недоступні додаткові функції",
     "unified.diag.title": "Діагностика плагінів",
     "unified.diag.cpu": "Час ЦП",
     "unified.diag.memory": "Пік пам’яті",
@@ -4225,6 +4275,8 @@ export const unifiedMessages = {
     "unified.provides": "Додає до CandleScope"
   },
   "vi": {
+    "unified.api.required": "Cần phiên bản mới hơn",
+    "unified.api.optional": "Tính năng tùy chọn không có sẵn",
     "unified.diag.title": "Chẩn đoán tiện ích",
     "unified.diag.cpu": "Thời gian CPU",
     "unified.diag.memory": "Bộ nhớ đỉnh",
@@ -4394,6 +4446,8 @@ export const unifiedMessages = {
     "unified.provides": "Thêm vào CandleScope"
   },
   "zh-HK": {
+    "unified.api.required": "需要支援以下功能的應用程式版本",
+    "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
     "unified.diag.cpu": "累計 CPU 時間",
     "unified.diag.memory": "記憶體峰值",
@@ -4563,6 +4617,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-Hant": {
+    "unified.api.required": "需要支援以下功能的應用程式版本",
+    "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
     "unified.diag.cpu": "累計 CPU 時間",
     "unified.diag.memory": "記憶體峰值",
@@ -4732,6 +4788,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-MO": {
+    "unified.api.required": "需要支援以下功能的應用程式版本",
+    "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
     "unified.diag.cpu": "累計 CPU 時間",
     "unified.diag.memory": "記憶體峰值",
@@ -4901,6 +4959,8 @@ export const unifiedMessages = {
     "unified.provides": "加入 CandleScope 的項目"
   },
   "zh-TW": {
+    "unified.api.required": "需要支援以下功能的應用程式版本",
+    "unified.api.optional": "下列選用功能無法使用",
     "unified.diag.title": "外掛執行診斷",
     "unified.diag.cpu": "累計 CPU 時間",
     "unified.diag.memory": "記憶體峰值",

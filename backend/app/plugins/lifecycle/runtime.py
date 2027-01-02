@@ -307,6 +307,8 @@ class UnifiedRuntime:
         self.validate(manifest, marketplace=True)
 
     def validate(self, manifest, *, marketplace=False):
+        if error := manifest.missing_capabilities():
+            raise LifecycleError(error)
         if any(c.kind in PRACTICE_KINDS for c in manifest.contributions):
             if self.practice is None or self.safe_mode or marketplace:
                 raise LifecycleError("PRACTICE_DISABLED")

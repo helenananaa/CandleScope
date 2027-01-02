@@ -1,4 +1,5 @@
 import type { UnifiedManifest } from "../../../desktop/unified-entry-lifecycle.mjs";
+import type { Capabilities } from "../plugins/publicProtocol.js";
 import type { ChangeImpact } from "../plugins/changeImpact.js";
 import { describeImpact } from "../plugins/changeImpact.js";
 import { Badge, Checkbox, InlineAlert } from "../../components/ui/index.js";
@@ -17,6 +18,7 @@ export interface Review extends UnifiedReview {
   publisherKeyId?: string;
   localReview?: LocalReview;
   impact?: ChangeImpact;
+  compatibility?: { enabled: Capabilities; missing: Capabilities; unavailable: Capabilities };
   lease?: string;
   development?: boolean;
 }
@@ -46,9 +48,13 @@ export function PackageConsent({ review, busy, fingerprint, accepted, setFingerp
   review: Review; busy: boolean; fingerprint: string; accepted: boolean;
   setFingerprint(value: string): void; setAccepted(value: boolean): void; problem(value: string): string;
 }) {
+  const list = (items?: Capabilities) => Object.entries(items ?? {}).map(([id, v]) => id + "/" + v).join(", ");
+  const required = list(review.compatibility?.missing);
+  const optional = list(review.compatibility?.unavailable);
   const pendingKey = review.localReview?.requiresFingerprint && !fingerprintReady(fingerprint);
   return <>
       <strong><bdi>{review.manifest.name}</bdi> · {review.manifest.version}</strong>
+      {optional && <InlineAlert tone="warning">{t("unified.api.optional")} · <bdi>{optional}</bdi></InlineAlert>}
       {describeImpact(review.impact) && <InlineAlert tone="warning">{describeImpact(review.impact)}</InlineAlert>}
       {review.localReview && <PublisherReview review={review.localReview} publisher={review.publisherId!}
         pluginId={review.manifest.id} version={review.manifest.version} fingerprint={fingerprint}
@@ -64,7 +70,8 @@ export function PackageConsent({ review, busy, fingerprint, accepted, setFingerp
         {review.localReview && <CapabilityDetails review={review} />}
       </details>
       {!review.localReview && <CapabilityDetails review={review} />}
-      {review.activationBlocked ? <InlineAlert tone="danger">{problem(review.activationBlocked)}</InlineAlert> :
+      {review.activationBlocked ? <InlineAlert tone="danger">{required
+        ? <>{t("unified.api.required")} · <bdi>{required}</bdi></> : problem(review.activationBlocked)}</InlineAlert> :
         <Checkbox checked={accepted} disabled={busy || !!pendingKey} onChange={(event) => setAccepted(event.target.checked)} label={t("extensions.accept")} />
       }
   </>;

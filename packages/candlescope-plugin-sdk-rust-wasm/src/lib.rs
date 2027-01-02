@@ -1,5 +1,8 @@
 //! Dependency-free CandleScope Plugin Platform v2 server for `wasm32-wasip2`.
 
+#[rustfmt::skip]
+pub mod public_api;
+
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 

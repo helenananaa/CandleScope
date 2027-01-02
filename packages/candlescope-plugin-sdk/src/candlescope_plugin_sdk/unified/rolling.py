@@ -4,17 +4,15 @@ from __future__ import annotations
 import math
 
 from .manifest import ManifestError
+from .public_api import ENUMS, valid_wire
 
-FIELDS = ("open", "high", "low", "close", "volume")
-OPERATIONS = ("mean", "sum", "minimum", "maximum", "change", "deviation", "upperBand", "lowerBand")
+FIELDS = ENUMS["CandleField"]
+OPERATIONS = ENUMS["Operation"]
 LIMIT = 2**53 - 1
 
 
 def validate_window(plan):
-    if (not isinstance(plan, dict) or set(plan) != {"version", "operation", "length"}
-            or type(plan["version"]) is not int or plan["version"] != 1
-            or plan["operation"] not in OPERATIONS
-            or type(plan["length"]) is not int or not 1 <= plan["length"] <= 256):
+    if not valid_wire("Window", plan):
         raise ManifestError("invalid version 1 window")
     return plan
 

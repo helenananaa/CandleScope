@@ -8,8 +8,9 @@ from .compatibility import accepts_version
 from .diagnostics import diagnose
 from .manifest import METHOD_USE, SERIES_IMPORT, Manifest, identifier, version
 from .planning import MAX_PLAN_PLUGINS, PlanError, activation_order
+from .public_api import ENUMS
 
-LOCK_SCHEMA = "candlescope.plugin-set/1"
+LOCK_SCHEMA = ENUMS["SetSchema"][0]
 MAX_STEPS = 2048
 _DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 
@@ -115,6 +116,9 @@ def resolve(roots, pool=(), *, services=False, locked=None):
             if pid not in selected and (missing is None or len(viable) < len(choices)):
                 missing, choices = pid, viable
         if missing is None:
+            for c in selected.values():
+                if error := c.manifest.missing_capabilities():
+                    return None, f"{c.manifest.id}: {error}"
             try:
                 result = diagnose([c.manifest for c in selected.values()])
             except PlanError as exc:

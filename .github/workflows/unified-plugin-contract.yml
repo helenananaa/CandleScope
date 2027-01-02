@@ -7,6 +7,9 @@ on:
       - 'packages/candlescope-plugin-sdk/**'
       - 'backend/scripts/inspect_unified_plugin.py'
       - 'backend/scripts/qualify_public_plugins.py'
+      - 'packages/plugin-protocol/**'
+      - 'packages/candlescope-plugin-sdk-rust-wasm/src/public_api.rs'
+      - 'frontend/src/features/plugins/publicProtocol.ts'
       - 'backend/scripts/build_plugin_tools.py'
       - 'backend/scripts/plugin_author.py'
       - 'backend/scripts/plugin_lab*.py'
@@ -49,6 +52,9 @@ on:
       - 'packages/candlescope-plugin-sdk/**'
       - 'backend/scripts/inspect_unified_plugin.py'
       - 'backend/scripts/qualify_public_plugins.py'
+      - 'packages/plugin-protocol/**'
+      - 'packages/candlescope-plugin-sdk-rust-wasm/src/public_api.rs'
+      - 'frontend/src/features/plugins/publicProtocol.ts'
       - 'backend/scripts/build_plugin_tools.py'
       - 'backend/scripts/plugin_author.py'
       - 'backend/scripts/plugin_lab*.py'
@@ -113,6 +119,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Check generated bindings and baseline
+        run: python -I -B -S packages/plugin-protocol/generate.py --check
+      - name: Compare TypeScript protocol cases
+        run: node packages/plugin-protocol/check.mjs
       - name: Check portable public extension examples without site packages
         run: python -I -B -S backend/scripts/qualify_public_plugins.py
       - name: Install contract and runtime test dependencies

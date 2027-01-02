@@ -1,0 +1,42 @@
+const dictionary = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const has = (v: object, key: string) => Object.prototype.hasOwnProperty.call(v, key);
+export function validWire(name: string, value: unknown): boolean {
+  if (name === "object") return dictionary(value);
+  if (name === "string" || name === "boolean") return typeof value === name;
+  if (name === "number") return typeof value === "number" && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  if (has(enums, name)) return enums[name as keyof typeof enums].some(v => v === value);
+  if (has(records, name)) {
+    if (!dictionary(value)) return false;
+    const fields = records[name as keyof typeof records];
+    if (name === "Manifest" && value.hostApiVersion === 1 && api2Only.some(k => has(value, k))) return false;
+    return Object.keys(value).every(key => has(fields, key)) && Object.entries(fields).every(([k, v]) =>
+      has(value, k) ? validWire(v.replace(/^\?/, ""), value[k]) : v.startsWith("?"));
+  }
+  if (!has(types, name)) return false;
+  const kind = types[name as keyof typeof types];
+  if ("pattern" in kind) return typeof value === "string" && new RegExp("^(?:" + kind.pattern + ")$").test(value);
+  if ("range" in kind) return typeof value === "number" && Number.isInteger(value)
+      && kind.range[0] <= value && value <= kind.range[1];
+  if ("list" in kind) {
+    const [item, min, max] = kind.list;
+    return Array.isArray(value) && value.length >= min && value.length <= max && value.every(v => validWire(item, v));
+  }
+  if ("map" in kind) {
+    const [key, type, max] = kind.map;
+    return dictionary(value) && Object.keys(value).length <= max
+      && Object.entries(value).every(([k, v]) => validWire(key, k) && validWire(type, v));
+  }
+  return "either" in kind && (kind.either as readonly string[]).some(k => validWire(k, value));
+}
+
+export function negotiate(required: Capabilities, optional: Capabilities,
+  available: Readonly<Record<string, readonly string[]>> = capabilities) {
+  if (!validWire("Capabilities", required) || !validWire("Capabilities", optional)
+      || Object.keys(required).some(k => has(optional, k))) throw Error("Invalid capability requirements");
+  const enabled: Capabilities = {}, missing: Capabilities = {}, unavailable: Capabilities = {};
+  for (const [k, v] of Object.entries({ ...required, ...optional })) {
+    (has(available, k) && available[k]!.includes(v) ? enabled : has(required, k) ? missing : unavailable)[k] = v;
+  }
+  return { enabled, missing, unavailable };
+}

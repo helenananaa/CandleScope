@@ -40,11 +40,14 @@ def diagnose(manifests):
             )
         links.append({"consumer": pid, "id": name, "provider": target, "service": c["service"],
                       "version": provider.version if provider else None, "protocol": protocol, "reason": issue})
+    requirements = {m.id: m.compatibility() for m in ordered if m.requires or m.optional}
     return {
+        **({"requirements": requirements} if requirements else {}),
         "activationOrder": list(packages),
         "contributions": [{"pluginId": pid, "id": name, "entry": c.entry_id, "kind": c.kind}
                           for (pid, name), c in items.items()],
-        "links": links, "compatible": not any(row["reason"] for row in links),
+        "links": links, "compatible": not any(row["reason"] for row in links)
+        and not any(state["missing"] for state in requirements.values()),
     }
 
 

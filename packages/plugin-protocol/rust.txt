@@ -1,0 +1,42 @@
+use crate::Value;
+
+fn integer(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(n) => n.parse().ok(),
+        _ => None,
+    }
+}
+
+fn object(value: &Value, fields: &[(&str, &str)]) -> bool {
+    let Value::Object(map) = value else { return false };
+    map.keys().all(|k| fields.iter().any(|f| f.0 == k)) &&
+        fields.iter().all(|(key, ty)| match map.get(*key) {
+            Some(v) => valid_wire(ty.trim_start_matches('?'), v),
+            None => ty.starts_with('?'),
+        })
+}
+
+fn list(value: &Value, item: &str, lo: usize, hi: usize) -> bool {
+    matches!(value, Value::Array(values) if (lo..=hi).contains(&values.len()) &&
+        values.iter().all(|v| valid_wire(item, v)))
+}
+
+fn map_of(value: &Value, key: &str, item: &str, hi: usize) -> bool {
+    matches!(value, Value::Object(values) if values.len() <= hi &&
+        values.iter().all(|(k,v)| valid_wire(key, &Value::String(k.clone())) && valid_wire(item,v)))
+}
+
+fn pattern(value: &Value, kind: &str) -> bool {
+    let Value::String(s) = value else { return false };
+    let initial = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let byte = |c: u8| initial(c) || matches!(c, b'.' | b'-');
+    match kind {
+        "Identifier" => (1..=128).contains(&s.len()) && initial(s.as_bytes()[0])
+            && initial(s.as_bytes()[s.len()-1]) && s.bytes().all(|c| byte(c) || c == b'_'),
+        "Digest" => s.strip_prefix("sha256:").is_some_and(|d| d.len() == 64 &&
+            d.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))),
+        "Capability" => (1..=64).contains(&s.len()) && s.as_bytes()[0].is_ascii_lowercase() && s.bytes().all(byte),
+        "Major" => (1..=4).contains(&s.len()) && !s.starts_with('0') && s.bytes().all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}

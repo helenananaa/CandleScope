@@ -749,3 +749,27 @@ def test_damaged_compressed_member_is_a_package_error(tmp_path):
     path.write_bytes(data)
     with pytest.raises(PackageError):
         verify_package(path)
+
+
+def test_version_requirements_review_activation_and_cold_start(tmp_path, monkeypatch):
+    from candlescope_plugin_sdk.unified.public_api import CAPABILITIES
+
+    root = tmp_path / "review"
+    store = PackageStore(root)
+    src = package(tmp_path, manifest_changes={
+        "hostApiVersion": 2, "requires": {"charts": "1"}, "optional": {"unsupported": "8"},
+    })
+    staged = store.stage(src)
+    review = store.review(staged.sha256)
+    assert review["compatibility"] == {"enabled": {"charts": "1"}, "missing": {}, "unavailable": {"unsupported": "8"}}
+    install(store, src)
+    assert store.identity(staged.manifest.id)
+    monkeypatch.delitem(CAPABILITIES, "charts")
+    cold = PackageStore(root)
+    assert "CAPABILITY_REQUIRED" in cold.review(staged.sha256)["activationBlocked"]
+    with pytest.raises(LifecycleError):
+        cold.identity(staged.manifest.id)
+    before = cold.snapshot()["revision"]
+    with pytest.raises(LifecycleError, match="CAPABILITY_REQUIRED"):
+        cold.activate(staged.sha256, expected_revision=before, acknowledgement=f"full-trust:{staged.sha256}")
+    assert cold.snapshot()["revision"] == before

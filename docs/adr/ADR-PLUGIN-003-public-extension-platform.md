@@ -285,3 +285,5 @@ flowchart TD
 [升级影响与恢复契约](../PLUGIN_UPGRADE_RECOVERY_zh.md)记录 #1058 的跨阶段验收和兼容规则。
 
 [P15–P20 的组合与分发契约](../PLUGIN_COMPOSITION_zh.md)记录 #1063 的增量范围。可选择记住精确的只读决定，旧执行票据仍随实例退役。
+
+[P21–P25 公共 API 候选契约](../PLUGIN_PUBLIC_API_zh.md)记录 #1064 的领域接口、确定性计算、工作台和分发增量。

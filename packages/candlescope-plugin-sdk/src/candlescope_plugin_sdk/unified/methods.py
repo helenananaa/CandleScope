@@ -14,10 +14,11 @@ from .manifest import (
     _object,
     identifier,
 )
+from .public_api import ENUMS
 from .series import _integer, _label, _list
 
 METHOD_KEYS = {"title", "mode", "protocol", "inputs", "outputs", "maxRows"}
-TYPES = ("integer", "text", "boolean", "number")
+TYPES = ENUMS["ScalarType"]
 
 
 @dataclass(frozen=True)

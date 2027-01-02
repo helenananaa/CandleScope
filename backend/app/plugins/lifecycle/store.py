@@ -134,6 +134,8 @@ class PackageStore:
         return self._trust
 
     def _admit(self, package: VerifiedPackage, *, record=None, marketplace=None) -> None:
+        if error := package.manifest.missing_capabilities():
+            raise LifecycleError(error)
         if record is not None:
             marketplace = record.get("marketplace")
         try:
@@ -891,7 +893,11 @@ class PackageStore:
     def _review(self, package: VerifiedPackage, state: dict) -> dict:
         capabilities = grants.review(package.manifest)
         review = package.review()
+        if package.manifest.requires or package.manifest.optional:
+            review["compatibility"] = package.manifest.compatibility()
         try:
+            if error := package.manifest.missing_capabilities():
+                raise LifecycleError(error)
             if package.sha256 in state.get("marketplacePackages", []):
                 raise LifecycleError("marketplace-owned plugins require marketplace approval")
             if self._local_candidate(package):
@@ -1218,6 +1224,8 @@ class PackageStore:
     def _set_active(
         after: dict, manifest: Manifest, digest: str, *, marketplace=None
     ) -> None:
+        if error := manifest.missing_capabilities():
+            raise LifecycleError(error)
         if manifest.host_api_version not in ACTIVATED_API_VERSIONS:
             raise LifecycleError(
                 f"this version cannot run hostApiVersion {manifest.host_api_version} "
