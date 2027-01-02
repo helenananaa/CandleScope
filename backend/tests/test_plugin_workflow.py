@@ -163,3 +163,52 @@ async def test_dev_terminal_retains_a_passing_study(tmp_path):
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows x64 runtime storage")
+def test_managed_runtime_selection_pinning_and_atomic_install(tmp_path, monkeypatch):
+    from app.plugins.lifecycle import LifecycleError, node_preparation, restricted_node
+    from scripts.plugin_lab import _environment
+
+    if not restricted_node.windows_x64():
+        pytest.skip("x64 only")
+    monkeypatch.delenv(restricted_node.NODE_ENV, raising=False)
+    monkeypatch.delenv(restricted_node.BUNDLED_ENV, raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "profile"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "system"))
+    fixture = b"test fixture only"
+    monkeypatch.setattr(restricted_node, "NODE_SHA256", hashlib.sha256(fixture).hexdigest())
+    monkeypatch.setattr(restricted_node, "NODE_SIZE", len(fixture))
+    target = restricted_node.user_target()
+    binary = tmp_path / "node.exe"
+    binary.write_bytes(b"x" * len(fixture))
+    assert restricted_node.resolve_host()[0] == "system"
+    with pytest.raises(LifecycleError, match=restricted_node.UNQUALIFIED):
+        node_preparation.prepare(binary)
+    assert not target.exists()
+    binary.write_bytes(fixture)
+    assert node_preparation.prepare(binary)["installed"]
+    assert not node_preparation.prepare(binary)["installed"]
+    assert restricted_node.resolve_host() == ("managed", target / "node.exe")
+    (tmp_path / "worker").mkdir()
+    assert _environment(tmp_path / "worker")[restricted_node.NODE_ENV] == str(target / "node.exe")
+    bundle, notice = tmp_path / "bundle", tmp_path / "LICENSE"
+    notice.write_bytes(b"other")
+    with pytest.raises(LifecycleError):
+        node_preparation.prepare(binary, output=bundle, license_file=notice)
+    assert not bundle.exists()
+    notice.write_bytes(b"fixture\r\n")
+    monkeypatch.setattr(node_preparation, "NOTICE_SHA256", hashlib.sha256(b"fixture\n").hexdigest())
+    node_preparation.prepare(binary, output=bundle, license_file=notice)
+    assert sorted(x.name for x in bundle.iterdir()) == ["LICENSE", "node.exe"]
+    assert (bundle / "LICENSE").read_bytes() == b"fixture\n"
+    monkeypatch.setenv(restricted_node.BUNDLED_ENV, str(bundle / "node.exe"))
+    assert restricted_node.resolve_host()[0] == "bundled"
+    restricted_node.verify_executable()
+    monkeypatch.setenv(restricted_node.NODE_ENV, "node.exe")
+    with pytest.raises(LifecycleError, match=restricted_node.UNAVAILABLE):
+        restricted_node.verify_executable()
+    monkeypatch.delenv(restricted_node.NODE_ENV)
+    (bundle / "node.exe").write_bytes(b"modified")
+    with pytest.raises(LifecycleError, match=restricted_node.UNQUALIFIED):
+        restricted_node.verify_executable()

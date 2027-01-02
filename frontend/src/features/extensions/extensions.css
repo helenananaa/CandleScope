@@ -93,3 +93,19 @@
   padding-block: var(--space-3);
 }
 [data-set-member] { scroll-margin-block-end: 7rem; }
+
+.extension-runtime-info {
+  display: grid;
+  gap: 8px;
+  margin-block: 12px;
+}
+.extension-runtime-info > div {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+}
+.extension-runtime-info :is(details, p, code) {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}

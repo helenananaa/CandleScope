@@ -25,3 +25,16 @@ candlescope-plugin publish smooth.cspkg review --key author.key --display-name "
 ```
 
 The HTML preview contains synthetic outputs. Gaps are intentional. A user of an independently signed file must still verify the fingerprint over a different channel. A verified market release follows its reviewed root and exact artifact digest. Either route can still require an additional permission or service review.
+
+## Pinned TypeScript runtime on Windows x64
+
+A restricted Node module still needs the separately qualified Windows x64 Node.js 24.22.3 runtime. Run `doctor` for the approved binary digest and selected source. An explicit `CANDLESCOPE_PLUGIN_NODE_EXECUTABLE` wins. A desktop bundle, a managed per-user copy, then the fixed system installation are considered in that order. If the chosen file is invalid, the host reports the failure. It never tries PATH, a plugin directory, Electron or another binary. Each launch checks the bytes copied into the isolated worker.
+
+```powershell
+candlescope-plugin runtime-prepare .\node.exe --user
+candlescope-plugin doctor .\prices
+```
+
+The first command requires the exact local executable, does no network access and writes only to a versioned application runtime directory. It grants no plugin permission and never runs the supplied executable. An existing verified copy can be reused. Restart a running application after preparation.
+
+For a desktop build use `runtime-prepare .\node.exe --output .\stage-node --license .\LICENSE` and point `CANDLESCOPE_DESKTOP_PLUGIN_NODE_DIR` at that absolute directory during packaging. The build accepts only the pinned executable and [the matching notice](https://github.com/nodejs/node/blob/v24.22.3/LICENSE), verified again while staging. Other files in the source folder are excluded. Without that build option no Node binary is added. The market still does not admit Node modules. No arbitrary runtime, production trust or sidecar permissions are added by this option.

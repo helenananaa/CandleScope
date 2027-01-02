@@ -13,6 +13,12 @@ from scripts.plugin_lab_scenario import LabError, digest, require, wire
 
 
 def register_commands(commands):
+    prepare = commands.add_parser("runtime-prepare", help="verify and copy the exact Windows x64 Node runtime offline")
+    prepare.add_argument("source", type=Path, help="local node.exe")
+    target = prepare.add_mutually_exclusive_group(required=True)
+    target.add_argument("--user", action="store_true", help="install a managed per-user runtime")
+    target.add_argument("--output", type=Path, help="new directory for desktop staging")
+    prepare.add_argument("--license", type=Path, help="matching Node LICENSE required for --output")
     ref = commands.add_parser("reference", help="browse the local API, template and error catalog")
     ref.add_argument("search", nargs="?", default="")
     ref.add_argument("--output", type=Path, help="write a new self-contained HTML reference")

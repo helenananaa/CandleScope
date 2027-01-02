@@ -40,6 +40,7 @@ def contracts():
 
 def support():
     node = restricted_runtime_profile("node-module").to_wire()
+    node.update(version=restricted_node.NODE_VERSION, source=restricted_node.resolve_host()[0])
     try:
         restricted_node.verify_executable()
     except LifecycleError as exc:

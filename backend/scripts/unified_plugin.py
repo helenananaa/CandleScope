@@ -101,6 +101,9 @@ def main(argv=None) -> int:
         if args.command == "reference":
             from scripts.plugin_reference import reference
             result = reference(args.search, args.output)
+        elif args.command == "runtime-prepare":
+            from app.plugins.lifecycle.node_preparation import prepare
+            result = prepare(args.source, output=args.output, license_file=args.license)
         elif args.command == "publish":
             result = plugin_workflow.publish(args)
         elif args.command in plugin_author.COMMANDS:

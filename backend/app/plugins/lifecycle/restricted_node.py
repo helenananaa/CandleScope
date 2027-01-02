@@ -14,9 +14,11 @@ from pathlib import Path
 
 from candlescope_plugin_sdk.unified.manifest import INDICATOR, SCANNER, SERIES_EXPORT, SERIES_PROVIDER
 
+from .paths import is_link
 from .store import LifecycleError
 
 NODE_ENV = "CANDLESCOPE_PLUGIN_NODE_EXECUTABLE"
+BUNDLED_ENV = "CANDLESCOPE_BUNDLED_PLUGIN_NODE"
 # Windows x64 node.exe, Node.js 24.22.3. Each additional digest requires a
 # new sandbox and live-entry qualification. No executable is downloaded.
 NODE_VERSION = "24.22.3"
@@ -27,20 +29,37 @@ UNQUALIFIED = "RESTRICTED_NODE_NOT_QUALIFIED"
 SCOPE = "RESTRICTED_NODE_SCOPE"
 
 
+def windows_x64() -> bool:
+    return sys.platform == "win32" and platform.machine().lower() in {"amd64", "x86_64"}
+
+
+def user_target() -> Path | None:
+    home = Path(os.environ.get("LOCALAPPDATA", ""))
+    if not windows_x64() or not home.is_absolute() or len(home.drive) != 2:
+        return None
+    return home / "CandleScope" / "plugin-runtimes" / ("node-" + NODE_VERSION + "-" + NODE_SHA256[:12])
+
+
+def resolve_host() -> tuple[str, Path | None]:
+    if not windows_x64():
+        return "unsupported", None
+    for variable, label in ((NODE_ENV, "explicit"), (BUNDLED_ENV, "bundled")):
+        if variable in os.environ:
+            path = Path(os.environ[variable])
+            if not path.is_absolute() or len(path.drive) != 2 or path.name.lower() != "node.exe":
+                return label, None
+            return label, path
+    user = user_target()
+    if user is not None and (user.exists() or is_link(user)):
+        return "managed", user / "node.exe"
+    directory = Path(os.environ.get("ProgramFiles", ""))
+    if not directory.is_absolute() or len(directory.drive) != 2:
+        return "system", None
+    return "system", directory / "nodejs" / "node.exe"
+
+
 def host_executable() -> Path | None:
-    if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
-        return None
-    where = os.environ.get(NODE_ENV)
-    if where is None:
-        directory = os.environ.get("ProgramFiles")
-        if not directory:
-            return None
-        path = Path(directory) / "nodejs" / "node.exe"
-    else:
-        path = Path(where)
-    if not path.is_absolute() or len(path.drive) != 2 or path.name.lower() != "node.exe":
-        return None
-    return path
+    return resolve_host()[1]
 
 
 def validate_scope(manifest) -> None:
@@ -60,11 +79,14 @@ def validate_scope(manifest) -> None:
 
 
 def verify_executable(destination: Path | None = None) -> None:
-    source = host_executable()
-    if source is None:
+    verify_copy(host_executable(), destination)
+
+
+def verify_copy(source: Path | None, destination: Path | None = None) -> None:
+    if source is None or not windows_x64() or not source.is_absolute() or len(source.drive) != 2:
         raise LifecycleError(UNAVAILABLE)
     try:
-        if source.is_symlink() or not source.is_file():
+        if is_link(source) or is_link(source.parent) or not source.is_file():
             raise LifecycleError(UNAVAILABLE)
         if source.stat().st_size != NODE_SIZE:
             raise LifecycleError(UNQUALIFIED)

@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, net, screen, shell } from "electron";
 import { installation, installing, markHealthy, offerRecovery, reportLastUpdate, windowsSession } from "./update/windows.mjs";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,6 +175,9 @@ function createSupervisor() {
           process.platform === "win32" ? "mihomo.exe" : "mihomo"),
         CANDLESCOPE_BUNDLED_UNIFIED_PYTHON: path.join(runtimeRoot, "python-runtime", "plugins", "unified-python.json"),
         CANDLESCOPE_BUNDLED_UNIFIED_PINE: path.join(runtimeRoot, "python-runtime", "plugins", "unified-pine.json"),
+        ...(process.platform === "win32" && existsSync(path.join(runtimeRoot, "plugin-node")) ? {
+          CANDLESCOPE_BUNDLED_PLUGIN_NODE: path.join(runtimeRoot, "plugin-node", "node.exe"),
+        } : {}),
         CANDLESCOPE_BUNDLED_INDICATOR_RUNTIME_ROUTES: path.join(runtimeRoot, "python-runtime", "plugins", "indicator-runtime-routes.json"),
       } : {}),
       CANDLESCOPE_PINE_CHART_TRANSPORT: pineChartTransport,

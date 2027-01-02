@@ -75,6 +75,12 @@ def _environment(root):
         "NUMBER_OF_PROCESSORS", "SYSTEMDRIVE", "PROGRAMFILES", "PROGRAMFILES(X86)",
         "CANDLESCOPE_PLUGIN_NODE_EXECUTABLE",
     }}
+    # Workers get fresh profile directories, but they must verify the very
+    # same host-selected binary as doctor, even for a managed installation.
+    from app.plugins.lifecycle.restricted_node import NODE_ENV, resolve_host
+    source, executable = resolve_host()
+    if source in ("managed", "bundled"):
+        env[NODE_ENV] = str(executable or "")
     env["PYTHON_DOTENV_DISABLED"] = "1"
     for name in ("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
                  "DATA_DIR", "CANDLE_DATA_DIR", "CANDLESCOPE_PLUGIN_PLATFORM_V2_ROOT", "CANDLESCOPE_DESKTOP_USER_DATA"):

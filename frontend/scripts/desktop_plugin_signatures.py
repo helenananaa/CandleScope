@@ -154,6 +154,14 @@ def main():
             f"Verified {package.manifest.id} {package.manifest.version} {package.signer_id}"
         )
     if args.install_policy:
+        if configured := os.environ.get("CANDLESCOPE_DESKTOP_PLUGIN_NODE_DIR"):
+            from app.plugins.lifecycle.node_preparation import prepare
+
+            source = Path(configured)
+            if not source.is_absolute():
+                raise ValueError("Use an absolute Node staging directory")
+            ready = prepare(source / "node.exe", output=runtime.parent / "plugin-node", license_file=source / "LICENSE")
+            print("Prepared restricted Node.js", ready["version"], ready["sha256"])
         # Pin in the host, not in a descriptor alongside a user-provided archive.
         args.install_policy.write_text(
             json.dumps(document, indent=2) + "\n", encoding="utf-8"

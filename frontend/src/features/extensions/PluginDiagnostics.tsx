@@ -13,8 +13,9 @@ type Entry = {
 };
 type Report = {
   schema: "candlescope.plugin-diagnostics/1"; createdAtMs: number;
-  host: { platform: string; architecture: string; contracts: { fingerprint: string };
-    runtimes: Record<string, { limits: { memoryBytes: number; diskBytes: number } }> };
+  host: { platform: string; architecture: string; contracts: { fingerprint: string; node?: { sha256: string } };
+    runtimes: Record<string, { version?: string; binaryVerified?: boolean; source?: string; sandboxSupported?: boolean;
+      reason?: string | null; sandboxMode?: string; limits: { memoryBytes: number; diskBytes: number } }> };
   mode: { safe: boolean; marketplace: boolean; publisherPreview: boolean; practice: boolean };
   plugins: { id: string; version: string; status: "ready" | "disabled" | "failed" | "checking" | "unavailable";
     activeLinks: number; subscriptions: number; entries: Entry[] }[];
@@ -46,6 +47,29 @@ function Metrics({ entry, host }: { entry: Entry; host: Report["host"] }) {
       {calls.lastFailure} · {calls.lastFailureMs && new Date(calls.lastFailureMs).toLocaleString(language)}
     </Badge>}
     {entry.isolated && !resources && <small>{t("extensions.status.unavailable")}</small>}
+  </section>;
+}
+
+function PluginEnvironment({ host }: { host: Report["host"] }) {
+  return <section className="extension-runtime-info">
+    <strong>{t("plugin.runtime")}</strong>
+    {(["python-module", "node-module"] as const).map(id => {
+      const env = host.runtimes[id];
+      if (!env?.version) return null;
+      const node = id === "node-module";
+      const supported = env.sandboxSupported && (!node || env.binaryVerified);
+      return <div key={id} data-extension-runtime={id}>
+        <bdi>{node ? "Node.js" : "Python"} {env.version}</bdi>{" "}
+        <Badge>{t(supported ? "plugin.available" : "plugin.unavailable")}</Badge>
+        {node && !supported && <p>{t("unified.scan.node", { runtime: "Node.js " + env.version, platform: "Windows x64" })}</p>}
+        {node && env.sandboxSupported && !supported && env.source !== "explicit" && env.source !== "bundled" &&
+          <code className="extension-detail" dir="ltr">candlescope-plugin runtime-prepare ./node.exe --user</code>}
+        <details><summary>{t("plugin.techDetails")}</summary>
+          <code className="extension-detail" dir="ltr">{[env.source, env.sandboxMode, env.reason,
+            node && host.contracts.node?.sha256].filter(Boolean).join(" · ")}</code>
+        </details>
+      </div>;
+    })}
   </section>;
 }
 
@@ -88,6 +112,7 @@ export function PluginDiagnostics() {
       <details><summary>{t("plugin.techDetails")}</summary>
         <code className="extension-detail">{data.host.contracts.fingerprint}</code>
       </details>
+      <PluginEnvironment host={data.host} />
       {data.plugins.map(row => <article key={row.id} className="extension-item" data-runtime-plugin={row.id}>
         <header><strong><bdi>{row.id} · {row.version}</bdi></strong><Badge>{status[row.status]}</Badge></header>
         {(row.subscriptions > 0 || row.activeLinks > 0) && <small>
