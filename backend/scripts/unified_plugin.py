@@ -19,7 +19,7 @@ from app.plugins.lifecycle import (
 )
 from app.plugins.lifecycle import grants
 from app.plugins.trust import PluginTrust
-from scripts import plugin_author, plugin_market, plugin_signing
+from scripts import plugin_author, plugin_market, plugin_signing, plugin_workflow
 from app.plugins.marketplace.errors import MarketplaceError
 from app.plugins.lifecycle.store import ACTIVATED_API_VERSIONS
 from app.plugins.security.errors import PlatformSecurityError
@@ -38,6 +38,7 @@ def main(argv=None) -> int:
     plugin_signing.register_commands(commands)
     plugin_author.register_commands(commands)
     plugin_market.register_commands(commands)
+    plugin_workflow.register_commands(commands)
     graph = commands.add_parser("lab-graph", help="rehearse a complete restricted service graph offline")
     graph.add_argument("projects", type=Path, nargs="+")
     graph.add_argument("--commands", action="store_true", help="also exercise test command widgets")
@@ -95,7 +96,14 @@ def main(argv=None) -> int:
         if args.command == "lab":
             from scripts.plugin_lab import run
             return run(args.source, args.scenario, watch=args.watch)
-        if args.command in plugin_author.COMMANDS:
+        if args.command in ("dev", "test"):
+            return plugin_workflow.preview(args)
+        if args.command == "reference":
+            from scripts.plugin_reference import reference
+            result = reference(args.search, args.output)
+        elif args.command == "publish":
+            result = plugin_workflow.publish(args)
+        elif args.command in plugin_author.COMMANDS:
             result = plugin_author.run_command(args)
         elif args.command in plugin_market.COMMANDS:
             result = plugin_market.run_command(args)

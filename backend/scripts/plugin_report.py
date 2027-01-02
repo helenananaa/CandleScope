@@ -55,3 +55,26 @@ code{{display:block;color:#587088;font-size:12px;overflow-wrap:anywhere}}span{{c
 </main></html>"""
     with path.open("x", encoding="utf8", newline="\n") as stream:
         stream.write(html)
+
+def page(path, title, description, body):
+    """Trusted, static markup only. Call text() on all project-supplied text before interpolation."""
+    doc = f"""<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>{text(title)} · CandleScope</title>
+<style>
+:root{{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;color:light-dark(#142633,#e5edf4);
+background:light-dark(#f3f5f7,#101924);--accent:light-dark(#00725f,#65d6be)}}
+body{{max-width:960px;margin:4vh auto;padding:0 4vw 5vh}} header{{padding:1em 0}}
+small,svg{{color:var(--accent)}}small{{font-weight:700;letter-spacing:.14em}}
+h1,h2{{line-height:1.2}} h1{{font-size:clamp(2rem,5vw,3.2rem);margin:.25em 0}}
+h2{{font-size:1.16rem;margin:.25rem 0 .5rem}}
+section{{border:1px solid #859bb54d;padding:1.3em 1.4em;border-radius:12px;margin:1em 0;
+background:light-dark(white,#152534);overflow-wrap:anywhere}}
+code,span{{font-size:.88rem;opacity:.84}}code{{overflow-wrap:anywhere}} svg{{display:block;width:100%}}
+li{{margin:.4em 0}} a{{color:var(--accent)}} nav{{display:flex;flex-wrap:wrap;gap:1em}}
+</style>
+<main><header><small>CANDLESCOPE / PLUGINS</small><h1>{text(title)}</h1>{text(description)}</header>
+{body}</main></html>"""
+    with path.open("x", encoding="utf8", newline="\n") as stream:
+        stream.write(doc)

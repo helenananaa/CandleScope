@@ -1,5 +1,7 @@
 # CandleScope Plugin SDK
 
+[Create, preview, test and submit a release locally](docs/author-workflow.md) · [Formula builder](docs/computation.md) · [Isolated workspaces](docs/isolated-views.md)
+
 [简体中文](README_zh.md)
 
 [Standalone author tools, optional service ranges and layered numeric outputs](docs/composition.md) are available in the public extensions preview. See the [support matrix and walkthrough](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md).

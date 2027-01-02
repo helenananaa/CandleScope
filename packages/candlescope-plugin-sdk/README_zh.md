@@ -1,5 +1,7 @@
 # CandleScope Plugin SDK
 
+[创建、预览、测试和本地送审](docs/author-workflow.md) · [自定义公式](docs/computation.md) · [隔离工作台](docs/isolated-views.md)
+
 [English](README.md)
 
 [独立作者工具、兼容范围与多图层数值输出](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md)提供从空目录开始的安装、双包与多包联调、升级演练、签名和平台支持矩阵。

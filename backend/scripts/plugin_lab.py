@@ -39,18 +39,20 @@ def validate_candidate(manifest):
     return _scope(manifest)
 
 
-def source_stamp(source, fixture):
-    require(source.is_dir() and not is_link(source) and fixture.is_file() and not is_link(fixture)
-            and not fixture.resolve().is_relative_to(source.resolve()), "INVALID_PROJECT")
+def source_stamp(source, fixture=None):
+    require(source.is_dir() and not is_link(source), "INVALID_PROJECT")
+    if fixture is not None:
+        require(fixture.is_file() and not is_link(fixture)
+                and not fixture.resolve().is_relative_to(source.resolve()), "INVALID_PROJECT")
     data = hashlib.sha256()
     remaining = 16 * 1024 * 1024
-    for i, path in enumerate([fixture, *_bounded_paths(source)]):
+    for i, path in enumerate(([fixture] if fixture else []) + _bounded_paths(source)):
         require(not is_link(path) and (path.is_file() or path.is_dir()), "INVALID_PROJECT")
         if path.is_dir():
             continue
         remaining -= path.stat().st_size
         require(remaining >= 0, "PROJECT_TOO_LARGE")
-        data.update(wire([i, path.name if not i else path.relative_to(source).as_posix()]))
+        data.update(wire([i, path.name if fixture is not None and not i else path.relative_to(source).as_posix()]))
         with path.open("rb") as handle:
             data.update(hashlib.file_digest(handle, "sha256").digest())
     return data.hexdigest()
@@ -107,6 +109,9 @@ class Session:
         self.key = SigningKey.generate()
         self.generation = 0
         self._active = ExitStack()
+
+    def stamp(self):
+        return source_stamp(self.source, self.fixture)
 
     def close(self):
         self._active.close()
@@ -179,7 +184,7 @@ def _watch(session):
         except queue.Empty:
             pass
         try:
-            stamp = source_stamp(session.source, session.fixture)
+            stamp = session.stamp()
         except (OSError, LabError):
             stamp = "invalid"
         if stamp == previous:

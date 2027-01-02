@@ -23,9 +23,18 @@ def test_preview_wheels_include_the_same_sdk_and_run_outside_the_checkout(tmp_pa
     with (zipfile.ZipFile(destination / receipts[0]["file"]) as sdk,
           zipfile.ZipFile(destination / receipts[1]["file"]) as cli):
         assert sdk.testzip() is None and cli.testzip() is None
-        assert all(name.startswith("candlescope_plugin_tools") and name.endswith((
-            ".py", ".mts", ".json", "METADATA", "RECORD", "entry_points.txt", "WHEEL", "LICENSE",
-        )) for name in cli.namelist())
+        assets = {"examples/unified-plugins/research-board/" + name
+                  for name in ("ranking.html", "spark.html", "bridge.js", "bridge.d.ts")}
+        assets.update({"packages/candlescope-plugin-sdk/typescript/workspace-view" + s for s in (".js", ".d.ts")})
+        assert {name.partition("/host/")[2] for name in cli.namelist()
+                if name.endswith((".html", ".js", ".ts"))} == assets
+        for name in cli.namelist():
+            assert name.startswith("candlescope_plugin_tools")
+            path = name.partition("/host/")[2]
+            if path.endswith(".md"):
+                assert path.startswith(("packages/candlescope-plugin-sdk/docs/", "packages/plugin-protocol/"))
+            elif path not in assets:
+                assert name.endswith((".py", ".mts", ".json", "METADATA", "RECORD", "entry_points.txt", "WHEEL", "LICENSE"))
         files = [name for name in sdk.namelist() if name.startswith("candlescope_plugin_sdk/")]
         assert any(name.endswith("manifest-v3.schema.json") for name in files)
         for name in files:
@@ -43,7 +52,8 @@ def test_preview_wheels_include_the_same_sdk_and_run_outside_the_checkout(tmp_pa
             [sys.executable, "-I", "-B", "-c", wrapper, installed, *args],
             cwd=tmp_path, capture_output=True, timeout=45, check=True,
         )
-        return json.loads(result.stdout)["result"]
+        doc = json.loads(result.stdout)
+        return doc.get("result", doc)
 
     run("scaffold", "provider", "--plugin-id", "demo.source", "--name", "Source",
         "--template", "funding-rates", "--peer-id", "demo.ui")
@@ -61,5 +71,10 @@ def test_preview_wheels_include_the_same_sdk_and_run_outside_the_checkout(tmp_pa
         for path in (tmp_path / name).rglob("*"):
             if path.is_file():
                 assert b"\r" not in path.read_bytes()
+    assert run("reference", "--output", "api.html")["guides"] >= 5
+    assert run("create", "smooth")["hasInventory"]
+    assert len(run("test", "smooth", "--report", "preview.html")["studies"]) == 3
+    assert run("create", "board", "--template", "research-board")["paired"]
+    assert (tmp_path / "board/bridge.js").is_file()
     doctor = run("doctor")
     assert not doctor["executionTested"] and not doctor["trustGranted"]

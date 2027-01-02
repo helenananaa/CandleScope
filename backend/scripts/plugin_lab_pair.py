@@ -112,15 +112,40 @@ def run_graph(projects, *, commands, report):
     if report:
         require(report.suffix.lower() == ".html" and not report.exists()
                 and not any(report.resolve().is_relative_to(src.resolve()) for src in projects), "INVALID_REPORT")
+    result = graph_result(projects, commands=commands)
+    if report:
+        write_report(report, result)
+    print(wire(result).decode())
+    return 0 if result["status"] == "passed" else 2
+
+
+def build_graph(projects, root):
+    from app.plugins.lifecycle.preflight import validate_data
+
+    require(2 <= len(projects) <= 16, "GRAPH_SIZE")
+    packages = []
+    for i, source in enumerate(projects):
+        signer = SigningKey.generate().bundle_signer(f"lab.p{i}")
+        path = root / f"p{i}.cspkg"
+        package = build_package(source, path, signer=signer, python_sdk=_sdk(source))
+        validate_data(path, package)
+        packages.append(package)
+    return packages
+
+
+def graph_projects(packages):
+    return [{"id": p.manifest.id, "version": p.manifest.version, "digest": digest(p.files),
+             "runtimes": sorted({e.runtime or e.kind for e in p.manifest.entries})} for p in packages]
+
+
+def graph_result(projects, *, commands):
     start = time.monotonic()
     phase = "build"
     packages = []
     try:
         with tempfile.TemporaryDirectory(prefix="cs-graph-") as scratch:
             root = Path(scratch)
-            for i, source in enumerate(projects):
-                signer = SigningKey.generate().bundle_signer(f"lab.p{i}")
-                packages.append(build_package(source, root / f"p{i}.cspkg", signer=signer, python_sdk=_sdk(source)))
+            packages = build_graph(projects, root)
             phase = "resolve"
             plan = validate_graph([p.manifest for p in packages])
             phase = "worker"
@@ -130,12 +155,8 @@ def run_graph(projects, *, commands, report):
         result = {"status": "failed", "stage": phase,
                   "error": exc.code if isinstance(exc, LabError) else type(exc).__name__}
     result["elapsedMs"] = round((time.monotonic() - start) * 1000)
-    result["projects"] = [{"id": p.manifest.id, "version": p.manifest.version, "digest": digest(p.files),
-                           "runtimes": sorted({e.runtime or e.kind for e in p.manifest.entries})} for p in packages]
-    if report:
-        write_report(report, result)
-    print(wire(result).decode())
-    return 0 if result["status"] == "passed" else 2
+    result["projects"] = graph_projects(packages)
+    return result
 
 
 def run_pair(provider, consumer, *, commands, upgrade_to=None):

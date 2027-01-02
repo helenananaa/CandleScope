@@ -25,7 +25,7 @@ TEMPLATES = {
     "shared-releases-ts": ("source.mts", "releases.json"),
     "release-desk": ("data.json",),
     "rolling-channel": ("data.json",),
-    "adaptive-study": ("data.json",),
+    "adaptive-study": ("data.json", "sbom/cyclonedx.json"),
     "metrics-desk": ("desk.json",),
     "research-source": ("engine.py",),
     "research-board": ("desk.json", "ranking.html", "spark.html", "bridge.js", "bridge.d.ts"),
@@ -40,7 +40,7 @@ TEMPLATES = {
     "practice-balance": ("view.json",),
     "practice-ticket": ("view.json",),
 }
-COMMANDS = {"doctor", "fixture", "check", "scaffold", "preview-init", "verify-local", "scan-support"}
+COMMANDS = {"create", "doctor", "fixture", "check", "scaffold", "preview-init", "verify-local", "scan-support"}
 
 
 def register_commands(commands):
@@ -59,12 +59,14 @@ def register_commands(commands):
     locks.add_argument("--lock-out", type=Path, help="create a reproducible plugin set without overwriting a file")
     locks.add_argument("--locked", type=Path, help="require unchanged set members, exact bytes and order")
     commands.add_parser("scan-support", help="inspect local scanner runtime prerequisites without executing a plugin")
-    scaffold = commands.add_parser("scaffold", help="create a new source tree from a public SDK example")
-    scaffold.add_argument("destination", type=Path)
-    scaffold.add_argument("--plugin-id", required=True)
-    scaffold.add_argument("--name", required=True)
-    scaffold.add_argument("--template", choices=sorted(TEMPLATES), default="close-average")
-    scaffold.add_argument("--peer-id", help="other plugin ID for a paired service example")
+    for name in ("create", "scaffold"):
+        old = name == "scaffold"
+        scaffold = commands.add_parser(name, help="create a new source tree from a public SDK example")
+        scaffold.add_argument("destination", type=Path)
+        scaffold.add_argument("--plugin-id", required=old)
+        scaffold.add_argument("--name", required=old)
+        scaffold.add_argument("--template", choices=sorted(TEMPLATES), default="close-average" if old else "adaptive-study")
+        scaffold.add_argument("--peer-id", help="other plugin ID for a paired service example")
     preview = commands.add_parser("preview-init", help="create a clean desktop publisher preview profile")
     preview.add_argument("destination", type=Path)
     check = commands.add_parser("verify-local", help="check an independent identity without trusting or running it")
@@ -164,6 +166,14 @@ def run_command(args):
             raise ValueError("Independent publisher, plugin ID or fingerprint does not match")
         return {**package.review(), "fingerprintMatched": True, "executorsAttached": False}
 
+    if args.command == "create":
+        import re
+
+        stem = re.sub(r"[^a-z0-9]+", "-", args.destination.name.lower()).strip("-")[:64].rstrip("-")
+        if not args.plugin_id and not stem:
+            raise ValueError("Use --plugin-id to choose an ASCII identifier for this directory")
+        args.plugin_id = args.plugin_id or "local." + stem
+        args.name = args.name or args.destination.name
     pid = identifier(args.plugin_id, "plugin id")
     if pid == "candlescope" or pid.startswith("candlescope."):
         raise ValueError("Choose an independent plugin ID")
@@ -205,6 +215,10 @@ def run_command(args):
         with (args.destination / entry).open("xb") as output:
             output.write(contents)
     result = {"id": pid, "template": args.template, "executorsAttached": False}
+    if args.command == "create":
+        result.update(requires=manifest.get("requires", {}), hasInventory="sbom/cyclonedx.json" in files,
+                      paired=any(c["kind"] in {"service-use/1", "service-method/1", "series-import/1", "series-export/1"}
+                                 for c in manifest.get("contributions", [])))
     for archive in ("releases.json", "events.json"):
         if archive in files:
             result["archiveSha256"] = hashlib.sha256(files[archive]).hexdigest()
