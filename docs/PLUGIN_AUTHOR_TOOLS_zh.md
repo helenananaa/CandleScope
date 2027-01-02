@@ -1,20 +1,65 @@
 # 公共扩展作者工具与兼容性
 
-本页适用于 [#1063 本地预览构建](PLUGIN_COMPOSITION_zh.md)，包含 #1058 的作者工具。仓库仍使用 `hostApiVersion: 2` 和 `candlescope.unified-plugin/1`。应用版本号相同的两个构建可能支持不同的可选字段。安装前用目标构建的工具复核。正式市场、正式签名和用户配置的信任设置均保持原样。
+本页适用于 [#1064 公共扩展本地预览](PLUGIN_PUBLIC_API_zh.md)，保留 [#1063](PLUGIN_COMPOSITION_zh.md) 和 #1058 的已有工作流。仓库仍使用 `hostApiVersion: 2` 和 `candlescope.unified-plugin/1`。应用版本号相同的两个构建可能支持不同的可选字段。安装前用目标构建的工具复核。正式市场、正式签名和用户配置的信任设置均保持原样。
 
 ## 在空目录开始
 
-构建者在完整的 Git 检出中执行 `python backend/scripts/build_plugin_tools.py dist/plugin-tools`。输出目录必须是新目录。构建器只选择已纳入 Git 的文件，检查 SDK 版本，并为两个 wheel 写入元数据、许可证和逐文件摘要。两者的预览版本均为 `0.2.1+extensions.1063`。不需要上传到包索引。
+构建者在完整的 Git 检出中执行 `python backend/scripts/build_plugin_tools.py dist/plugin-tools`。输出目录必须是新目录。构建器只选择已纳入 Git 的文件，检查 SDK 版本，并为两个 wheel 写入元数据、许可证和逐文件摘要。两者的预览版本均为 `0.2.1+extensions.1064`。不需要上传到包索引。
 
 作者只需取得经核对的两个 wheel。以下命令在 Windows PowerShell 运行。当前目录只有这两个 wheel，示例中的 `python` 指向符合本版隔离要求的 64 位 Python 3.12。第一次安装需要能取得依赖。已有本地依赖目录时可向 pip 传入 `--no-index --find-links`。
 
 ```powershell
 python -m venv .venv
 $python = ".\.venv\Scripts\python.exe"
-$wheels = @(Get-ChildItem -File -Filter "candlescope_plugin_*-0.2.1+extensions.1063-py3-none-any.whl" | ForEach-Object FullName)
+$wheels = @(Get-ChildItem -File -Filter "candlescope_plugin_*-0.2.1+extensions.1064-py3-none-any.whl" | ForEach-Object FullName)
 & $python -m pip install @wheels
 & $python -m pip check
 $cli = ".\.venv\Scripts\candlescope-plugin.exe"
+```
+
+## 先验证一个新指标
+
+上面安装步骤结束、`$cli` 指向作者工具后即可运行。命令不需要账户、API 密钥或正式行情。默认模板自带三个指标，报告会列出输入、缺值、输出摘要和断点恢复情况。
+
+```powershell
+& $cli create smooth --plugin-id studio.smooth --name "Smooth candle study"
+& $cli doctor smooth
+& $cli dev smooth --once
+& $cli test smooth --report preview.html
+& $cli reference --output reference.html
+```
+
+用浏览器打开 `preview.html` 查看结果，打开 `reference.html` 找接口与示例。省略 `--once` 可以持续监视保存，输入 `r` 重放最近通过的版本，输入 `q` 退出。报告须使用源码目录以外的新文件名。修改递推公式、时间锚点与多来源时点对齐可参考[计算图示例](../packages/candlescope-plugin-sdk/docs/computation.md)。严格历史只接受经核验的固定输入和有界计算。
+
+### 签包和交审
+
+核对作者、组件、许可和清单后，在项目目录外生成并妥善保管自己的作者密钥。示例中用空闲文件名交审刚创建的 `smooth`，不要提交或分发私钥。
+
+```powershell
+& $cli keygen --key author.key --public author.json
+& $cli build smooth smooth.cspkg --key author.key --publisher studio
+& $cli publish smooth.cspkg review --key author.key --display-name "Studio"
+```
+
+`publish` 在本地建立独立审核目录，默认使用保留的示例域名。它不会上传、签署市场索引、写入应用信任设置或自动授予权限。独立维护者以另一身份审查。市场仍不接收隔离作者页面或 Node 模块。作者直接分发的签名包需要用户核对指纹。详见[发布流程](../packages/candlescope-plugin-sdk/docs/author-workflow.md)。
+
+### 两个插件组成研究工作台
+
+```powershell
+& $cli create source --template research-source --plugin-id lab.signals --peer-id lab.ranking
+& $cli create ranking --template research-board --plugin-id lab.ranking --peer-id lab.signals
+& $cli check source ranking --strict --lock-out sources.lock.json
+& $cli check source ranking --strict --locked sources.lock.json
+& $cli test source ranking --commands --report research.html
+```
+
+前四条命令创建两个项目、固定组合并复核原始内容。最后一步在具备受限运行环境的 Windows x64 上执行服务、命令与撤权。源码和签名制品各有独立的锁。查看实际界面时使用两个独立身份签包，给 `source` 的构建加入 `--include-python-sdk`。进入发布者预览，按顺序安装、核对指纹、分别批准所需方法。打开实时图表的视图菜单，选择 **Cross-market lab**，在排行和时间图上分别启动视图。收起再展开面板应保留当前筛选与订阅，停止订阅后须由用户再次启动。见[隔离视图](../packages/candlescope-plugin-sdk/docs/isolated-views.md)。
+
+## 分页数据场景
+
+以下示例需要通过校验的 Windows x64 Node.js 24.22.3。运行 `doctor` 检查所选来源和摘要。有对应本地文件时可用 `runtime-prepare .\node.exe --user` 准备用户副本。
+
+```powershell
 & $cli scan-support
 & $cli scaffold --help
 & $cli scaffold activity --template paged-activity-ts --plugin-id demo.activity --name "Activity"
@@ -68,7 +113,7 @@ $cli = ".\.venv\Scripts\candlescope-plugin.exe"
 & $cli check service.cspkg desk --strict
 ```
 
-仅对 Python 入口使用 `--include-python-sdk`。TypeScript 模板自带适配器。私钥只由作者保存，使用独立可信渠道向安装者提供发布者身份和 `hybrid1:…` 指纹。`inspect` 和 `check` 不写入信任。真实安装仍需从桌面[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)逐包审批。模拟签名或实验室的审批不具备安装效力。
+仅对 Python 入口使用 `--include-python-sdk`。TypeScript 模板自带适配器。私钥只由作者保存，使用独立可信渠道向安装者提供发布者身份和 `hybrid1:…` 指纹。`inspect` 和 `check` 不写入信任。真实安装仍需从桌面[独立发布者预览](PLUGIN_LOCAL_PUBLISHERS_zh.md)逐包审批。组合安装时可以同时选择各个签名包和相应的制品锁文件，在同一窗口分别核对后确认。模拟签名或实验室的审批不具备安装效力。
 
 ## 图表和数字输出
 
@@ -86,11 +131,11 @@ $cli = ".\.venv\Scripts\candlescope-plugin.exe"
 
 | 能力 | Windows x64 本地预览 | 其他环境及限制 |
 | --- | --- | --- |
-| SDK、清单、顺序和兼容性预检 | CPython 3.12 及本版工具包 | wheel 要求 Python 3.11 及以上。WSL Ubuntu 22.04、Python 3.12.13 已从空环境安装相同 wheel，通过模板、签包、升级与协议预检。未验收 Linux 桌面沙箱 |
+| SDK、清单、顺序和兼容性预检 | CPython 3.11 至 3.14 及本版工具包 | wheel 要求 Python 3.11 及以上。WSL Ubuntu 22.04、Python 3.12.13 安装相同 wheel 后完成模板、协议、锁定组合与两份 Windows 演示包的指纹复核。未验收 Linux 桌面沙箱 |
 | 受限 Python | 本版校验通过的解释器，含分页、HTTP、WSS、双包演练和方法工作区 | 网络测试使用合成响应。沙箱或运行时不匹配时停止 |
 | 受限 TypeScript | 通过校验的 Node.js 24.22.3，`activity-scan-ts`、`paged-activity-ts` 和 `shared-releases-ts` | 单一零权限入口，已公布数值序列、其指标、扫描器及显式导出字段。不能借此启用任意 Node 模块、联网或方法提供者 |
 | 纯数据贡献 | 日历、消费端看板、工作区、经宿主控制的练习模板 | 模板能生成不代表已具备权限。练习模板不进入双包实验室 |
-| 桌面与分发 | [Windows 解包预览和验证范围](PLUGIN_COMPOSITION_zh.md) | 正式安装版、macOS 桌面、官方市场和实盘执行均未由此开放 |
+| 桌面与分发 | [Windows 解包预览和验证范围](PLUGIN_PUBLIC_API_zh.md) | 正式安装版、macOS 桌面、官方市场和实盘执行均未由此开放 |
 
 [升级与恢复](PLUGIN_UPGRADE_RECOVERY_zh.md) · [离线场景](PLUGIN_DEVELOPMENT_LAB_zh.md) · [市场连续性](PLUGIN_MARKET_UPDATES_zh.md)
 

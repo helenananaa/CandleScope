@@ -1,0 +1,20 @@
+{
+  "schema": "candlescope.public-plugins.evidence/1",
+  "contracts": [
+    "Windows AMD64 CPython 3.12.16",
+    "Linux x86_64 CPython 3.12.13"
+  ],
+  "sdkSha256": "98fe607b399ea1c2a548650ae2fa30aa91df7e6dac14136e57cb66408768984e",
+  "manifestsSha256": "01bc1f66bb1846b5bea3014e1fae307c8e390231c773c2646ab0e95df2ac9880",
+  "verifiedDesktop": {
+    "system": "Windows",
+    "arch": "x64",
+    "distribution": "unpacked",
+    "crossBuild": true,
+    "hostSha256": "985ee11dab8ba673a332d9cfede8bf0465438a6f8e93b438ad83e1edab500dce",
+    "application": "31549e3762c17b4706d83d071343357b963ca2952f1bb18dd324abb50c1b36d4",
+    "samples": 120,
+    "p95Ms": 131,
+    "disableMs": 979
+  }
+}

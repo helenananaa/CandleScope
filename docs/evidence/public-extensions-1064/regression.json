@@ -1,0 +1,693 @@
+{
+  "schema": "candlescope.public-plugins.regression/1",
+  "dateUTC": "2027-01-02",
+  "applicationSource": "bfe269e85095aa209373b608c3a8cdf094420bfb",
+  "baseline": "858092ac5882f71f24411668275c7279e890d5cc",
+  "scope": "Workloads overlap. Windows x64 unpacked preview and synthetic data only. No real provider or production release.",
+  "pluginCoverage": {
+    "windowsFiles": [
+      "tests/test_alerts_api.py",
+      "tests/test_alerts_definition_cursor.py",
+      "tests/test_alerts_delivery_soak.py",
+      "tests/test_alerts_evaluator.py",
+      "tests/test_alerts_hot_path.py",
+      "tests/test_alerts_indicator_fields.py",
+      "tests/test_alerts_lifecycle_races.py",
+      "tests/test_alerts_notifications.py",
+      "tests/test_alerts_numeric_integration.py",
+      "tests/test_alerts_outbox.py",
+      "tests/test_alerts_runtime.py",
+      "tests/test_alerts_series_identity.py",
+      "tests/test_backtest_checkpoint_encoding.py",
+      "tests/test_backtest_runtime.py",
+      "tests/test_backtest_worker_standby.py",
+      "tests/test_bundled_script_seed.py",
+      "tests/test_candle_signals.py",
+      "tests/test_continuous_provider.py",
+      "tests/test_continuous_restore.py",
+      "tests/test_desktop_plugin_release_wheels.py",
+      "tests/test_exchange_plugin_contracts.py",
+      "tests/test_exchange_registry_plugins.py",
+      "tests/test_extension_consumers.py",
+      "tests/test_extension_decisions.py",
+      "tests/test_extension_history.py",
+      "tests/test_extension_practice.py",
+      "tests/test_extension_presentations.py",
+      "tests/test_extension_recovery.py",
+      "tests/test_extension_scanner_limits.py",
+      "tests/test_extension_scanners.py",
+      "tests/test_extension_services.py",
+      "tests/test_indicator_plugin_serialization_parity.py",
+      "tests/test_layered_studies.py",
+      "tests/test_local_publishers.py",
+      "tests/test_market_access.py",
+      "tests/test_market_auto.py",
+      "tests/test_market_repository.py",
+      "tests/test_market_socket.py",
+      "tests/test_market_socket_policy.py",
+      "tests/test_platform_marketplace_migration.py",
+      "tests/test_plugin_author_tools.py",
+      "tests/test_plugin_bundle_v2.py",
+      "tests/test_plugin_bundle_v3.py",
+      "tests/test_plugin_capabilities_v2.py",
+      "tests/test_plugin_center.py",
+      "tests/test_plugin_diagnostics.py",
+      "tests/test_plugin_domain_contract.py",
+      "tests/test_plugin_github_import_v3.py",
+      "tests/test_plugin_grants_v2.py",
+      "tests/test_plugin_host_architecture.py",
+      "tests/test_plugin_host_v2.py",
+      "tests/test_plugin_hybrid_signatures.py",
+      "tests/test_plugin_installer_v2_architecture.py",
+      "tests/test_plugin_integration_gateway_v2.py",
+      "tests/test_plugin_lab.py",
+      "tests/test_plugin_layer_retirement.py",
+      "tests/test_plugin_marketplace_multi_runtime_phase10.py",
+      "tests/test_plugin_marketplace_v2.py",
+      "tests/test_plugin_platform_backtest_boundary.py",
+      "tests/test_plugin_platform_historical_contracts.py",
+      "tests/test_plugin_predecessor_reader.py",
+      "tests/test_plugin_provider_credentials.py",
+      "tests/test_plugin_provider_v2.py",
+      "tests/test_plugin_registry_v3.py",
+      "tests/test_plugin_runtime_architecture.py",
+      "tests/test_plugin_runtime_main_lifecycle.py",
+      "tests/test_plugin_sdk_isolation.py",
+      "tests/test_plugin_security_management_v2.py",
+      "tests/test_plugin_sets.py",
+      "tests/test_plugin_surfaces.py",
+      "tests/test_plugin_workflow.py",
+      "tests/test_public_extension_market.py",
+      "tests/test_public_plugin_qualification.py",
+      "tests/test_retired_trading_notice.py",
+      "tests/test_script_runtime_bases.py",
+      "tests/test_series_paging.py",
+      "tests/test_shared_signals.py",
+      "tests/test_trusted_extensions.py",
+      "tests/test_unified_appearance.py",
+      "tests/test_unified_chart_context.py",
+      "tests/test_unified_damaged_packages.py",
+      "tests/test_unified_extensions.py",
+      "tests/test_unified_marketplace.py",
+      "tests/test_unified_pine.py",
+      "tests/test_unified_plugin_runtime.py",
+      "tests/test_unified_plugin_store.py",
+      "tests/test_unified_providers.py",
+      "tests/test_unified_script_runtime.py",
+      "tests/test_workspace_methods.py"
+    ],
+    "windows": {
+      "tests": 1352,
+      "skipped": 8,
+      "errors": 0,
+      "failures": 0,
+      "passed": 1344
+    },
+    "sandbox": {
+      "tests": 9,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "passed": 9
+    },
+    "chrome": {
+      "tests": 16,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "passed": 16
+    },
+    "wslWindowsSkips": {
+      "tests": 8,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "passed": 8
+    },
+    "matchedCases": [
+      "tests.test_backtest_worker_standby::test_large_batch_keeps_the_cold_start[False]",
+      "tests.test_backtest_worker_standby::test_large_batch_keeps_the_cold_start[True]",
+      "tests.test_plugin_registry_v3::test_python_launcher_symlink_survives_registry_round_trip",
+      "tests.test_unified_plugin_runtime::test_startup_cleanup_keeps_what_is_not_the_package",
+      "tests.test_unified_plugin_store::test_internal_symlink_paths_cannot_escape_the_store[owner.lock]",
+      "tests.test_unified_plugin_store::test_internal_symlink_paths_cannot_escape_the_store[packages]",
+      "tests.test_unified_plugin_store::test_internal_symlink_paths_cannot_escape_the_store[registry.json]",
+      "tests.test_unified_plugin_store::test_internal_symlink_paths_cannot_escape_the_store[transaction.json]"
+    ]
+  },
+  "frontend": {
+    "app": [
+      {
+        "tests": 6350,
+        "pass": 6349,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 1,
+        "todo": 0
+      },
+      {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0
+      }
+    ],
+    "desktop": [
+      {
+        "tests": 176,
+        "pass": 175,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 1,
+        "todo": 0
+      }
+    ],
+    "wslWindowsSkips": [
+      {
+        "tests": 2,
+        "pass": 2,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0
+      }
+    ],
+    "passed": [
+      "architecture",
+      "check:plugins",
+      "check:i18n",
+      "check:styles",
+      "check:css-layers",
+      "typecheck",
+      "build"
+    ],
+    "locales": 30,
+    "catalogKeys": 5766,
+    "lint": {
+      "failed": 1,
+      "location": "frontend/desktop/update/manifest.mjs:25:7",
+      "rule": "no-control-regex",
+      "unchangedFromBaseline": true,
+      "fixedOnMain": "2c91e7438"
+    }
+  },
+  "pythonStyle": {
+    "tool": "ruff",
+    "target": "py311",
+    "files": 69,
+    "before": 110,
+    "after": 108,
+    "changedLines": 0
+  },
+  "integration": {
+    "scratchOnly": true,
+    "tree": "594ddb33c76fb1452462c2b2c36235504eb6f4da",
+    "main": "ad2034f4fcf96f27a8871aa488a2f1d54dd80b73",
+    "branch": "bfe269e85095aa209373b608c3a8cdf094420bfb",
+    "npmRunCheck": "passed",
+    "appPerformanceDesktop": [
+      {
+        "tests": 6436,
+        "pass": 6435,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 1,
+        "todo": 0
+      },
+      {
+        "tests": 1,
+        "pass": 1,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      {
+        "tests": 185,
+        "pass": 184,
+        "fail": 0,
+        "cancelled": 0,
+        "skipped": 1,
+        "todo": 0
+      }
+    ],
+    "windows": {
+      "tests": 1352,
+      "skipped": 8,
+      "errors": 0,
+      "failures": 0,
+      "passed": 1344
+    },
+    "sandbox": {
+      "tests": 9,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "passed": 9
+    },
+    "chrome": {
+      "tests": 16,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "passed": 16
+    },
+    "samePortableResult": true,
+    "sameCalculationResult": true
+  },
+  "defaultBackend": {
+    "source": "26fb1f0cdd8d6a8041c6481c6e2c0a751668fe3b",
+    "files": 987,
+    "parallelWorkers": 4,
+    "shards": [
+      {
+        "tests": 7748,
+        "skipped": 568,
+        "errors": 4,
+        "failures": 13,
+        "passed": 7163
+      },
+      {
+        "tests": 6694,
+        "skipped": 384,
+        "errors": 0,
+        "failures": 21,
+        "passed": 6289
+      },
+      {
+        "tests": 9,
+        "skipped": 0,
+        "errors": 0,
+        "failures": 0,
+        "passed": 9
+      }
+    ],
+    "fileCounts": [
+      510,
+      476,
+      1
+    ],
+    "totals": {
+      "tests": 14451,
+      "skipped": 952,
+      "errors": 4,
+      "failures": 34,
+      "passed": 13461
+    },
+    "events": 38,
+    "uniqueAffectedTests": 37,
+    "failureReplay": {
+      "before": "858092ac5882f71f24411668275c7279e890d5cc",
+      "after": "bfe269e85095aa209373b608c3a8cdf094420bfb",
+      "matched": 38,
+      "fields": [
+        "module",
+        "full parameterized case",
+        "phase",
+        "exception family or Windows error"
+      ],
+      "parameterDetail": "Very long parameterized names use a SHA-256 of the complete case string for display. The assertion used the original string.",
+      "sameRootCauseInferred": false,
+      "records": [
+        {
+          "test": "tests.backtest_contract.test_flags::test_validated_chart_first_flags_default_on_and_risky_flags_stay_off",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_catalog_metadata_retention::test_retirement_is_narrow_and_resumes_after_interruption",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_continuous_controller::test_database_alias_cannot_bypass_profile_exclusive_ownership",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_continuous_controller::test_profile_ownership_and_input_preservation",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_direct_dual_result::test_direct_result_avoids_discarded_hashes",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_external_provider_control::test_private_connection_freezes_scope_and_never_returns_the_credential",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_external_provider_http_runtime::test_independent_process_http_smoke_run_and_full_host_restart",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_external_provider_setting::test_a_damaged_file_means_off_and_can_be_saved_again[sha256:9f51a2c39ed858fedad7dda7e272d0cd67d49226aed7c2942f45e2ce056a87a5]",
+          "phase": "setup",
+          "category": "ValueError"
+        },
+        {
+          "test": "tests.test_external_provider_setting::test_a_damaged_file_means_off_and_can_be_saved_again[sha256:9f51a2c39ed858fedad7dda7e272d0cd67d49226aed7c2942f45e2ce056a87a5]",
+          "phase": "teardown",
+          "category": "ValueError"
+        },
+        {
+          "test": "tests.test_hybrid_market_extension::test_schema_upgrade_preserves_existing_runs_and_null_admission_cursors[23]",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_hybrid_market_extension::test_schema_upgrade_preserves_existing_runs_and_null_admission_cursors[24]",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_hybrid_market_extension::test_schema_upgrade_preserves_existing_runs_and_null_admission_cursors[25]",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_indicator_process_owner::test_failed_process_is_replaced_and_old_release_cannot_change_new_reference",
+          "phase": "call",
+          "category": "AttributeError"
+        },
+        {
+          "test": "tests.test_indicator_process_owner::test_process_owns_builtin_state_and_shutdown_reaps_owned_process",
+          "phase": "call",
+          "category": "OSError/WinError 87"
+        },
+        {
+          "test": "tests.test_native_windows_path::test_batch_launch_preserves_long_managed_interpreter",
+          "phase": "setup",
+          "category": "FileNotFoundError/WinError 206"
+        },
+        {
+          "test": "tests.test_native_windows_path::test_persistent_launch_preserves_long_managed_interpreter_and_reaps",
+          "phase": "setup",
+          "category": "FileNotFoundError/WinError 206"
+        },
+        {
+          "test": "tests.test_parquet_batch_import::test_times_finer_than_a_millisecond_fail_their_symbol[None]",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_preparation_storage_inventory::test_inventory_observes_files_once_and_refreshes_missing_and_external_paths",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_preparation_storage_inventory::test_inventory_tolerates_background_retirement_of_a_queued_directory",
+          "phase": "call",
+          "category": "RecursionError"
+        },
+        {
+          "test": "tests.test_profile_relocation::test_archive_cache_objects_follow_the_moved_cache_root",
+          "phase": "call",
+          "category": "PermissionError/WinError 32"
+        },
+        {
+          "test": "tests.test_profile_relocation::test_legacy_continuous_markers_are_adopted_after_a_move",
+          "phase": "call",
+          "category": "app.backtest.errors.BacktestError"
+        },
+        {
+          "test": "tests.test_profile_relocation::test_legacy_path_only_marker_is_adopted_after_a_move_and_gains_an_id",
+          "phase": "call",
+          "category": "app.data_preparation.models.PreparationError"
+        },
+        {
+          "test": "tests.test_profile_relocation::test_owner_rule_accepts_the_same_database_and_refuses_another",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_python_first_n10_release::test_chart_first_defaults_on_while_python_gates_stay_off",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_a_day_checked_during_a_walk_keeps_the_parents_it_was_read_through",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_directory_listing_selects_what_the_receipt_glob_selected",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_object_paths_follow_a_moved_root_link",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_planning_drops_a_changed_day_it_had_reused[link]",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_planning_follows_a_linked_sidecar_to_its_file",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_planning_stamps_the_parent_directories_once_per_walk",
+          "phase": "call",
+          "category": "OSError/WinError 1314"
+        },
+        {
+          "test": "tests.test_replay_training_start_archive::test_planning_walks_again_when_a_parent_moves_during_the_walk",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_replay_v2_contracts::test_replay_v2_phase8_package_keeps_optimization_inside_training",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_research_selected_version::test_selected_pine_preserves_frozen_libraries_and_parameters",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_review_series_and_broker::test_aggregated_series_keep_separate_buckets_cache_events_and_durable_keys",
+          "phase": "call",
+          "category": "AttributeError"
+        },
+        {
+          "test": "tests.test_runtime_audit_regressions::test_prefix_copies_only_revealed_bars_and_detaches",
+          "phase": "call",
+          "category": "KeyError"
+        },
+        {
+          "test": "tests.test_strategy_data_manager::test_heartbeats_do_not_poll_and_checkpoint_wakeup_is_compact",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_strategy_experiments::test_the_stream_reports_each_member_change_and_ends_when_none_is_active",
+          "phase": "call",
+          "category": "AssertionError"
+        },
+        {
+          "test": "tests.test_strategy_research_unification_release::test_library_flags_default_on_with_explicit_off_rollback",
+          "phase": "call",
+          "category": "FileNotFoundError"
+        }
+      ]
+    }
+  },
+  "nativePine": {
+    "engine": "0.4.0",
+    "releaseSelection": {
+      "files": [
+        "engine/python/tests/test_renko_event_requests.py",
+        "engine/python/tests/test_realtime_session.py",
+        "engine/python/tests/test_bar_calendars.py",
+        "engine/python/tests/test_external_ordered_chart_contract.py",
+        "engine/python/tests/test_external_ordered_chart_events.py",
+        "engine/python/tests/test_ordered_chart_input.py",
+        "engine/python/tests/test_bar_calendar_grids.py",
+        "engine/python/tests/test_historical_extension.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_runtime.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_native_sessions.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_event_strategy.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_chart_indicator_input.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_host_completion.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_host_boundary_inputs.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_prefix_reply.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_plugin_bar_calendar_grids.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_ordered_chart_strategy.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_chart_event_stream.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_native_follow.py",
+        "packages/candlescope-plugin-pine-compat/tests/test_qualify_host_contracts.py",
+        "backend/tests/test_native_calendar_basis.py",
+        "backend/tests/test_native_fixed_anchor.py",
+        "backend/tests/test_pine_prefix_reply.py",
+        "backend/tests/test_pyne_removal.py",
+        "backend/tests/test_native_chart_indicator_input.py",
+        "backend/tests/test_chart_signal_native_runs.py",
+        "backend/tests/test_chart_event_series.py",
+        "backend/tests/test_pine_chart_events.py",
+        "backend/tests/test_native_chart_events.py",
+        "backend/tests/test_chart_pine_bar_callbacks.py",
+        "backend/tests/test_unified_script_runtime.py",
+        "backend/tests/test_preview_update_requirements.py",
+        "backend/tests/test_event_bus_routing_index.py",
+        "backend/tests/test_deferred_component_preview.py",
+        "backend/tests/test_deferred_component_preview_pipeline.py",
+        "backend/tests/test_deferred_component_preview_prefix.py",
+        "backend/tests/test_deferred_component_preview_source_window.py",
+        "backend/tests/test_deferred_component_preview_continuation.py",
+        "backend/tests/test_closed_component_retention.py",
+        "backend/tests/test_forming_component_retention.py",
+        "backend/tests/test_source_window_recovery.py",
+        "backend/tests/test_history_prefix.py",
+        "backend/tests/test_history_prefix_overlay.py",
+        "backend/tests/test_history_prefix_runtime.py",
+        "backend/tests/test_history_prefix_retention.py",
+        "backend/tests/test_history_fetch_stream.py",
+        "backend/tests/test_history_fetch_stream_engine.py",
+        "backend/tests/test_chart_calculation_real_bus.py",
+        "backend/tests/test_chart_calculation_ack_loss.py",
+        "backend/tests/test_chart_calculation_source_fencing.py",
+        "backend/tests/test_chart_calculation_transports.py",
+        "backend/tests/test_chart_calculation_increments.py",
+        "backend/tests/test_runtime_owned_output.py",
+        "backend/tests/test_indicator_calculation_owner.py",
+        "backend/tests/test_pine_calculation_runtime.py",
+        "backend/tests/test_runtime_stream_release.py",
+        "backend/tests/test_pine_replay_clock.py",
+        "backend/tests/test_strategy_run_oracles.py",
+        "backend/tests/test_strategy_run_oracles_pine.py",
+        "backend/tests/test_run_result_pine.py",
+        "backend/tests/test_strategy_runs_pine.py",
+        "backend/tests/test_kernel_baselines.py",
+        "backend/tests/test_practice_baselines.py",
+        "backend/tests/test_practice_clock.py",
+        "backend/tests/test_practice_runs.py",
+        "backend/tests/test_native_replay.py",
+        "backend/tests/test_external_replay.py",
+        "backend/tests/test_research_selected_version.py",
+        "backend/tests/test_native_follow_sessions.py",
+        "backend/tests/test_continuous_pine_engine.py",
+        "backend/tests/test_pine_session_close_clock.py"
+      ],
+      "results": {
+        "tests": 936,
+        "skipped": 4,
+        "errors": 0,
+        "failures": 0,
+        "passed": 932
+      },
+      "skipped": "Four checkpoint matrix combinations reject LINEAR_PERP_ONE_WAY_V2.",
+      "qualification": "The isolated interpreter contained the qualified runtime, bridge and SDK wheels. An earlier attempt using only PYTHONPATH failed to resolve the bridge for one isolated child."
+    },
+    "otherModules": {
+      "files": 91,
+      "rawResults": {
+        "tests": 1318,
+        "skipped": 0,
+        "errors": 2,
+        "failures": 134,
+        "passed": 1182
+      },
+      "rawBaselineMatched": 136,
+      "rawCategories": {
+        "missingRegistryBinding": 133,
+        "calendarMessage": 1,
+        "WindowsPathSetup": 2
+      },
+      "modulesNeedingRegistry": [
+        "tests.test_chart_book_snapshot",
+        "tests.test_chart_pine_closing",
+        "tests.test_chart_pine_engine",
+        "tests.test_chart_pine_entry_risk",
+        "tests.test_chart_pine_generic_orders",
+        "tests.test_chart_pine_orders",
+        "tests.test_chart_pine_requested_data",
+        "tests.test_chart_pine_risk_stops",
+        "tests.test_chart_pine_v2_bar",
+        "tests.test_pine_cost_sensitivity",
+        "tests.test_pine_history_tick_clock",
+        "tests.test_pine_prefix_transport",
+        "tests.test_pine_request_update_transport",
+        "tests.test_pine_schedule_transport",
+        "tests.test_pine_stream",
+        "tests.test_pine_tick_transport",
+        "tests.test_pine_window_feedback"
+      ],
+      "strictFixture": {
+        "outcome": {
+          "tests": 263,
+          "skipped": 0,
+          "errors": 0,
+          "failures": 8,
+          "passed": 255
+        },
+        "fixture": "qualified_pine",
+        "baselineMatched": 8,
+        "failures": [
+          {
+            "test": "tests.test_chart_pine_closing::test_workbench_process_close_uses_negotiated_host_closing_execution",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_chart_pine_generic_orders::test_workbench_generic_orders_share_the_authoritative_allocator[BAR_APPROX]",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_chart_pine_generic_orders::test_workbench_generic_orders_share_the_authoritative_allocator[BOOK_ASSISTED]",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_chart_pine_generic_orders::test_workbench_generic_orders_share_the_authoritative_allocator[TRADE_TAPE]",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_pine_window_feedback::test_cost_scenarios_repeat_the_actual_window_discovery_with_independent_host_accounts",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_pine_window_feedback::test_workbench_discovers_with_actual_fills_then_publishes_a_fresh_canonical_ledger[LINEAR_PERP_ONE_WAY_V2]",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_pine_window_feedback::test_workbench_discovers_with_actual_fills_then_publishes_a_fresh_canonical_ledger[SPOT_CASH_V1]",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          },
+          {
+            "test": "tests.test_pine_window_feedback::test_workbench_discovers_with_actual_fills_then_publishes_a_fresh_canonical_ledger[v1]",
+            "phase": "call",
+            "category": "app.backtest.errors.BacktestError"
+          }
+        ]
+      },
+      "referenceFixture": {
+        "fixture": "qualified_pine_reference",
+        "outcome": {
+          "tests": 263,
+          "skipped": 0,
+          "errors": 0,
+          "failures": 0,
+          "passed": 263
+        }
+      },
+      "interpretation": "These extra probes are separate from the release gate. A reference run does not establish acceptance under the strict policy."
+    }
+  }
+}
