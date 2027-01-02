@@ -25,8 +25,9 @@
     height(height) { send("height", { height }); },
   }) });
   port1.onmessage = ({ data }) => {
-    if (!data || data.protocol !== protocol || data.challenge !== challenge ||
-        data.revision !== revision + 1 || !Array.isArray(data.rows)) return;
+    if (!data || data.protocol !== protocol || data.challenge !== challenge) return;
+    if (data.scheme === "dark" || data.scheme === "light") document.documentElement.style.colorScheme = data.scheme;
+    if (data.revision !== revision + 1 || !Array.isArray(data.rows)) return;
     revision = data.revision;
     latest = Object.freeze(data.rows.map(row => Object.freeze(row)));
     for (const handler of handlers) deliver(handler);

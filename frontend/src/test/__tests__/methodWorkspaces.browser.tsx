@@ -109,10 +109,16 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
       await until(() => !!find(pulse + ' [data-surface-revision="2"] .ext-surface-choice'), "No Canvas renewal");
       if (find(pulse + " [data-surface-locate]")) throw Error("Unmapped row could drive chart");
       const oldChoice = find(choice)!;
+      find("[data-workspace-refresh]")!.click();
+      await until(() => !!find(ranking + ' [data-surface-revision="2"]') && !!find(choice), "Query did not refresh");
+      if (find(ranking + " iframe") !== frame || Number(stats.leases) !== 1 || !find(pulse + " iframe"))
+        throw Error("Query refresh restarted the page or the stream");
+      oldChoice.click();
+      const authorizedChoice = find(choice)!;
       await until(() => !!find(review("compare", "example.research-source") + " button:enabled"), "Missing compare revoke");
       find(review("compare", "example.research-source") + " button")!.click();
       await until(() => !find(ranking + " iframe") && !find(choice), "Revoked page still visible");
-      oldChoice.click();
+      authorizedChoice.click();
       if (!find(pulse + " iframe")) throw Error("Unrelated subscription was lost");
       find(pulse + " [data-surface-stop]")!.click();
       await until(() => !find("iframe") && stats.closes === 1, "Lease not closed");

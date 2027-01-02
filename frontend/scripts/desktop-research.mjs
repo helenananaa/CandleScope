@@ -39,7 +39,7 @@ export async function exerciseResearch({
     await authorize(pkg.fingerprint);
     await running(pkg, card(pkg.pluginId));
   }
-  for (const id of ["summary", "compare", "pulse"]) {
+  for (const id of ["summary", "compare", "pulse", "anchor"]) {
     const pending = method(id, "pending");
     await pending.waitFor();
     const input = pending.locator('input[type="checkbox"]').first();
@@ -48,7 +48,6 @@ export async function exerciseResearch({
     await pending.locator("button:enabled").first().click();
     await method(id, "approved").waitFor();
   }
-  await method("anchor", "pending").waitFor();
   await page.keyboard.press("Escape");
   pass();
 
@@ -77,7 +76,16 @@ export async function exerciseResearch({
   await frame.locator("output button").click();
   await confirm.filter({ hasText: "SOLUSDT" }).waitFor();
   await filter.clear();
-  assert.equal(await panel.locator("[data-workspace-command]").count(), 0);
+  const command = panel.locator("[data-workspace-command]");
+  await command.waitFor();
+  assert.equal(await panel.locator('[data-widget="anchor"] .ext-method-metrics').count(), 0);
+  const pageBefore = await ranking.locator("iframe").getAttribute("src");
+  await command.click();
+  await panel.locator('[data-widget="anchor"] .ext-method-metrics').filter({ hasText: "46" }).waitFor();
+  await ranking.locator('[data-surface-revision="2"]').waitFor();
+  assert.equal(await ranking.locator("iframe").getAttribute("src"), pageBefore);
+  await frame.locator("output button").filter({ hasText: "SOL" }).click();
+  await confirm.filter({ hasText: "SOLUSDT" }).waitFor();
   await ranking.screenshot({ path: path.join(output, "ranking.png") });
   pass();
 
@@ -111,7 +119,7 @@ export async function exerciseResearch({
   step("revoke each service and remove the publisher grants");
   await page.locator(".settings-btn:visible").first().click();
   await page.locator(".st-nav-item").filter({ hasText: /插件与扩展|Plugins/i }).first().click();
-  for (const id of ["pulse", "compare", "summary"]) {
+  for (const id of ["anchor", "pulse", "compare", "summary"]) {
     await method(id, "approved").locator("button").first().click();
     await method(id, "pending").waitFor();
   }

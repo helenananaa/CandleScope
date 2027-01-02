@@ -147,7 +147,7 @@ export function MethodWorkspace({ view, scope, onMarket }: { view: Workspace; sc
           {c.choices.map((v, i) => <option key={i} value={i}>{String(v)}</option>)}
         </Select>
       </Field>)}
-      <IconButton label={t("extensions.refresh")} size="sm" icon={<Icon name="refresh" size={15} />} onClick={refresh} />
+      <IconButton data-workspace-refresh="" label={t("extensions.refresh")} size="sm" icon={<Icon name="refresh" size={15} />} onClick={refresh} />
     </div>
     {layout.order.map((id, index) => {
       const widget = view.widgets.find(value => value.id === id)!;
@@ -170,7 +170,7 @@ export function MethodWorkspace({ view, scope, onMarket }: { view: Workspace; sc
         {!folded && (!link.approved
           ? <p role="status">{t(link.reason && link.reason !== "SERVICE_UNAVAILABLE"
             ? "unified.method.incompatible" : serviceStatus(link))} · <bdi>{link.request.provider}</bdi></p>
-          : widget.view === "surface" ? <WorkspaceSurface key={binding + "/" + revision} {...{ view, widget, inputs, onMarket }} />
+          : widget.view === "surface" ? <WorkspaceSurface key={binding} {...{ view, widget, inputs, onMarket, revision }} />
           : widget.view === "button" ? <Action key={binding} {...{ view, widget, inputs, refresh }} />
           : <Observation key={binding} {...{ view, widget, inputs, refresh, revision }} />)}
       </section>;

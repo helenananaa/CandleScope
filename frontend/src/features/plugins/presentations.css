@@ -225,6 +225,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.ext-method-widget > .ext-surface { overflow: visible; max-height: none; }
 .ext-surface .plugin-sandbox-frame { width: 100%; min-width: 0; min-height: 120px; color-scheme: inherit; border: 0; border-radius: var(--radius-md); }
 .ext-surface-choice {
   display: flex;
@@ -247,6 +248,7 @@
   grid-template-columns: auto minmax(0, 1fr) auto auto;
 }
 .ext-panel-dock:has(> [data-workspace-wide]) {
+  z-index: var(--z-rail);
   top: var(--space-2);
   inset-inline: var(--space-2);
   margin-inline: auto;

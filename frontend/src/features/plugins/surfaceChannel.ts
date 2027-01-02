@@ -34,12 +34,17 @@ export function connectSurface(
   let port: MessagePort | null = null;
   let closed = false, sequence = 0, count = 0, revision = 0, messages = 0;
   let since = performance.now();
+  const palette = () => getComputedStyle(document.documentElement).colorScheme === "light" ? "light" : "dark";
+  const appearance = new MutationObserver(() => {
+    if (!closed && port && revision) port.postMessage({ protocol: VIEW_PROTOCOL, challenge, scheme: palette() });
+  });
   const timer = setTimeout(fail, 10000);
   function close() {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
     window.removeEventListener("message", handshake);
+    appearance.disconnect();
     if (port) { port.onmessage = null; port.onmessageerror = null; port.close(); }
     port = null;
   }
@@ -64,6 +69,7 @@ export function connectSurface(
       if (request.type === "ready") clearTimeout(timer);
       receive(request);
     };
+    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     port.start();
   }
   window.addEventListener("message", handshake);
@@ -72,7 +78,7 @@ export function connectSurface(
     send(rows: ReturnType<typeof displayRows>) {
       if (!port || closed || !sequence) return;
       count = rows.length;
-      port.postMessage({ protocol: VIEW_PROTOCOL, challenge, revision: ++revision, rows });
+      port.postMessage({ protocol: VIEW_PROTOCOL, challenge, scheme: palette(), revision: ++revision, rows });
     },
   };
 }

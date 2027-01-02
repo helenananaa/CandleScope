@@ -14,7 +14,7 @@ import { methodLinks, type Value, type Widget, type Workspace } from "./workspac
 import { observe, type DataRow } from "./workspaceState.js";
 
 type Props = {
-  widget: Widget; view: Workspace; inputs: Record<string, Value>;
+  widget: Widget; view: Workspace; inputs: Record<string, Value>; revision: number;
   onMarket?: ((market: Market) => void) | undefined;
 };
 
@@ -51,7 +51,7 @@ async function authorize(item: UnifiedItem, view: Workspace, widget: Widget, sig
       v.pluginId === view.pluginId && v.viewKey === view.viewKey)) throw Error("ACTIVATION_CHANGED");
 }
 
-function Session({ item, view, widget, inputs, stop, onMarket }: Props & {
+function Session({ item, view, widget, inputs, stop, onMarket, revision }: Props & {
   item: UnifiedItem; stop(code?: string): void;
 }) {
   const [challenge] = useState(() => crypto.randomUUID().replaceAll("-", ""));
@@ -65,6 +65,7 @@ function Session({ item, view, widget, inputs, stop, onMarket }: Props & {
   const active = useRef<AbortController | null>(null);
   const current = useRef(0);
   const navigation = useRef(0);
+  const reload = useRef<(() => void) | null>(null);
   const surface = widget.surface!;
   useLayoutEffect(() => {
     const bound = initial.current;
@@ -79,36 +80,54 @@ function Session({ item, view, widget, inputs, stop, onMarket }: Props & {
     };
     const suspend = () => { if (document.hidden) bound.stop(); };
     document.addEventListener("visibilitychange", suspend);
-    function ready() {
+    let job = 0, delivered = 0, pending = true;
+    function start() {
       if (signal.aborted || document.hidden) { bound.stop(); return; }
-      reportUnifiedView(bound.item, "running");
-      setLoaded(true);
-      release = observe(bound.view, bound.widget, bound.inputs, (rows, revision) => {
-        if (signal.aborted) return;
-        const safe = displayRows(bound.widget, rows);
-        current.current++;
-        setData({ revision, rows: safe });
-        setSelection(undefined);
-        channel?.send(safe);
-      }, fail);
+      release?.();
+      const stamp = ++job;
+      pending = true;
+      current.current++;
+      setSelection(undefined);
+      setData(undefined);
+      void authorize(bound.item, bound.view, bound.widget, signal).then(() => {
+        if (stamp !== job || signal.aborted) return;
+        if (document.hidden) { bound.stop(); return; }
+        if (!delivered) {
+          reportUnifiedView(bound.item, "running");
+          setLoaded(true);
+        }
+        release = observe(bound.view, bound.widget, bound.inputs, rows => {
+          if (signal.aborted || stamp !== job) return;
+          const safe = displayRows(bound.widget, rows);
+          current.current++;
+          pending = false;
+          setData({ revision: ++delivered, rows: safe });
+          setSelection(undefined);
+          channel?.send(safe);
+        }, fail);
+      }, reason => { if (stamp === job) fail(reason); });
     }
     if (frame.current) channel = connectSurface(frame.current, challenge, msg => {
       if (signal.aborted) return;
       if (msg.type === "ready") {
-        void authorize(bound.item, bound.view, bound.widget, signal).then(ready, fail);
+        if (bound.widget.link.request.mode === "query") reload.current = start;
+        start();
       } else if (msg.type === "height") {
         setHeight(msg.height!);
-      } else {
+      } else if (!pending) {
         current.current++;
         setSelection({ row: msg.row!, notice: msg.type === "notice" });
       }
     }, () => fail(Error("INVALID_DATA")));
     return () => {
-      owner.abort(); active.current = null;
+      owner.abort(); active.current = null; reload.current = null;
       document.removeEventListener("visibilitychange", suspend);
       channel?.close(); release?.(); reportUnifiedView(bound.item, "ready");
     };
   }, [challenge]);
+  // A native command refreshes queries in place. It cannot open a closed
+  // surface, reset the document or replace a live subscription.
+  useLayoutEffect(() => { reload.current?.(); }, [revision]);
   const row = selection && data?.rows[selection.row];
   const market = chartTarget(surface, row);
   async function locate() {
