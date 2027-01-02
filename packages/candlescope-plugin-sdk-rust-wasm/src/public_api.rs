@@ -66,6 +66,8 @@ pub fn valid_wire(name: &str, value: &Value) -> bool {
         "ProgramVersion" => matches!(integer(value), Some(2)),
         "ViewProtocol" => matches!(value, Value::String(s) if matches!(s.as_str(), "candlescope.workspace-view/1")),
         "ViewAction" => matches!(value, Value::String(s) if matches!(s.as_str(), "ready" | "select" | "height" | "notice")),
+        "MarketKind" => matches!(value, Value::String(s) if matches!(s.as_str(), "series-provider/1" | "series-export/1" | "series-import/1" | "service-method/1" | "service-use/1" | "workspace/1" | "indicator/1" | "scanner/1" | "event-source/1" | "panel/1" | "chart-layer/1" | "menu-item/1" | "symbol-provider/2" | "market-data-provider/2")),
+        "MarketBlock" => matches!(value, Value::String(s) if matches!(s.as_str(), "revoked" | "owner" | "current" | "isolation" | "platform" | "host" | "size" | "migration" | "blocked")),
         "ContributionKind" => matches!(value, Value::String(s) if matches!(s.as_str(), "series-provider/1" | "series-export/1" | "series-import/1" | "service-method/1" | "service-use/1" | "workspace/1" | "indicator/1" | "scanner/1" | "practice-account/1" | "practice-ticket/1" | "event-source/1" | "panel/1" | "chart-layer/1" | "menu-item/1" | "symbol-provider/2" | "market-data-provider/2")),
         "PublicError" => matches!(value, Value::String(s) if matches!(s.as_str(), "CAPABILITY_REQUIRED" | "CAPABILITY_OPTIONAL" | "INVALID_INPUT" | "NO_COVERAGE" | "SERVICE_UNAVAILABLE" | "SERVICE_SCOPE" | "SERVICE_VERSION" | "SET_ARCHIVE_CHANGED")),
         "Opcode" => matches!(value, Value::String(s) if matches!(s.as_str(), "sample" | "field" | "constant" | "abs" | "negate" | "lag" | "sqrt" | "add" | "subtract" | "multiply" | "divide" | "minimum" | "maximum" | "greater" | "less" | "equal" | "prior" | "select")),
@@ -92,6 +94,8 @@ pub fn valid_wire(name: &str, value: &Value) -> bool {
         "SurfaceTargets" => list(value, "ChartTarget", 1, 24),
         "RowIndex" => matches!(integer(value), Some(0..=63)),
         "MessageSequence" => matches!(integer(value), Some(1..=2147483647)),
+        "OverviewFeatures" => list(value, "Feature", 0, 16),
+        "OverviewServices" => list(value, "ServiceRequirement", 0, 16),
         "Window" => object(value, &[("version", "WindowVersion"), ("operation", "Operation"), ("length", "WindowLength")]),
         "Entry" => object(value, &[("id", "Identifier"), ("kind", "EntryKind"), ("path", "string"), ("runtime", "?Runtime"), ("startup", "?Targets")]),
         "Command" => object(value, &[("id", "Identifier"), ("title", "string"), ("entryId", "Identifier"), ("exampleInput", "?object")]),
@@ -105,6 +109,9 @@ pub fn valid_wire(name: &str, value: &Value) -> bool {
         "ChartTarget" => object(value, &[("key", "string"), ("exchange", "string"), ("marketType", "string"), ("symbol", "string")]),
         "Surface" => object(value, &[("entryId", "Identifier"), ("height", "SurfaceHeight"), ("focusColumn", "?string"), ("markets", "?SurfaceTargets")]),
         "SurfaceMessage" => object(value, &[("type", "ViewAction"), ("sequence", "MessageSequence"), ("challenge", "string"), ("row", "?RowIndex"), ("height", "?SurfaceHeight"), ("revision", "?MessageSequence")]),
+        "Feature" => object(value, &[("id", "Identifier"), ("kind", "ContributionKind"), ("title", "?string")]),
+        "ServiceRequirement" => object(value, &[("provider", "Identifier"), ("version", "string"), ("beforeVersion", "?string")]),
+        "PackageOverview" => object(value, &[("pluginId", "Identifier"), ("version", "string"), ("name", "string"), ("packageSha256", "Digest"), ("requires", "Capabilities"), ("optional", "Capabilities"), ("dependencies", "Dependencies"), ("services", "OverviewServices"), ("features", "OverviewFeatures")]),
         _ => false,
     }
 }
@@ -125,6 +132,13 @@ fn public_wire_cases() {
     assert_eq!(valid_wire("Surface", &crate::parse_json(r##"{"entryId":"chart","height":210}"##).unwrap()), true);
     assert_eq!(valid_wire("Surface", &crate::parse_json(r##"{"entryId":"canvas","height":544}"##).unwrap()), false);
     assert_eq!(valid_wire("SurfaceMessage", &crate::parse_json(r##"{"type":"command","challenge":"x","sequence":1}"##).unwrap()), false);
+    assert_eq!(valid_wire("PackageOverview", &crate::parse_json(r##"{"pluginId":"demo.smooth","version":"0.1.0","name":"Demo","packageSha256":"sha256:5555555555555555555555555555555555555555555555555555555555555555","requires":{"programs":"1"},"optional":{},"dependencies":{},"features":[{"id":"v","kind":"indicator/1","title":"Demo"}],"services":[]}"##).unwrap()), true);
+    assert_eq!(valid_wire("PackageOverview", &crate::parse_json(r##"{"pluginId":"demo.smooth","version":"0.1.0","name":"Demo","packageSha256":"wrong","requires":{"programs":"1"},"optional":{},"dependencies":{},"features":[{"id":"v","kind":"indicator/1","title":"Demo"}],"services":[]}"##).unwrap()), false);
+    assert_eq!(valid_wire("PackageOverview", &crate::parse_json(r##"{"pluginId":"demo.smooth","version":"0.1.0","name":"Demo","packageSha256":"sha256:5555555555555555555555555555555555555555555555555555555555555555","requires":{"programs":"1"},"optional":{},"dependencies":{},"features":[{"id":"v","kind":"indicator/1","title":"Demo"}],"services":[],"enabled":true}"##).unwrap()), false);
+    assert_eq!(valid_wire("MarketKind", &crate::parse_json(r##""workspace/1""##).unwrap()), true);
+    assert_eq!(valid_wire("MarketKind", &crate::parse_json(r##""practice-account/1""##).unwrap()), false);
+    assert_eq!(valid_wire("MarketBlock", &crate::parse_json(r##""owner""##).unwrap()), true);
+    assert_eq!(valid_wire("MarketBlock", &crate::parse_json(r##""invalid""##).unwrap()), false);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -424,5 +438,77 @@ impl<'a> SurfaceMessage<'a> {
     }
     pub fn revision(&self) -> Option<&'a Value> {
         if let Value::Object(m) = self.0 { m.get("revision") } else { None }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Feature<'a>(&'a Value);
+impl<'a> Feature<'a> {
+    pub fn checked(value: &'a Value) -> Option<Self> {
+        valid_wire("Feature", value).then_some(Self(value))
+    }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
+    pub fn id(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["id"] } else { unreachable!() }
+    }
+    pub fn kind(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["kind"] } else { unreachable!() }
+    }
+    pub fn title(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("title") } else { None }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ServiceRequirement<'a>(&'a Value);
+impl<'a> ServiceRequirement<'a> {
+    pub fn checked(value: &'a Value) -> Option<Self> {
+        valid_wire("ServiceRequirement", value).then_some(Self(value))
+    }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
+    pub fn provider(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["provider"] } else { unreachable!() }
+    }
+    pub fn version(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["version"] } else { unreachable!() }
+    }
+    pub fn before_version(&self) -> Option<&'a Value> {
+        if let Value::Object(m) = self.0 { m.get("beforeVersion") } else { None }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PackageOverview<'a>(&'a Value);
+impl<'a> PackageOverview<'a> {
+    pub fn checked(value: &'a Value) -> Option<Self> {
+        valid_wire("PackageOverview", value).then_some(Self(value))
+    }
+    pub fn wire_value(&self) -> &'a Value { self.0 }
+    pub fn plugin_id(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["pluginId"] } else { unreachable!() }
+    }
+    pub fn version(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["version"] } else { unreachable!() }
+    }
+    pub fn name(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["name"] } else { unreachable!() }
+    }
+    pub fn package_sha256(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["packageSha256"] } else { unreachable!() }
+    }
+    pub fn requires(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["requires"] } else { unreachable!() }
+    }
+    pub fn optional(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["optional"] } else { unreachable!() }
+    }
+    pub fn dependencies(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["dependencies"] } else { unreachable!() }
+    }
+    pub fn services(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["services"] } else { unreachable!() }
+    }
+    pub fn features(&self) -> &'a Value {
+        if let Value::Object(m) = self.0 { &m["features"] } else { unreachable!() }
     }
 }

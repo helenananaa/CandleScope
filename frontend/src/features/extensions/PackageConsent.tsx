@@ -4,6 +4,7 @@ import type { ChangeImpact } from "../plugins/changeImpact.js";
 import { describeImpact } from "../plugins/changeImpact.js";
 import { Badge, Checkbox, InlineAlert } from "../../components/ui/index.js";
 import { t } from "../../i18n/index.js";
+import { PackageRequirements } from "../plugins/PackageRequirements.js";
 import { AccessSummary, PublisherReview } from "./LocalPublisher.js";
 import { fingerprintReady, type LocalReview } from "./localPublisherModel.js";
 import { describeContribution, describePermission, type UnifiedReview } from "./unifiedApproval.js";
@@ -63,6 +64,7 @@ export function PackageConsent({ review, busy, fingerprint, accepted, setFingerp
       {review.publisherVerified
         ? <p><Badge tone="success">{t("plugin.market.publisher", { state: t("plugin.market.verified") })}</Badge> {review.publisherId} · {PLUGIN_SIGNATURE_ALGORITHMS}</p>
         : review.development && <InlineAlert tone="warning">{t("unified.development")} · {t("extensions.localImport")}</InlineAlert>}
+      <PackageRequirements {...review.manifest} />
       {review.localReview && <AccessSummary manifest={review.manifest} previous={review.localReview.previousManifest} />}
       <details><summary>{t("plugin.techDetails")}</summary><code className="extension-detail">{review.packageSha256}</code>
         {review.publisherKeyId && <code className="extension-detail">{review.publisherKeyId}</code>}

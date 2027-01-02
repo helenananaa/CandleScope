@@ -332,7 +332,27 @@ async def test_browser_market_updates(tmp_path, record_property):
             record_property(name, value)
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32" or os.environ.get("CANDLESCOPE_TEST_PLUGIN_STUDIES_BROWSER") != "1",
+    reason="requires Windows AppContainer, Chrome, Node and frontend dependencies",
+)
+@pytest.mark.anyio
+async def test_browser_market_recovery(tmp_path, record_property):
+    from tests.test_market_auto import PLUGIN_ID, data_release, enrolled, policy
+
+    async with enrolled(tmp_path) as (center, runtime, post, vendor, static, vault):
+        data_release(tmp_path, vendor, static, "1.2.0", data="not JSON")
+        static.append(vendor)
+        result = await _run_browser(tmp_path / "browser", runtime, marketplace=center, recovery=True)
+        assert result["restored"] == "1.0.0"
+        assert runtime.packages[PLUGIN_ID]["identity"].plugin_version == "1.0.0"
+        assert not policy(center)["enabled"] and not vault.records
+        assert (await post("updates/check"))["results"] == []
+        record_property("restored", result["restored"])
+
+
 async def _run_browser(output, runtime, *, replay=None, release=None, presentations=None, marketplace=None,
+                       recovery=False,
                        services=False, scanners=False, practice=False, layers=False, workspaces=False, sets=None, surfaces=False):
     dist = output / "dist"
     dist.mkdir(parents=True)
@@ -392,6 +412,7 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
                 **({"layers": True} if layers else {}),
                 **({"surfaces": True} if surfaces else {}),
                 **({"workspaces": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if workspaces else {}),
+                **({"recovery": True} if recovery else {}),
                 **({"marketplace": f"http://127.0.0.1:{api_sock.getsockname()[1]}"} if marketplace else {}),
             },
         }

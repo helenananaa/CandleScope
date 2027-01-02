@@ -243,25 +243,40 @@ def docs():
     return "\n".join(lines) + "\n"
 
 
+# Pin the original decoded floor independently of generation and checkout EOLs.
+FLOOR_SHA256 = "71a5422c5c0ccf12f5d36e3fa7b4d4f7430cab14de361c1b9b65b4a66619593d"
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
 def verify_floor():
+    if not set(SPEC["enums"]["MarketKind"]) <= set(SPEC["contributions"].values()):
+        raise ValueError("Market kind must be a public contribution")
     for name, versions in SPEC["capabilities"].items():
         if (not re.fullmatch(TYPES["Capability"]["pattern"], name)
                 or not versions or len(set(versions)) != len(versions)
                 or not all(re.fullmatch(TYPES["Major"]["pattern"], v) for v in versions)):
             raise ValueError(f"Invalid advertised capability {name}")
     floor = HERE / "compatibility-v1.json"
-    if floor.exists():
-        previous = json.loads(floor.read_text(encoding="utf-8"))
-        for part in ("schema", "api2Only", "formula"):
-            if SPEC[part] != previous[part]:
-                raise ValueError(f"Incompatible change to {part}")
-        for group in ("types", "contributions", "enums", "capabilities", "records", "errors"):
-            for k, v in previous[group].items():
-                new = SPEC[group].get(k)
-                if group == "capabilities" and new and set(v) <= set(new):
-                    continue
-                if new != v:
-                    raise ValueError(f"Changed v1 contract {group}.{k}. Add a new version instead.")
+    if not floor.is_file():
+        raise ValueError("Missing v1 compatibility floor")
+    previous = json.loads(floor.read_text(encoding="utf-8"))
+    if hashlib.sha256(canonical(previous)).hexdigest() != FLOOR_SHA256:
+        raise ValueError("The frozen v1 compatibility floor was modified")
+    for part in ("schema", "api2Only", "formula"):
+        if canonical(SPEC[part]) != canonical(previous[part]):
+            raise ValueError(f"Incompatible change to {part}")
+    for group in ("types", "contributions", "enums", "capabilities", "records", "errors"):
+        for key, value in previous[group].items():
+            new = SPEC[group].get(key)
+            if group == "capabilities" and new and set(value) <= set(new):
+                continue
+            if canonical(new) != canonical(value):
+                raise ValueError(f"Changed v1 contract {group}.{key}. Add a new version instead.")
+    if not set(map(canonical, previous["fixtures"])) <= set(map(canonical, SPEC["fixtures"])):
+        raise ValueError("Missing v1 conformance case")
 
 
 def main():

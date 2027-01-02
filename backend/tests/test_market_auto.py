@@ -78,6 +78,13 @@ async def test_health_rollback_does_not_loop_or_keep_a_generation_grant(tmp_path
         assert not policy(center)["enabled"]
         assert (await post("updates/check"))["results"] == []
         assert center.marketplace.status()["candidates"][0]["phase"] == "rolled-back"
+        assert not vault.records and not center.marketplace.auto._path(PLUGIN_ID).exists()
+    async with shop(tmp_path, vendor, static, vault=vault) as (center, runtime, post):
+        assert not policy(center)["enabled"] and not vault.records
+        assert not (await post("updates/check"))["results"]
+        assert (await opt(center, post))["enabled"]
+        center.marketplace.auto.retire_stale(PLUGIN_ID)
+        assert policy(center)["enabled"] and len(vault.records) == 1
 
 
 async def test_offline_expiry_and_signed_revocation_never_enable_a_cached_successor(tmp_path):
@@ -189,10 +196,13 @@ async def test_interrupted_trial_recovers_previous_package_and_requires_new_cons
         market.auto.stage(PLUGIN_ID, row["reviewId"], approval)
         market.begin_unified_activation(PLUGIN_ID, approval)
         assert runtime.store.snapshot()["marketplaceTrial"]["previous"]["version"] == "1.0.0"
+        market.auto.retire_stale(PLUGIN_ID)
+        assert len(vault.records) == 1
     async with shop(tmp_path, vendor, static, vault=vault) as (center, runtime, post):
         assert not runtime.store.snapshot().get("marketplaceTrial")
         assert runtime.packages[PLUGIN_ID]["identity"].plugin_version == "1.0.0"
         assert not policy(center)["enabled"]
+        assert not vault.records and not center.marketplace.auto._path(PLUGIN_ID).exists()
         assert not (await post("updates/check"))["results"]
 
 

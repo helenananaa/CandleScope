@@ -4,6 +4,7 @@ export interface UnifiedManifest {
   trust: "restricted" | "full-trust"; hostApiVersion: 1 | 2;
   entries: {id: string; kind: string; path: string; runtime?: string; startup?: string[]}[];
   dependencies?: Record<string, string>; permissions?: UnifiedPermission[];
+  requires?: Record<string, string>; optional?: Record<string, string>;
   contributions?: {id: string; kind: string; entryId: string; configuration: Record<string, unknown>}[];
 }
 /** A version 2 permission may carry a scope. */

@@ -1,3 +1,4 @@
+import { currentCandidate, discovery } from "../marketDiscovery.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -861,6 +862,37 @@ test("marketplace catalog and status preserve only verified distribution metadat
     },
   };
   const unifiedStatus = { ...status, candidates: [unifiedCandidate] };
+  const info = {
+    pluginId: candidate.pluginId, packageSha256: candidate.bundleSha256, version: candidate.version, name: "Trend board",
+    services: [{ provider: "studio.candles", version: "1.0.0", beforeVersion: "2.0.0" }], dependencies: {},
+    features: [{ id: "trend", kind: "indicator/1", title: "Slope histogram" }], requires: { programs: "1" }, optional: {},
+  };
+  const prepared = (overview: unknown) => ({ ...unifiedStatus, candidates: [{ ...unifiedCandidate,
+    phase: candidate.phase, observation: candidate.observation, compatibility: {
+      ...unifiedCandidate.compatibility, overview, marketplaceSchema: "candlescope.marketplace-index/1",
+      platform: { os: "windows", arch: "x64", artifactId: "legacy" },
+      runtimeKinds: [], runtimeRegistry: [], sandboxAvailable: true, cacheReuse: false, rolloutStage: "stable",
+    } }] });
+  const found = parsePluginMarketplaceStatus(prepared(info)).candidates[0]!;
+  const plugin = { ...parsePluginMarketplaceCatalog(unifiedCatalog).plugins[0]!, marketplaceId: found.marketplaceId };
+  assert.equal(currentCandidate(plugin, found), found);
+  const matches = discovery([plugin], [found], "HISTOGRAM programs candles");
+  assert.equal(matches.counts.updates, 1);
+  assert.equal(matches.counts.attention, 0);
+  assert.equal(discovery([plugin], [], "HISTOGRAM").rows.length, 0);
+  for (const patch of [{ bundleSha256: "sha256:" + "3".repeat(64) }, { publisherId: "another" },
+    { version: "1.2.0" }, { marketplaceId: "different" }]) {
+    const stale = discovery([plugin], [{ ...found, ...patch }], "").rows[0]!;
+    assert.ok(stale.stale && !stale.candidate && stale.filters.attention);
+  }
+  for (const patch of [{ version: "0.1.0" }, { pluginId: "other" }, { packageSha256: "sha256:" + "4".repeat(64) },
+    { features: [...info.features, ...info.features] }, { approved: true }])
+    assert.throws(() => parsePluginMarketplaceStatus(prepared({ ...info, ...patch })), /invalid/);
+  assert.equal(currentCandidate({ ...plugin, latest: { ...plugin.latest, revoked: true } }, found), null);
+  const disabled = { ...unifiedCatalog, plugins: [{ ...unifiedCatalog.plugins[0], installable: false, blockedBy: "owner" }] };
+  assert.equal(parsePluginMarketplaceCatalog(disabled).plugins[0]?.blockedBy, "owner");
+  assert.throws(() => parsePluginMarketplaceCatalog({ ...disabled,
+    plugins: [{ ...disabled.plugins[0], installable: true }] }), /invalid/);
   const updatePolicy = { pluginId: "acme.scanner", marketplaceId: "sample.market", publisherId: "studio",
     publisherKeyId: "hybrid1:" + "3".repeat(64), reviewId: "sha256:" + "4".repeat(64),
     installedVersion: "1.2.0", available: true, enabled: true, checkedAt: "2026-07-23T02:01:00Z", outcome: "current" };

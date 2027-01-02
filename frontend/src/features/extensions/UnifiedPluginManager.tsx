@@ -143,7 +143,13 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
   };
   const realmNames: Record<string,string> = { frontend: t("extensions.realm.frontend"), backend: t("extensions.realm.backend"), desktop: t("extensions.realm.desktop") };
   const visible = catalog?.plugins.filter((plugin) => {
-    if (!`${plugin.manifest?.name ?? ""} ${plugin.id} ${plugin.manifest?.version ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())) return false;
+    const manifest = plugin.manifest;
+    const search = [manifest?.name, plugin.id, manifest?.version, plugin.desired.marketplace?.marketplaceId,
+      ...manifest?.entries.map(e => e.runtime ?? e.kind) ?? [],
+      ...manifest?.contributions?.flatMap(c => [c.id, c.kind, c.configuration.title]) ?? [],
+      ...Object.keys(manifest?.requires ?? {}), ...Object.keys(manifest?.dependencies ?? {}),
+    ].join(" ").toLocaleLowerCase();
+    if (!query.trim().toLocaleLowerCase().split(/\s+/).every(k => search.includes(k))) return false;
     if (filter === "disabled") return !enabled(plugin.desired);
     if (filter === "active") return enabled(plugin.desired);
     if (filter === "attention") return !!plugin.error || plugin.entries.some((entry) => entry.observed.some((value) => ["failed", "pending-stop", "pending-restart", "unavailable"].includes(value.state)));
@@ -281,6 +287,12 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
           : t(plugin.desired.enabled ? "extensions.status.pendingStart" : "extensions.status.stopped")}</dd>
       </div>)}</dl>
       <div className="extension-actions">
+        {plugin.error && enabled(plugin.desired) && !plugin.desired.marketplace && !catalog?.safeMode
+          && !needsSignature(plugin.error) && !plugin.error.includes("restart required") &&
+          <Button size="sm" data-recheck-plugin={plugin.id} disabled={busy}
+            onClick={() => void run(() => openReview(plugin.desired.packageSha256))}>
+            {t("unified.discover.recheck")}
+          </Button>}
         {plugin.desired.marketplace && onDiscover &&
           <Button size="sm" disabled={busy} onClick={onDiscover}>{t("pc.discover")}</Button>}
         {(!plugin.desired.marketplace || enabled(plugin.desired)) &&

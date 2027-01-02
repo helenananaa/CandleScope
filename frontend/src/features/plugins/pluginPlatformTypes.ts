@@ -1,3 +1,4 @@
+import type { MarketBlock, PackageOverview } from "./publicProtocol.js";
 import type { ChangeImpact } from "./changeImpact.js";
 import type { ExternalMarkerSource } from "../../chart-adapter/externalMarkerSource.js";
 import type { PluginChartLayerSource } from "./pluginChartLayerSource.js";
@@ -772,6 +773,7 @@ export interface PluginMarketplaceCandidate {
   compatibility: {
     hostVersion: string;
     verified: true;
+    overview?: PackageOverview;
     marketplaceSchema?: "candlescope.marketplace-index/1" | "candlescope.marketplace-index/2";
     platform?: { os: string; arch: string; artifactId: string };
     runtimeKinds?: PluginMarketplaceRuntimeBinding["runtimeKind"][];
@@ -864,6 +866,7 @@ export interface PluginMarketplaceCatalog {
     releaseCount: number;
     installedVersion: string | null;
     installable: boolean;
+    blockedBy?: MarketBlock;
     legacyRollback?: PluginMarketplaceRollbackReview;
   }>;
 }

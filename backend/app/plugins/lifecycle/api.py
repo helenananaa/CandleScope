@@ -290,6 +290,8 @@ def create_unified_router():
                     body["id"],
                     expected_revision=body["revision"],
                 )
+                if action in {"disable", "uninstall"} and runtime.retire_update_receipts:
+                    await asyncio.to_thread(runtime.retire_update_receipts, body["id"])
             else:
                 raise LifecycleError("Invalid unified lifecycle operation")
             await runtime.reconcile()

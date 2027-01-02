@@ -159,7 +159,27 @@ async def test_session_switch_does_not_grant_a_package_or_allow_cached_execution
             artifact = await post(BOARD + "/0.1.0/artifact", content=release.package.read_bytes(), headers={
                 "X-CandleScope-Bundle-SHA256": pkg.sha256, "Content-Type": "application/octet-stream"})
             assert artifact.is_success, artifact.text
-            approval = artifact.json()["candidate"]["unifiedApproval"]
+            staged = artifact.json()["candidate"]
+            overview = staged["compatibility"]["overview"]
+            assert overview["pluginId"] == BOARD and overview["packageSha256"] == pkg.sha256
+            assert overview["services"] == [{"provider": "example.funding-rates", "version": "0.1.0"}]
+            assert len(overview["features"]) == 4
+            assert "configuration" not in str(overview)
+            from app.plugins.marketplace import MarketplaceError, service as service_module
+            from candlescope_plugin_sdk.platform_v2 import JsonLimits
+
+            original = market.state_path.read_bytes()
+            invalid = market._state()
+            invalid["candidates"][0]["compatibility"]["overview"]["version"] = "0.0.0"
+            with pytest.raises(MarketplaceError):
+                market._commit_state(invalid)
+            valid = market._state()
+            with monkeypatch.context() as patch:
+                patch.setattr(service_module, "_STATE_LIMITS", JsonLimits(max_message_bytes=128))
+                with pytest.raises(MarketplaceError):
+                    market._commit_state(valid)
+            assert market.state_path.read_bytes() == original
+            approval = staged["unifiedApproval"]
             assert len(approval["contributions"]) == 4 and not approval["permissions"]
             assert (await post(BOARD + "/apply")).is_success
             assert not runtime.packages
@@ -167,6 +187,7 @@ async def test_session_switch_does_not_grant_a_package_or_allow_cached_execution
             assert not (await post(BOARD + "/activate", json=wrong)).is_success
             activation = await post(BOARD + "/activate", json=approval)
             assert activation.is_success, activation.text
+            assert market.public_catalog()["plugins"][0]["blockedBy"] == "current"
             ext = runtime.providers.extensions
             items, links = await ext.discovery()
             assert not items and links[0]["reason"] == "SERVICE_UNAVAILABLE"

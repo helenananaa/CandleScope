@@ -6,7 +6,7 @@ import { activatePluginMarketplaceRelease, applyPluginMarketplaceRelease, fetchP
 import type { PluginPlatformRuntime } from "../../features/plugins/pluginPlatformTypes.js";
 import { structuralMock } from "../testHelpers.js";
 
-export async function checkMarketUpdates(host: { sessionToken: string; csrfToken: string; marketplace: string }) {
+export async function checkMarketUpdates(host: { sessionToken: string; csrfToken: string; marketplace: string; recovery?: boolean }) {
   window.__CANDLESCOPE_PLUGIN_MANAGEMENT_V1__ = {
     apiBase: host.marketplace + "/api/v2/plugins", sessionToken: host.sessionToken, csrfToken: host.csrfToken,
   };
@@ -44,6 +44,7 @@ export async function checkMarketUpdates(host: { sessionToken: string; csrfToken
     function Panel() {
       const [[catalog, status], set] = useState(initial);
       const [busy, setBusy] = useState<string | null>(null);
+      const [query, search] = useState("");
       const runtime = structuralMock<PluginPlatformRuntime>({
         view: { managementAvailable: true, marketplaceCatalog: catalog },
         actions: { refreshMarketplace: refreshPluginMarketplace, prepareMarketplaceRelease: preparePluginMarketplaceRelease,
@@ -51,7 +52,9 @@ export async function checkMarketUpdates(host: { sessionToken: string; csrfToken
           refresh: async () => {} },
       });
       return <div className="plugin-center">
-        <MarketplacePanel runtime={runtime} status={status} busy={busy} run={async (key, operation) => {
+        <button id="find-price" onClick={() => search("price channel")}>Find feature</button>
+        <button id="clear" onClick={() => search("")}>Clear</button>
+        <MarketplacePanel query={query} runtime={runtime} status={status} busy={busy} run={async (key, operation) => {
           try { setBusy(key); await operation(); set(await snapshot()); }
           catch (cause) { error = cause instanceof Error ? cause : new Error(String(cause)); }
           finally { setBusy(null); }
@@ -59,16 +62,36 @@ export async function checkMarketUpdates(host: { sessionToken: string; csrfToken
       </div>;
     }
     root.render(<Panel />);
+    if (host.recovery) {
+      await click("[data-market-check]");
+      await until(() => !!find('[data-update-state="rolled-back"]') && !!find("[data-market-check]:disabled"),
+        "Automatic updates were not stopped after rollback");
+      await click('[data-market-filter="attention"]');
+      await until(() => !!find("[data-market-restored]")?.textContent?.includes("1.0.0"), "Missing restored version");
+      if (find("[data-marketplace-activate]")) throw Error("Rolled-back candidate retained approval");
+      return { restored: "1.0.0" };
+    }
     await click("[data-marketplace-refresh]");
+    await click('[data-market-filter="available"]');
+    await until(() => !!find("[data-marketplace-prepare]:enabled"), "Installable filter");
+    await click("#find-price");
+    await until(() => !find("[data-marketplace-plugin]"), "Unverified metadata was searchable");
+    await click("#clear");
     await click("[data-marketplace-prepare]");
     await until(() => !!find("[data-market-scope]"), "Missing scope");
     if (!find("[data-market-scope]")!.innerText.includes("volume")) throw Error("Incomplete permission review");
+    await click("#find-price");
+    await until(() => !!find("[data-market-overview]")?.textContent?.includes("Price channel"), "No verified feature title");
+    await click("#clear");
+    await click('[data-market-filter="all"]');
     await click("[data-marketplace-apply]");
     const start = performance.now();
     await click("[data-marketplace-activate]");
     await confirm();
     const auto = "[data-market-auto]";
     await until(() => !!find(auto + ' button[aria-pressed="false"]:enabled'), "Unexpected enrollment");
+    await click('[data-market-filter="installed"]');
+    await until(() => !!find('[data-market-blocked="current"]'), "Installed release lacks status");
     const installMs = Math.round(performance.now() - start);
     await click(auto + " button");
     await confirm();
@@ -79,6 +102,9 @@ export async function checkMarketUpdates(host: { sessionToken: string; csrfToken
     await click("[data-market-check]");
     await until(() => !!find('[data-update-state="review"]'), "Silent expansion");
     if (!find(auto)!.innerText.includes("1.0.1")) throw Error("Unapproved upgrade");
+    await click('[data-market-filter="updates"]');
+    await until(() => !!find("[data-marketplace-plugin]")?.innerText.includes("1.0.2"), "Pending update not shown");
+    await click('[data-market-filter="all"]');
     await click("[data-market-check]");
     await until(() => !!find("[data-market-check]:enabled"), "Revocation still pending");
     await click(auto + " button");

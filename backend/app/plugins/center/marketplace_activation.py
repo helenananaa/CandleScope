@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 
 from app.plugins.legacy_v2.errors import PlatformInstallerBaseError
 from app.plugins.lifecycle.predecessor import PredecessorError
@@ -30,9 +31,19 @@ async def restore_marketplace_predecessor(
     # The restored v2 predecessor is listed again but never runs.
     return {"restoredVersion": record.version, "runtimeReady": False}
 
+
+@asynccontextmanager
+async def _cutover(marketplace, plugin_id):
+    async with marketplace.cutover_lock:
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(marketplace.auto.retire_stale, plugin_id)
+
+
 async def observe_unified_release(platform, plugin_id, approval, *, automatic=None, automatic_version=None):
     marketplace = platform.marketplace
-    async with marketplace.cutover_lock:
+    async with _cutover(marketplace, plugin_id):
         if automatic is not None:
             await marketplace.auto.check_impact(plugin_id, automatic_version)
             await asyncio.to_thread(marketplace.auto.stage, plugin_id, automatic, approval)

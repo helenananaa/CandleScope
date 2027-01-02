@@ -50,6 +50,8 @@ function Metrics({ entry, host }: { entry: Entry; host: Report["host"] }) {
   </section>;
 }
 
+const prepareNode = ["candlescope-plugin", "runtime-prepare", "./node.exe", "--user"].join(" ");
+
 function PluginEnvironment({ host }: { host: Report["host"] }) {
   return <section className="extension-runtime-info">
     <strong>{t("plugin.runtime")}</strong>
@@ -63,7 +65,7 @@ function PluginEnvironment({ host }: { host: Report["host"] }) {
         <Badge>{t(supported ? "plugin.available" : "plugin.unavailable")}</Badge>
         {node && !supported && <p>{t("unified.scan.node", { runtime: "Node.js " + env.version, platform: "Windows x64" })}</p>}
         {node && env.sandboxSupported && !supported && env.source !== "explicit" && env.source !== "bundled" &&
-          <code className="extension-detail" dir="ltr">candlescope-plugin runtime-prepare ./node.exe --user</code>}
+          <p>{t("unified.diag.prepare")} <code className="extension-detail" dir="ltr">{prepareNode}</code></p>}
         <details><summary>{t("plugin.techDetails")}</summary>
           <code className="extension-detail" dir="ltr">{[env.source, env.sandboxMode, env.reason,
             node && host.contracts.node?.sha256].filter(Boolean).join(" · ")}</code>

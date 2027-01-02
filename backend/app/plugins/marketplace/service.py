@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from candlescope_plugin_sdk.platform_v2 import (
     JsonLimits,
     PlatformContractError,
+    canonical_dumps,
     canonical_sha256,
     loads_strict,
 )
@@ -52,6 +53,7 @@ from app.plugins.lifecycle.store import (
 from app.plugins.security.sandbox import restricted_runtime_profile
 from app.plugins.security.storage import atomic_write_json, security_lock
 
+from . import presentation
 from .errors import MarketplaceError
 from .models import (
     MAX_INDEX_BYTES,
@@ -381,6 +383,10 @@ def _validate_state(state: dict[str, Any]) -> None:
             raise MarketplaceError(
                 "PLUGIN_MARKETPLACE_STATE_INVALID",
                 f"{label} values are invalid",
+            )
+        if not presentation.matches_candidate(raw):
+            raise MarketplaceError(
+                "PLUGIN_MARKETPLACE_STATE_INVALID", f"{label} overview belongs to a different plugin or release"
             )
         if "unifiedApproval" in raw:
             approval = raw["unifiedApproval"]
@@ -770,6 +776,7 @@ class PluginMarketplaceService:
             if item["complete"]
         }
         runtime.marketplace_policy = self.unified_execution_allowed
+        runtime.retire_update_receipts = self.auto.retire_stale
 
     def legacy_fences(self) -> set[str]:
         if self.unified is None:
@@ -1226,6 +1233,14 @@ class PluginMarketplaceService:
             state["candidates"], key=lambda item: item["pluginId"]
         )
         _validate_state(state)
+        # A writer must not leave a file too large for the next startup.
+        # The generic storage cap is larger than the market's input cap.
+        try:
+            loads_strict((canonical_dumps(state) + "\n").encode("utf-8"), limits=_STATE_LIMITS)
+        except PlatformContractError as exc:
+            raise MarketplaceError(
+                "PLUGIN_MARKETPLACE_STATE_INVALID", "marketplace state exceeds its read budget"
+            ) from exc
         atomic_write_json(self.state_path, state)
 
     def reload_cache(self) -> None:
@@ -2038,6 +2053,7 @@ class PluginMarketplaceService:
                         "arch": self.architecture,
                         "artifactId": getattr(artifact, "artifact_id", "legacy"),
                     },
+                    "overview": presentation.overview(manifest, artifact.sha256),
                     "runtimeKinds": compatibility["runtimeKinds"],
                     "runtimeRegistry": compatibility["runtimeRegistry"],
                     "sandboxAvailable": compatibility["sandboxAvailable"],
@@ -2618,6 +2634,7 @@ class PluginMarketplaceService:
             latest_index, latest = installable_release or releases[0]
             publisher = latest_index.publisher_by_id()[latest.publisher_id]
             assurances = self._catalog_assurances(latest, publisher)
+            unavailable = None
             try:
                 host_artifact = self._artifact_for_host(latest)
             except MarketplaceError:
@@ -2644,8 +2661,8 @@ class PluginMarketplaceService:
                     self._assert_unified_upgrade(
                         unified.get(plugin_id), latest, latest_index, publisher
                     )
-                except MarketplaceError:
-                    pass
+                except MarketplaceError as error:
+                    unavailable = error.code
                 else:
                     unified_installable = True
             publisher_wire = publisher.to_public_wire()
@@ -2691,6 +2708,16 @@ class PluginMarketplaceService:
                     )
                 ),
             }
+            if not entry["installable"]:
+                if not unavailable:
+                    try:
+                        self._assert_minimum_host(latest)
+                    except MarketplaceError as error:
+                        unavailable = error.code
+                entry["blockedBy"] = presentation.unavailable_reason(
+                    entry, host_artifact, assurances, unavailable,
+                    MAX_OFFLINE_ARTIFACT_BYTES if offline_only else MAX_REMOTE_ARTIFACT_BYTES,
+                )
             if plugin_id in migrations and plugin_id in installed:
                 entry["legacyRollback"] = {
                     "version": installed[plugin_id].version,

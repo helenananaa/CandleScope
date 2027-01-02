@@ -111,6 +111,7 @@ class UnifiedRuntime:
         self.script_host_disabled = False
         self.bundled_pine = False
         self.marketplace_policy = None
+        self.retire_update_receipts = None
         self.marketplace_blocked = frozenset()
         self.local_statuses: dict[str, str] = {}
         # ADR-PLUGIN-001 P3: capability calls and providers of version 2
@@ -272,9 +273,7 @@ class UnifiedRuntime:
 
     @staticmethod
     def validate_marketplace_scope(manifest):
-        from candlescope_plugin_sdk.unified.manifest import (
-            DECLARATIVE_KINDS, INDICATOR, METHOD, SERIES_PROVIDER,
-        )
+        from candlescope_plugin_sdk.unified.public_api import ENUMS
 
         if manifest.trust != "restricted" or any(
             entry.kind not in {"data", "sidecar"} for entry in manifest.entries
@@ -287,9 +286,7 @@ class UnifiedRuntime:
         if manifest.contributions:
             from .market_access import SCOPED
 
-            allowed = (DECLARATIVE_KINDS - PRACTICE_KINDS) | {
-                SERIES_PROVIDER, INDICATOR, METHOD, "symbol-provider/2", "market-data-provider/2",
-            }
+            allowed = ENUMS["MarketKind"]
             if (manifest.commands or set(manifest.permissions) - SCOPED
                     or any(not manifest.permission_scope(k) for k in manifest.permissions)
                     or any(item.kind not in allowed for item in manifest.contributions)):
@@ -788,6 +785,8 @@ class UnifiedRuntime:
         self._lock_owner()
         await asyncio.to_thread(self.store.recover_local)
         await asyncio.to_thread(self.store.recover_marketplace)
+        if first and self.retire_update_receipts:
+            await asyncio.to_thread(self.retire_update_receipts)
         if recovery_target is not None:
             self.safe_mode = True
             disabled = await asyncio.to_thread(

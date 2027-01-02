@@ -108,6 +108,37 @@
         "notice"
       ]
     },
+    "MarketKind": {
+      "enum": [
+        "series-provider/1",
+        "series-export/1",
+        "series-import/1",
+        "service-method/1",
+        "service-use/1",
+        "workspace/1",
+        "indicator/1",
+        "scanner/1",
+        "event-source/1",
+        "panel/1",
+        "chart-layer/1",
+        "menu-item/1",
+        "symbol-provider/2",
+        "market-data-provider/2"
+      ]
+    },
+    "MarketBlock": {
+      "enum": [
+        "revoked",
+        "owner",
+        "current",
+        "isolation",
+        "platform",
+        "host",
+        "size",
+        "migration",
+        "blocked"
+      ]
+    },
     "ContributionKind": {
       "enum": [
         "series-provider/1",
@@ -314,6 +345,22 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 2147483647
+    },
+    "OverviewFeatures": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/Feature"
+      }
+    },
+    "OverviewServices": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/ServiceRequirement"
+      }
     },
     "Window": {
       "type": "object",
@@ -659,6 +706,88 @@
         },
         "revision": {
           "$ref": "#/$defs/MessageSequence"
+        }
+      }
+    },
+    "Feature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "kind": {
+          "$ref": "#/$defs/ContributionKind"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    "ServiceRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "version"
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "type": "string"
+        },
+        "beforeVersion": {
+          "type": "string"
+        }
+      }
+    },
+    "PackageOverview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pluginId",
+        "version",
+        "name",
+        "packageSha256",
+        "requires",
+        "optional",
+        "dependencies",
+        "services",
+        "features"
+      ],
+      "properties": {
+        "pluginId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "packageSha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "requires": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "optional": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "dependencies": {
+          "$ref": "#/$defs/Dependencies"
+        },
+        "services": {
+          "$ref": "#/$defs/OverviewServices"
+        },
+        "features": {
+          "$ref": "#/$defs/OverviewFeatures"
         }
       }
     }

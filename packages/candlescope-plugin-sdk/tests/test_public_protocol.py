@@ -65,3 +65,46 @@ def test_malformed_requirements_never_reach_admission(extra):
         Manifest.from_wire({**sample(), **extra})
     with pytest.raises(ManifestError):
         Manifest.from_wire({**sample(), "hostApiVersion": 1, "optional": {}, "contributions": []})
+
+
+def test_every_advertised_capability_can_be_required():
+    from candlescope_plugin_sdk.unified.public_api import CAPABILITIES
+
+    for name, versions in CAPABILITIES.items():
+        for version in versions:
+            request = {name: version}
+            assert valid_wire("Capabilities", request)
+            assert negotiate(request, {})["enabled"] == request
+
+
+def test_frozen_protocol_refuses_regressions_and_missing_baseline(tmp_path):
+    import copy
+    import runpy
+
+    verify = runpy.run_path(str(PROTOCOL / "generate.py"))["verify_floor"]
+    scope = verify.__globals__
+    original = scope["SPEC"]
+    verify()
+    for change in (
+        lambda p: p["capabilities"].pop("workspace"),
+        lambda p: p["capabilities"]["workspace"].remove("1"),
+        lambda p: p["records"]["Surface"].pop("height"),
+        lambda p: p["formula"]["arity"].update(sample=1),
+        lambda p: p["enums"]["CandleField"].reverse(),
+        lambda p: p["types"]["RowIndex"].update(range=[0, 32]),
+        lambda p: p["fixtures"].pop(),
+    ):
+        scope["SPEC"] = copy.deepcopy(original)
+        change(scope["SPEC"])
+        with pytest.raises(ValueError):
+            verify()
+    scope["SPEC"] = copy.deepcopy(original)
+    scope["SPEC"]["capabilities"]["workspace"].append("3")
+    scope["SPEC"]["records"]["NewRecord"] = {"value": "string"}
+    verify()
+    scope["HERE"] = tmp_path
+    with pytest.raises(ValueError, match="Missing v1"):
+        verify()
+    (tmp_path / "compatibility-v1.json").write_text("{}", encoding="utf8")
+    with pytest.raises(ValueError, match="modified"):
+        verify()

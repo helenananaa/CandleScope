@@ -1,3 +1,4 @@
+import { enums as publicEnums, isPackageOverview, validWire } from "./publicProtocol.js";
 import { readImpact } from "./changeImpact.js";
 import type {
   JsonValue,
@@ -2233,9 +2234,17 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
         "rolloutStage",
       ]
       : ["hostVersion", "verified"],
-    [],
+    compatibilityV2 ? ["overview"] : [],
     `${path}.compatibility`,
   );
+  const overview = compatibility.overview;
+  if (overview !== undefined && (!isPackageOverview(overview)
+      || overview.pluginId !== pluginId || overview.packageSha256 !== bundleSha256 || overview.version !== data.version
+      || !overview.name.trim() || overview.name.length > 256
+      || overview.features.some(f => f.title !== undefined && f.title.length > 160)
+      || new Set(overview.features.map(f => f.id)).size !== overview.features.length
+      || overview.services.some(s => s.version.length > 64 || (s.beforeVersion?.length ?? 0) > 64)
+      || Object.values(overview.dependencies).some(v => v.length > 64))) fail(`${path}.compatibility.overview`);
   const migration = record(data.migration, `${path}.migration`);
   exact(migration, ["required", "supported", "policy"], [], `${path}.migration`);
   const observation = record(data.observation, `${path}.observation`);
@@ -2276,10 +2285,7 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
         const entryId = string(c.entryId, contributionPath, 128);
         const kind = string(c.kind, contributionPath, 64);
         if (![id, entryId].every(v => /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(v))
-          || !["series-provider/1", "indicator/1", "scanner/1", "workspace/1", "service-method/1", "service-use/1",
-            "symbol-provider/2", "market-data-provider/2",
-            "series-import/1", "series-export/1", "event-source/1",
-            "panel/1", "menu-item/1", "chart-layer/1"].includes(kind)) fail(contributionPath);
+          || !validWire("MarketKind", kind)) fail(contributionPath);
         return { id, entryId, kind };
       });
     if (contributions && (!contributions.length || (permissions.length && !scoped)
@@ -2330,6 +2336,7 @@ function marketplaceCandidate(value: unknown, path: string): PluginMarketplaceCa
     fromVersion: data.fromVersion === null ? null : marketplaceVersion(data.fromVersion, `${path}.fromVersion`),
     permissionDiff,
     compatibility: {
+      ...(overview !== undefined && isPackageOverview(overview) ? { overview } : {}),
       hostVersion: string(compatibility.hostVersion, `${path}.compatibility.hostVersion`, 64),
       verified: compatibility.verified === true ? true : fail(`${path}.compatibility.verified`),
       ...(compatibilityV2 ? (() => {
@@ -2488,7 +2495,7 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       multiRuntime
         ? ["pluginId", "publisher", "latest", "assurances", "releaseCount", "installedVersion", "installable"]
         : ["pluginId", "publisher", "latest", "releaseCount", "installedVersion", "installable"],
-      ["legacyRollback", "marketplaceId"],
+      ["legacyRollback", "marketplaceId", "blockedBy"],
       path,
     );
     const pluginId = string(item.pluginId, `${path}.pluginId`, 128);
@@ -2589,6 +2596,9 @@ export function parsePluginMarketplaceCatalog(value: unknown): PluginMarketplace
       releaseCount: integer(item.releaseCount, `${path}.releaseCount`, 1, 20_000),
       installedVersion: item.installedVersion === null ? null : marketplaceVersion(item.installedVersion, `${path}.installedVersion`),
       installable,
+      ...(item.blockedBy === undefined ? {} : {
+        blockedBy: installable ? fail(`${path}.blockedBy`) : oneOf(item.blockedBy, new Set(publicEnums.MarketBlock), `${path}.blockedBy`),
+      }),
       ...(rollback ? {
         legacyRollback: {
           version: marketplaceVersion(rollback.version, `${path}.legacyRollback.version`),

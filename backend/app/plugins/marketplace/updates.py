@@ -92,6 +92,43 @@ class AutomaticUpdates:
         receipt = self._receipt(pid)
         return receipt["id"] if receipt and receipt["permission"] == permission else None
 
+    def retire_stale(self, plugin_id=None):
+        """Discard superseded grants after cutover, never during a pending observation.
+
+        Receipts are authenticated before deletion. A delayed cleanup must
+        not erase a newer decision. Unavailable vaults can retry on startup.
+        """
+        if not self.market.unified:
+            return
+        try:
+            if not self.directory.exists():
+                return
+            with security_lock(self.market.lock_path):
+                state = self.market.unified.store.snapshot()
+                trial = (state.get("marketplaceTrial") or {}).get("pluginId")
+                for pid in [plugin_id] if plugin_id is not None else state["plugins"]:
+                    if pid == trial:
+                        continue
+                    try:
+                        existing = self._receipt(pid)
+                        if not existing:
+                            continue
+                        record = state["plugins"].get(pid)
+                        owner = record and record.get("marketplace")
+                        if owner and record["enabled"]:
+                            root = self.market.roots.get(owner["marketplaceId"])
+                            if not root or existing["permission"] == _permission(pid, record, root):
+                                continue
+                        self.vault.delete(existing["id"])
+                        self._path(pid).unlink(missing_ok=True)
+                        self._reviews.pop(pid, None)
+                    except Exception as exc:
+                        # Cleanup is advisory. Never invalidate a completed rollback
+                        # or make a second plugin depend on the first one's vault.
+                        logger.warning("Could not retire stale plugin update receipt (%s)", type(exc).__name__)
+        except Exception as exc:
+            logger.warning("Update receipt cleanup unavailable (%s)", type(exc).__name__)
+
     def _write(self, pid, permission):
         previous = self._receipt(pid)
         receipt = uuid.uuid4().hex

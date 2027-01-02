@@ -79,6 +79,18 @@ A leading ? denotes an optional field. See [schema](manifest.schema.json).
 
 `type ViewAction`, `sequence MessageSequence`, `challenge string`, `row ?RowIndex`, `height ?SurfaceHeight`, `revision ?MessageSequence`
 
+### Feature
+
+`id Identifier`, `kind ContributionKind`, `title ?string`
+
+### ServiceRequirement
+
+`provider Identifier`, `version string`, `beforeVersion ?string`
+
+### PackageOverview
+
+`pluginId Identifier`, `version string`, `name string`, `packageSha256 Digest`, `requires Capabilities`, `optional Capabilities`, `dependencies Dependencies`, `services OverviewServices`, `features OverviewFeatures`
+
 ## Enums
 
 - **ManifestSchema** · `candlescope.unified-plugin/1`
@@ -96,6 +108,8 @@ A leading ? denotes an optional field. See [schema](manifest.schema.json).
 - **ProgramVersion** · `2`
 - **ViewProtocol** · `candlescope.workspace-view/1`
 - **ViewAction** · `ready`, `select`, `height`, `notice`
+- **MarketKind** · `series-provider/1`, `series-export/1`, `series-import/1`, `service-method/1`, `service-use/1`, `workspace/1`, `indicator/1`, `scanner/1`, `event-source/1`, `panel/1`, `chart-layer/1`, `menu-item/1`, `symbol-provider/2`, `market-data-provider/2`
+- **MarketBlock** · `revoked`, `owner`, `current`, `isolation`, `platform`, `host`, `size`, `migration`, `blocked`
 - **ContributionKind** · `series-provider/1`, `series-export/1`, `series-import/1`, `service-method/1`, `service-use/1`, `workspace/1`, `indicator/1`, `scanner/1`, `practice-account/1`, `practice-ticket/1`, `event-source/1`, `panel/1`, `chart-layer/1`, `menu-item/1`, `symbol-provider/2`, `market-data-provider/2`
 - **PublicError** · `CAPABILITY_REQUIRED`, `CAPABILITY_OPTIONAL`, `INVALID_INPUT`, `NO_COVERAGE`, `SERVICE_UNAVAILABLE`, `SERVICE_SCOPE`, `SERVICE_VERSION`, `SET_ARCHIVE_CHANGED`
 - **Opcode** · `sample`, `field`, `constant`, `abs`, `negate`, `lag`, `sqrt`, `add`, `subtract`, `multiply`, `divide`, `minimum`, `maximum`, `greater`, `less`, `equal`, `prior`, `select`
