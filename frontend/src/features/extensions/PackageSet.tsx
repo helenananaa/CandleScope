@@ -6,6 +6,7 @@ import { unifiedManagementRequest } from "../plugins/pluginPlatformApi.js";
 import { approval } from "./unifiedApproval.js";
 import { fingerprintReady } from "./localPublisherModel.js";
 import type { PackagePlan, SetLock } from "./packageSetModel.js";
+import { downloadJson } from "./downloadJson.js";
 import { PackageConsent } from "./PackageConsent.js";
 
 type Props = { busy: boolean; run: (action: () => Promise<unknown>) => Promise<void> };
@@ -14,15 +15,7 @@ const blank = { fingerprint: "", accepted: false };
 
 function download(lock: SetLock, options?: PackagePlan["options"]) {
   const data = options ? { schema: PROFILE, lock, options } : lock;
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, options ? 0 : 2) + "\n"], { type: "application/json" }));
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = options ? "candlescope-plugins.profile.json" : "candlescope-plugins.lock.json";
-    anchor.click();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+  downloadJson(options ? "candlescope-plugins.profile.json" : "candlescope-plugins.lock.json", data, !!options);
 }
 
 export function ExportSet({ busy, run }: Props) {

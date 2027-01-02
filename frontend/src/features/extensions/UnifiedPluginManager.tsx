@@ -3,6 +3,7 @@ import { describeImpact, readImpact } from "../plugins/changeImpact.js";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { UnifiedIdentity, UnifiedManifest, UnifiedItem } from "../../../desktop/unified-entry-lifecycle.mjs";
 import { approval } from "./unifiedApproval.js";
+import { PluginDiagnostics } from "./PluginDiagnostics.js";
 import { PackageConsent, type Review } from "./PackageConsent.js";
 import { PackageSetReview, ExportSet } from "./PackageSet.js";
 import { releasePlan, stageSet, type PackagePlan } from "./packageSetModel.js";
@@ -167,6 +168,7 @@ export default function UnifiedPluginManager({ onCountChange, query = "", filter
     ).map(([id, message]) => <InlineAlert key={id} tone="danger">{problem(message)}</InlineAlert>)}
     {state.restartRequired && <InlineAlert action={<Button size="sm" onClick={() => location.reload()}>{t("extensions.reload")}</Button>}>{t("unified.restart")}</InlineAlert>}
     {catalog?.safeMode && <InlineAlert>{t("extensions.safeMode")}</InlineAlert>}
+    {available && !showAppearance && !installOnly && catalog && <PluginDiagnostics key={catalog.revision} />}
     {!preview && available && desktop?.openPublisherPreview && !showAppearance && !catalog?.safeMode &&
       <div className="extension-isolated-entry">
         <span>{t("unified.entry.explain")}</span>

@@ -261,6 +261,7 @@ async def test_browser_workspaces(tmp_path, record_property):
 
     async with session(tmp_path) as (runtime, host):
         result = await _run_browser(tmp_path / "browser", runtime, workspaces=True)
+        assert result["samples"] == 1
         assert result["commands"] == 1 and result["leases"] == 1 and result["renewals"] >= 1
         assert not host.services.waiters and not host._running
         assert not any(link.methods.feeds or link.token for link in host.services.links.values())
@@ -341,7 +342,8 @@ async def _run_browser(output, runtime, *, replay=None, release=None, presentati
             app.include_router(create_core_plugin_router())
         base = "/api/v2/plugins/manage/unified"
         for route in create_unified_router().routes:
-            if route.path in {base, base + "/sets", base + "/stage", base + "/archives", base + "/extensions", base + "/extensions/read", base + "/change",
+            if route.path in {base, base + "/sets", base + "/stage", base + "/archives", base + "/diagnostics",
+                              base + "/extensions", base + "/extensions/read", base + "/change",
                               base + "/extensions/history", base + "/extensions/replay", base + "/extensions/events",
                               base + "/extensions/service", base + "/extensions/scan", base + "/extensions/practice",
                               base + "/extensions/service/read", base + "/extensions/service/command",

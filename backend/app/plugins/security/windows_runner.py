@@ -141,6 +141,19 @@ class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
     ]
 
 
+class JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong),
+        ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
 class JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(ctypes.Structure):
     _fields_ = [("ControlFlags", wintypes.DWORD), ("CpuRate", wintypes.DWORD)]
 
@@ -177,6 +190,10 @@ def _configure_apis() -> tuple[Any, Any, Any]:
         wintypes.DWORD,
     ]
     kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
     kernel32.AssignProcessToJobObject.argtypes = [
         wintypes.HANDLE,
         wintypes.HANDLE,
@@ -558,6 +575,30 @@ def _write_status(path: Path, value: dict[str, Any]) -> None:
     os.replace(temporary, path)
 
 
+def _usage(kernel32, job, disk, token):
+    """Sample only the Job Object owned by this runner, never enumerate processes."""
+    times = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+    limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    for kind, info in ((1, times), (JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS, limits)):
+        if not kernel32.QueryInformationJobObject(job, kind, ctypes.byref(info), ctypes.sizeof(info), None):
+            return None
+    return {"token": token, "cpuMs": (times.TotalUserTime + times.TotalKernelTime) // 10000,
+            "peakMemoryBytes": int(limits.PeakJobMemoryUsed), "diskBytes": disk,
+            "sampledAtMs": time.time_ns() // 1000000}
+
+
+def _publish_usage(directory, sample):
+    """Diagnostics are optional and may never recreate a retired control directory."""
+    try:
+        path = directory / "usage.json"
+        temporary = directory / "usage.pending"
+        with temporary.open("w", encoding="ascii") as stream:
+            json.dump(sample, stream)
+        os.replace(temporary, path)
+    except OSError:
+        pass
+
+
 def run(config_path: Path) -> int:
     if os.name != "nt":
         raise RuntimeError("windows_runner requires Windows")
@@ -717,13 +758,26 @@ def run(config_path: Path) -> int:
 
         monitored = tuple(Path(item) for item in config["monitoredDirectories"])
         deadline = started + int(config["limits"]["wallSeconds"])
-        disk_sizes: list[int] = []
+        disk_sizes: list[tuple[int, str]] = []
         disk_scan: threading.Thread | None = None
+        publishing = None
+        last_request = ""
+        next_check = 0.0
 
         def scan_disk() -> None:
-            disk_sizes.append(
-                sum(_directory_size(path, deadline=deadline) for path in monitored)
-            )
+            nonlocal next_check
+            size = sum(_directory_size(path, deadline=deadline) for path in monitored)
+            token = ""
+            if time.monotonic() >= next_check:
+                next_check = time.monotonic() + 0.25
+                try:
+                    with (status_path.parent / "usage.request").open("r", encoding="ascii") as stream:
+                        raw = stream.read(33)
+                    if len(raw) == 32 and all(c in "0123456789abcdef" for c in raw):
+                        token = raw
+                except (OSError, UnicodeError):
+                    pass
+            disk_sizes.append((size, token))
 
         while True:
             wait = kernel32.WaitForSingleObject(process_info.hProcess, 50)
@@ -734,12 +788,24 @@ def run(config_path: Path) -> int:
             if time.monotonic() >= deadline:
                 violation = "wall-time"
             elif disk_scan is None or not disk_scan.is_alive():
-                if disk_sizes and disk_sizes.pop() > int(config["limits"]["diskBytes"]):
+                size, token = disk_sizes.pop() if disk_sizes else (0, "")
+                if size > int(config["limits"]["diskBytes"]):
                     violation = "disk"
                 else:
                     # Filesystem work must never delay the process wall-time watchdog.
                     disk_scan = threading.Thread(target=scan_disk, daemon=True)
                     disk_scan.start()
+                    if token and token != last_request and (publishing is None or not publishing.is_alive()):
+                        last_request = token
+                        # The runner owns the job handle. Never pass it to a background writer.
+                        try:
+                            sample = _usage(kernel32, job, size, token)
+                            if sample is not None:
+                                publishing = threading.Thread(target=_publish_usage,
+                                    args=(status_path.parent, sample), daemon=True)
+                                publishing.start()
+                        except (OSError, RuntimeError):
+                            pass
             if violation is not None:
                 kernel32.TerminateJobObject(job, 246)
                 kernel32.WaitForSingleObject(process_info.hProcess, 5_000)

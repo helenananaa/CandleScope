@@ -202,6 +202,23 @@ def create_unified_router():
             raise HTTPException(400, "Invalid plugin identity")
         return await change_impact(runtime, body["id"])
 
+    @router.post("/manage/unified/diagnostics")
+    async def diagnostics(request: Request):
+        from .diagnostics import inspect_runtime
+
+        runtime = await _runtime(request)
+        if await _body(request):
+            raise HTTPException(400, "Diagnostics accept no inputs")
+        if getattr(runtime, "_inspecting", False):
+            raise HTTPException(409, "BUSY")
+        runtime._inspecting = True
+        try:
+            return await _settle(inspect_runtime(runtime))
+        except (ValueError, OSError) as exc:
+            raise HTTPException(409, "DIAGNOSTICS_UNAVAILABLE") from exc
+        finally:
+            runtime._inspecting = False
+
     @router.post("/manage/unified/sets")
     async def package_set(request: Request):
         from .package_sets import activate_set, export_set, plan

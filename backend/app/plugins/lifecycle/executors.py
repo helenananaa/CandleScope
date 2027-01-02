@@ -227,6 +227,9 @@ class SidecarEntry:
     def __init__(
         self, context, instance_id, executables, capabilities=None, contribution_calls=1
     ):
+        from .diagnostics import Calls
+
+        self.calls = Calls()
         self.context, self.instance_id = context, instance_id
         # EntryCapabilities of a version 2 entry with contributions, else None.
         self.capabilities = capabilities
@@ -375,9 +378,13 @@ class SidecarEntry:
             # A version 2 entry with contributions speaks only their protocol.
             raise LifecycleError("this entry serves contributions only")
 
+    async def _call(self, *args, **kwargs):
+        with self.calls.observe():
+            return await self.transport.request(*args, **kwargs)
+
     async def invoke(self, payload):
         self._legacy_frames()
-        return await self.transport.request(
+        return await self._call(
             "invoke",
             {"input": payload},
             generation=self.context.identity.generation,
@@ -396,7 +403,7 @@ class SidecarEntry:
         action = payload.get("operation") == "service.call" and payload.get("mode") == "command"
         with self.capabilities.invocation(contribution_id, closing=closing, user_action=action) as context:
             request = asyncio.ensure_future(
-                self.transport.request(
+                self._call(
                     "invoke",
                     {
                         "contributionId": contribution_id,
@@ -418,7 +425,7 @@ class SidecarEntry:
 
     async def compute_chart(self, payload):
         self._legacy_frames()
-        return await self.transport.request(
+        return await self._call(
             "chart.compute",
             payload,
             generation=self.context.identity.generation,

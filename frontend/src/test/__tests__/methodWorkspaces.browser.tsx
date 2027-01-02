@@ -20,9 +20,10 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
   };
   const root = createRoot(document.getElementById("checks")!);
   const original = window.fetch;
-  const stats = { commands: 0, leases: 0, renewals: 0, closes: 0, queries: 0 };
+  const stats = { samples: 0, commands: 0, leases: 0, renewals: 0, closes: 0, queries: 0 };
   window.fetch = async (url, init) => {
     const path = new URL(String(url), location.href).pathname;
+    if (path.endsWith("/diagnostics")) stats.samples++;
     if (/service\/(read|command)$/.test(path)) {
       const body = JSON.parse(String(init?.body)) as { action: string };
       if (body.action === "command") stats.commands++;
@@ -105,6 +106,28 @@ export async function checkMethodWorkspaces(host: { sessionToken: string; csrfTo
     await until(() => value("summary").includes("ETH"), "Restore lost selection");
     if (stats.commands !== 1 || stats.leases !== 1 || find(".ext-method-table") || find("[data-widget]")?.dataset.widget !== "pulse")
       throw Error("Restore triggered action or changed layout");
+    if (stats.samples) throw Error("Diagnostics started without a request");
+    await until(() => !!find("[data-plugin-diagnostics] > summary"), "No diagnostics entry");
+    find("[data-plugin-diagnostics] > summary")!.click();
+    const entry = '[data-runtime-plugin="example.metrics-service"] [data-sidecar-stats]';
+    try {
+      await until(() => !!find(entry)?.textContent?.includes("MiB"), "No isolated job metrics");
+    } catch {
+      throw Error("Missing runner snapshot " + stats.samples + " · " +
+        find("[data-plugin-diagnostics]")?.innerText.slice(0, 380));
+    }
+    const save = HTMLAnchorElement.prototype.click;
+    let exported: Promise<string> | undefined;
+    try {
+      HTMLAnchorElement.prototype.click = function () { exported = fetch(this.href).then(r => r.text()); };
+      find("[data-export-diagnostics]")!.click();
+      const body = await exported;
+      if (!body?.includes("peakMemoryBytes") || /reviewId|BTCUSDT|ETHUSDT|instanceId|credentialRevision|receiptId/.test(body))
+        throw Error("Diagnostic export is incomplete or includes private inputs");
+    } finally {
+      HTMLAnchorElement.prototype.click = save;
+    }
+    if (Number(stats.samples) !== 1) throw Error("Unrequested sampling");
     await until(() => !!find(review("summary", "example.metrics-service") + " button"), "Provider cannot revoke");
     find(review("summary", "example.metrics-service") + " button")!.click();
     await until(() => !!find(widget("summary") + ' [role="status"]') && !value("summary"), "Revoked widget retained data");

@@ -76,3 +76,10 @@
 .extension-rail-slot { display: flex; flex: 0 0 auto; min-height: 0; }
 .extension-bottom-slot { display: flex; flex: 0 0 auto; flex-direction: column; min-width: 0; }
 .extension-rail-slot[data-extension-rail-side=left] .right-market-rail > .wl-resize-handle { order: 1; margin-right: 0; margin-left: -2px; }
+
+.extension-inspection { min-width: 0; }
+.extension-inspection > .extension-item { margin-top: var(--space-2); }
+.extension-inspection dl { margin: var(--space-2) 0; display: grid; gap: var(--space-2); grid-template-columns: repeat(auto-fit,minmax(min(148px,100%),1fr)); }
+.extension-inspection dl > div { background: var(--surface-1); border-radius: var(--radius-sm); padding: var(--space-2); }
+.extension-inspection dt, .extension-inspection time { color: var(--text-secondary); font-size: var(--font-size-xs); }
+.extension-inspection dd { font-variant-numeric: tabular-nums; margin: 0; font-size: var(--font-size-sm); text-align: start; }
