@@ -4,6 +4,8 @@
 
 [Standalone author tools, optional service ranges and layered numeric outputs](docs/composition.md) are available in the public extensions preview. See the [support matrix and walkthrough](../../docs/PLUGIN_AUTHOR_TOOLS_zh.md).
 
+Use [window indicators](docs/window-indicators.md) for reproducible OHLCV and published data. The [field sharing contract](docs/services.md) covers live access, alerts, and historical projections. The [desktop guide](../../docs/PLUGIN_COMPOSITION_zh.md) covers consent, recovery, and diagnostics.
+
 **Scan published indicators** · [Build the same live screen and historical comparison in Python and TypeScript](docs/scanners.md). See the [qualified environments](../../docs/PLUGIN_SCANNERS_zh.md) before packaging.
 
 **Practice account cards** · [Declare a read-only view or an optional spot rehearsal ticket](docs/practice.md). The preview host owns account selection, display and each simulated fill. No account callbacks or exchange credentials.

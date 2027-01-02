@@ -1,5 +1,7 @@
 # CandleScope GitHub 项目接入指南
 
+新建扩展请先看[作者工具与示例](PLUGIN_AUTHOR_TOOLS_zh.md)。安装已签名的本地插件时，请按[组合安装与授权说明](PLUGIN_COMPOSITION_zh.md)核验。本页介绍如何评估已有 GitHub 项目。
+
 ## 1. 产品边界
 
 CandleScope 不把 GitHub URL 当作可执行插件。GitHub helper 只做**只读 assessment**，不会 clone、

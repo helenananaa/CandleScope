@@ -70,7 +70,7 @@
 
 在仓库根目录使用装有后端依赖的 Python 执行 `python backend/scripts/unified_plugin.py scan-support`，检查当前平台、隔离支持和 Node 二进制。命令不运行插件。标准宿主使用系统指定位置或部署者设置的 `CANDLESCOPE_PLUGIN_NODE_EXECUTABLE`，只接受 [ADR-PLUGIN-004](adr/ADR-PLUGIN-004-restricted-typescript.md) 定义的已核验文件。无法核验时不能执行 TypeScript 入口，Python 样例仍可单独使用。
 
-[作者指南](../packages/candlescope-plugin-sdk/docs/scanners.md)给出两条脚手架命令、签名、核对和请求格式。使用 `activity-scan` 或 `activity-scan-ts` 模板。TypeScript 脚手架会附带 `candlescope.mts`，无需全局安装开发 SDK。发布时保留签名密钥在包外。新增声明和更换运行时都应作为新版本交付。旧宿主会拒绝未知贡献，旧插件未声明 `scanner/1` 时保持原行为。
+[作者指南](../packages/candlescope-plugin-sdk/docs/scanners.md)给出两条脚手架命令、签名、核对和请求格式。使用 `activity-scan` 或 `activity-scan-ts` 模板。自 [#1063](PLUGIN_COMPOSITION_zh.md) 起可用 `shared-releases-ts` 演练公开字段导出，跨包扫描仍需按许可核对用途和历史档案。TypeScript 脚手架会附带 `candlescope.mts`，无需全局安装开发 SDK。发布时保留签名密钥在包外。新增声明和更换运行时都应作为新版本交付。旧宿主会拒绝未知贡献，旧插件未声明 `scanner/1` 时保持原行为。
 
 - [清单与跨引用校验](../packages/candlescope-plugin-sdk/src/candlescope_plugin_sdk/unified/scanners.py)和 [JSON Schema](../packages/candlescope-plugin-sdk/schemas/scanner-1.json)共同说明声明格式。
 - [宿主扫描器](../backend/app/plugins/capabilities/series/scanners.py)复用现有来源、授权与时间索引。扫描器本身不产生额外调用句柄或独立注册表。
