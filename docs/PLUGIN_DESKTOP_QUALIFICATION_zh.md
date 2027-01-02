@@ -37,6 +37,8 @@ Windows x64 打包版本的主窗口提供独立测试配置入口。点击后�
 
 ## 复测方式
 
+[P15–P20 补充验收](PLUGIN_COMPOSITION_zh.md)增加了指标数值的一致性检查。安装锁定的前端依赖后，在仓库根目录执行 `python -I -B -S backend/scripts/qualify_extension_windows.py`。它在临时的 Node 进程运行图表计算，与本次检出的 Python 代码逐项核对，遇到不一致时报告运算、窗口长度与样本序号。该检查不会执行任何作者入口。Windows 桌面工作流在准备好独立解释器后运行同一检查。
+
 [可移植探针](../backend/scripts/qualify_public_plugins.py)在 [契约工作流](../.github/workflows/unified-plugin-contract.yml) 的各个系统分别运行。[Windows 打包工作流](../.github/workflows/windows-desktop.yml)在 PR 或手工触发时，继续使用已有的临时安装路径和卸载后数据保留检查。用 `--installed-extensions` 运行相同版本的全新配置、重启和恢复测试，每次启动都校验 NSIS 留下的路径及版本凭据。这一结果只能记录为同版本安装检查。
 
 跨构建验收使用 [桌面驱动](../frontend/scripts/desktop-publisher-smoke.mjs) 的 `--extensions --upgrade-from`，要求两份程序的应用归档摘要不同。以下命令在仓库根目录执行。将 `$python` 指向本项目 Python，`$driver` 指向已安装的 playwright-core 模块目录，`$app` 与 `$old` 指向当前及上一份可信的 Windows x64 桌面程序，`$temp` 指向本次测试独有的空临时目录。

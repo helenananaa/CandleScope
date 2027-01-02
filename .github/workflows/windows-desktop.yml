@@ -22,6 +22,7 @@ on:
       - "backend/requirements*.txt"
       - "backend/ccxt-fork.lock.json"
       - "backend/scripts/install_ccxt_fork.py"
+      - "backend/scripts/qualify_extension_windows.py"
       - "packages/candlescope-control/**"
   workflow_dispatch:
   # The desktop release workflow builds its Windows installer with this same job.
@@ -104,6 +105,8 @@ jobs:
           wheels=(../backend/.cache/ccxt-fork/*/ccxt-*.whl)
           test "${#wheels[@]}" -eq 1
           CANDLESCOPE_CCXT_WHEEL="${wheels[0]}" npm run desktop:runtime:prepare
+      - name: Compare chart, alert, BAR and release window outputs
+        run: .desktop-runtime/runtime/python/python.exe -I -B -S ../backend/scripts/qualify_extension_windows.py
       - name: Sign first-party plugins for a release tag
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
